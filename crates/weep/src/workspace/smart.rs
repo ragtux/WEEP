@@ -48,6 +48,7 @@ use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 use weep_syntax::Language;
 
 mod inlay;
+mod rename;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
 
@@ -197,6 +198,8 @@ pub(super) struct SmartMode {
     /// after a newer one and must not replace it.
     lens_order: HashMap<PathBuf, (u64, u64)>,
     inlay: inlay::InlayRequests,
+    /// The inline rename.
+    rename: rename::State,
     /// The code actions behind the quick-fix menu and the problem card's
     /// rows, with when they were asked for.
     fix_actions: Vec<(usize, (Moment, lsp::CodeActionOrCommand))>,
@@ -228,6 +231,7 @@ impl SmartMode {
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
             inlay: Default::default(),
+            rename: Default::default(),
             fix_actions: Vec::new(),
             completion_items: Vec::new(),
             completion_server: None,
@@ -2470,146 +2474,6 @@ impl Workspace {
                 this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
             },
         );
-    }
-
-    /// `rename` (F2 in an editor): the symbol's name in a prompt, preselected
-    /// (`rename.selectOnRename`), then the server's edit everywhere.
-    pub(super) fn rename_symbol(
-        &mut self,
-        _: &RenameSymbol,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(editor) = self.active_editor().cloned() else {
-            return;
-        };
-        if !self.smart.enabled {
-            // Without a server, F2 is the file's rename, as in the tree.
-            self.rename_file(&RenameFile, window, cx);
-            return;
-        }
-        let Some(located) = self.locate(&editor, None, cx) else {
-            self.rename_file(&RenameFile, window, cx);
-            return;
-        };
-        let server = located.server;
-        let path = located.path.clone();
-        let uri = located.uri.clone();
-        let position = located.position;
-        let asked = self.smart.versions.moment();
-        self.request::<PrepareRenameRequest>(
-            server,
-            lsp::TextDocumentPositionParams {
-                text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
-                position,
-            },
-            move |this, result, cx| {
-                let answer = result
-                    .ok()
-                    .and_then(|v| {
-                        serde_json::from_value::<Option<lsp::PrepareRenameResponse>>(v).ok()
-                    })
-                    .flatten();
-                let enc = this.encoding_of(server);
-                let Some(editor) = this.editor_for_path(&path, cx) else {
-                    return;
-                };
-                let current = match answer {
-                    Some(lsp::PrepareRenameResponse::Range(range)) => editor.update(cx, |e, cx| {
-                        let doc = e.document.read(cx);
-                        doc.buffer.slice(received(&doc.buffer, range, enc))
-                    }),
-                    Some(lsp::PrepareRenameResponse::RangeWithPlaceholder {
-                        placeholder, ..
-                    }) => placeholder,
-                    Some(lsp::PrepareRenameResponse::DefaultBehavior { .. }) => {
-                        editor.update(cx, |e, cx| {
-                            let caret = e.caret(cx);
-                            let doc = e.document.read(cx);
-                            let range = e.cursor.word_range_at(&doc.buffer, caret);
-                            doc.buffer.slice(range)
-                        })
-                    }
-                    None => {
-                        this.notify(
-                            Level::Info,
-                            "Rename",
-                            Some("Nothing to rename here".into()),
-                            cx,
-                        );
-                        return;
-                    }
-                };
-                this.open_rename_prompt(server, asked, uri, position, current, cx);
-            },
-        );
-    }
-
-    /// `position` is in the text at `asked`: so must the rename's edit be.
-    fn open_rename_prompt(
-        &mut self,
-        server: usize,
-        asked: Moment,
-        uri: lsp::Url,
-        position: lsp::Position,
-        current: String,
-        cx: &mut Context<Self>,
-    ) {
-        let select = Self::settings(cx).rename_select_on_rename();
-        let prompt = cx.new(|cx| Prompt::new(PromptKind::RenameSymbol, &current, Vec::new(), cx));
-        if select {
-            prompt.update(cx, |p, cx| p.select_all(cx));
-        }
-        cx.subscribe(&prompt, move |this, prompt, event: &PromptEvent, cx| {
-            if this.prompt.as_ref() != Some(&prompt) {
-                return;
-            }
-            match event {
-                PromptEvent::Confirm { text, .. } => {
-                    this.prompt = None;
-                    let new_name = text.trim().to_string();
-                    this.focus_active_editor(cx);
-                    if new_name.is_empty() {
-                        return;
-                    }
-                    let asked = asked.clone();
-                    this.request::<Rename>(
-                        server,
-                        lsp::RenameParams {
-                            text_document_position: lsp::TextDocumentPositionParams {
-                                text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
-                                position,
-                            },
-                            new_name,
-                            work_done_progress_params: no_progress(),
-                        },
-                        move |this, result, cx| match result {
-                            Ok(v) => {
-                                if let Ok(Some(edit)) =
-                                    serde_json::from_value::<Option<lsp::WorkspaceEdit>>(v)
-                                {
-                                    let source = Source::Answer(&asked);
-                                    let _ = this.apply_workspace_edit(server, &edit, source, cx);
-                                }
-                            }
-                            Err(e) => this.notify_error("Rename", e.message, cx),
-                        },
-                    );
-                }
-                PromptEvent::Cancel => {
-                    this.prompt = None;
-                    this.focus_active_editor(cx);
-                }
-            }
-            cx.notify();
-        })
-        .detach();
-        let handle = prompt.read(cx).focus_handle(cx);
-        self.prompt = Some(prompt);
-        // The answer may come once the card is open.
-        self.jump_to = None;
-        self.focus_later(handle, cx);
-        cx.notify();
     }
 
     /// `quick-fixes` (Alt+Enter): the actions at the caret as a menu there.

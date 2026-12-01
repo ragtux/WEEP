@@ -518,9 +518,9 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   its runnables are left to the gutter's run icon; asked again on
   `workspace/codeLens/refresh` and after a "content modified" answer, an
   older answer never replacing a newer one),
-  `back` and `forward` over the positions jumped from, `rename` (the name
-  in a prompt, preselected per `rename.selectOnRename`, the server's edit
-  applied across open documents and files on disk), `quick-fixes` (a menu
+  `back` and `forward` over the positions jumped from, `rename` (inline,
+  below; the server's edit applied across open documents and files on
+  disk), `quick-fixes` (a menu
   at the caret), `apply-primary-quick-fix`, `optimize-imports`
   (`source.organizeImports`), `reformat-code` and `editor.formatOnSave`,
   `workspace/applyEdit` from the server.
@@ -555,6 +555,19 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   They are in the text the shaper gets, never in the buffer; everything that
   maps a column to a place, or a place to a column, goes through
   `crates/weep/src/editor/inlay.rs`, wrapping and vertical movement too.
+- Done (2026-12-01): the inline rename, as a field over the name
+  (`editor/rename.rs`; the typing is in `editor/name_edit.rs`, when it opens,
+  ends and is done in `workspace/smart/rename.rs`). A field, not new text in
+  the line: the wrapping, the hints, the carets, the clicks and the input
+  method all map the buffer's line, and would each need a second mapping.
+  The server's edit is only good for the text `prepareRename` was asked
+  about, so the name stays out of the buffer. The field closes as soon as
+  the text or the run of the server is another one, and the edit's own
+  checks (`weep_lsp::stale`) are as they were. `rename.selectOnRename`
+  selects the name; the server's other occurrences in the file are marked
+  (`editor.rename.entries`). All of its look and behaviour is an estimate
+  (`docs/fleet-probe.md`, "Inline rename"), and it has not been looked at
+  on a screen; its unit tests compile but have not been run yet.
 
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
@@ -565,8 +578,10 @@ there goes before the row's last char, and a drag onto it leaves that
 char out), one goal column for adding carets (by the row) and moving
 them (by the wrapped row) where lines wrap,
 a probe of Fleet's run icons at tests,
-the inline rename (`editor.rename.current|entries` boxes
-and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
+a probe of Fleet's inline rename (its look, `editor.rename.current|entries`
+and `editor.renamePostline.*`, whether the other occurrences change as the
+name is typed), `rename.autoRenameOnTyping` (a row in Settings that does
+nothing: only its key and default are recorded, not what it does), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
 panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,

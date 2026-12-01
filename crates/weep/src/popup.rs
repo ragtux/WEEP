@@ -36,9 +36,6 @@ pub enum PromptKind {
     LineEndings,
     /// One of the recent clipboard texts, pasted into the active editor.
     PasteHistory,
-    /// M7: a new name for the symbol at the caret (`rename`), through the
-    /// language server.
-    RenameSymbol,
 }
 
 impl PromptKind {
@@ -49,14 +46,13 @@ impl PromptKind {
             PromptKind::NewFolder { .. } => "New Folder",
             PromptKind::LineEndings => "Line Endings",
             PromptKind::PasteHistory => "Paste from History",
-            PromptKind::RenameSymbol => "Rename",
         }
     }
 
     fn placeholder(&self) -> &'static str {
         match self {
             PromptKind::NewFile { .. } => "File name",
-            PromptKind::Rename { .. } | PromptKind::RenameSymbol => "New name",
+            PromptKind::Rename { .. } => "New name",
             PromptKind::NewFolder { .. } => "Folder name",
             _ => "",
         }
@@ -65,10 +61,7 @@ impl PromptKind {
     fn has_field(&self) -> bool {
         matches!(
             self,
-            PromptKind::NewFile { .. }
-                | PromptKind::Rename { .. }
-                | PromptKind::NewFolder { .. }
-                | PromptKind::RenameSymbol
+            PromptKind::NewFile { .. } | PromptKind::Rename { .. } | PromptKind::NewFolder { .. }
         )
     }
 }
@@ -134,13 +127,6 @@ impl Prompt {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
-        }
-    }
-
-    /// Selects the field's whole text (`rename.selectOnRename`).
-    pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(input) = &self.input {
-            input.update(cx, |i, cx| i.select_all(cx));
         }
     }
 

@@ -15,6 +15,8 @@
 
 pub mod debug; // M8: quick evaluate (agent E)
 mod inlay;
+pub mod name_edit;
+pub mod rename;
 pub mod smart;
 
 use crate::actions::*;
@@ -965,6 +967,8 @@ pub struct EditorView {
     status_top: Pixels,
     /// M8: the active debug session, observed for its execution point.
     debug_watch: Option<gpui::Subscription>,
+    /// M7: the inline rename, while its field is open here.
+    rename: Option<rename::Renaming>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1083,6 +1087,7 @@ impl EditorView {
             status_top: px(0.),
             blame_hovered: false,
             debug_watch: None,
+            rename: None,
         };
         view.watch_debugger(cx);
         view
@@ -4454,6 +4459,18 @@ fn execution_wash(theme: &Theme, top: bool) -> Hsla {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The rename's field is beside the editor, out of reach of its keys
+        // and actions, and after it, for the place it has just drawn.
+        div()
+            .relative()
+            .size_full()
+            .child(self.render_editor(window, cx))
+            .children(self.rename_anchor(cx))
+    }
+}
+
+impl EditorView {
+    fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
         let (status_popup, problems) = match tui {
             Some(cell) => (
@@ -4462,7 +4479,10 @@ impl Render for EditorView {
             ),
             None => (self.render_status_popup(cx), self.render_problems(cx)),
         };
-        let smart = self.render_smart(window, cx);
+        let smart = match self.rename {
+            Some(_) => Vec::new(),
+            None => self.render_smart(window, cx),
+        };
         let breakpoint_tips = self.render_breakpoint_tips(cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
@@ -4836,6 +4856,8 @@ type LineSpans = Vec<(Range<usize>, &'static str)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKind {
     Occurrence,
+    /// Another occurrence of the symbol being renamed, as the server has it.
+    RenameEntry,
     Bracket,
     SearchMatch,
     /// A problem's underline (`problem.error`, `.warning`, `.warning.weak`, `.info`).
@@ -5103,7 +5125,11 @@ impl Element for EditorElement {
                         .collect::<Vec<_>>(),
                 )
             });
-            let occurrences = editor.occurrences(cx);
+            // A rename shows the server's occurrences, not the text's.
+            let occurrences = match editor.rename_entries(cx) {
+                Some(entries) => (entries, BoxKind::RenameEntry),
+                None => (editor.occurrences(cx), BoxKind::Occurrence),
+            };
             (
                 editor.document.clone(),
                 selections,
@@ -5232,9 +5258,10 @@ impl Element for EditorElement {
             // The boxes: occurrences, the bracket pair and the find matches, as
             // char ranges in the whole buffer.
             let caret = doc.buffer.point_to_offset(cursor);
+            let (occurrences, occurrence_kind) = &occurrences;
             let mut boxes: Vec<(Range<usize>, BoxKind)> = occurrences
                 .iter()
-                .map(|r| (r.clone(), BoxKind::Occurrence))
+                .map(|r| (r.clone(), *occurrence_kind))
                 .collect();
             if selections.len() == 1 && selections[0].0.is_empty() {
                 let byte = doc.buffer.char_to_byte(caret);
@@ -5596,7 +5623,8 @@ impl Element for EditorElement {
             .iter()
             .map(|(_, p)| map.display_row(p.row, p.column))
             .collect();
-        self.editor.update(cx, |editor, _| {
+        self.editor.update(cx, |editor, cx| {
+            editor.place_rename(&rows, sticky.len(), cx);
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
             editor.hinted_rows = hinted_rows;
@@ -5854,6 +5882,11 @@ impl Element for EditorElement {
                         let (color, inset, radius) = match kind {
                             BoxKind::Occurrence => (
                                 theme.occurrence_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
+                            ),
+                            BoxKind::RenameEntry => (
+                                theme.rename_entries_bg,
                                 px(tm.occurrence_inset),
                                 px(tm.occurrence_radius),
                             ),
@@ -6490,6 +6523,7 @@ fn paint_tui(
             for (range, kind) in &laid.boxes {
                 let color = match kind {
                     BoxKind::Occurrence => theme.occurrence_bg,
+                    BoxKind::RenameEntry => theme.rename_entries_bg,
                     BoxKind::Bracket => theme.brace_match_bg,
                     BoxKind::SearchMatch => theme.search_result_bg,
                     BoxKind::Problem(_) => continue,

@@ -1616,9 +1616,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            // The symbol rename's prompt answers through its own subscription
-            // (`workspace/smart.rs`).
-            PromptKind::RenameSymbol => {}
             PromptKind::NewFile { dir } => {
                 let name = text.trim();
                 if !name.is_empty() {

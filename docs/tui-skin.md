@@ -146,6 +146,11 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   regular's advance), which also keeps a hint and the text beside it from joining in a
   ligature. The caret, the selection and every box are on the cells of the text as drawn, and
   indent guides move right past a hint inside the indent.
+- **Inline rename:** a field of whole cells over the name, on the editor's background, as wide
+  as the old name or the new one, with a cell more while the caret is at its end. No frame: a
+  stroke along the bottom of its cells in `rename_current_border`. Its caret is drawn as the
+  editor's and its selection in `selection_focused`. A name too long for the view scrolls by
+  cells. The symbol's other occurrences are whole cells filled with `rename_entries_bg`.
 - **Code vision:** a whole row of cells above the declaration, the lens titles (`4 implementations`)
   in the line's columns from its first non-blank one, a cell between two, in
   `editor.interline.text.default` (`.hovered` under the pointer); the row scrolls like a line.

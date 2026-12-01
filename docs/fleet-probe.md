@@ -818,7 +818,7 @@ side is shot; the colours are Fleet's keys.
 | documentation popup | above the symbol's row: the hover's Markdown as lines (code in the editor face, rules as `popup.separator`), 616 wide at most, 320 tall at most; Ctrl+Shift+I at the caret, or the pointer resting on a symbol for `editor.hoverTooltipDelayMs` |
 | problems | the server's diagnostics replace the parser's errors once it published for the file: `problem.warning` (`#FACB66`, 2 px), `problem.warning.weak` (`Neutral_80`), `problem.info` (1 px) underlines and marks beside `problem.error`'s; the badge and the widget's tag follow the worst severity (`problemsWidget.tag.warning.*`, `.weakWarning.*`), the expanded card its colours (`problemsWidget.card.expanded.warning|weakWarning.*`); the quick fixes of the expanded problem as 18 px rows in `link.text.default` under its message where "No fixes available" stood |
 | usages, several declarations | the Goto frame (680 wide at 64.67) with a title row ("Usages of Record", the count at the right) and 26 px rows: the file icon, the line's text, `src/main.rs:13` right-aligned in `listItem.text.secondary`; the active file's rows first, then by file and line |
-| rename | the prompt under the toolbar titled "Rename" with the name preselected (`rename.selectOnRename`); the server's edit lands in the open documents (one undo step each) and the files on disk |
+| rename | a field over the name, built later with estimates ("Inline rename" below; it was a prompt under the toolbar when this pass ran); the server's edit lands in the open documents (one undo step each) and the files on disk |
 | quick fixes | Alt+Enter: a context menu at the caret's top-left with the server's actions (disabled ones greyed); Shift+Alt+Enter applies the preferred one, else the first quick fix |
 
 What the WEEP run also showed: rust-analyzer loads the fixture in about
@@ -1273,6 +1273,37 @@ runnables have no refresh of their own. For a bench with its own `main` it
 gives `cargo run --bench`, which cargo rejects: WEEP runs `cargo bench
 --bench`. Cargo refuses `--no-run` with `--doc`, so a doctest leaves nothing
 to debug.
+
+## Inline rename (built 2026-12-01, no pass)
+
+Fleet's inline rename was never shot: how it looks and behaves here is an
+estimate, apart from the names of its keys. `editor.rename.current` and
+`editor.rename.entries` are `textAttributes`, with no suffixes.
+They are read from a Fleet theme file that has them. The three bundled themes
+do not (`make-weep-themes.py` leaves them out of its list), so these fall
+back to `#2A7DEB` and `#14835E`, colours `theme.rs` has had since M7's first
+pass without a recorded source: estimates too, in the light theme above
+all. `editor.renamePostline.*`, which the bundled themes have, is
+unprobed and not used.
+
+| element | WEEP (estimates) |
+|---|---|
+| the field | over the name, in its row and its font, as wide as the old name or as the new one needs (the caret after it included). A longer name covers what follows, inlay hints too; the line does not move over, and does not wrap again. Near the view's right edge the field moves left; a name wider than the view scrolls in it |
+| its look | the editor's background (`island.background`) and plain text colour, in a frame of 1 px in the colour of `editor.rename.current`'s decoration, 1 px outside the name's cells, with the occurrence box's 2 px corners. Which part of that key Fleet draws, and how, is unknown. The caret has `editor.caretShape` and does not blink; the selection is the editor's focused one |
+| inlay hints | the field starts after the hints before the name and covers none of those after it, until the new name is wider |
+| the other occurrences | in `editor.rename.entries`' background, with the occurrence box's inset and corners. Only those the server gives (`textDocument/documentHighlight`) whose text is the name, in this file, as it was when the field opened; without an answer, none. They keep the old name while the new one is typed. The boxes of the same word elsewhere in the text (`identifier.underCaret`) are hidden in that view meanwhile |
+| opening | F2 asks the server (`prepareRename`) first. The field opens if the text is still the same, the editor still the active one, and the focus in it or in the Goto panel, the Jump to card, a prompt or the usages popup, which it closes; never over a dialog. A later F2 replaces an earlier one |
+| the caret | `rename.selectOnRename` selects the name; off, the caret stays where it was in it |
+| keys | those of WEEP's other fields, in the name alone; Up, Down, Tab, undo and the editor's other keys do nothing. Line breaks and control characters become spaces (pasted text is trimmed first) |
+| Enter | asks for the rename, with the spaces around the name left out. An empty name, or the old one, just closes the field. While an input method is composing, Enter only ends that |
+| closing | Escape, a click outside, or the focus moving elsewhere in the window (another window being active does not close it); another tab or split, or a rename in any window: all without a message. An edit or a reload of the file, a save that changes the text (trimmed spaces, `editor.formatOnSave`), its server stopping or the file moving: with one |
+| out of view | scrolling leaves the field with the name, under the sticky lines. Typing scrolls back to it. Scrolled sideways, the field stays at the view's edge |
+| a name on two rows | one wider than a wrapped row: the field is over its first row's part, the rest is still drawn under it |
+| after Enter | the field closes and the old name shows until the edit comes. A refusal, an error, no answer, and nothing to rename are notifications |
+
+`rename.autoRenameOnTyping` is not built. Its key and default (`true`) are
+in the settings page (from `documentation.yaml`); the label there is an
+estimate, and nothing recorded says what it does.
 
 ## What the shots showed
 
