@@ -280,10 +280,11 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
 /// (fourteenth pass: Fleet's bar shows only "Fleet"; its main menu stays
 /// behind `show-main-menu`). The rows are the system's usual ones, an
 /// estimate until Fleet's own menu is captured. A workspace answers About,
-/// Settings and Quit (Quit asks about unsaved files); the app answers Quit
-/// itself when no window is open, and the Hide rows always.
+/// Settings and Quit; the app answers Quit itself when none has the focus
+/// (it asks about every window's unsaved files too), and the Hide rows
+/// always.
 fn mac_app_menu(cx: &mut App) {
-    cx.on_action(|_: &actions::Quit, cx| cx.quit());
+    cx.on_action(|_: &actions::Quit, cx| workspace::closing::quit(None, cx));
     cx.on_action(|_: &actions::HideApp, cx| cx.hide());
     cx.on_action(|_: &actions::HideOtherApps, cx| cx.hide_other_apps());
     cx.on_action(|_: &actions::ShowAllApps, cx| cx.unhide_other_apps());
@@ -328,6 +329,8 @@ fn attach_parent_console() {
 fn main() {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_parent_console();
+    // Before anything starts a child process.
+    weep_run::restore_sigchld();
     let args = parse_args();
     let overrides = settings::Overrides {
         theme: args
@@ -354,6 +357,7 @@ fn main() {
         .run(move |cx: &mut App| {
             settings::init(overrides, cx);
             settings::watch(cx);
+            workspace::closing::init(cx);
             breakpoints::BreakpointStore::init(cx);
             debugger::Debugger::init(cx);
             if let Err(e) = cx.text_system().add_fonts(assets::fonts()) {

@@ -256,15 +256,12 @@ impl BreakpointStore {
         }
     }
 
-    /// The file moved (`files/rename`): its breakpoints go with it.
-    pub fn rename_file(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
-        if from == to {
-            return;
-        }
-        if let Some(list) = self.files.remove(from).filter(|l| !l.is_empty()) {
-            self.files.insert(to.to_path_buf(), list);
-            cx.emit(BreakpointsEvent::Changed(from.to_path_buf()));
-            cx.emit(BreakpointsEvent::Changed(to.to_path_buf()));
+    /// The file or folder moved (`files/rename`): its breakpoints, and
+    /// those of every file in the folder, go with it.
+    pub fn rename_path(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        for (old, new) in move_files(&mut self.files, from, to) {
+            cx.emit(BreakpointsEvent::Changed(old));
+            cx.emit(BreakpointsEvent::Changed(new));
             cx.notify();
         }
     }
@@ -865,6 +862,48 @@ pub fn from_saved(
     files
 }
 
+/// Where `path` is once `from`, itself or a folder it is in, became `to`;
+/// `None` when it is neither. By whole components: `/a/foobar` is not in
+/// `/a/foo`.
+pub fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    // Joining nothing would add a separator at the end.
+    Some(if rest.as_os_str().is_empty() {
+        to.to_path_buf()
+    } else {
+        to.join(rest)
+    })
+}
+
+/// Moves the breakpoints at and under `from` to `to`; the files that had
+/// any, as their old and new paths.
+fn move_files(
+    files: &mut BTreeMap<PathBuf, Vec<LineBreakpoint>>,
+    from: &Path,
+    to: &Path,
+) -> Vec<(PathBuf, PathBuf)> {
+    if from == to {
+        return Vec::new();
+    }
+    let paths: Vec<(PathBuf, PathBuf)> = files
+        .keys()
+        .filter_map(|old| Some((old.clone(), moved_path(old, from, to)?)))
+        .collect();
+    // All are taken out first: a folder may move into its own old place.
+    let moved: Vec<_> = paths
+        .into_iter()
+        .filter_map(|(old, new)| Some((files.remove(&old)?, old, new)))
+        .filter(|(list, _, _)| !list.is_empty())
+        .collect();
+    moved
+        .into_iter()
+        .map(|(list, old, new)| {
+            files.insert(new.clone(), list);
+            (old, new)
+        })
+        .collect()
+}
+
 /// A workspace's breakpoints across launches (Fleet keeps them with the
 /// workspace): loads the ones `layout.json` holds for `root` into the store
 /// (a file another window already has some for keeps its own), then writes
@@ -904,6 +943,57 @@ pub fn persist<T: 'static>(root: PathBuf, cx: &mut Context<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_moves_with_itself_and_its_folders() {
+        let moved = |path: &str, from: &str, to: &str| {
+            moved_path(Path::new(path), Path::new(from), Path::new(to))
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(moved("/a/foo", "/a/foo", "/a/bar"), some("/a/bar"));
+        assert_eq!(
+            moved("/a/foo/x/y.rs", "/a/foo", "/b/bar"),
+            some("/b/bar/x/y.rs")
+        );
+        assert_eq!(moved("/a/foo/y.rs", "/a/foo/", "/a/z"), some("/a/z/y.rs"));
+        assert_eq!(moved("/a/foobar", "/a/foo", "/a/bar"), None);
+        assert_eq!(moved("/a/foobar/y.rs", "/a/foo", "/a/bar"), None);
+        assert_eq!(moved("/a", "/a/foo", "/a/bar"), None);
+    }
+
+    #[test]
+    fn a_folders_breakpoints_move_with_it() {
+        let path = PathBuf::from;
+        let mut files = BTreeMap::from([
+            (path("/a/foo/m.rs"), vec![LineBreakpoint::at(3)]),
+            (path("/a/foo/in/n.rs"), vec![LineBreakpoint::at(5)]),
+            (path("/a/foo/none.rs"), vec![]),
+            (path("/a/foobar/m.rs"), vec![LineBreakpoint::at(7)]),
+        ]);
+        let moved = move_files(&mut files, Path::new("/a/foo"), Path::new("/a/foo2"));
+        assert_eq!(
+            moved,
+            vec![
+                (path("/a/foo/in/n.rs"), path("/a/foo2/in/n.rs")),
+                (path("/a/foo/m.rs"), path("/a/foo2/m.rs")),
+            ]
+        );
+        let keys: Vec<PathBuf> = files.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            vec![
+                path("/a/foo2/in/n.rs"),
+                path("/a/foo2/m.rs"),
+                path("/a/foobar/m.rs"),
+            ]
+        );
+        assert_eq!(files[&path("/a/foo2/m.rs")][0].line, 3);
+        // The same again for one file, and for nothing.
+        let (from, to) = (Path::new("/a/foo2/m.rs"), Path::new("/a/foo2/o.rs"));
+        assert_eq!(move_files(&mut files, from, to).len(), 1);
+        assert!(move_files(&mut files, from, to).is_empty());
+    }
 
     #[test]
     fn gutter_menu_rows_follow_fleet() {

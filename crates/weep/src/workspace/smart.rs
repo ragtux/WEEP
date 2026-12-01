@@ -13,6 +13,7 @@
 //! documents' problems and the semantic tokens as their highlighting
 //! (`editor.semanticHighlighting`).
 
+use super::closing::FormatReply;
 use super::*;
 use crate::document::{DocumentEvent, Lens, Problem, SemanticSpan, Severity};
 use crate::editor::smart::Candidate;
@@ -45,6 +46,74 @@ use weep_syntax::Language;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
 
+/// A request in flight.
+struct Pending {
+    /// The document it asked about (its URI), when its params name one.
+    about: Option<String>,
+    formatting: bool,
+    /// The document has another path now: the answer counts as an error.
+    moved: bool,
+    reply: Reply,
+}
+
+impl Pending {
+    fn new(method: &str, params: &Value, reply: Reply) -> Pending {
+        let uri = params.get("textDocument").and_then(|d| d.get("uri"));
+        Pending {
+            about: uri.and_then(Value::as_str).map(str::to_string),
+            formatting: method == <Formatting as lsp::request::Request>::METHOD,
+            moved: false,
+            reply,
+        }
+    }
+
+    /// The document at `uri` moved; whether to go on waiting for the answer.
+    /// Only for formatting, without using it: a save may wait for it.
+    fn keep_after_move(&mut self, uri: &str) -> bool {
+        if self.about.as_deref() != Some(uri) {
+            return true;
+        }
+        self.moved = true;
+        self.formatting
+    }
+}
+
+/// Edits a file that is not open. One that is not there (a late answer for
+/// a path that moved) is an error, and is not created: what failed and why.
+fn edit_file(
+    path: &Path,
+    edits: &[lsp::TextEdit],
+    enc: Encoding,
+) -> Result<(), (&'static str, std::io::Error)> {
+    let text = std::fs::read_to_string(path).map_err(|e| ("Cannot read file", e))?;
+    let new_text = weep_lsp::apply(&text, &weep_lsp::changes(&text, edits, enc));
+    std::fs::write(path, new_text).map_err(|e| ("Cannot write file", e))
+}
+
+/// A char offset in an open document as the position to send its server,
+/// which has the same text.
+fn sent(buffer: &weep_text::Buffer, offset: usize, enc: Encoding) -> lsp::Position {
+    weep_lsp::position_of(&buffer.text(), offset, enc)
+}
+
+/// A server's range in an open document, as char offsets.
+fn received(buffer: &weep_text::Buffer, range: lsp::Range, enc: Encoding) -> Range<usize> {
+    LineIndex::new(&buffer.text()).range(range, enc)
+}
+
+/// A server's range in `text`, as char offsets, and its first line.
+fn target_in(text: &str, range: lsp::Range, enc: Encoding) -> (Range<usize>, String) {
+    let index = LineIndex::new(text);
+    let line = index.line(range.start.line as usize).unwrap_or("");
+    (index.range(range, enc), line.trim().to_string())
+}
+
+/// A target in a file that is not open, whose contents are `text`: its
+/// range in the text as opening the file will hold it, and its line.
+fn closed_target(text: &str, range: lsp::Range, enc: Encoding) -> (Range<usize>, String) {
+    target_in(&weep_text::normalise_endings(text), range, enc)
+}
+
 /// What the server was last told about a document: the version number
 /// sent and the text it holds, which positions in its answers refer to.
 struct Synced {
@@ -62,7 +131,7 @@ pub(super) struct Server {
     progress: Vec<(String, String, Option<String>, Option<u32>)>,
     log: VecDeque<String>,
     open: HashMap<PathBuf, Synced>,
-    pending: HashMap<RequestId, Reply>,
+    pending: HashMap<RequestId, Pending>,
     _pump: Task<()>,
 }
 
@@ -105,6 +174,8 @@ pub(super) struct SmartMode {
     /// handle (made on first use) so Escape closes it.
     pub card_open: bool,
     card_focus: Option<FocusHandle>,
+    /// What tells the servers of each document's changes, by document.
+    synced: HashMap<EntityId, gpui::Subscription>,
 }
 
 impl SmartMode {
@@ -126,6 +197,7 @@ impl SmartMode {
             usages: None,
             card_open: false,
             card_focus: None,
+            synced: HashMap::new(),
         }
     }
 }
@@ -452,7 +524,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn stop_servers(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();
             // The exit is not awaited: the client is killed on drop if the
@@ -557,8 +629,13 @@ impl Workspace {
                 cx.notify();
             }
             Event::Response { id, result } => {
-                if let Some(reply) = self.smart.servers[ix].pending.remove(&id) {
-                    reply(self, result, cx);
+                if let Some(pending) = self.smart.servers[ix].pending.remove(&id) {
+                    let result = if pending.moved {
+                        Err(ResponseError::new(0, "the file has moved".to_string()))
+                    } else {
+                        result
+                    };
+                    (pending.reply)(self, result, cx);
                 }
             }
             Event::Diagnostics(params) => self.publish_diagnostics(ix, params, cx),
@@ -653,8 +730,10 @@ impl Workspace {
         let Some(s) = self.smart.servers.get_mut(server) else {
             return;
         };
+        let about = serde_json::to_value(&params).unwrap_or_default();
+        let pending = Pending::new(R::METHOD, &about, Box::new(reply));
         let id = s.client.request::<R>(params);
-        s.pending.insert(id, Box::new(reply));
+        s.pending.insert(id, pending);
     }
 
     // ---- documents --------------------------------------------------------------------
@@ -717,12 +796,16 @@ impl Workspace {
                 text,
             },
         );
-        cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| match event {
+        // One each: a document opened again (under a new path) replaces it.
+        let subscription = cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| match event {
             DocumentEvent::Changed => this.smart_document_changed(&doc, cx),
             DocumentEvent::Saved => this.smart_document_saved(&doc, cx),
             DocumentEvent::StatusChanged => {}
-        })
-        .detach();
+        });
+        let documents = &self.documents;
+        let synced = &mut self.smart.synced;
+        synced.retain(|id, _| documents.iter().any(|d| d.entity_id() == *id));
+        synced.insert(doc.entity_id(), subscription);
         if self.smart.servers[ix].ready {
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
@@ -812,6 +895,35 @@ impl Workspace {
         self.smart.lens_order.remove(path);
     }
 
+    /// A file or folder moved: the servers hear `didClose` for the open
+    /// files' old paths, the answers still to come for those are dropped,
+    /// and the navigation history follows. The caller gives the documents
+    /// their new paths, then opens them again.
+    pub(super) fn smart_path_renamed(&mut self, from: &Path, to: &Path) {
+        let open: Vec<PathBuf> = self
+            .smart
+            .servers
+            .iter()
+            .flat_map(|server| server.open.keys())
+            .filter(|path| path.starts_with(from))
+            .cloned()
+            .collect();
+        for path in open {
+            self.smart_document_closed(&path);
+            if let Some(uri) = weep_lsp::uri(&path) {
+                for server in &mut self.smart.servers {
+                    let pending = &mut server.pending;
+                    pending.retain(|_, p| p.keep_after_move(uri.as_str()));
+                }
+            }
+        }
+        for (path, _) in &mut self.smart.history {
+            if let Some(moved) = moved_path(path, from, to) {
+                *path = moved;
+            }
+        }
+    }
+
     /// A new view: told whether its document has a server.
     pub(super) fn smart_editor_created(
         &mut self,
@@ -833,7 +945,7 @@ impl Workspace {
         editor.update(cx, |e, cx| e.set_smart(on, ct, st, cx));
     }
 
-    fn smart_refresh_editors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn smart_refresh_editors(&mut self, cx: &mut Context<Self>) {
         let editors: Vec<Entity<EditorView>> = self
             .panes
             .iter()
@@ -1243,7 +1355,9 @@ impl Workspace {
             let usage = crate::usages::Usage {
                 hit: start_col..start_col + chars.len(),
                 range: chars,
-                row: range.start.line as usize,
+                open_row: self
+                    .document_at(&path, cx)
+                    .map(|_| range.start.line as usize),
                 text,
             };
             match files.last_mut() {
@@ -1282,15 +1396,7 @@ impl Workspace {
         let (position, version) = editor.update(cx, |e, cx| {
             let offset = offset.unwrap_or_else(|| e.caret(cx));
             let doc = e.document.read(cx);
-            let at = doc.buffer.offset_to_point(offset);
-            let line = doc.buffer.line(at.row);
-            (
-                lsp::Position {
-                    line: at.row as u32,
-                    character: weep_lsp::column_to_lsp(&line, at.column, enc),
-                },
-                doc.buffer.version(),
-            )
+            (sent(&doc.buffer, offset, enc), doc.buffer.version())
         });
         Some(Located {
             server,
@@ -1299,22 +1405,6 @@ impl Workspace {
             version,
             path,
         })
-    }
-
-    /// A position in a document's current text, as a char offset.
-    fn offset_in(doc: &Document, position: lsp::Position, enc: Encoding) -> usize {
-        let row = position.line as usize;
-        if row >= doc.buffer.line_count() {
-            return doc.buffer.len_chars();
-        }
-        let line = doc.buffer.line(row);
-        doc.buffer.line_to_char(row) + weep_lsp::column_from_lsp(&line, position.character, enc)
-    }
-
-    fn range_in(doc: &Document, range: lsp::Range, enc: Encoding) -> Range<usize> {
-        let start = Self::offset_in(doc, range.start, enc);
-        let end = Self::offset_in(doc, range.end, enc).max(start);
-        start..end
     }
 
     fn encoding_of(&self, server: usize) -> Encoding {
@@ -1408,7 +1498,8 @@ impl Workspace {
         let trigger = {
             let e = editor.read(cx);
             let doc = e.document.read(cx);
-            let caret = Self::offset_in(doc, located.position, enc);
+            let at = lsp::Range::new(located.position, located.position);
+            let caret = received(&doc.buffer, at, enc).start;
             caret.checked_sub(1).and_then(|i| doc.buffer.char_at(i))
         }
         .filter(|c| {
@@ -1597,7 +1688,7 @@ impl Workspace {
                         let lines = weep_lsp::markup::lines(&weep_lsp::markup::hover_markdown(&h));
                         let range = h.range.map(|r| {
                             let e = editor.read(cx);
-                            Self::range_in(e.document.read(cx), r, enc)
+                            received(&e.document.read(cx).buffer, r, enc)
                         });
                         (lines, range)
                     }
@@ -1719,17 +1810,19 @@ impl Workspace {
         }
     }
 
-    /// A target's range as char offsets: through the open document, else
-    /// the file on disk.
-    /// Line `row` of `path` as it stands (an open document's, else the file's).
+    /// The server's row `row` of `path` as it stands (an open document's, else the file's).
     fn line_text(&self, path: &Path, row: usize, cx: &App) -> String {
         if let Some(doc) = self.document_at(path, cx) {
-            return doc.read(cx).buffer.line(row);
+            let text = doc.read(cx).buffer.text();
+            return LineIndex::new(&text).line(row).unwrap_or("").to_string();
         }
         let text = std::fs::read_to_string(path).unwrap_or_default();
+        let text = weep_text::normalise_endings(&text);
         LineIndex::new(&text).line(row).unwrap_or("").to_string()
     }
 
+    /// A target's range as char offsets, and its line: through the open
+    /// document, else the file on disk.
     fn target_range(
         &self,
         path: &Path,
@@ -1738,19 +1831,10 @@ impl Workspace {
         cx: &App,
     ) -> (Range<usize>, String) {
         if let Some(doc) = self.document_at(path, cx) {
-            let d = doc.read(cx);
-            let r = Self::range_in(d, range, enc);
-            let line = d.buffer.line(range.start.line as usize);
-            return (r, line.trim().to_string());
+            return target_in(&doc.read(cx).buffer.text(), range, enc);
         }
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        let index = LineIndex::new(&text);
-        let line = index
-            .line(range.start.line as usize)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        (index.range(range, enc), line)
+        closed_target(&text, range, enc)
     }
 
     /// Opens the one target, or lists them (M7 estimate: a popup in the
@@ -1923,25 +2007,8 @@ impl Workspace {
                 let text = doc.read(cx).buffer.text();
                 let new_text = weep_lsp::apply(&text, &weep_lsp::changes(&text, &file.edits, enc));
                 doc.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text)));
-            } else {
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => {
-                        let new_text =
-                            weep_lsp::apply(&text, &weep_lsp::changes(&text, &file.edits, enc));
-                        if let Err(e) = std::fs::write(&path, new_text) {
-                            self.notify_error(
-                                "Cannot write file",
-                                format!("{}: {e}", path.display()),
-                                cx,
-                            );
-                        }
-                    }
-                    Err(e) => self.notify_error(
-                        "Cannot read file",
-                        format!("{}: {e}", path.display()),
-                        cx,
-                    ),
-                }
+            } else if let Err((title, e)) = edit_file(&path, &file.edits, enc) {
+                self.notify_error(title, format!("{}: {e}", path.display()), cx);
             }
         }
     }
@@ -2016,12 +2083,7 @@ impl Workspace {
         let (end, diagnostics) = editor.update(cx, |e, cx| {
             let problems = e.problems(cx);
             let doc = e.document.read(cx);
-            let at = doc.buffer.offset_to_point(range.end);
-            let line = doc.buffer.line(at.row);
-            let end = lsp::Position {
-                line: at.row as u32,
-                character: weep_lsp::column_to_lsp(&line, at.column, enc),
-            };
+            let end = sent(&doc.buffer, range.end, enc);
             let diagnostics: Vec<lsp::Diagnostic> = problems
                 .iter()
                 .filter(|p| {
@@ -2273,7 +2335,7 @@ impl Workspace {
                 let current = match answer {
                     Some(lsp::PrepareRenameResponse::Range(range)) => editor.update(cx, |e, cx| {
                         let doc = e.document.read(cx);
-                        doc.buffer.slice(Self::range_in(doc, range, enc))
+                        doc.buffer.slice(received(&doc.buffer, range, enc))
                     }),
                     Some(lsp::PrepareRenameResponse::RangeWithPlaceholder {
                         placeholder, ..
@@ -2496,14 +2558,16 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        self.format_editor(&editor, |_, _| {}, cx);
+        self.format_editor(&editor, |_, _| true, |_, _| {}, cx);
     }
 
-    /// Asks the server to format the editor's file and applies the edits;
-    /// `then` runs after (also when the server had nothing to say).
+    /// Asks the server to format the editor's file. When it answers (also
+    /// with nothing to say) and `still` agrees, its edits are applied and
+    /// `then` runs.
     fn format_editor(
         &mut self,
         editor: &Entity<EditorView>,
+        still: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> bool + 'static,
         then: impl FnOnce(&mut Workspace, &mut Context<Workspace>) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2531,6 +2595,9 @@ impl Workspace {
                 work_done_progress_params: no_progress(),
             },
             move |this, result, cx| {
+                if !still(this, cx) {
+                    return;
+                }
                 let edits = result
                     .ok()
                     .and_then(|v| serde_json::from_value::<Option<Vec<lsp::TextEdit>>>(v).ok())
@@ -2553,9 +2620,20 @@ impl Workspace {
     /// `save-file` through Smart Mode: `editor.formatOnSave` formats first
     /// when the file has a server, then the document writes itself.
     pub(super) fn save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let document = editor.read(cx).document.entity_id();
+        self.unwritten.save_asked(document);
         if Self::settings(cx).editor_format_on_save() {
             let e = editor.clone();
-            let started = self.format_editor(editor, move |this, cx| this.write_editor(&e, cx), cx);
+            let started = self.format_editor(
+                editor,
+                // Not once its tabs are closed, nor while a dialog asks
+                // whether to save it (`workspace/closing.rs`).
+                move |this, cx| this.format_arrived(document, cx) == FormatReply::Save,
+                move |this, cx| {
+                    this.write_editor(&e, cx);
+                },
+                cx,
+            );
             if started {
                 return;
             }
@@ -2563,9 +2641,23 @@ impl Workspace {
         self.write_editor(editor, cx);
     }
 
-    fn write_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        if let Err(e) = editor.update(cx, |e, cx| e.save(cx)) {
-            self.notify_error("Save failed", format!("{e}"), cx);
+    /// Writes the editor's document as it is, showing a failure; whether it
+    /// was written.
+    pub(super) fn write_editor(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Nothing left over from a closed window writes its documents.
+        if self.window_closed {
+            return false;
+        }
+        match editor.update(cx, |e, cx| e.save(cx)) {
+            Ok(()) => true,
+            Err(e) => {
+                self.notify_error("Save failed", format!("{e}"), cx);
+                false
+            }
         }
     }
 }
@@ -2709,5 +2801,271 @@ impl TuiCard {
                 ),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use weep_text::{Buffer, Point};
+
+    fn at(start: (u32, u32), end: (u32, u32)) -> lsp::Range {
+        let position = |(line, character)| lsp::Position { line, character };
+        lsp::Range::new(position(start), position(end))
+    }
+
+    #[test]
+    fn a_target_in_a_closed_file_is_where_it_opens() {
+        for (text, range, chars, found) in [
+            ("\r\nfoo", at((1, 0), (1, 3)), 1..4, "foo"),
+            ("a\r\nb\r\nfoo", at((2, 0), (2, 3)), 4..7, "foo"),
+            ("\u{c}\nfoo", at((1, 0), (1, 3)), 2..5, "foo"),
+            ("a\rb\r\nfoo", at((1, 0), (1, 3)), 4..7, "foo"),
+            ("a\u{2028}b\r\nfoo", at((1, 0), (1, 3)), 4..7, "foo"),
+            // The emoji is two units of UTF-16.
+            ("\u{1F600}\r\n\u{1F600}foo", at((1, 2), (1, 5)), 3..6, "foo"),
+            ("a\r\nfoo\r\nbar", at((1, 1), (2, 2)), 3..8, "oo\nba"),
+        ] {
+            let (range, line) = closed_target(text, range, Encoding::Utf16);
+            assert_eq!(range, chars, "{text:?}");
+            assert!(line.contains("foo"), "{text:?}: {line:?}");
+            // Opening the file finds the same text there.
+            assert_eq!(Buffer::new(text).slice(range), found, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_documents_rows_are_the_servers() {
+        for c in [
+            "\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n",
+        ] {
+            let text =
+                format!("fn aaa() {{}}{c}fn bbb() {{}}\n\u{1F600}fn ccc() {{}}\nfn ddd() {{}}\n");
+            let buffer = Buffer::new(&text);
+            let row = if c == "\n" { 2 } else { 1 };
+            let at = text.chars().collect::<String>().find("ccc").unwrap();
+            let at = text[..at].chars().count();
+            for (enc, column) in [
+                (Encoding::Utf16, 5),
+                (Encoding::Utf8, 7),
+                (Encoding::Utf32, 4),
+            ] {
+                let start = lsp::Position::new(row, column);
+                assert_eq!(sent(&buffer, at, enc), start, "{c:?} {enc:?}");
+                let range = lsp::Range::new(start, lsp::Position::new(row, column + 3));
+                assert_eq!(received(&buffer, range, enc), at..at + 3, "{c:?} {enc:?}");
+            }
+            // Both ends of a range, as a code action's.
+            let end = sent(&buffer, buffer.len_chars(), Encoding::Utf16);
+            assert_eq!(end, lsp::Position::new(row + 2, 0), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_target_in_an_open_document_is_the_servers() {
+        // A jump's, a hover's and a usage's range, with the line shown.
+        for c in ["\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let buffer = Buffer::new(&format!("x{c}y\n  foo{c}bar\nbaz"));
+            let (range, line) = target_in(&buffer.text(), at((1, 2), (1, 9)), Encoding::Utf16);
+            assert_eq!(buffer.slice(range), format!("foo{c}bar"));
+            assert_eq!(line, format!("foo{c}bar"));
+        }
+        // Opened from `a\r\r\n`, whose one CR more is in the text.
+        let text = Buffer::new("a\r\r\nfoo").text();
+        assert_eq!(text, "a\r\nfoo");
+        let (range, line) = target_in(&text, at((0, 0), (0, 9)), Encoding::Utf16);
+        assert_eq!((range, line.as_str()), (0..1, "a"));
+    }
+
+    #[test]
+    fn edits_to_a_closed_file_keep_its_other_bytes() {
+        let file = std::env::temp_dir().join(format!("weep-closed-{}", std::process::id()));
+        // rust-analyzer's rename of `Shut`, asked for in another file, and
+        // an edit up to the end of the row with a CR before its break.
+        let text = "// c\r\r\npub struct Other;// e\u{e9}\r\r\n/*\r*/pub struct Shut;\r\nfn f(_: Shut) {} // end\r";
+        let edit = |range, new: &str| lsp::TextEdit::new(range, new.into());
+        let edits = [
+            edit(at((2, 16), (2, 20)), "NEW"),
+            edit(at((3, 8), (3, 12)), "NEW"),
+            edit(at((0, 3), (0, 5)), "d"),
+            edit(at((3, 24), (3, 24)), "!"),
+        ];
+        std::fs::write(&file, text).unwrap();
+        let result = edit_file(&file, &edits, Encoding::Utf16);
+        let written = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(result.is_ok());
+        let expected = "// d\r\npub struct Other;// e\u{e9}\r\r\n/*\r*/pub struct NEW;\r\nfn f(_: NEW) {} // end\r!";
+        assert_eq!(String::from_utf8(written).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_rename_changes_the_symbol_at_the_caret() {
+        // rust-analyzer's answer for the row it was asked about: it renames
+        // what it has there (row 0 is A's, row 1 B's).
+        let text = "\u{c}struct A;\nstruct B;\n";
+        let buffer = Buffer::new(text);
+        let at = text.find('A').unwrap();
+        let asked = sent(&buffer, at, Encoding::Utf16);
+        let column = if asked.line == 0 { 8 } else { 7 };
+        let range = lsp::Range::new(
+            lsp::Position::new(asked.line, column),
+            lsp::Position::new(asked.line, column + 1),
+        );
+        let edit = lsp::TextEdit::new(range, "C".into());
+        let changes = weep_lsp::changes(text, &[edit], Encoding::Utf16);
+        assert_eq!(
+            weep_lsp::apply(text, &changes),
+            "\u{c}struct C;\nstruct B;\n"
+        );
+        // The prompt shows what is renamed.
+        let shown = received(&buffer, range, Encoding::Utf16);
+        assert_eq!(buffer.slice(shown), "A");
+    }
+
+    #[test]
+    fn a_preview_row_past_the_end_is_the_end_of_the_text() {
+        let offset = |text: &str, row, range: Range<usize>| {
+            let buffer = Buffer::new(text);
+            let caret = crate::usages::caret(&buffer, Some(row), &range);
+            buffer.point_to_offset(caret)
+        };
+        for row in [2, 3, 9] {
+            for start in [0, 2, 40] {
+                assert_eq!(offset("a\nb", row, start..start + 1), 3);
+            }
+        }
+        // `foo` was found on row 4; one to four rows above it are deleted,
+        // or all of them (also by a reload from disk).
+        for (text, caret) in [
+            ("b\nc\nd\nfoo\n", 10),
+            ("c\nd\nfoo\n", 8),
+            ("d\nfoo\n", 6),
+            ("foo\n", 4),
+            ("", 0),
+        ] {
+            assert_eq!(offset(text, 4, 8..11), caret, "{text:?}");
+        }
+        // Up to the last row as ever, wherever the range starts (also past
+        // the end of the text); `old` is that calculation.
+        for text in ["", "a\nb", "a\nbc\n", "\n\n", "ab\n\u{1F600}c\nd\n"] {
+            let buffer = Buffer::new(text);
+            for row in 0..buffer.line_count() {
+                for start in 0..buffer.len_chars() + 4 {
+                    let column = start.saturating_sub(buffer.line_to_char(row));
+                    let old = buffer.point_to_offset(Point::new(row, column));
+                    let new = offset(text, row, start..start + 1);
+                    assert_eq!(new, old, "{text:?} row {row} from {start}");
+                }
+            }
+        }
+        // Rows are the server's: the form feed starts none.
+        assert_eq!(offset("\u{c}\nfoo", 1, 2..5), 2);
+        assert_eq!(offset("a\rb\n foo", 1, 5..8), 5);
+    }
+
+    #[test]
+    fn the_previews_caret_is_at_the_range() {
+        for (text, offset) in [("\u{c}\nfoo", 2), ("a\u{2028}\r\n foo", 4)] {
+            let buffer = Buffer::new(text);
+            let caret: Point = crate::usages::caret(&buffer, None, &(offset..offset + 3));
+            assert_eq!(buffer.point_to_offset(caret), offset, "{text:?}");
+        }
+        // Past the end of a file that got shorter since.
+        let buffer = Buffer::new("ab");
+        let caret = crate::usages::caret(&buffer, None, &(7..9));
+        assert_eq!(buffer.point_to_offset(caret), 2);
+    }
+
+    #[test]
+    fn an_open_files_caret_stays_on_the_row_it_was_found_on() {
+        // Found at row 1, then two lines put above it: row 1 still (as far
+        // past its start as the old offset is, up to its end).
+        let found = Buffer::new("one\nfoo\n");
+        assert_eq!(
+            crate::usages::caret(&found, Some(1), &(4..7)),
+            Point::new(1, 0)
+        );
+        for (text, column) in [("a\nb\none\nfoo\n", 1), ("a\nbcd\none\nfoo\n", 2)] {
+            let caret = crate::usages::caret(&Buffer::new(text), Some(1), &(4..7));
+            assert_eq!(caret, Point::new(1, column));
+        }
+        // A row taken out above it.
+        let edited = Buffer::new("foo\nbar\n");
+        assert_eq!(
+            crate::usages::caret(&edited, Some(1), &(4..7)),
+            Point::new(1, 0)
+        );
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    const A: &str = "file:///w/a.rs";
+
+    fn pending(method: &str, params: Value) -> Pending {
+        Pending::new(method, &params, Box::new(|_, _, _| {}))
+    }
+
+    #[test]
+    fn a_move_drops_the_answers_for_the_old_path() {
+        let about = |uri: &str| serde_json::json!({"textDocument": {"uri": uri}});
+        assert!(!pending("textDocument/hover", about(A)).keep_after_move(A));
+        assert!(!pending("textDocument/rename", about(A)).keep_after_move(A));
+        let mut other = pending("textDocument/hover", about("file:///w/b.rs"));
+        assert!(other.keep_after_move(A) && !other.moved);
+        let resolve = serde_json::json!({"label": "x"});
+        let mut resolve = pending("completionItem/resolve", resolve);
+        assert!(resolve.keep_after_move(A) && !resolve.moved);
+        // A save may wait for its formatting, which is not used any more,
+        // also when the file moves back.
+        let mut format = pending("textDocument/formatting", about(A));
+        assert!(format.keep_after_move("file:///w/b.rs") && !format.moved);
+        assert!(format.keep_after_move(A) && format.moved);
+        assert!(format.keep_after_move("file:///w/b.rs") && format.moved);
+    }
+
+    #[test]
+    fn a_late_edit_does_not_bring_the_old_path_back() {
+        let dir = std::env::temp_dir().join(format!("weep-late-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("a.rs"), dir.join("b.rs"));
+        std::fs::write(&old, "one\n").unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        // A resolved code action that creates and edits the old path.
+        let uri = weep_lsp::uri(&old).unwrap();
+        let edit: lsp::WorkspaceEdit = serde_json::from_value(serde_json::json!({
+            "documentChanges": [
+                {"kind": "create", "uri": uri},
+                {"textDocument": {"uri": uri, "version": null}, "edits": [{
+                    "range": {
+                        "start": {"line": 0, "character": 0},
+                        "end": {"line": 0, "character": 3},
+                    },
+                    "newText": "two",
+                }]},
+            ],
+        }))
+        .unwrap();
+        let files = weep_lsp::workspace_edit_files(&edit);
+        assert_eq!(files.len(), 1);
+        let path = weep_lsp::path(&files[0].uri).unwrap();
+        let result = edit_file(&path, &files[0].edits, Encoding::Utf16);
+        let old_exists = old.exists();
+        let kept = std::fs::read_to_string(&new).unwrap();
+        // The same edit on a file that is there.
+        let edited = edit_file(&new, &files[0].edits, Encoding::Utf16);
+        let text = std::fs::read_to_string(&new).unwrap();
+        std::fs::remove_file(&new).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        let (title, error) = result.unwrap_err();
+        assert_eq!(title, "Cannot read file");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(!old_exists);
+        assert_eq!(kept, "one\n");
+        assert!(edited.is_ok());
+        assert_eq!(text, "two\n");
     }
 }

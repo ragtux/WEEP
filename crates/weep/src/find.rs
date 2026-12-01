@@ -389,14 +389,19 @@ impl FindBar {
             return;
         };
         let replacement = self.replace.read(cx).text().to_string();
-        editor.update(cx, |e, cx| {
+        let end = editor.update(cx, |e, cx| {
             let text = e.document.read(cx).buffer.text();
             let with = query.replacement_for(&text, range.clone(), &replacement);
+            let end = range.start + with.chars().count();
             e.replace_range(range, &with, cx);
+            end
         });
-        // The document's change event re-ran the search from the caret, which
-        // now sits after the replacement: the next match is current.
-        self.push_to_editor(true, cx);
+        // The editor's change event reaches the bar only after this update,
+        // so search now, from the caret after the replacement: the next
+        // match is current and selected (the event's search then keeps it).
+        self.origin = end;
+        self.current = None;
+        self.search(false, cx);
     }
 
     /// `replace-all`: every match, last to first, in one undo step.

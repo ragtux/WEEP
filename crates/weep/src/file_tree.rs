@@ -239,6 +239,9 @@ pub struct FileTree {
     highlight: Option<usize>,
     options: Options,
     renaming: Option<Renaming>,
+    /// The press being dispatched began on a folder's arrow (`folder_arrow`);
+    /// the row's own handler, which runs next, takes it.
+    arrow_pressed: bool,
     /// Git status by path (M4): names coloured and badged as Fleet's.
     statuses: HashMap<PathBuf, Status>,
     focus_handle: FocusHandle,
@@ -255,6 +258,25 @@ pub struct FileTree {
 }
 
 impl EventEmitter<FileTreeEvent> for FileTree {}
+
+/// Whether a plain click on a folder's row opens or closes it: every click on
+/// the arrow, else the one `files.toggleFolderMode` asks for.
+fn click_toggles_folder(mode: ClickMode, count: usize, on_arrow: bool) -> bool {
+    on_arrow
+        || match mode {
+            ClickMode::Single => count == 1,
+            ClickMode::Double => count == 2,
+        }
+}
+
+/// Makes `arrow` a folder's arrow. It only notes the press: the event goes on
+/// to the row, which takes the focus, selects, toggles and starts drags.
+fn folder_arrow(arrow: gpui::Div, entity: &Entity<FileTree>) -> gpui::Div {
+    let entity = entity.clone();
+    arrow.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        entity.update(cx, |this, _| this.arrow_pressed = true);
+    })
+}
 
 impl Focusable for FileTree {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -300,6 +322,7 @@ impl FileTree {
             highlight: None,
             options,
             renaming: None,
+            arrow_pressed: false,
             statuses: HashMap::new(),
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -616,11 +639,13 @@ impl FileTree {
 
     /// A mouse click, counted and with its modifiers: Ctrl toggles the row in
     /// the selection, Shift extends it; otherwise what opens or toggles depends
-    /// on `files.openFileMode` and `files.toggleFolderMode`.
+    /// on `files.openFileMode` and `files.toggleFolderMode`, except that a
+    /// folder's arrow (`on_arrow`) toggles it on every click.
     fn click(
         &mut self,
         row_ix: usize,
         count: usize,
+        on_arrow: bool,
         ctrl: bool,
         shift: bool,
         cx: &mut Context<Self>,
@@ -640,11 +665,7 @@ impl FileTree {
             return;
         };
         if row.is_dir {
-            let wanted = match self.options.toggle_mode {
-                ClickMode::Single => 1,
-                ClickMode::Double => 2,
-            };
-            if count == wanted {
+            if click_toggles_folder(self.options.toggle_mode, count, on_arrow) {
                 self.toggle(row_ix, cx);
             }
         } else {
@@ -1068,6 +1089,7 @@ impl FileTree {
                 text_color,
                 status,
                 renaming,
+                entity,
                 theme,
                 m,
             ),
@@ -1110,7 +1132,9 @@ impl FileTree {
                                     } else {
                                         "expui/general/chevronRight"
                                     };
-                                    d.child(icon(chevron, m.icon_size, theme.icon_secondary))
+                                    d.h_full()
+                                        .when(not_renaming, |d| folder_arrow(d, entity))
+                                        .child(icon(chevron, m.icon_size, theme.icon_secondary))
                                 } else {
                                     d.child(icon(
                                         file_icon(&first),
@@ -1180,7 +1204,8 @@ impl FileTree {
                         entity.update(cx, |this, cx| {
                             this.cancel_rename(cx);
                             this.focus_handle.focus(window, cx);
-                            this.click(ix, count, ctrl, shift, cx);
+                            let on_arrow = std::mem::take(&mut this.arrow_pressed);
+                            this.click(ix, count, on_arrow, ctrl, shift, cx);
                         });
                     }
                 })
@@ -1239,11 +1264,13 @@ impl FileTree {
         text_color: gpui::Hsla,
         status: Option<Status>,
         renaming: Option<Entity<TextInput>>,
+        entity: &Entity<FileTree>,
         theme: &Theme,
         m: &Metrics,
     ) -> gpui::AnyElement {
         let row = &self.rows[ix];
         let is_root = row.index.is_empty();
+        let has_arrow = row.is_dir && !is_root && renaming.is_none();
         let mark = |text: &'static str, color| {
             div()
                 .w(px(cell.w))
@@ -1291,7 +1318,7 @@ impl FileTree {
                     *m,
                 ))
             })
-            .child(mark(glyph, glyph_color))
+            .child(mark(glyph, glyph_color).when(has_arrow, |d| folder_arrow(d, entity)))
             .child(div().w(px(cell.w)).flex_shrink_0())
             .map(|d| match renaming {
                 Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
@@ -1477,5 +1504,29 @@ impl Render for FileTree {
                         &m,
                     )),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_follows_the_setting() {
+        let toggles = |mode, count| click_toggles_folder(mode, count, false);
+        assert!(!toggles(ClickMode::Double, 1));
+        assert!(toggles(ClickMode::Double, 2));
+        assert!(!toggles(ClickMode::Double, 3));
+        assert!(toggles(ClickMode::Single, 1));
+        assert!(!toggles(ClickMode::Single, 2));
+    }
+
+    #[test]
+    fn the_arrow_toggles_on_every_click() {
+        for mode in [ClickMode::Single, ClickMode::Double] {
+            for count in 1..=3 {
+                assert!(click_toggles_folder(mode, count, true));
+            }
+        }
     }
 }

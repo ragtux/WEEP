@@ -203,10 +203,17 @@ impl RunView {
         }
     }
 
-    fn stop_process(&self) {
+    /// Stops the tab's process, if it has one (not a debug session).
+    pub fn stop_process(&self) {
         if let Some(run) = &self.run {
             run.kill();
         }
+    }
+
+    /// Hands the tab's process over as its window closes.
+    pub fn take_run(&mut self) -> Option<Run> {
+        self._pump = None;
+        self.run.take()
     }
 
     /// The rows the tool shows: a process's command line, its start error

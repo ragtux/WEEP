@@ -790,6 +790,8 @@ impl DiffView {
                 )
                 .size(px(m.diff_checkbox))
                 .on_click(move |_, _, cx| {
+                    // Staging, not the header's open/close.
+                    cx.stop_propagation();
                     let entry = entry.clone();
                     stage.update(cx, |this, cx| this.stage_toggle(entry, cx));
                 }),

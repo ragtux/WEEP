@@ -61,6 +61,8 @@ futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7); 0.95 keeps `url::Url`
 # for file URIs, which 0.97 drops.
 lsp-types = "0.95"
+# A run's process group and SIGCHLD on Unix (gpui depends on it already).
+libc = "0.2"
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.

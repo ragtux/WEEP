@@ -233,8 +233,8 @@ impl Notifications {
             )
     }
 
-    /// The toasts, stacked from the window's bottom-right corner, newest at
-    /// the bottom.
+    /// The toasts, stacked from the window's bottom-right corner, newest on
+    /// top.
     pub fn render_toasts(&self, theme: &Theme, m: &Metrics, cx: &App) -> Option<impl IntoElement> {
         if self.toasts.is_empty() {
             return None;

@@ -362,7 +362,8 @@ impl AttachPopup {
             (self.selected as isize + delta).clamp(0, len - 1)
         };
         self.selected = next as usize;
-        self.scroll.scroll_to_item(self.selected);
+        // The list's first child is the `LLDB` header (shown with any rows).
+        self.scroll.scroll_to_item(self.selected + 1);
         cx.notify();
     }
 

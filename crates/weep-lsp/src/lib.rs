@@ -31,7 +31,7 @@ pub mod snippet;
 pub mod transport;
 
 pub use client::{Client, Event, MessageLevel, RequestId, ResponseError};
-pub use edits::{apply, changes, workspace_edit_files, FileEdits, TextChange};
+pub use edits::{apply, changes, position_of, workspace_edit_files, FileEdits, TextChange};
 pub use lsp_types;
 pub use position::{column_from_lsp, column_to_lsp, Encoding};
 pub use servers::{language_id, ServerCommand};

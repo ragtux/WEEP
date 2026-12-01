@@ -18,17 +18,10 @@ use crate::skin::{self, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    div, prelude::*, px, App, Div, ElementId, Hsla, MouseButton, Pixels, Point, Rgba, SharedString,
+    div, prelude::*, px, AnyElement, App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString,
     Stateful, Window, WindowControlArea,
 };
-use std::cell::Cell;
-
-thread_local! {
-    /// macOS: a press on the toolbar's empty part that has not moved yet. The
-    /// first move turns it into a window drag, as Zed's title bar does: a
-    /// drag started on the press itself would swallow the double click.
-    static MOVE_PENDING: Cell<bool> = const { Cell::new(false) };
-}
 
 /// A 28 px icon button with a hover wash: Fleet's ghost button.
 pub fn icon_button(
@@ -146,6 +139,157 @@ fn caption_button(
         )
 }
 
+/// How far the pointer travels with the button down before the window moves
+/// (an estimate). A hand that shakes less than this still double clicks.
+const MOVE_SLOP: f32 = 3.;
+
+/// What the mouse has done on the bar's empty part, one per window.
+///
+/// gpui reports no event when a window loses the mouse capture. If that
+/// happens without a release or a loss of focus, the press is still held
+/// until the next press, release, or movement that has no left button or
+/// comes during another drag, or until the bar stops being the title bar.
+/// Before then, a movement that says the left button is down and is at least
+/// `MOVE_SLOP` (3 px, an estimate) from the press can still move the window.
+#[derive(Default)]
+struct EmptyPress {
+    /// The press being held, if it began on the empty part.
+    held: Option<HeldPress>,
+    /// The last press was a click on the empty part, so the next one there
+    /// may complete a double click.
+    clicked: bool,
+    /// `clicked` as it was when the press being dispatched came.
+    follows_click: bool,
+}
+
+struct HeldPress {
+    at: Point<Pixels>,
+    second_click: bool,
+}
+
+impl HeldPress {
+    fn left_by(&self, at: Point<Pixels>) -> bool {
+        let moved = at - self.at;
+        f32::from(moved.x).hypot(f32::from(moved.y)) >= MOVE_SLOP
+    }
+}
+
+impl EmptyPress {
+    /// Any button went down anywhere in the window. An earlier press is over,
+    /// even if its release never came. This includes the right button: macOS
+    /// presses with ctrl held arrive as right presses, but their drags say
+    /// the left button is down.
+    fn pressed_anywhere(&mut self) {
+        self.held = None;
+        self.follows_click = std::mem::take(&mut self.clicked);
+    }
+
+    /// That press (`pressed_anywhere` ran first) reached the empty part.
+    fn pressed_empty(&mut self, button: MouseButton, at: Point<Pixels>, click_count: usize) {
+        if button == MouseButton::Left {
+            self.held = Some(HeldPress {
+                at,
+                second_click: click_count == 2 && self.follows_click,
+            });
+        }
+    }
+
+    /// Whether this movement starts the window move: once per press. One
+    /// without the left button, or with something else being dragged (a file
+    /// from another program counts as a left drag), ends the press.
+    fn moved(&mut self, at: Point<Pixels>, button: Option<MouseButton>, other_drag: bool) -> bool {
+        if button != Some(MouseButton::Left) || other_drag {
+            self.held = None;
+            return false;
+        }
+        self.held.take_if(|held| held.left_by(at)).is_some()
+    }
+
+    /// Whether this release completes a double click. Any button's release
+    /// ends the press: with ctrl held, macOS reports the left one's as the
+    /// right one's.
+    fn released(&mut self, button: MouseButton, at: Point<Pixels>, on_empty: bool) -> bool {
+        let Some(held) = self.held.take() else {
+            return false;
+        };
+        let click = button == MouseButton::Left && on_empty && !held.left_by(at);
+        self.clicked = click && !held.second_click;
+        click && held.second_click
+    }
+
+    /// The window lost the focus: the release may never come.
+    fn interrupted(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// The bar's empty part where the bar is macOS's title bar: a drag moves the
+/// window, a double click does what the system is set to do. It fills the bar
+/// and goes behind everything else in it. What can be clicked occludes it.
+fn empty_part(window: &mut Window, cx: &mut App) -> AnyElement {
+    // Kept with the window's elements, so each window has its own, and it is
+    // gone when the bar stops being the title bar (full screen).
+    let press = window.use_keyed_state("toolbar-empty-press", cx, |window, cx| {
+        cx.observe_window_activation(window, |press: &mut EmptyPress, window, _| {
+            if !window.is_window_active() {
+                press.interrupted();
+            }
+        })
+        .detach();
+        EmptyPress::default()
+    });
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            // The capture phase sees every event in the window, wherever it
+            // lands. A press counts only in the bubble phase, after what is
+            // in front has had the chance to take it.
+            window.on_mouse_event({
+                let (press, hitbox) = (press.clone(), hitbox.clone());
+                move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        press.update(cx, |press, _| press.pressed_anywhere());
+                    } else if hitbox.is_hovered(window) {
+                        press.update(cx, |press, _| {
+                            press.pressed_empty(e.button, e.position, e.click_count)
+                        });
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let press = press.clone();
+                move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let other_drag = cx.has_active_drag();
+                    if press.update(cx, |press, _| {
+                        press.moved(e.position, e.pressed_button, other_drag)
+                    }) {
+                        window.start_window_move();
+                    }
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let on_empty = hitbox.is_hovered(window);
+                if press.update(cx, |press, _| {
+                    press.released(e.button, e.position, on_empty)
+                }) {
+                    window.titlebar_double_click();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 /// Renders the bar; the toggles call back through `on_toggle(index)`
 /// with 0, 1, 2 for the left, bottom and right panel.
 pub fn render(
@@ -159,14 +303,16 @@ pub fn render(
     let theme = theme.clone();
     let m = *m;
     skin::with_window(move |window, cx| {
+        let empty = state.traffic_lights.then(|| empty_part(window, cx));
         if Skin::current(cx) == Skin::Tui {
             let cell = skin::Cell::current(cx);
             render_tui(
-                state, &theme, &m, cell, window, on_toggle, on_branch, on_smart,
+                state, &theme, &m, cell, window, empty, on_toggle, on_branch, on_smart,
             )
             .into_any_element()
         } else {
-            render_fleet(state, &theme, &m, on_toggle, on_branch, on_smart).into_any_element()
+            render_fleet(state, &theme, &m, empty, on_toggle, on_branch, on_smart)
+                .into_any_element()
         }
     })
 }
@@ -176,6 +322,7 @@ fn render_fleet(
     state: ToolbarState,
     theme: &Theme,
     m: &Metrics,
+    empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
@@ -251,21 +398,7 @@ fn render_fleet(
         .when(state.caption, |d| {
             d.window_control_area(WindowControlArea::Drag)
         })
-        .when(state.traffic_lights, |d| {
-            d.on_mouse_down(MouseButton::Left, |_, _, _| MOVE_PENDING.set(true))
-                .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_PENDING.set(false))
-                .on_mouse_down_out(|_, _, _| MOVE_PENDING.set(false))
-                .on_mouse_move(|_, window, _| {
-                    if MOVE_PENDING.replace(false) {
-                        window.start_window_move();
-                    }
-                })
-                .on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-        })
+        .children(empty)
         .child(title)
         .when(!mac, |d| {
             d.child(
@@ -619,6 +752,7 @@ fn render_tui(
     m: &Metrics,
     cell: skin::Cell,
     window: &Window,
+    empty: Option<AnyElement>,
     on_toggle: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
@@ -851,21 +985,7 @@ fn render_tui(
         .when(state.caption, |d| {
             d.window_control_area(WindowControlArea::Drag)
         })
-        .when(state.traffic_lights, |d| {
-            d.on_mouse_down(MouseButton::Left, |_, _, _| MOVE_PENDING.set(true))
-                .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_PENDING.set(false))
-                .on_mouse_down_out(|_, _, _| MOVE_PENDING.set(false))
-                .on_mouse_move(|_, window, _| {
-                    if MOVE_PENDING.replace(false) {
-                        window.start_window_move();
-                    }
-                })
-                .on_click(|event, window, _| {
-                    if event.click_count() == 2 {
-                        window.titlebar_double_click();
-                    }
-                })
-        })
+        .children(empty)
         .child(
             div()
                 .absolute()
@@ -878,4 +998,187 @@ fn render_tui(
                 .child(right)
                 .children(captions),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+    use MouseButton::{Left, Middle, Right};
+
+    const START: (f32, f32) = (300., 20.);
+    const FAR: (f32, f32) = (340., 25.);
+
+    fn at((x, y): (f32, f32)) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    /// The window's press events as the bar's empty part sees them.
+    impl EmptyPress {
+        fn down(&mut self, button: MouseButton, on_empty: bool, click_count: usize) {
+            self.pressed_anywhere();
+            if on_empty {
+                self.pressed_empty(button, at(START), click_count);
+            }
+        }
+
+        fn drag(&mut self, to: (f32, f32)) -> bool {
+            self.moved(at(to), Some(Left), false)
+        }
+
+        fn up(&mut self) -> bool {
+            self.released(Left, at(START), true)
+        }
+    }
+
+    #[test]
+    fn toolbar_drag_moves_the_window_once() {
+        let mut press = EmptyPress::default();
+        press.down(Left, true, 1);
+        assert!(press.drag(FAR));
+        // The system may keep the release: no further drag starts a move.
+        assert!(!press.drag((400., 25.)));
+        // A drag is not the first half of a double click.
+        press.down(Left, true, 2);
+        assert!(!press.up());
+    }
+
+    #[test]
+    fn toolbar_click_moves_nothing() {
+        let mut press = EmptyPress::default();
+        press.down(Left, true, 1);
+        assert!(!press.drag((301., 21.)));
+        assert!(!press.up());
+        assert!(!press.drag(FAR));
+    }
+
+    #[test]
+    fn toolbar_double_click_acts_on_its_release() {
+        let mut press = EmptyPress::default();
+        for (count, acts) in [(1, false), (2, true), (3, false)] {
+            press.down(Left, true, count);
+            // A shaking hand does not stop it, nor does the pointer's
+            // movement between the clicks.
+            assert!(!press.drag((302., 21.)));
+            assert_eq!(press.up(), acts, "click {count}");
+            assert!(!press.moved(at((301., 20.)), None, false));
+        }
+    }
+
+    #[test]
+    fn toolbar_second_press_dragged_moves_the_window() {
+        let mut press = EmptyPress::default();
+        press.down(Left, true, 1);
+        assert!(!press.up());
+        press.down(Left, true, 2);
+        assert!(press.drag(FAR));
+        assert!(!press.up());
+    }
+
+    #[test]
+    fn toolbar_controls_neither_move_nor_double_click() {
+        let mut press = EmptyPress::default();
+        // On a control, then dragged over the empty part.
+        press.down(Left, false, 1);
+        assert!(!press.drag(FAR));
+        assert!(!press.up());
+        press.down(Left, false, 2);
+        assert!(!press.up());
+        // Half of a double click on a control, either half.
+        press.down(Left, false, 1);
+        assert!(!press.up());
+        press.down(Left, true, 2);
+        assert!(!press.up());
+        press.down(Left, true, 1);
+        assert!(!press.up());
+        press.down(Left, false, 2);
+        assert!(!press.up());
+        // Released on a control.
+        press.down(Left, true, 1);
+        assert!(!press.up());
+        press.down(Left, true, 2);
+        assert!(!press.released(Left, at(START), false));
+    }
+
+    #[test]
+    fn toolbar_ended_press_never_moves_later() {
+        type End = fn(&mut EmptyPress);
+        let ends: [(&str, End); 7] = [
+            ("released on the bar", |p| {
+                p.up();
+            }),
+            ("released elsewhere", |p| {
+                p.released(Left, at((-50., 900.)), false);
+            }),
+            ("released as the right button (ctrl)", |p| {
+                p.released(Right, at(START), true);
+            }),
+            ("focus lost", EmptyPress::interrupted),
+            ("release never seen, pointer moved", |p| {
+                assert!(!p.moved(at(FAR), None, false));
+            }),
+            ("a press elsewhere", |p| p.down(Left, false, 1)),
+            ("a file dragged in", |p| {
+                assert!(!p.moved(at(FAR), Some(Left), true));
+            }),
+        ];
+        for (name, end) in ends {
+            let mut press = EmptyPress::default();
+            press.down(Left, true, 1);
+            end(&mut press);
+            assert!(!press.drag(FAR), "{name}");
+            assert!(!press.up(), "{name}");
+            // The bar still works afterwards.
+            press.down(Left, true, 1);
+            assert!(press.drag(FAR), "{name}");
+        }
+    }
+
+    #[test]
+    fn toolbar_interruption_forgets_the_first_click() {
+        let mut press = EmptyPress::default();
+        press.down(Left, true, 1);
+        assert!(!press.up());
+        press.interrupted();
+        press.down(Left, true, 2);
+        assert!(!press.up());
+    }
+
+    #[test]
+    fn toolbar_presses_are_each_windows_own() {
+        let (mut a, mut b) = (EmptyPress::default(), EmptyPress::default());
+        a.down(Left, true, 1);
+        assert!(!b.drag(FAR));
+        assert!(!b.up());
+        b.down(Left, false, 1);
+        b.interrupted();
+        assert!(a.drag(FAR));
+        // A click in one and a second in the other are no double click.
+        a.down(Left, true, 1);
+        assert!(!a.up());
+        b.down(Left, true, 2);
+        assert!(!b.up());
+    }
+
+    #[test]
+    fn toolbar_other_buttons_do_nothing() {
+        for button in [Right, Middle] {
+            let mut press = EmptyPress::default();
+            for count in [1, 2] {
+                press.down(button, true, count);
+                // Also when the drag says the left button, as macOS's ctrl
+                // drags do.
+                assert!(!press.moved(at(FAR), Some(button), false));
+                assert!(!press.drag(FAR));
+                assert!(!press.released(button, at(START), true));
+            }
+            // Not half of a double click either.
+            press.down(Left, true, 1);
+            assert!(!press.up());
+            press.down(button, true, 1);
+            assert!(!press.released(button, at(START), true));
+            press.down(Left, true, 2);
+            assert!(!press.up());
+        }
+    }
 }

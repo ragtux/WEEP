@@ -702,24 +702,11 @@ impl EditorView {
         self.document.update(cx, |doc, _| {
             let text = doc.buffer.text();
             let folds = doc.folds().to_vec();
-            let heads = weep_syntax::enclosing_heads(&folds, row);
             let Some(tree) = doc.syntax() else {
                 return Vec::new();
             };
             let symbols = tree.symbols(&text);
-            let mut chain: Vec<String> = Vec::new();
-            for head in heads {
-                if let Some(s) = symbols.iter().find(|s| s.row == head) {
-                    chain.push(s.name.clone());
-                }
-            }
-            // The caret on a symbol's own row counts too.
-            if let Some(s) = symbols.iter().find(|s| s.row == row) {
-                if chain.last() != Some(&s.name) {
-                    chain.push(s.name.clone());
-                }
-            }
-            chain
+            weep_syntax::symbol_chain(&folds, &symbols, row, |byte| doc.buffer.byte_to_row(byte))
         })
     }
 
@@ -1779,4 +1766,56 @@ impl EditorView {
 
 fn p_label(c: &Candidate) -> String {
     c.item.label.clone()
+}
+
+#[cfg(test)]
+mod nav_chain_tests {
+    use weep_syntax::{symbol_chain, Language, SyntaxTree};
+    use weep_text::Buffer;
+
+    /// The crumbs with the caret on the first `caret` of `text`.
+    fn chain(text: &str, caret: &str) -> String {
+        // A CRLF is an LF in the buffer, whose text is what gets parsed.
+        let buffer = Buffer::new(text);
+        let text = &buffer.text();
+        let tree = SyntaxTree::parse(Language::Rust, text).unwrap();
+        let row = buffer.byte_to_row(text.find(caret).unwrap());
+        let (folds, symbols) = (tree.folds(text), tree.symbols(text));
+        symbol_chain(&folds, &symbols, row, |byte| buffer.byte_to_row(byte)).join(" > ")
+    }
+
+    #[test]
+    fn a_row_is_one_the_editor_shows() {
+        // Every character that ends a rope row and no tree-sitter row.
+        for c in ["\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            for (text, caret, names) in [
+                ("^struct A;|struct B;|", "A", "A"),
+                ("^struct A;|struct B;|", "B", "B"),
+                ("struct A;^struct B;|", "B", "B"),
+                ("fn aaa() {}^fn bbb() {}|", "bbb", "bbb"),
+                ("mod m {|}^mod b {}|", "b {", "b"),
+                // Without an LF there is no fold, and so no `m`.
+                ("mod m {^fn a() {}^fn b() {}^}|", "a()", "a"),
+                ("mod m {^fn a() {}^fn b() {}^}|", "b()", "b"),
+                ("mod m {^ fn x() {}^}|", "x", "x"),
+                ("mod a {}^mod b {| fn x() {}|}|", "x", "b > x"),
+                ("/* \u{1F600} */^mod b {|^ fn x() {| 1;| }|}|", "1", "b > x"),
+                ("^/*|^*/^struct A {|a: u8|}|", "a:", "A > a"),
+            ] {
+                for lf in ["\n", "\r\n"] {
+                    // A CR before an LF is part of it, not a row of its own.
+                    let text = text.replace('^', c).replace('|', lf);
+                    if !text.contains("\r\r\n") {
+                        assert_eq!(chain(&text, caret), names, "{text:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_symbols_on_a_row_show_the_first() {
+        assert_eq!(chain("struct A; struct B;\n", "B"), "A");
+        assert_eq!(chain("struct A;\rstruct B;\rstruct C;", "C"), "C");
+    }
 }

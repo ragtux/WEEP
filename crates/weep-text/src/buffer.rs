@@ -2,6 +2,7 @@
 
 use crate::indent::Indent;
 use ropey::Rope;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -85,6 +86,16 @@ pub struct Buffer {
     pub indent: Indent,
 }
 
+/// A file's text as a [`Buffer`] opens it: CRLF endings become LF (a lone
+/// CR stays). Offsets into a file that is not open count in this text.
+pub fn normalise_endings(text: &str) -> Cow<'_, str> {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n").into()
+    } else {
+        text.into()
+    }
+}
+
 impl Default for Buffer {
     fn default() -> Self {
         Buffer::new("")
@@ -96,15 +107,8 @@ impl Buffer {
     /// and remembered, so a Windows file is written back as it came.
     pub fn new(text: &str) -> Self {
         let crlf = text.contains("\r\n");
-        let normalised;
-        let text = if crlf {
-            normalised = text.replace("\r\n", "\n");
-            normalised.as_str()
-        } else {
-            text
-        };
         Buffer {
-            rope: Rope::from_str(text),
+            rope: Rope::from_str(&normalise_endings(text)),
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
@@ -230,6 +234,11 @@ impl Buffer {
 
     pub fn line_to_byte(&self, row: usize) -> usize {
         self.rope.line_to_byte(row)
+    }
+
+    /// The row `byte` is in, the last one past the end.
+    pub fn byte_to_row(&self, byte: usize) -> usize {
+        self.rope.byte_to_line(byte.min(self.rope.len_bytes()))
     }
 
     pub fn char_to_byte(&self, offset: usize) -> usize {

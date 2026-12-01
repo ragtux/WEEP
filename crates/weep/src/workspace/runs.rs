@@ -313,8 +313,10 @@ impl Workspace {
     }
 
     fn close_run_popup(&mut self, cx: &mut Context<Self>) {
-        self.run_popup = None;
-        self.focus_active_editor(cx);
+        if let Some(popup) = self.run_popup.take() {
+            let closed = popup.read(cx).focus_handle(cx);
+            self.focus_after(closed, cx);
+        }
         cx.notify();
     }
 

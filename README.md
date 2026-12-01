@@ -83,9 +83,21 @@ Highlighting is tree-sitter (Rust, JSON, TOML, Markdown) mapped onto Fleet's
   commits with Push, history, blame, the side-by-side Changed Files tab with staging and
   Revert, pull, fetch and the branch menu.
 - **Terminal** — a shell on a real PTY through `alacritty_terminal`, with Fleet's
-  `terminal.profiles`, in tabs.
+  `terminal.profiles`, in tabs. Closing a window closes its terminals, without asking, and
+  what runs in them ends. A program that ignores its terminal closing can run on, past
+  quitting WEEP too.
 - **Run** — `.fleet/run.json` in Fleet's format, the gutter's run icons, a Run tab per
   configuration with its output, and the problems widget.
+  Stop ends everything the run started (SIGTERM, then SIGCONT, to its process group;
+  `taskkill /T` on Windows), and so does quitting WEEP. On Unix this also works once the
+  main process has exited, for as long as something it started holds the run's output
+  open. Killing WEEP itself, or Ctrl+C in the terminal it was started from, does not
+  stop the runs. Closing one of several windows leaves its runs going until then. A process that
+  moves to another group or session is out of reach. On Unix a run has no terminal: opening
+  `/dev/tty` (a password prompt, say) fails at once. With unsaved changes, closing a window
+  or quitting (for every window at once) asks first; on macOS the Dock's Quit cannot be
+  asked about, and unsaved changes are lost (read in gpui's source, not tried; a logout
+  looks the same).
 - **Settings** — Fleet's Settings pages as an editor tab, every row bound to its key and
   writing your `settings.json`. Menus, confirm dialogs, toasts and the Notifications popup
   are Fleet's too.

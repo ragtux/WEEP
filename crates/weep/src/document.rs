@@ -133,6 +133,15 @@ fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// Whether a file last read or written at `then` (none: it was not there)
+/// has changed, its time being `now`. One that is gone has nothing to lose.
+fn differs_from_disk(
+    then: Option<std::time::SystemTime>,
+    now: Option<std::time::SystemTime>,
+) -> bool {
+    now.is_some() && now != then
+}
+
 impl EventEmitter<DocumentEvent> for Document {}
 
 impl Document {
@@ -205,11 +214,20 @@ impl Document {
 
     /// The file on disk is newer (or older) than what was read or written.
     pub fn disk_changed(&self) -> bool {
-        match (&self.path, self.disk_modified) {
-            (Some(path), Some(then)) => modified_time(path).is_some_and(|now| now != then),
-            (Some(path), None) => modified_time(path).is_some(),
-            (None, _) => false,
+        let now = self.path.as_deref().and_then(modified_time);
+        differs_from_disk(self.disk_modified, now)
+    }
+
+    /// Whether writing these unsaved edits would replace a change on disk
+    /// that they are not based on (another window's save, say). Looks at
+    /// the disk now, as the last poll may be older than the change, and
+    /// raises the banner, whose Overwrite writes them all the same.
+    pub fn would_overwrite(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.conflict && self.is_dirty() && self.disk_changed() {
+            self.note_disk_change(cx);
         }
+        // A noted change is no longer a newer time, only the conflict.
+        self.conflict
     }
 
     /// The file changed under the document: a clean one follows the disk, an
@@ -259,8 +277,16 @@ impl Document {
             path.clone(),
             BreakpointStore::try_global(cx),
         ) {
-            store.update(cx, |store, cx| store.rename_file(&from, &to, cx));
+            store.update(cx, |store, cx| store.rename_path(&from, &to, cx));
         }
+        self.retarget(path);
+        cx.emit(DocumentEvent::Changed);
+        cx.notify();
+    }
+
+    /// `set_path` without the app: the new path's language and
+    /// `.editorconfig`, and nothing computed for the old one kept.
+    fn retarget(&mut self, path: Option<PathBuf>) {
         self.language = path.as_deref().and_then(Language::from_path);
         self.editorconfig = path
             .as_deref()
@@ -273,11 +299,11 @@ impl Document {
         self.tree = None;
         self.tree_version = None;
         self.folds_version = None;
+        self.syntax_problems.clear();
+        self.syntax_problems_version = None;
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
-        cx.emit(DocumentEvent::Changed);
-        cx.notify();
     }
 
     /// The indentation the buffer edits with: `editor.tabSize` and
@@ -380,6 +406,20 @@ impl Document {
         cx.emit(DocumentEvent::Saved);
         cx.notify();
         Ok(())
+    }
+
+    /// Another document's unsaved edits to the same file, the same as this
+    /// one's, were written as `text`: this one is saved with them.
+    pub fn saved_as(&mut self, text: &str, crlf: bool, cx: &mut Context<Self>) {
+        if self.buffer.text() != text {
+            self.edit(cx, |buffer| buffer.set_text(text));
+        }
+        self.buffer.set_crlf(crlf);
+        self.buffer.mark_saved();
+        self.disk_modified = self.path.as_deref().and_then(modified_time);
+        self.conflict = false;
+        cx.emit(DocumentEvent::Saved);
+        cx.notify();
     }
 
     /// The tree-sitter spans for the current text, computed once per version.
@@ -646,7 +686,10 @@ impl Document {
         &self.folds
     }
 
-    /// The foldable regions of the current text, from the syntax tree.
+    /// The foldable regions of the current text, from the syntax tree, on
+    /// the editor's rows. One starts where its hidden text does, as a
+    /// closed fold moved by an edit does (`DisplayMap::move_folds`), unless
+    /// an LF comes before that text: then where the tree starts it.
     pub fn folds(&mut self) -> &[Fold] {
         let version = self.buffer.version();
         if self.folds_version != Some(version) {
@@ -655,6 +698,15 @@ impl Document {
                 Some(tree) => tree.folds(&text),
                 None => Vec::new(),
             };
+            for fold in &mut self.folds {
+                let head = text.get(fold.ends.start..fold.inner.start);
+                let start = match head {
+                    Some(head) if !head.contains('\n') => fold.inner.start,
+                    _ => fold.ends.start,
+                };
+                fold.start_row = self.buffer.byte_to_row(start);
+                fold.end_row = self.buffer.byte_to_row(fold.ends.end);
+            }
             self.folds_version = Some(version);
         }
         &self.folds
@@ -714,6 +766,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_differs_when_its_time_does_but_not_when_it_is_gone() {
+        let then = std::time::SystemTime::UNIX_EPOCH;
+        let later = then + std::time::Duration::from_secs(1);
+        assert!(!differs_from_disk(Some(then), Some(then)));
+        assert!(differs_from_disk(Some(then), Some(later)));
+        assert!(differs_from_disk(Some(later), Some(then)));
+        // Created by someone else meanwhile.
+        assert!(differs_from_disk(None, Some(then)));
+        assert!(!differs_from_disk(Some(then), None));
+        assert!(!differs_from_disk(None, None));
+    }
+
+    #[test]
     fn semantic_spans_cut_the_syntax_ones() {
         let syntax = vec![span(0..10, "keyword"), span(12..20, "identifier")];
         let semantic = vec![
@@ -731,6 +796,17 @@ mod tests {
                 span(14..22, "identifier.type"),
             ]
         );
+    }
+
+    #[test]
+    fn a_new_path_drops_the_old_languages_problems() {
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(Some(PathBuf::from("probe.rs")), "fn (\n", &settings);
+        assert!(!doc.problems(true).is_empty());
+        // Plain text has no parser, so no syntax errors.
+        doc.retarget(Some(PathBuf::from("probe.txt")));
+        assert!(doc.problems(true).is_empty());
+        assert!(doc.cached_problems().is_empty());
     }
 
     #[test]

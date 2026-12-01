@@ -353,6 +353,10 @@ the right-click menu and the toggle were measured or read off the shots and
 the `terminal` pair passes `compare.py` on the island, tab-row and
 first-row edges.
 
+Closing a window closes its terminals without asking (on macOS the last
+one too, where the app stays open). Nothing more is sent or waited for: a
+program that ignores its terminal closing can run on, past a quit too.
+
 - Done: `terminal/new-tool`, `terminal/toggle` (hides the panel when its
   terminal has the focus, else shows one focused), `terminal/jump-to-tool`,
   `terminal/new-with-profile` (a menu of the profiles), `terminal/select-
@@ -522,8 +526,9 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   `workspace/applyEdit` from the server.
 - Menus: the editor menu's Quick Fixes..., Refactor ›, Go To ›, Reformat
   Code and Git › rows; the main menu's Code rows.
-- Probes: batch 12 as the `smart` scene (written, not yet run on either
-  editor).
+- Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
+  thirteenth pass; the declaration, usages and diagnostics shots are still
+  to take on Fleet).
 
 Left for later: inlay hints (`textDocument/inlayHint`: Fleet shows
 parameter names and types inside the line, which needs the display map to

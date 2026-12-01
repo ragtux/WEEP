@@ -14,4 +14,4 @@ pub mod config;
 pub mod process;
 
 pub use config::{Command, RunConfig, RunFile};
-pub use process::{Event, Run};
+pub use process::{restore_sigchld, Event, LeftRuns, Run};

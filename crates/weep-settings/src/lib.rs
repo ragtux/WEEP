@@ -148,8 +148,10 @@ impl CaretShape {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     values: Map<String, Value>,
-    /// The keys WEEP's own file sets (what `save` writes back).
+    /// The keys WEEP's own file set when it was last read or written.
     own: Map<String, Value>,
+    /// The keys set since and not written yet (what `save` adds to the file).
+    unsaved: Map<String, Value>,
 }
 
 impl Settings {
@@ -159,6 +161,7 @@ impl Settings {
         Ok(Settings {
             own: values.clone(),
             values,
+            unsaved: Map::new(),
         })
     }
 
@@ -182,7 +185,22 @@ impl Settings {
         for (k, v) in &own {
             values.insert(k.clone(), v.clone());
         }
-        Settings { values, own }
+        Settings {
+            values,
+            own,
+            unsaved: Map::new(),
+        }
+    }
+
+    /// Reads both files again (see [`Settings::load`]), keeping the keys set
+    /// since and not written: those a failed save left for this session.
+    pub fn reload(&mut self, paths: &Paths) {
+        let unsaved = std::mem::take(&mut self.unsaved);
+        *self = Settings::load(paths);
+        for (k, v) in &unsaved {
+            self.values.insert(k.clone(), v.clone());
+        }
+        self.unsaved = unsaved;
     }
 
     /// The raw value of a key, if either file sets it.
@@ -213,19 +231,35 @@ impl Settings {
         self.get(key).and_then(Value::as_f64)
     }
 
-    /// Sets a key in WEEP's own file (and the merged view).
+    /// Sets a key (in the merged view at once, in WEEP's own file with the
+    /// next `save`).
     pub fn set(&mut self, key: &str, value: Value) {
         self.values.insert(key.to_string(), value.clone());
-        self.own.insert(key.to_string(), value);
+        self.unsaved.insert(key.to_string(), value);
     }
 
-    /// Writes WEEP's own keys to WEEP's file, creating the folder.
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// Writes the keys set since the last save into WEEP's file, over what
+    /// it holds now; a missing one counts as empty and is created, with its
+    /// folder. A file that is there but cannot be read as settings is left
+    /// as it is: that is an error naming it and the reason, and the keys
+    /// stay for the next save.
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        let mut own = match std::fs::read_to_string(path) {
+            Ok(text) => parse_object(&text).with_context(|| path.display().to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+            Err(e) => return Err(e).with_context(|| path.display().to_string()),
+        };
+        for (k, v) in &self.unsaved {
+            own.insert(k.clone(), v.clone());
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         }
-        let text = serde_json::to_string_pretty(&Value::Object(self.own.clone()))?;
-        std::fs::write(path, text + "\n").with_context(|| path.display().to_string())
+        let text = serde_json::to_string_pretty(&Value::Object(own.clone()))?;
+        std::fs::write(path, text + "\n").with_context(|| path.display().to_string())?;
+        self.own = own;
+        self.unsaved.clear();
+        Ok(())
     }
 
     // ---- WEEP's own keys -------------------------------------------------------
@@ -357,7 +391,8 @@ impl Settings {
     }
 
     /// `files.toggleFolderMode`: "expand folders in the Files tree with a
-    /// single- or double-click". Default single (estimate: matches openFileMode).
+    /// single- or double-click". Default double (a fresh Fleet's Settings
+    /// page reads "Double click", docs/fleet-probe.md).
     pub fn files_toggle_folder_mode(&self) -> ClickMode {
         click_mode(self.str("files.toggleFolderMode"), ClickMode::Double)
     }
@@ -445,8 +480,9 @@ impl Settings {
     }
 
     /// Whether WEEP's own file sets the key (the Settings tool's modified mark).
+    /// Set and not written yet counts too.
     pub fn is_own(&self, key: &str) -> bool {
-        self.own.contains_key(key)
+        self.own.contains_key(key) || self.unsaved.contains_key(key)
     }
 
     /// `autoSave.delay`: "Automatically save the edited file after a specified
@@ -1201,5 +1237,100 @@ mod tests {
         std::fs::write(&paths.weep, "{ not json").unwrap();
         let s = Settings::load(&paths);
         assert_eq!(s.theme(), "dark");
+    }
+
+    /// WEEP's file in a fresh folder, with no Fleet file.
+    fn own_file() -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            weep: dir.path().join("settings.json"),
+            fleet: dir.path().join("missing.json"),
+        };
+        (dir, paths)
+    }
+
+    fn on_disk(paths: &Paths) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&paths.weep).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_overwritten() {
+        for bytes in [
+            &b"{ \"theme\": \"light\", // mine\n"[..],
+            &b"{\"theme\": \"\xff\xfe\"}"[..],
+            &b"[1, 2]\n"[..],
+        ] {
+            // Broken before it was loaded, and only after.
+            for broken_first in [true, false] {
+                let (_dir, paths) = own_file();
+                std::fs::write(&paths.weep, "{\"zoomLevel\": 1.5}").unwrap();
+                if broken_first {
+                    std::fs::write(&paths.weep, bytes).unwrap();
+                }
+                let mut s = Settings::load(&paths);
+                std::fs::write(&paths.weep, bytes).unwrap();
+                s.set("theme", Value::String("dark_purple".into()));
+                for _ in 0..2 {
+                    let error = format!("{:#}", s.save(&paths.weep).unwrap_err());
+                    let path = paths.weep.display().to_string();
+                    assert!(error.starts_with(&path), "{error}");
+                    assert!(error.len() > path.len() + 2, "{error}");
+                    assert_eq!(std::fs::read(&paths.weep).unwrap(), bytes);
+                }
+                assert_eq!(s.theme(), "dark_purple");
+                assert!(s.is_own("theme"));
+            }
+        }
+        // A read error other than "not found".
+        let (_dir, paths) = own_file();
+        std::fs::create_dir(&paths.weep).unwrap();
+        let mut s = Settings::load(&paths);
+        s.set("theme", Value::String("light".into()));
+        assert!(s.save(&paths.weep).is_err());
+        assert!(paths.weep.is_dir());
+    }
+
+    #[test]
+    fn a_repaired_file_keeps_its_contents() {
+        let (_dir, paths) = own_file();
+        std::fs::write(&paths.weep, "{ not json").unwrap();
+        let mut s = Settings::load(&paths);
+        s.set("theme", Value::String("light".into()));
+        assert!(s.save(&paths.weep).is_err());
+        std::fs::write(&paths.weep, r#"{"zoomLevel": 1.5, "theme": "dark"}"#).unwrap();
+        // The reload the repair causes keeps the change that is not saved.
+        s.reload(&paths);
+        assert_eq!(s.theme(), "light");
+        assert_eq!(s.zoom_level(), 1.5);
+        s.set("editor.fontSize", serde_json::json!(15));
+        s.save(&paths.weep).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&paths.weep).unwrap(),
+            "{\n  \"zoomLevel\": 1.5,\n  \"theme\": \"light\",\n  \"editor.fontSize\": 15\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_save_sets_its_keys_on_what_is_on_disk_now() {
+        let (_dir, paths) = own_file();
+        std::fs::write(&paths.weep, r#"{"theme": "dark", "zoomLevel": 1.5}"#).unwrap();
+        let mut s = Settings::load(&paths);
+        // Edited by hand, not reloaded yet.
+        std::fs::write(&paths.weep, r#"{"zoomLevel": 2.0, "autoSave": "Off"}"#).unwrap();
+        s.set("theme", Value::String("light".into()));
+        s.save(&paths.weep).unwrap();
+        let expected = serde_json::json!({"zoomLevel": 2.0, "autoSave": "Off", "theme": "light"});
+        assert_eq!(on_disk(&paths), expected);
+        // A key already written is the file's again: a later edit of it stays.
+        std::fs::write(&paths.weep, r#"{"theme": "dark"}"#).unwrap();
+        s.set("zoomLevel", serde_json::json!(1.25));
+        s.save(&paths.weep).unwrap();
+        let expected = serde_json::json!({"theme": "dark", "zoomLevel": 1.25});
+        assert_eq!(on_disk(&paths), expected);
+        // Deleted: an empty one, what it held is not brought back.
+        std::fs::remove_file(&paths.weep).unwrap();
+        s.set("autoSave", Value::String("Off".into()));
+        s.save(&paths.weep).unwrap();
+        assert_eq!(on_disk(&paths), serde_json::json!({"autoSave": "Off"}));
     }
 }

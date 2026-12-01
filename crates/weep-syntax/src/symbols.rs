@@ -6,7 +6,7 @@
 //! Symbols in File list shows each item's signature (`new(id: u32, name:
 //! &str) -> Self`, `id: u32`), which `signature` carries.
 
-use crate::structure::SyntaxTree;
+use crate::structure::{enclosing_heads, Fold, SyntaxTree};
 use crate::Language;
 use std::ops::Range;
 use tree_sitter::Node;
@@ -80,6 +80,8 @@ pub struct Symbol {
     pub range: Range<usize>,
     /// The 0-based row the item starts on.
     pub row: usize,
+    /// The byte `row` is the tree's row of (see [`Fold::ends`]).
+    pub start: usize,
     /// Nesting depth, for an indented outline.
     pub depth: usize,
     /// For a method or field: the item it belongs to.
@@ -110,6 +112,38 @@ fn rust_kind(kind: &str) -> Option<SymbolKind> {
     })
 }
 
+/// The names of the blocks around row `row`, outer first, then the symbol
+/// starting on it. `row` and what `row_of` gives for a byte are the
+/// editor's rows; the tree's own are not.
+pub fn symbol_chain(
+    folds: &[Fold],
+    symbols: &[Symbol],
+    row: usize,
+    row_of: impl Fn(usize) -> usize,
+) -> Vec<String> {
+    let folds: Vec<Fold> = folds
+        .iter()
+        .map(|f| Fold {
+            start_row: row_of(f.ends.start),
+            end_row: row_of(f.ends.end),
+            ..f.clone()
+        })
+        .collect();
+    let mut chain: Vec<String> = Vec::new();
+    for head in enclosing_heads(&folds, row) {
+        if let Some(s) = symbols.iter().find(|s| row_of(s.start) == head) {
+            chain.push(s.name.clone());
+        }
+    }
+    // The caret on a symbol's own row counts too.
+    if let Some(s) = symbols.iter().find(|s| row_of(s.start) == row) {
+        if chain.last() != Some(&s.name) {
+            chain.push(s.name.clone());
+        }
+    }
+    chain
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_symbol(
     out: &mut Vec<Symbol>,
@@ -130,6 +164,7 @@ fn push_symbol(
         kind,
         range: name_node.start_byte()..name_node.end_byte(),
         row: item.start_position().row,
+        start: item.start_byte(),
         depth,
         container: container.map(str::to_string),
     });
@@ -347,6 +382,7 @@ fn walk_markdown(node: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
                         kind: SymbolKind::Heading,
                         range: start..start + line.trim_start_matches('#').trim().len(),
                         row: child.start_position().row,
+                        start: child.start_byte(),
                         depth,
                         container: None,
                     });

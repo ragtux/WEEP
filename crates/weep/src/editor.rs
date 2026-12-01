@@ -609,6 +609,33 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize) -> Vec<usize> {
 }
 
 impl DisplayMap {
+    /// Folds move with the text: keeps the ones still spanning rows.
+    fn move_folds(&mut self, buffer: &Buffer) {
+        let Some(old) = self.version else {
+            return;
+        };
+        if let Some(edits) = buffer.edits_since(old) {
+            for fold in &mut self.folds {
+                for edit in &edits {
+                    fold.inner = edit.adjust(fold.inner.start)..edit.adjust(fold.inner.end);
+                }
+            }
+        } else {
+            self.folds.clear();
+        }
+        let len = buffer.len_chars();
+        for fold in &mut self.folds {
+            fold.inner.start = fold.inner.start.min(len);
+            fold.inner.end = fold.inner.end.min(len);
+            fold.start_row = buffer.offset_to_point(fold.inner.start).row;
+            fold.end_row = buffer.offset_to_point(fold.inner.end).row;
+        }
+        self.folds
+            .retain(|f| f.end_row > f.start_row && !f.inner.is_empty());
+        self.folds.sort_by_key(|f| f.start_row);
+        self.folds.dedup_by_key(|f| f.start_row);
+    }
+
     fn rebuild(&mut self, buffer: &Buffer, wrap_cols: Option<usize>) {
         let line_count = buffer.line_count();
         let mut rows = Vec::with_capacity(line_count);
@@ -1857,30 +1884,7 @@ impl EditorView {
         let buffer = &doc.buffer;
         let version = buffer.version();
         if self.map.version != Some(version) {
-            // Folds move with the text: keep the ones still spanning rows.
-            if let Some(old) = self.map.version {
-                if let Some(edits) = buffer.edits_since(old) {
-                    for fold in &mut self.map.folds {
-                        for edit in &edits {
-                            fold.inner = edit.adjust(fold.inner.start)..edit.adjust(fold.inner.end);
-                        }
-                    }
-                } else {
-                    self.map.folds.clear();
-                }
-                let len = buffer.len_chars();
-                for fold in &mut self.map.folds {
-                    fold.inner.start = fold.inner.start.min(len);
-                    fold.inner.end = fold.inner.end.min(len);
-                    fold.start_row = buffer.offset_to_point(fold.inner.start).row;
-                    fold.end_row = buffer.offset_to_point(fold.inner.end).row;
-                }
-                self.map
-                    .folds
-                    .retain(|f| f.end_row > f.start_row && !f.inner.is_empty());
-                self.map.folds.sort_by_key(|f| f.start_row);
-                self.map.folds.dedup_by_key(|f| f.start_row);
-            }
+            self.map.move_folds(buffer);
         }
         let wrap_cols = self.wrap_columns();
         if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols {
@@ -5668,18 +5672,30 @@ impl Element for EditorElement {
                 );
                 return;
             }
+            // What belongs to the text is clipped at the gutter's right edge,
+            // so a line scrolled sideways passes under the gutter; the
+            // gutter's own marks and the row washes are not.
+            let text_left = origin_x + px(tm.gutter_width);
+            let text_mask = ContentMask {
+                bounds: Bounds::from_corners(
+                    point(text_left, bounds.origin.y),
+                    bounds.bottom_right(),
+                ),
+            };
             // `editor.guides`: the rulers, behind everything.
             if options.show_guides {
-                for col in &options.guides {
-                    let x = text_x + prepaint.space_width * *col as f32;
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(x, bounds.origin.y),
-                            size(device_px, bounds.size.height),
-                        ),
-                        theme.indent_guide,
-                    ));
-                }
+                window.with_content_mask(Some(text_mask), |window| {
+                    for col in &options.guides {
+                        let x = text_x + prepaint.space_width * *col as f32;
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x, bounds.origin.y),
+                                size(device_px, bounds.size.height),
+                            ),
+                            theme.indent_guide,
+                        ));
+                    }
+                });
             }
             let (hunks, status_popup, status_hovered) = {
                 let e = self.editor.read(cx);
@@ -5760,127 +5776,131 @@ impl Element for EditorElement {
                         color,
                     ));
                 }
-                // Occurrences, the bracket pair and the find matches.
-                for (range, kind) in &laid.boxes {
-                    let x0 = laid.shaped.x_for_index(range.start);
-                    let x1 = laid.shaped.x_for_index(range.end);
-                    if let BoxKind::Problem(severity) = kind {
-                        let x1 = if x1 <= x0 {
-                            x0 + prepaint.space_width
-                        } else {
-                            x1
-                        };
-                        let (color, thickness) = match severity {
-                            Severity::Error => {
-                                (theme.problem_error_underline, tm.problem_underline)
-                            }
-                            Severity::Warning => {
-                                (theme.problem_warning_underline, tm.problem_underline)
-                            }
-                            Severity::Weak => (theme.problem_weak_underline, tm.problem_underline),
-                            // `problem.info` is 1 px thick in Fleet's theme.
-                            Severity::Info => {
-                                (theme.problem_info_underline, tm.problem_underline / 2.)
-                            }
-                        };
-                        let thickness = px(thickness);
-                        let top = y + lh - thickness - px(tm.problem_underline_bottom);
-                        window.paint_quad(fill(
-                            Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
-                            color,
-                        ));
-                        continue;
-                    }
-                    let (color, inset, radius) = match kind {
-                        BoxKind::Occurrence => (
-                            theme.occurrence_bg,
-                            px(tm.occurrence_inset),
-                            px(tm.occurrence_radius),
-                        ),
-                        BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
-                        BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
-                        BoxKind::Problem(_) => unreachable!(),
-                    };
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(row_text_x + x0, y + inset),
-                                size((x1 - x0).max(px(0.)), lh - inset * 2.),
+                window.with_content_mask(Some(text_mask), |window| {
+                    // Occurrences, the bracket pair and the find matches.
+                    for (range, kind) in &laid.boxes {
+                        let x0 = laid.shaped.x_for_index(range.start);
+                        let x1 = laid.shaped.x_for_index(range.end);
+                        if let BoxKind::Problem(severity) = kind {
+                            let x1 = if x1 <= x0 {
+                                x0 + prepaint.space_width
+                            } else {
+                                x1
+                            };
+                            let (color, thickness) = match severity {
+                                Severity::Error => {
+                                    (theme.problem_error_underline, tm.problem_underline)
+                                }
+                                Severity::Warning => {
+                                    (theme.problem_warning_underline, tm.problem_underline)
+                                }
+                                Severity::Weak => {
+                                    (theme.problem_weak_underline, tm.problem_underline)
+                                }
+                                // `problem.info` is 1 px thick in Fleet's theme.
+                                Severity::Info => {
+                                    (theme.problem_info_underline, tm.problem_underline / 2.)
+                                }
+                            };
+                            let thickness = px(thickness);
+                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                color,
+                            ));
+                            continue;
+                        }
+                        let (color, inset, radius) = match kind {
+                            BoxKind::Occurrence => (
+                                theme.occurrence_bg,
+                                px(tm.occurrence_inset),
+                                px(tm.occurrence_radius),
                             ),
-                            color,
-                        )
-                        .corner_radii(Corners::all(radius)),
-                    );
-                }
-                // The selections on this row: each its own rounded rectangle
-                // ending at the row's last character; an empty row shows a short stub.
-                for (sel, _) in &prepaint.selections {
-                    let sel = sel.range();
-                    if sel.is_empty() || sel.start > line_end || sel.end < line_start {
-                        continue;
-                    }
-                    let a = sel.start.max(line_start) - line_start;
-                    let b = sel.end.min(line_end) - line_start;
-                    let x0 = laid.shaped.x_for_index(laid.line.display_byte_for_char(a));
-                    let mut x1 = laid.shaped.x_for_index(laid.line.display_byte_for_char(b));
-                    if sel.end > line_end && laid.folded.is_none() {
-                        // The selection runs past the line break: one character
-                        // cell more, or a short stub on an empty row.
-                        x1 += if line_end == line_start {
-                            px(tm.selection_empty_line_width)
-                        } else {
-                            prepaint.space_width
+                            BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
+                            BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
+                            BoxKind::Problem(_) => unreachable!(),
                         };
-                    }
-                    let color = if prepaint.focused {
-                        theme.selection_focused
-                    } else {
-                        theme.selection
-                    };
-                    if x1 > x0 {
                         window.paint_quad(
                             fill(
-                                Bounds::new(point(row_text_x + x0, y), size(x1 - x0, lh)),
+                                Bounds::new(
+                                    point(row_text_x + x0, y + inset),
+                                    size((x1 - x0).max(px(0.)), lh - inset * 2.),
+                                ),
                                 color,
                             )
-                            .corner_radii(Corners::all(px(tm.selection_radius))),
+                            .corner_radii(Corners::all(radius)),
                         );
                     }
-                }
-                // Indent guides: one device pixel at each tab stop before the
-                // indent; the caret block's guide gets its colour painted over.
-                for (col, current) in &laid.guides {
-                    let x = text_x + prepaint.space_width * *col as f32;
-                    let guide = Bounds::new(point(x, y), size(device_px, lh));
-                    window.paint_quad(fill(guide, theme.indent_guide));
-                    if *current {
-                        window.paint_quad(fill(guide, theme.indent_guide_current));
-                    }
-                }
-                // A block caret sits under the glyph.
-                if prepaint.focused
-                    && prepaint.caret_visible
-                    && options.caret_shape == CaretShape::Block
-                {
-                    for (_, p) in &prepaint.selections {
-                        let on_row = p.row == laid.row
-                            && (laid.cols.contains(&p.column)
-                                || (p.column == laid.cols.end
-                                    && !next_segment_owns(prepaint, laid, p.column)));
-                        if on_row {
-                            let x = laid.shaped.x_for_index(
-                                laid.line.display_byte_for_char(p.column - laid.cols.start),
+                    // The selections on this row: each its own rounded rectangle
+                    // ending at the row's last character; an empty row shows a short stub.
+                    for (sel, _) in &prepaint.selections {
+                        let sel = sel.range();
+                        if sel.is_empty() || sel.start > line_end || sel.end < line_start {
+                            continue;
+                        }
+                        let a = sel.start.max(line_start) - line_start;
+                        let b = sel.end.min(line_end) - line_start;
+                        let x0 = laid.shaped.x_for_index(laid.line.display_byte_for_char(a));
+                        let mut x1 = laid.shaped.x_for_index(laid.line.display_byte_for_char(b));
+                        if sel.end > line_end && laid.folded.is_none() {
+                            // The selection runs past the line break: one character
+                            // cell more, or a short stub on an empty row.
+                            x1 += if line_end == line_start {
+                                px(tm.selection_empty_line_width)
+                            } else {
+                                prepaint.space_width
+                            };
+                        }
+                        let color = if prepaint.focused {
+                            theme.selection_focused
+                        } else {
+                            theme.selection
+                        };
+                        if x1 > x0 {
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(point(row_text_x + x0, y), size(x1 - x0, lh)),
+                                    color,
+                                )
+                                .corner_radii(Corners::all(px(tm.selection_radius))),
                             );
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(row_text_x + x, y),
-                                    size(prepaint.space_width, lh),
-                                ),
-                                theme.editor_caret.opacity(0.5),
-                            ));
                         }
                     }
-                }
+                    // Indent guides: one device pixel at each tab stop before the
+                    // indent; the caret block's guide gets its colour painted over.
+                    for (col, current) in &laid.guides {
+                        let x = text_x + prepaint.space_width * *col as f32;
+                        let guide = Bounds::new(point(x, y), size(device_px, lh));
+                        window.paint_quad(fill(guide, theme.indent_guide));
+                        if *current {
+                            window.paint_quad(fill(guide, theme.indent_guide_current));
+                        }
+                    }
+                    // A block caret sits under the glyph.
+                    if prepaint.focused
+                        && prepaint.caret_visible
+                        && options.caret_shape == CaretShape::Block
+                    {
+                        for (_, p) in &prepaint.selections {
+                            let on_row = p.row == laid.row
+                                && (laid.cols.contains(&p.column)
+                                    || (p.column == laid.cols.end
+                                        && !next_segment_owns(prepaint, laid, p.column)));
+                            if on_row {
+                                let x = laid.shaped.x_for_index(
+                                    laid.line.display_byte_for_char(p.column - laid.cols.start),
+                                );
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(row_text_x + x, y),
+                                        size(prepaint.space_width, lh),
+                                    ),
+                                    theme.editor_caret.opacity(0.5),
+                                ));
+                            }
+                        }
+                    }
+                });
                 // The blame column (ninth pass): the chunk's bar on every row,
                 // its date and author on the first.
                 if let Some(blame) = &laid.blame {
@@ -5985,28 +6005,63 @@ impl Element for EditorElement {
                         cx,
                     );
                 }
-                // Whitespace marks under the text: a dot centred in each
-                // space's cell.
-                if prepaint.space_glyph.is_some() {
-                    let d = px(tm.whitespace_dot);
-                    for b in &laid.spaces {
-                        let x0 = laid.shaped.x_for_index(*b);
-                        let x1 = laid.shaped.x_for_index(*b + 1);
-                        let centre = point(row_text_x + (x0 + x1) / 2., y + lh / 2.);
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(centre - point(d / 2., d / 2.), size(d, d)),
-                                theme.whitespace_indicator,
-                            )
-                            .corner_radii(d / 2.),
-                        );
+                window.with_content_mask(Some(text_mask), |window| {
+                    // Whitespace marks under the text: a dot centred in each
+                    // space's cell.
+                    if prepaint.space_glyph.is_some() {
+                        let d = px(tm.whitespace_dot);
+                        for b in &laid.spaces {
+                            let x0 = laid.shaped.x_for_index(*b);
+                            let x1 = laid.shaped.x_for_index(*b + 1);
+                            let centre = point(row_text_x + (x0 + x1) / 2., y + lh / 2.);
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(centre - point(d / 2., d / 2.), size(d, d)),
+                                    theme.whitespace_indicator,
+                                )
+                                .corner_radii(d / 2.),
+                            );
+                        }
                     }
-                }
-                if let Some(arrow) = &prepaint.tab_glyph {
-                    for t in &laid.line.tabs {
-                        let x = laid.shaped.x_for_index(t.start);
-                        let _ = arrow.paint(
-                            point(row_text_x + x, y),
+                    if let Some(arrow) = &prepaint.tab_glyph {
+                        for t in &laid.line.tabs {
+                            let x = laid.shaped.x_for_index(t.start);
+                            let _ = arrow.paint(
+                                point(row_text_x + x, y),
+                                lh,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    let _ = laid.shaped.paint(
+                        point(row_text_x, y),
+                        lh,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                    // The folded mark and the block's last row after it.
+                    if let Some(folded) = &laid.folded {
+                        let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                        let w = prepaint.space_width * tm.folded_mark_cells;
+                        window.paint_quad(
+                            fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
+                                .corner_radii(Corners::all(px(tm.folded_mark_radius))),
+                        );
+                        let _ = folded.mark.paint(
+                            point(x + (w - folded.mark.width) / 2., y),
+                            lh,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                        let _ = folded.tail.paint(
+                            point(x + w, y),
                             lh,
                             TextAlign::Left,
                             None,
@@ -6014,72 +6069,44 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
-                }
-                let _ =
-                    laid.shaped
-                        .paint(point(row_text_x, y), lh, TextAlign::Left, None, window, cx);
-                // The folded mark and the block's last row after it.
-                if let Some(folded) = &laid.folded {
-                    let x = row_text_x + laid.shaped.x_for_index(folded.at);
-                    let w = prepaint.space_width * tm.folded_mark_cells;
-                    window.paint_quad(
-                        fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
-                            .corner_radii(Corners::all(px(tm.folded_mark_radius))),
-                    );
-                    let _ = folded.mark.paint(
-                        point(x + (w - folded.mark.width) / 2., y),
-                        lh,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                    let _ =
-                        folded
-                            .tail
-                            .paint(point(x + w, y), lh, TextAlign::Left, None, window, cx);
-                }
-                // The carets.
-                if prepaint.focused && prepaint.caret_visible {
-                    for (_, p) in &prepaint.selections {
-                        let on_row = p.row == laid.row
-                            && (laid.cols.contains(&p.column)
-                                || (p.column == laid.cols.end
-                                    && !next_segment_owns(prepaint, laid, p.column)));
-                        if !on_row {
-                            continue;
-                        }
-                        let x = laid.shaped.x_for_index(
-                            laid.line.display_byte_for_char(p.column - laid.cols.start),
-                        );
-                        match options.caret_shape {
-                            CaretShape::Line => window.paint_quad(fill(
-                                Bounds::new(point(row_text_x + x, y), size(px(tm.caret_width), lh)),
-                                theme.editor_caret,
-                            )),
-                            CaretShape::Underline => window.paint_quad(fill(
-                                Bounds::new(
-                                    point(row_text_x + x, y + lh - px(tm.caret_width)),
-                                    size(prepaint.space_width, px(tm.caret_width)),
-                                ),
-                                theme.editor_caret,
-                            )),
-                            CaretShape::Block => {}
+                    // The carets.
+                    if prepaint.focused && prepaint.caret_visible {
+                        for (_, p) in &prepaint.selections {
+                            let on_row = p.row == laid.row
+                                && (laid.cols.contains(&p.column)
+                                    || (p.column == laid.cols.end
+                                        && !next_segment_owns(prepaint, laid, p.column)));
+                            if !on_row {
+                                continue;
+                            }
+                            let x = laid.shaped.x_for_index(
+                                laid.line.display_byte_for_char(p.column - laid.cols.start),
+                            );
+                            match options.caret_shape {
+                                CaretShape::Line => window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(row_text_x + x, y),
+                                        size(px(tm.caret_width), lh),
+                                    ),
+                                    theme.editor_caret,
+                                )),
+                                CaretShape::Underline => window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(row_text_x + x, y + lh - px(tm.caret_width)),
+                                        size(prepaint.space_width, px(tm.caret_width)),
+                                    ),
+                                    theme.editor_caret,
+                                )),
+                                CaretShape::Block => {}
+                            }
                         }
                     }
-                }
+                });
             }
             // Code vision rows: the titles with their baseline Fleet's distance
             // below the row's top (gpui centres a line's ascent and descent).
             // Scrolled sideways, they stop at the gutter.
-            let text_left = origin_x + px(tm.gutter_width);
-            let lens_mask = ContentMask {
-                bounds: Bounds::from_corners(
-                    point(text_left, bounds.origin.y),
-                    bounds.bottom_right(),
-                ),
-            };
-            window.with_content_mask(Some(lens_mask), |window| {
+            window.with_content_mask(Some(text_mask), |window| {
                 for lens in &prepaint.lenses {
                     let y = bounds.origin.y + prepaint.map.top(lens.display) - prepaint.scroll_y;
                     let h = prepaint.map.height(lens.display);
@@ -6117,9 +6144,11 @@ impl Element for EditorElement {
                             cx,
                         );
                     }
-                    let _ = s
-                        .shaped
-                        .paint(point(text_x, y), lh, TextAlign::Left, None, window, cx);
+                    window.with_content_mask(Some(text_mask), |window| {
+                        let _ =
+                            s.shaped
+                                .paint(point(text_x, y), lh, TextAlign::Left, None, window, cx);
+                    });
                 }
                 let line_y = bounds.origin.y + height;
                 window.paint_quad(fill(
@@ -6937,5 +6966,224 @@ mod tests {
         assert!(tui_deletion_on(&deletion(5), 4));
         assert!(!tui_deletion_on(&deletion(5), 5));
         assert!(tui_deletion_on(&deletion(0), 0));
+    }
+
+    /// What a view shows with `heads` folded: the foldable rows, the hidden
+    /// ones, each closed fold's rows, text before the mark and tail, and the
+    /// sticky rows for each first row.
+    type Shown = (
+        Vec<(usize, usize)>,
+        Vec<usize>,
+        Vec<(usize, usize, String, String)>,
+        Vec<Vec<usize>>,
+    );
+
+    fn shown(doc: &mut Document, map: &mut DisplayMap) -> Shown {
+        let folds = doc.folds().to_vec();
+        let buffer = &doc.buffer;
+        let count = buffer.line_count();
+        map.move_folds(buffer);
+        map.rebuild(buffer, None);
+        let closed = map.folds.iter().map(|f| {
+            // A line's text keeps the character that ends it, but not an LF.
+            let line = |row| {
+                let ends = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+                buffer.line(row).trim_end_matches(ends).to_string()
+            };
+            let (head, tail) = (line(f.start_row), line(f.end_row));
+            let at = f.inner.start - buffer.line_to_char(f.start_row);
+            let rest = f.inner.end - buffer.line_to_char(f.end_row);
+            (
+                f.start_row,
+                f.end_row,
+                head.chars().take(at).collect(),
+                tail.chars().skip(rest).collect(),
+            )
+        });
+        (
+            folds.iter().map(|f| (f.start_row, f.end_row)).collect(),
+            (0..count).filter(|r| map.is_hidden(*r)).collect(),
+            closed.collect(),
+            (0..count).map(|r| enclosing_heads(&folds, r)).collect(),
+        )
+    }
+
+    fn fold_heads(doc: &mut Document, map: &mut DisplayMap, heads: &[usize]) {
+        for row in heads {
+            let folds = doc.folds().to_vec();
+            let fold = folds
+                .iter()
+                .filter(|f| f.start_row == *row)
+                .max_by_key(|f| f.end_row);
+            let fold = fold.unwrap_or_else(|| panic!("no fold on {row}"));
+            map.folds.push(Folded::from_fold(fold, &doc.buffer));
+        }
+        map.folds.sort_by_key(|f| f.start_row);
+    }
+
+    fn rust_document(text: &str) -> Document {
+        let settings = Settings::parse("{}").unwrap();
+        let path = std::path::PathBuf::from("/nowhere/w2.rs");
+        Document::new(Some(path), text, &settings)
+    }
+
+    #[test]
+    fn a_fold_sits_on_the_rows_the_editor_shows() {
+        let mut doc = rust_document("a\u{c}fn f() {\n x\n}\n");
+        let mut map = DisplayMap::default();
+        fold_heads(&mut doc, &mut map, &[1]);
+        let (folds, hidden, closed, _) = shown(&mut doc, &mut map);
+        assert_eq!(folds, vec![(1, 3)]);
+        assert_eq!(hidden, vec![2, 3], "as in the control");
+        assert_eq!(closed, vec![(1, 3, "fn f() {".into(), "}".into())]);
+    }
+
+    #[test]
+    fn folds_are_those_of_the_same_rows_ended_by_lfs() {
+        // Each `^` is the character; the control has an LF there.
+        let shapes: [(&str, &[&[usize]]); 6] = [
+            ("a^fn f() {| x|}|", &[&[1]]),
+            ("^^fn f() {| x|}^fn g() {| y|}^z|", &[&[2], &[5], &[2, 5]]),
+            ("fn f() {| x^ y^|}^z|", &[&[0]]),
+            (
+                "^mod m {| fn f() {| \u{1F600}^|^ }| fn g() {| }|}|",
+                &[&[1], &[2], &[1, 2]],
+            ),
+            (
+                "/* a^ b| c */^fn f(| a: u8^|) {| x|}|",
+                &[&[0], &[3], &[0, 3]],
+            ),
+            ("struct S {^ a: u8,| b: [u8;^ 2|],|}^", &[&[0]]),
+        ];
+        for c in ["\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            for (shape, heads) in shapes {
+                // One character with every choice, the rest with the last.
+                let from = if c == "\u{c}" { 0 } else { heads.len() - 1 };
+                for heads in &heads[from..] {
+                    // A CRLF is an LF in the buffer.
+                    let lf = if c == "\u{c}" { "\r\n" } else { "\n" };
+                    let text = shape.replace('^', c).replace('|', lf);
+                    // A CR and an LF together end one row.
+                    if c == "\r" && shape.contains("^|") {
+                        continue;
+                    }
+                    let mut special = rust_document(&text);
+                    let mut control = rust_document(&shape.replace(['^', '|'], "\n"));
+                    let mut maps = [DisplayMap::default(), DisplayMap::default()];
+                    for (doc, map) in [&mut special, &mut control].into_iter().zip(&mut maps) {
+                        fold_heads(doc, map, heads);
+                    }
+                    assert_eq!(special.buffer.line_count(), control.buffer.line_count());
+                    // Nothing, before the folds, inside the last closed
+                    // one (a break too), and all of it undone.
+                    let inside = maps[1].folds.last().unwrap().inner.start + 2;
+                    let edits = [
+                        (0, ""),
+                        (0, "q"),
+                        (0, "q\n"),
+                        (inside + 3, "w"),
+                        (inside + 3, "\n"),
+                    ];
+                    let mut cursors = [Cursor::new(&special.buffer), Cursor::new(&control.buffer)];
+                    for (at, new) in edits
+                        .into_iter()
+                        .map(|(a, n)| (a, Some(n)))
+                        .chain([(0, None); 5])
+                    {
+                        let mut seen = Vec::new();
+                        for ((doc, map), cursor) in [&mut special, &mut control]
+                            .into_iter()
+                            .zip(&mut maps)
+                            .zip(&mut cursors)
+                        {
+                            match new {
+                                Some("") => {}
+                                Some(new) => {
+                                    cursor.set_cursor(&doc.buffer, at);
+                                    cursor.insert(&mut doc.buffer, new);
+                                }
+                                None => {
+                                    cursor.undo(&mut doc.buffer);
+                                }
+                            }
+                            seen.push(shown(doc, map));
+                        }
+                        assert_eq!(seen[0], seen[1], "{text:?} {heads:?} {new:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fold_whose_opener_is_lines_below_its_start_stays_put() {
+        // The tree's own rows: the node starts on the row above its bracket.
+        let settings = Settings::parse("{}").unwrap();
+        for (name, text) in [("w2.md", "t\n[]"), ("w2.toml", "[\n{}d")] {
+            let path = std::path::PathBuf::from("/nowhere").join(name);
+            let mut doc = Document::new(Some(path), text, &settings);
+            let mut map = DisplayMap::default();
+            fold_heads(&mut doc, &mut map, &[0]);
+            let before = shown_rows(&mut doc, &mut map);
+            assert_eq!(before, (vec![(0, 1)], vec![(0, 1)], vec![1]), "{text:?}");
+            // Nothing is inside it, so an edit elsewhere unfolds it.
+            let mut cursor = Cursor::new(&doc.buffer);
+            cursor.set_cursor(&doc.buffer, 0);
+            cursor.insert(&mut doc.buffer, " ");
+            let (_, closed, hidden) = shown_rows(&mut doc, &mut map);
+            assert_eq!((closed, hidden), (vec![], vec![]), "{text:?}");
+        }
+    }
+
+    /// The foldable rows, the closed folds' and the hidden ones.
+    #[allow(clippy::type_complexity)]
+    fn shown_rows(
+        doc: &mut Document,
+        map: &mut DisplayMap,
+    ) -> (Vec<(usize, usize)>, Vec<(usize, usize)>, Vec<usize>) {
+        let rows = doc.folds().iter().map(|f| (f.start_row, f.end_row));
+        let rows = rows.collect();
+        map.move_folds(&doc.buffer);
+        map.rebuild(&doc.buffer, None);
+        (
+            rows,
+            map.folds.iter().map(|f| (f.start_row, f.end_row)).collect(),
+            (0..doc.buffer.line_count())
+                .filter(|r| map.is_hidden(*r))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_fold_starts_on_the_row_its_hidden_text_does() {
+        let settings = Settings::parse("{}").unwrap();
+        for (name, text, folded) in [
+            ("w2.md", "# T\u{c}x\nb\n", (1, 2, "x", "")),
+            ("w2.toml", "[a]\u{b}\n] # c\nd = 1\n", (1, 3, "", "")),
+        ] {
+            let path = std::path::PathBuf::from("/nowhere").join(name);
+            let mut doc = Document::new(Some(path), text, &settings);
+            let mut map = DisplayMap::default();
+            let folds = doc.folds().to_vec();
+            assert_eq!(
+                (folds[0].start_row, folds[0].end_row),
+                (folded.0, folded.1),
+                "{text:?}"
+            );
+            fold_heads(&mut doc, &mut map, &[folded.0]);
+            let before = shown(&mut doc, &mut map);
+            assert_eq!(before.1, (folded.0 + 1..=folded.1).collect::<Vec<_>>());
+            assert_eq!(
+                before.2,
+                vec![(folded.0, folded.1, folded.2.into(), folded.3.into())]
+            );
+            // An edit elsewhere leaves a closed fold where it is.
+            let mut cursor = Cursor::new(&doc.buffer);
+            let end = doc.buffer.len_chars();
+            cursor.set_cursor(&doc.buffer, end);
+            cursor.insert(&mut doc.buffer, "q");
+            let after = shown(&mut doc, &mut map);
+            assert_eq!((after.1, after.2), (before.1, before.2), "{text:?}");
+        }
     }
 }

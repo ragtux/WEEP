@@ -34,27 +34,34 @@ impl Query {
         } else {
             regex::escape(pattern)
         };
+        let compile = |source: &str| {
+            regex::RegexBuilder::new(source)
+                .case_insensitive(!options.case_sensitive)
+                .multi_line(true)
+                .build()
+                .map_err(|e| {
+                    let text = e.to_string();
+                    text.lines()
+                        .last()
+                        .unwrap_or("bad pattern")
+                        .trim()
+                        .to_string()
+                })
+        };
+        // On its own first: `a)|(b` is an error, not two halves of a
+        // pattern that the whole-word wrapper completes.
+        let mut re = compile(&source)?;
         if options.whole_word {
             // Not `\b`: a query starting or ending in punctuation must still
             // match when its neighbours are not word characters.
             source = format!("(?:^|[^\\w])({source})(?:[^\\w]|$)");
+            re = compile(&source)?;
         }
-        let re = regex::RegexBuilder::new(&source)
-            .case_insensitive(!options.case_sensitive)
-            .multi_line(true)
-            .build()
-            .map_err(|e| {
-                let text = e.to_string();
-                text.lines()
-                    .last()
-                    .unwrap_or("bad pattern")
-                    .trim()
-                    .to_string()
-            })?;
         Ok(Query { re, options })
     }
 
-    /// Every match in `text` (the buffer's LF text), as char ranges.
+    /// Every match in `text` (the buffer's LF text), as char ranges; never
+    /// an empty one. Each pass moves forward, so the search always ends.
     pub fn find_all(&self, text: &str) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut byte_to_char = ByteToChar::new(text);
@@ -65,9 +72,9 @@ impl Query {
             };
             let whole = caps.get(0).unwrap();
             let m = if self.options.whole_word {
-                caps.get(1).unwrap()
+                caps.get(1)
             } else {
-                whole
+                Some(whole)
             };
             if whole.end() == whole.start() {
                 // An empty match (regex `a*`): step over one char.
@@ -75,6 +82,24 @@ impl Query {
                     break;
                 }
                 start = whole.end() + text[whole.end()..].chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            let Some(m) = m else {
+                // No word in it: on after the match, which is not empty.
+                start = whole.end();
+                continue;
+            };
+            if m.is_empty() {
+                // Only the word is empty (whole words and `a*`, `^`, `()`),
+                // not its neighbours. Its end may be the neighbour of the
+                // next word, so resume there unless that stands still.
+                if m.end() > start {
+                    start = m.end();
+                } else if let Some(c) = text[m.end()..].chars().next() {
+                    start = m.end() + c.len_utf8();
+                } else {
+                    break;
+                }
                 continue;
             }
             out.push(byte_to_char.convert(m.start())..byte_to_char.convert(m.end()));
@@ -224,6 +249,74 @@ mod tests {
     fn char_offsets_not_bytes() {
         let t = "ééé x";
         assert_eq!(find(t, "x", SearchOptions::default()), vec![4..5]);
+    }
+
+    /// `find_all` with whole-word and regex on, failing the test instead
+    /// of hanging it when the search does not end.
+    fn find_words(text: &str, pattern: &str) -> Vec<Range<usize>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (text, pattern) = (text.to_string(), pattern.to_string());
+        let name = format!("{pattern:?} in {text:?}");
+        std::thread::spawn(move || {
+            let options = SearchOptions {
+                whole_word: true,
+                regex: true,
+                ..Default::default()
+            };
+            let query = Query::new(&pattern, options).unwrap();
+            let _ = tx.send(query.find_all(&text));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("{name} did not finish"))
+    }
+
+    #[test]
+    fn empty_whole_word_matches_move_forward_and_are_not_returned() {
+        assert_eq!(find_words("x  a ", "a*"), vec![3..4]);
+        assert_eq!(find_words("b  a a", "a*"), vec![3..4, 5..6]);
+        let text = "a\u{1F600}b \u{1F601} x";
+        assert_eq!(find_words(text, "a*"), vec![0..1]);
+        assert_eq!(find_words(text, "x*"), vec![6..7]);
+        for pattern in ["^", "\\B", "()"] {
+            assert_eq!(
+                find_words(text, pattern),
+                Vec::<Range<usize>>::new(),
+                "{pattern}"
+            );
+        }
+        let text = "aaa bbb\n\naaa";
+        assert_eq!(find_words(text, "a*"), vec![0..3, 9..12]);
+        for pattern in ["^", "\\B", "()", "x*"] {
+            assert_eq!(
+                find_words(text, pattern),
+                Vec::<Range<usize>>::new(),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_must_compile_on_its_own() {
+        for pattern in ["a)|(b", "a)(b", ")(", "a)"] {
+            let options = |whole_word| SearchOptions {
+                whole_word,
+                regex: true,
+                ..Default::default()
+            };
+            // The same error with whole words on as without.
+            let plain = Query::new(pattern, options(false)).unwrap_err();
+            let words = Query::new(pattern, options(true)).map(|q| q.find_all("b a"));
+            assert_eq!(words, Err(plain.clone()), "{pattern}");
+            assert!(!plain.is_empty());
+        }
+        // Taken literally, it is a text like any other.
+        let options = SearchOptions {
+            whole_word: true,
+            ..Default::default()
+        };
+        assert_eq!(find("x a)|(b y", "a)|(b", options), vec![2..7]);
+        // The user's own groups come after the word's.
+        assert_eq!(find_words("b a", "(a)|(b)"), vec![0..1, 2..3]);
     }
 
     #[test]

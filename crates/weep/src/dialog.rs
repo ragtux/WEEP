@@ -92,6 +92,17 @@ impl ConfirmDialog {
         }
     }
 
+    /// Whether `event` is Escape or the Cancel button.
+    pub fn cancels(&self, event: &DialogEvent) -> bool {
+        match event {
+            DialogEvent::Chosen(ix) => self
+                .buttons
+                .get(*ix)
+                .is_some_and(|b| b.label.as_ref() == "Cancel"),
+            DialogEvent::Cancelled => true,
+        }
+    }
+
     fn choose(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.buttons.len() {
             cx.emit(DialogEvent::Chosen(ix));

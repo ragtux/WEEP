@@ -38,6 +38,7 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The id of a request WEEP sent; its response carries it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -128,6 +129,9 @@ enum State {
     Failed,
     Exited,
 }
+
+/// How long a server whose output ended may take to exit by itself.
+const EXIT_GRACE: Duration = Duration::from_millis(100);
 
 pub struct Client {
     name: String,
@@ -361,6 +365,26 @@ impl Client {
         self.state = State::Exited;
     }
 
+    /// The exit code of a server whose output ended. One that is exiting
+    /// gets [`EXIT_GRACE`] to finish; one still running then (its output
+    /// was not the protocol, say, and it waits for input) is of no more
+    /// use and is killed: the owner polls on its UI thread, so this must
+    /// not wait for a server that may never exit.
+    fn end_child(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status.code(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => break,
+            }
+        }
+        self.child.kill().ok()?;
+        self.child.wait().ok()?.code()
+    }
+
     /// Everything that arrived since the last poll.
     pub fn poll(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
@@ -380,10 +404,7 @@ impl Client {
         }
         if closed && !self.exit_reported {
             self.exit_reported = true;
-            let code = match self.child.try_wait() {
-                Ok(Some(status)) => status.code(),
-                _ => self.child.wait().ok().and_then(|s| s.code()),
-            };
+            let code = self.end_child();
             if self.state == State::Starting {
                 events.push(Event::Failed(format!(
                     "{} exited before it was initialized",
@@ -821,18 +842,40 @@ mod tests {
     use super::*;
     use lsp_types::notification::{DidChangeTextDocument, DidOpenTextDocument};
     use lsp_types::request::{
-        CodeLensRequest, CodeLensResolve, Completion, GotoDefinition, HoverRequest,
+        CodeLensRequest, CodeLensResolve, Completion, GotoDefinition, HoverRequest, Rename,
         SemanticTokensFullRequest,
     };
     use lsp_types::{
-        CodeLens, CodeLensParams, CompletionParams, CompletionResponse,
+        CodeLens, CodeLensParams, CompletionParams, CompletionResponse, CompletionTextEdit,
         DidChangeTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-        GotoDefinitionResponse, Hover, HoverParams, PartialResultParams, SemanticTokensParams,
-        SemanticTokensResult, TextDocumentContentChangeEvent, TextDocumentItem,
-        VersionedTextDocumentIdentifier,
+        GotoDefinitionResponse, Hover, HoverParams, PartialResultParams, RenameParams,
+        SemanticTokensParams, SemanticTokensResult, TextDocumentContentChangeEvent,
+        TextDocumentItem, VersionedTextDocumentIdentifier, WorkspaceEdit,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+
+    /// The output ends (no `Content-Length`) while the process runs on,
+    /// its stdin still open.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_outlives_its_output_does_not_block_poll() {
+        let command = crate::ServerCommand {
+            name: "banner".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+        let start = Instant::now();
+        let mut events = Vec::new();
+        while !events.iter().any(|e| matches!(e, Event::Exited(_))) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{events:?}");
+            std::thread::sleep(Duration::from_millis(5));
+            events.extend(client.poll());
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(events.iter().any(|e| matches!(e, Event::Failed(_))));
+    }
 
     #[test]
     fn settings_nest_by_dots() {
@@ -1055,22 +1098,33 @@ mod tests {
                     text: changed,
                 }],
             });
-        let completion: Option<CompletionResponse> =
-            h.ask::<Completion, _>(120, || CompletionParams {
-                text_document_position: text_position(uri.clone(), 6, 10),
-                work_done_progress_params: no_progress(),
-                partial_result_params: PartialResultParams::default(),
-                context: None,
-            });
-        let items = match completion.expect("completions") {
-            CompletionResponse::Array(items) => items,
-            CompletionResponse::List(list) => list.items,
-        };
-        assert!(
-            items.iter().any(|i| i.label.starts_with("pow")),
-            "u32 methods expected, got {:?}",
-            items.iter().map(|i| &i.label).take(10).collect::<Vec<_>>()
-        );
+        // The progress ends can come before the standard library is loaded:
+        // until it is, the list holds only the postfix snippets (`ref`,
+        // `refm`, ...), so ask again until `u32`'s methods are there.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+            let completion: Option<CompletionResponse> =
+                h.ask::<Completion, _>(left.max(1), || CompletionParams {
+                    text_document_position: text_position(uri.clone(), 6, 10),
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: PartialResultParams::default(),
+                    context: None,
+                });
+            let items = match completion.expect("completions") {
+                CompletionResponse::Array(items) => items,
+                CompletionResponse::List(list) => list.items,
+            };
+            if items.iter().any(|i| i.label.starts_with("pow")) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "u32 methods expected, got {:?}",
+                items.iter().map(|i| &i.label).take(10).collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
 
         let tokens: Option<SemanticTokensResult> =
             h.ask::<SemanticTokensFullRequest, _>(120, || SemanticTokensParams {
@@ -1116,6 +1170,75 @@ mod tests {
             .iter()
             .filter(|l| l.range.start.line == 4)
             .all(|l| !crate::lens::shows(l)));
+
+        // Rows end at an LF alone: the symbol at the offset is the one
+        // renamed and completed, whatever breaks a rope's lines above it.
+        let encoding = h.client.encoding();
+        let mut version = 1;
+        for c in [
+            "\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n",
+        ] {
+            let mut change = |h: &mut Harness, text: &str| {
+                version += 1;
+                h.client
+                    .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier {
+                            uri: uri.clone(),
+                            version,
+                        },
+                        content_changes: vec![TextDocumentContentChangeEvent {
+                            range: None,
+                            range_length: None,
+                            text: text.into(),
+                        }],
+                    });
+            };
+            let text = format!("{c}struct A;\nstruct B;\nfn main() {{}}\n");
+            change(&mut h, &text);
+            let at = text.chars().position(|c| c == 'A').unwrap();
+            let edit: WorkspaceEdit = h
+                .ask::<Rename, _>(60, || RenameParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(&text, at, encoding),
+                    },
+                    new_name: "C".into(),
+                    work_done_progress_params: no_progress(),
+                })
+                .expect("a rename");
+            let files = crate::workspace_edit_files(&edit);
+            assert_eq!(files.len(), 1, "{c:?}");
+            let renamed = crate::apply(&text, &crate::changes(&text, &files[0].edits, encoding));
+            assert_eq!(renamed, text.replace('A', "C"), "{c:?}");
+
+            let text = format!(
+                "struct Abcd;{c}fn p() {{}}\nfn f() {{ Abc }}\nfn g() {{ Abc }}\nfn main() {{}}\n"
+            );
+            change(&mut h, &text);
+            let caret = text[..text.find("f() { Abc").unwrap()].chars().count() + 9;
+            let items: CompletionResponse = h
+                .ask::<Completion, _>(60, || CompletionParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(&text, caret, encoding),
+                    },
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: PartialResultParams::default(),
+                    context: None,
+                })
+                .expect("completions");
+            let items = match items {
+                CompletionResponse::Array(items) => items,
+                CompletionResponse::List(list) => list.items,
+            };
+            let item = items.iter().find(|i| i.label == "Abcd").expect("Abcd");
+            let range = match item.text_edit.as_ref().expect("an edit") {
+                CompletionTextEdit::Edit(e) => e.range,
+                CompletionTextEdit::InsertAndReplace(e) => e.replace,
+            };
+            let range = crate::edits::LineIndex::new(&text).range(range, encoding);
+            assert_eq!(range, caret - 3..caret, "{c:?}");
+        }
 
         h.client.shutdown();
         let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));

@@ -3,7 +3,7 @@
 //! takes them through its cursor in one undo step and a closed file is
 //! rewritten on disk.
 
-use crate::position::{column_from_lsp, Encoding};
+use crate::position::{column_from_lsp, column_to_lsp, Encoding};
 use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, Url, WorkspaceEdit};
 use std::ops::Range;
 
@@ -15,7 +15,15 @@ pub struct TextChange {
 }
 
 /// The lines of a text as char offsets, for position lookups (built once,
-/// then every token or diagnostic of a response resolves in O(1)).
+/// then every token or diagnostic of a response resolves in O(1)). Every
+/// position sent to a server or received from one is converted here, in
+/// the text the server has (an open document's as it was sent, a closed
+/// file's as it is on disk).
+///
+/// Rows are the server's, as rust-analyzer counts them: only an LF ends
+/// one, with the one CR right before it. Any other CR, and a form feed, VT,
+/// NEL, LS or PS, is a char of its row. A rope breaks its lines at those
+/// too, so a server's row is never one of its rows.
 pub struct LineIndex<'a> {
     lines: Vec<&'a str>,
     starts: Vec<usize>,
@@ -24,12 +32,17 @@ pub struct LineIndex<'a> {
 
 impl<'a> LineIndex<'a> {
     pub fn new(text: &'a str) -> Self {
-        let lines: Vec<&str> = text.split('\n').collect();
+        let mut lines: Vec<&str> = text.split('\n').collect();
         let mut starts = Vec::with_capacity(lines.len());
         let mut at = 0;
         for line in &lines {
             starts.push(at);
             at += line.chars().count() + 1;
+        }
+        // The last row ends with the text, whatever its last char.
+        let ended = lines.len() - 1;
+        for line in &mut lines[..ended] {
+            *line = line.strip_suffix('\r').unwrap_or(line);
         }
         LineIndex {
             lines,
@@ -44,8 +57,27 @@ impl<'a> LineIndex<'a> {
         if row >= self.lines.len() {
             return self.len;
         }
-        let line = self.lines[row].trim_end_matches('\r');
-        self.starts[row] + column_from_lsp(line, position.character, encoding)
+        self.starts[row] + column_from_lsp(self.lines[row], position.character, encoding)
+    }
+
+    /// The position of a char offset (clamped to the text; one between a CR
+    /// and its LF goes before the CR).
+    pub fn position(&self, offset: usize, encoding: Encoding) -> lsp_types::Position {
+        let row = self.row_at(offset.min(self.len));
+        let column = offset - self.starts[row].min(offset);
+        let character = column_to_lsp(self.lines[row], column, encoding);
+        lsp_types::Position::new(row as u32, character)
+    }
+
+    /// The row a char offset is in.
+    fn row_at(&self, offset: usize) -> usize {
+        self.starts.partition_point(|start| *start <= offset) - 1
+    }
+
+    /// A row's chars, without its break; `None` past the last row.
+    pub fn row(&self, row: usize) -> Option<Range<usize>> {
+        let start = *self.starts.get(row)?;
+        Some(start..start + self.lines[row].chars().count())
     }
 
     /// A range as char offsets.
@@ -55,9 +87,9 @@ impl<'a> LineIndex<'a> {
         start..end
     }
 
-    /// The row's text (without a trailing CR), for column conversions.
+    /// The row's text (without its break), for column conversions.
     pub fn line(&self, row: usize) -> Option<&'a str> {
-        self.lines.get(row).map(|l| l.trim_end_matches('\r'))
+        self.lines.get(row).copied()
     }
 
     pub fn line_count(&self) -> usize {
@@ -68,6 +100,11 @@ impl<'a> LineIndex<'a> {
 /// The char offset of an LSP position in `text`.
 pub fn offset_of(text: &str, position: lsp_types::Position, encoding: Encoding) -> usize {
     LineIndex::new(text).offset(position, encoding)
+}
+
+/// The LSP position of a char offset in `text`.
+pub fn position_of(text: &str, offset: usize, encoding: Encoding) -> lsp_types::Position {
+    LineIndex::new(text).position(offset, encoding)
 }
 
 /// `edits` as char-range changes in `text`, sorted by start; edits that
@@ -202,6 +239,80 @@ mod tests {
         assert_eq!(offset_of(text, Position::new(9, 0), Encoding::Utf8), 5);
         assert_eq!(offset_of(text, Position::new(1, 9), Encoding::Utf8), 5);
         assert_eq!(offset_of(text, Position::new(0, 9), Encoding::Utf8), 2);
+    }
+
+    #[test]
+    fn a_row_ends_before_its_break() {
+        // What rust-analyzer 2026-06-01 answers for a `//` comment's end.
+        for (text, row, end, column) in [
+            ("// end\r", 0, 7, 7),
+            ("// c\r\r\nx", 0, 5, 5),
+            ("// c\r\r\r\nx", 0, 6, 6),
+            ("// c\r\nx", 0, 4, 4),
+            ("// c\nx", 0, 4, 4),
+            ("\u{1F600}\r\r\nx", 0, 2, 3),
+            ("a\n\u{1F600}\r", 1, 4, 3),
+        ] {
+            let offset = |character| {
+                let position = Position::new(row, character);
+                offset_of(text, position, Encoding::Utf16)
+            };
+            assert_eq!(offset(column), end, "{text:?}");
+            // Past the end of the row, its end.
+            assert_eq!(offset(99), end, "{text:?}");
+            let index = LineIndex::new(text);
+            assert_eq!(index.row(row as usize).map(|r| r.end), Some(end));
+            assert_eq!(
+                index.position(end, Encoding::Utf16),
+                Position::new(row, column)
+            );
+        }
+        // Between a CR and its LF: before the CR.
+        for (text, offset, expected) in [("ab\r\nc", 3, 2), ("ab\r\r\nc", 4, 3)] {
+            let position = position_of(text, offset, Encoding::Utf8);
+            assert_eq!(position, Position::new(0, expected), "{text:?}");
+        }
+        // The whole first row replaced: only its break stays.
+        let edits = [edit(0, 0, 0, 5, "x")];
+        let text = "// c\r\r\nb\r\n";
+        let changed = apply(text, &changes(text, &edits, Encoding::Utf8));
+        assert_eq!(changed, "x\r\nb\r\n");
+    }
+
+    #[test]
+    fn every_valid_position_comes_back() {
+        let alphabet = [
+            'a',
+            '\n',
+            '\r',
+            '\u{c}',
+            '\u{b}',
+            '\u{85}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{e9}',
+            '\u{1F600}',
+        ];
+        for n in 0..10usize.pow(4) {
+            let text: String = (0..4).map(|i| alphabet[n / 10usize.pow(i) % 10]).collect();
+            let index = LineIndex::new(&text);
+            assert_eq!(index.line_count(), text.matches('\n').count() + 1);
+            let chars: Vec<char> = text.chars().collect();
+            for offset in 0..=chars.len() {
+                let in_crlf = offset > 0 && chars[offset - 1..].starts_with(&['\r', '\n']);
+                let expected = offset - usize::from(in_crlf);
+                for encoding in [Encoding::Utf8, Encoding::Utf16, Encoding::Utf32] {
+                    let position = index.position(offset, encoding);
+                    let row = chars[..offset].iter().filter(|c| **c == '\n').count();
+                    assert_eq!(position.line as usize, row, "{text:?} {offset}");
+                    let back = index.offset(position, encoding);
+                    assert_eq!(back, expected, "{text:?} {offset} {encoding:?}");
+                }
+            }
+            // Past the end of the text.
+            let end = index.position(chars.len(), Encoding::Utf16);
+            assert_eq!(index.position(99, Encoding::Utf16), end);
+        }
     }
 
     #[test]

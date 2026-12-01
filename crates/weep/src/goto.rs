@@ -39,7 +39,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use weep_search::{fuzzy_match, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery};
+use weep_search::{
+    fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery, Results,
+};
 use weep_syntax::Symbol;
 
 /// Fleet's result limit (its Search tool stores 100).
@@ -284,6 +286,8 @@ pub enum GotoEvent {
     },
     /// Text Search: replace the selected match alone.
     ReplaceOne {
+        /// The query that found the match.
+        query: GrepQuery,
         path: PathBuf,
         row: usize,
         range: Range<usize>,
@@ -303,7 +307,7 @@ struct TextSearch {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
-    results: Vec<FileMatches>,
+    results: Results,
     error: Option<String>,
     searching: bool,
     generation: u64,
@@ -418,7 +422,7 @@ impl GotoPanel {
                 case_sensitive: false,
                 whole_word: false,
                 regex: false,
-                results: Vec::new(),
+                results: Results::default(),
                 error: None,
                 searching: false,
                 generation: 0,
@@ -907,10 +911,13 @@ impl GotoPanel {
     }
 
     fn search_now(&mut self, cx: &mut Context<Self>) {
+        // A search of its own: one still running (or a debounced one still
+        // waiting) no longer lands.
+        self.search.generation += 1;
         let query = match self.grep_query(cx) {
             Ok(q) => q,
             Err(message) => {
-                self.search.results.clear();
+                self.search.results = Results::default();
                 self.search.error = (!message.is_empty()).then_some(message);
                 self.search.searching = false;
                 self.rows.clear();
@@ -926,7 +933,7 @@ impl GotoPanel {
         let generation = self.search.generation;
         cx.spawn(async move |this, cx| {
             let found = cx
-                .background_spawn(async move { query.search(&root, &overrides) })
+                .background_spawn(async move { Results::search(query, &root, &overrides) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.search.generation != generation {
@@ -950,7 +957,7 @@ impl GotoPanel {
     /// the match highlighted, `file:line` at the right.
     fn match_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        for file in &self.search.results {
+        for file in self.search.results.files() {
             let name = file_name(&file.path);
             for line in &file.lines {
                 let trimmed_start = line.text.len() - line.text.trim_start().len();
@@ -1000,16 +1007,13 @@ impl GotoPanel {
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Ok(query) = self.grep_query(cx) else {
+        let Some((query, files)) = self.search.results.to_replace() else {
             return;
         };
-        if self.search.results.is_empty() {
-            return;
-        }
         cx.emit(GotoEvent::ReplaceAll {
             query,
             replacement: self.search.replace.read(cx).text().to_string(),
-            files: self.search.results.iter().map(|f| f.path.clone()).collect(),
+            files,
         });
     }
 
@@ -1019,7 +1023,11 @@ impl GotoPanel {
             ..
         })) = self.rows.get(self.selected)
         {
+            let Some(query) = self.search.results.query().cloned() else {
+                return;
+            };
             cx.emit(GotoEvent::ReplaceOne {
+                query,
                 path: path.clone(),
                 row: *row,
                 range: range.clone(),
@@ -1045,8 +1053,14 @@ impl GotoPanel {
         if self.query(cx).trim().is_empty() {
             return "".into();
         }
-        let results: usize = self.search.results.iter().map(FileMatches::count).sum();
-        let files = self.search.results.len();
+        let results: usize = self
+            .search
+            .results
+            .files()
+            .iter()
+            .map(FileMatches::count)
+            .sum();
+        let files = self.search.results.files().len();
         if results == 0 {
             "No results".into()
         } else {
@@ -1101,14 +1115,8 @@ impl GotoPanel {
             Where::Start => e.goto(0, 0, cx),
             Where::Bytes(range) => e.select_bytes(range, cx),
             Where::Line(row, range) => {
-                let chars = {
-                    let b = &e.document.read(cx).buffer;
-                    let line_start = b.line_to_char(row);
-                    let line = b.line(row);
-                    let count =
-                        |byte: usize| line.get(..byte).map(|s| s.chars().count()).unwrap_or(0);
-                    line_start + count(range.start)..line_start + count(range.end)
-                };
+                let text = e.document.read(cx).buffer.text();
+                let chars = match_chars(&text, row, &range);
                 e.select_range(chars, cx);
             }
         });

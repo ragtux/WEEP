@@ -21,6 +21,9 @@ pub struct Fold {
     /// for a markdown section or TOML table: from the end of the first line to
     /// the node's end, trailing blank lines excluded).
     pub inner: Range<usize>,
+    /// The bytes `start_row` and `end_row` are the tree's rows of. The tree
+    /// starts a row at `\n` only; the editor's rows come from these.
+    pub ends: Range<usize>,
 }
 
 /// A parsed document: the tree plus the parser that produced it, kept so a
@@ -216,7 +219,9 @@ impl SyntaxTree {
             true
         });
         folds.sort_by_key(|f| (f.start_row, f.inner.start, Reverse(f.inner.end)));
-        folds.dedup();
+        folds.dedup_by(|a, b| {
+            (a.start_row, a.end_row, &a.inner) == (b.start_row, b.end_row, &b.inner)
+        });
         folds
     }
 
@@ -334,6 +339,7 @@ fn bracket_fold(node: Node<'_>) -> Option<Fold> {
         start_row,
         end_row,
         inner: first.end_byte()..last.start_byte(),
+        ends: node.start_byte()..last.start_byte(),
     })
 }
 
@@ -352,6 +358,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 start_row,
                 end_row,
                 inner: range.start + 2..range.end - 2,
+                ends: range.clone(),
             })
         }
         (Language::Markdown, "section") => {
@@ -382,6 +389,7 @@ fn line_region_fold(node: Node<'_>, text: &str) -> Option<Fold> {
         start_row,
         end_row,
         inner: first_line_end..trimmed_end,
+        ends: range.start..trimmed_end,
     })
 }
 
@@ -402,6 +410,11 @@ pub fn enclosing_heads(folds: &[Fold], row: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(folds: &[Fold]) -> Vec<(usize, usize, Range<usize>)> {
+        let row = |f: &Fold| (f.start_row, f.end_row, f.inner.clone());
+        folds.iter().map(row).collect()
+    }
 
     const RUST: &str = "fn main() {\n    let s = \"a)\";\n    foo(1, (2, 3));\n    if s.is_empty() {\n        bar();\n    }\n}\n";
 
@@ -498,18 +511,10 @@ mod tests {
         let outer_close = RUST.rfind('}').unwrap();
         let inner_close = RUST[..outer_close].rfind('}').unwrap();
         assert_eq!(
-            folds,
+            rows(&folds),
             vec![
-                Fold {
-                    start_row: 0,
-                    end_row: 6,
-                    inner: at(RUST, "{") + 1..outer_close,
-                },
-                Fold {
-                    start_row: 3,
-                    end_row: 5,
-                    inner: at(RUST, "{\n        bar") + 1..inner_close,
-                },
+                (0, 6, at(RUST, "{") + 1..outer_close),
+                (3, 5, at(RUST, "{\n        bar") + 1..inner_close),
             ]
         );
     }
@@ -520,23 +525,11 @@ mod tests {
         let tree = parse(Language::Rust, src);
         let folds = tree.folds(src);
         assert_eq!(
-            folds,
+            rows(&folds),
             vec![
-                Fold {
-                    start_row: 0,
-                    end_row: 1,
-                    inner: 2..at(src, "*/"),
-                },
-                Fold {
-                    start_row: 2,
-                    end_row: 4,
-                    inner: at(src, "{\n    x") + 1..at(src, "}\nuse"),
-                },
-                Fold {
-                    start_row: 5,
-                    end_row: 8,
-                    inner: at(src, "{\n    b") + 1..at(src, "};"),
-                },
+                (0, 1, 2..at(src, "*/")),
+                (2, 4, at(src, "{\n    x") + 1..at(src, "}\nuse")),
+                (5, 8, at(src, "{\n    b") + 1..at(src, "};")),
             ]
         );
     }
@@ -546,18 +539,10 @@ mod tests {
         let tree = parse(Language::Json, JSON);
         let folds = tree.folds(JSON);
         assert_eq!(
-            folds,
+            rows(&folds),
             vec![
-                Fold {
-                    start_row: 0,
-                    end_row: 6,
-                    inner: 1..JSON.rfind('}').unwrap(),
-                },
-                Fold {
-                    start_row: 1,
-                    end_row: 4,
-                    inner: at(JSON, "[") + 1..at(JSON, "]"),
-                },
+                (0, 6, 1..JSON.rfind('}').unwrap()),
+                (1, 4, at(JSON, "[") + 1..at(JSON, "]")),
             ]
         );
     }
@@ -568,18 +553,10 @@ mod tests {
         let folds = tree.folds(MARKDOWN);
         let end = MARKDOWN.trim_end().len();
         assert_eq!(
-            folds,
+            rows(&folds),
             vec![
-                Fold {
-                    start_row: 0,
-                    end_row: 4,
-                    inner: "# One".len()..end,
-                },
-                Fold {
-                    start_row: 3,
-                    end_row: 4,
-                    inner: at(MARKDOWN, "## Two") + "## Two".len()..end,
-                },
+                (0, 4, "# One".len()..end),
+                (3, 4, at(MARKDOWN, "## Two") + "## Two".len()..end),
             ]
         );
     }
@@ -589,18 +566,10 @@ mod tests {
         let tree = parse(Language::Toml, TOML);
         let folds = tree.folds(TOML);
         assert_eq!(
-            folds,
+            rows(&folds),
             vec![
-                Fold {
-                    start_row: 0,
-                    end_row: 1,
-                    inner: 3..at(TOML, "x = 1") + 5,
-                },
-                Fold {
-                    start_row: 3,
-                    end_row: 4,
-                    inner: at(TOML, "[b]") + 3..TOML.trim_end().len(),
-                },
+                (0, 1, 3..at(TOML, "x = 1") + 5),
+                (3, 4, at(TOML, "[b]") + 3..TOML.trim_end().len()),
             ]
         );
     }

@@ -26,7 +26,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use weep_search::{FileMatches, GrepOptions, GrepQuery};
+use weep_search::{FileMatches, GrepOptions, GrepQuery, Results};
 
 /// Fleet's stored result limit.
 const RESULT_LIMIT: usize = 100;
@@ -76,7 +76,7 @@ pub struct SearchTool {
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
-    results: Vec<FileMatches>,
+    results: Results,
     collapsed: HashSet<PathBuf>,
     selected: Option<Row>,
     error: Option<String>,
@@ -131,7 +131,7 @@ impl SearchTool {
             case_sensitive: false,
             whole_word: false,
             regex: false,
-            results: Vec::new(),
+            results: Results::default(),
             collapsed: HashSet::new(),
             selected: None,
             error: None,
@@ -211,10 +211,13 @@ impl SearchTool {
 
     /// Runs the search on the background executor; the results land here.
     pub fn search_now(&mut self, cx: &mut Context<Self>) {
+        // A search of its own: one still running (or a debounced one still
+        // waiting) no longer lands.
+        self.generation += 1;
         let query = match self.current_query(cx) {
             Ok(q) => q,
             Err(message) => {
-                self.results.clear();
+                self.results = Results::default();
                 self.error = (!message.is_empty()).then_some(message);
                 self.searching = false;
                 self.truncated = false;
@@ -230,13 +233,14 @@ impl SearchTool {
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let found = cx
-                .background_spawn(async move { query.search(&root, &overrides) })
+                .background_spawn(async move { Results::search(query, &root, &overrides) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                this.truncated = found.iter().map(|f| f.lines.len()).sum::<usize>() >= RESULT_LIMIT;
+                this.truncated =
+                    found.files().iter().map(|f| f.lines.len()).sum::<usize>() >= RESULT_LIMIT;
                 this.results = found;
                 this.searching = false;
                 this.selected = this.rows().first().copied();
@@ -337,16 +341,13 @@ impl SearchTool {
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let Ok(query) = self.current_query(cx) else {
+        let Some((query, files)) = self.results.to_replace() else {
             return;
         };
-        if self.results.is_empty() {
-            return;
-        }
         cx.emit(SearchToolEvent::ReplaceAll {
             query,
             replacement: self.replace.read(cx).text().to_string(),
-            files: self.results.iter().map(|f| f.path.clone()).collect(),
+            files,
         });
     }
 
@@ -360,7 +361,7 @@ impl SearchTool {
 
     fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        for (f, file) in self.results.iter().enumerate() {
+        for (f, file) in self.results.files().iter().enumerate() {
             rows.push(Row::File(f));
             if !self.collapsed.contains(&file.path) {
                 for l in 0..file.lines.len() {
@@ -372,7 +373,7 @@ impl SearchTool {
     }
 
     fn total_matches(&self) -> usize {
-        self.results.iter().map(FileMatches::count).sum()
+        self.results.files().iter().map(FileMatches::count).sum()
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -402,7 +403,7 @@ impl SearchTool {
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
         match self.selected {
             Some(Row::Line(f, l)) => {
-                let file = &self.results[f];
+                let file = &self.results.files()[f];
                 let line = &file.lines[l];
                 cx.emit(SearchToolEvent::OpenMatch {
                     path: file.path.clone(),
@@ -412,7 +413,7 @@ impl SearchTool {
                 });
             }
             Some(Row::File(f)) => {
-                let path = self.results[f].path.clone();
+                let path = self.results.files()[f].path.clone();
                 if !self.collapsed.remove(&path) {
                     self.collapsed.insert(path);
                 }
@@ -444,7 +445,7 @@ impl SearchTool {
             "".into()
         } else {
             let total = self.total_matches();
-            let files = self.results.len();
+            let files = self.results.files().len();
             match (total, self.truncated) {
                 (0, _) => "No matches".into(),
                 (_, true) => format!("First {RESULT_LIMIT} matches in {files} files").into(),
@@ -471,7 +472,7 @@ impl SearchTool {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let file = &self.results[f];
+        let file = &self.results.files()[f];
         let (name, dir) = self.rel(&file.path);
         let collapsed = self.collapsed.contains(&file.path);
         let selected = self.selected == Some(Row::File(f));
@@ -533,7 +534,7 @@ impl SearchTool {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let line = &self.results[f].lines[l];
+        let line = &self.results.files()[f].lines[l];
         let selected = self.selected == Some(Row::Line(f, l));
         let entity = cx.entity();
         // The line without its indent; the match ranges shift with it.
@@ -986,6 +987,7 @@ impl SearchTool {
         );
         let digits = self
             .results
+            .files()
             .iter()
             .flat_map(|f| f.lines.iter().map(|l| l.row + 1))
             .max()
@@ -1074,7 +1076,7 @@ impl SearchTool {
         theme: &Theme,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let file = &self.results[f];
+        let file = &self.results.files()[f];
         let (name, dir) = self.rel(&file.path);
         let (glyph, glyph_color) = skin::file_glyph(&name, theme);
         let collapsed = self.collapsed.contains(&file.path);
@@ -1151,7 +1153,7 @@ impl SearchTool {
         m: &Metrics,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let file = &self.results[f];
+        let file = &self.results.files()[f];
         let line = &file.lines[l];
         let last = l + 1 == file.lines.len();
         let selected = self.selected == Some(Row::Line(f, l));

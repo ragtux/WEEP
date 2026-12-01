@@ -137,6 +137,11 @@ window background `#090909`, island `#18191B`, selected panel tab
 `#28292B`, selected tree row `#363739`, selected tab fill `#142F4D` with
 border `#0E4F98`, scrollbar thumb `#363739`.
 
+A single click on a folder's arrow in the Files tree opens or closes it;
+elsewhere on the row it only selects (seen in Fleet by the user, 2026-11-30,
+not probed). WEEP's click area is an estimate: the arrow's 16 px box at the
+row's full height, and its cell in the tui skin.
+
 Behaviour the shots showed that WEEP does not do yet (all M1–M3 items,
 listed so the next pass can check them off):
 

@@ -358,6 +358,17 @@ fn humps(chars: &[char]) -> Vec<Range<usize>> {
     out
 }
 
+/// Moves the starts of rows still to be edited past an edit at `at` that
+/// added (or removed) `by` chars. An edit can join a CR to an LF or part
+/// them, which numbers the rows below anew, so a command looks its rows up
+/// before its first edit and follows their starts. What was put in right at
+/// a row's start (after the CR that ends the row above) is in that row.
+fn move_starts<'a>(starts: impl Iterator<Item = &'a mut usize>, at: usize, by: isize) {
+    for start in starts.filter(|start| **start > at) {
+        *start = (*start as isize + by) as usize;
+    }
+}
+
 /// Indents (`on`) or outdents every row in `rows` by one level of `indent`,
 /// keeping `selections` on their text.
 fn indent_rows(
@@ -368,8 +379,32 @@ fn indent_rows(
     indent: Indent,
     on: bool,
 ) {
-    for &row in rows {
-        let line_start = buffer.line_to_char(row);
+    let mut lines: Vec<(usize, usize)> = rows
+        .iter()
+        .map(|&row| {
+            let line = buffer.line(row);
+            let removed = if on {
+                0
+            } else if line.starts_with('\t') {
+                1
+            } else {
+                line.chars()
+                    .take(indent.width)
+                    .take_while(|c| *c == ' ')
+                    .count()
+            };
+            (buffer.line_to_char(row), removed)
+        })
+        .collect();
+    for i in 0..lines.len() {
+        let (line_start, removed) = lines[i];
+        let by = if on {
+            indent.unit().chars().count() as isize
+        } else {
+            -(removed as isize)
+        };
+        let below = lines[i + 1..].iter_mut().map(|(start, _)| start);
+        move_starts(below, line_start, by);
         if on {
             let unit = indent.unit();
             let width = unit.chars().count();
@@ -382,15 +417,6 @@ fn indent_rows(
                 }
             }
         } else {
-            let line = buffer.line(row);
-            let removed = if line.starts_with('\t') {
-                1
-            } else {
-                line.chars()
-                    .take(indent.width)
-                    .take_while(|c| *c == ' ')
-                    .count()
-            };
             if removed == 0 {
                 continue;
             }
@@ -1162,6 +1188,52 @@ impl Cursor {
         self.finish(buffer, tx, join);
     }
 
+    /// Deletes every selection, and at each caret the range `at_caret` gives
+    /// for it, as one undo step. Every range comes from the text before the
+    /// command, and overlapping ones go once: an edit made for one caret
+    /// never changes what another takes. Each selection becomes a caret
+    /// where its range was.
+    fn run_delete(
+        &mut self,
+        buffer: &mut Buffer,
+        at_caret: impl Fn(&Buffer, usize) -> Range<usize>,
+    ) {
+        let mut tx = Transaction {
+            before: self.pairs(),
+            ..Default::default()
+        };
+        let mut items = self.sorted_items();
+        let ranges: Vec<Range<usize>> = items
+            .iter()
+            .map(|item| match item.selection.range() {
+                range if range.is_empty() => at_caret(buffer, range.start),
+                range => range,
+            })
+            .collect();
+        let mut gone: Vec<Range<usize>> = Vec::new();
+        let mut sorted: Vec<_> = ranges.iter().filter(|r| !r.is_empty()).cloned().collect();
+        sorted.sort_by_key(|r| r.start);
+        for range in sorted {
+            match gone.last_mut() {
+                Some(last) if range.start < last.end => last.end = last.end.max(range.end),
+                _ => gone.push(range),
+            }
+        }
+        for range in gone.iter().rev() {
+            buffer.replace_in(&mut tx, range.clone(), "");
+        }
+        for (item, range) in items.iter_mut().zip(&ranges) {
+            let before: usize = gone
+                .iter()
+                .map(|g| g.end.min(range.start).saturating_sub(g.start))
+                .sum();
+            item.selection = Selection::caret(range.start - before);
+            item.goal = None;
+        }
+        self.restore(items);
+        self.finish(buffer, tx, false);
+    }
+
     /// Runs `edit` once with every selection in hand (the primary first),
     /// for the line commands that work on the rows the selections share;
     /// `edit` moves the selections itself.
@@ -1294,21 +1366,14 @@ impl Cursor {
     /// Backspace; with `pairs`, between the two halves of an auto-pair
     /// (`()`, `[]`, `{}`, `""`, `''`) both go.
     pub fn backspace_with(&mut self, buffer: &mut Buffer, pairs: bool) {
-        self.run_edit(buffer, false, |buffer, tx, _, sel| {
-            let range = sel.range();
-            if !range.is_empty() {
-                buffer.replace_in(tx, range.clone(), "");
-                return Selection::caret(range.start);
-            }
-            let at = range.start;
+        self.run_delete(buffer, |buffer, at| {
             if at == 0 {
-                return sel;
+                return at..at;
             }
             let prev = buffer.char_at(at - 1);
             let next = buffer.char_at(at);
             if pairs && prev.is_some_and(|p| closer_of(p).is_some() && closer_of(p) == next) {
-                buffer.replace_in(tx, at - 1..at + 1, "");
-                return Selection::caret(at - 1);
+                return at - 1..at + 1;
             }
             // Inside leading whitespace, back up to the previous tab stop.
             let tab = buffer.indent.width.max(1);
@@ -1325,54 +1390,20 @@ impl Cursor {
             } else {
                 1
             };
-            buffer.replace_in(tx, at - width..at, "");
-            Selection::caret(at - width)
+            at - width..at
         });
     }
 
     pub fn delete(&mut self, buffer: &mut Buffer) {
-        self.run_edit(buffer, false, |buffer, tx, _, sel| {
-            let range = sel.range();
-            if range.is_empty() {
-                if range.start >= buffer.len_chars() {
-                    return sel;
-                }
-                buffer.replace_in(tx, range.start..range.start + 1, "");
-            } else {
-                buffer.replace_in(tx, range.clone(), "");
-            }
-            Selection::caret(range.start)
-        });
+        self.run_delete(buffer, |buffer, at| at..(at + 1).min(buffer.len_chars()));
     }
 
     pub fn delete_word_backward(&mut self, buffer: &mut Buffer) {
-        self.run_edit(buffer, false, |buffer, tx, _, sel| {
-            let range = sel.range();
-            let start = if range.is_empty() {
-                word_left_from(buffer, range.start)
-            } else {
-                range.start
-            };
-            if start < range.end {
-                buffer.replace_in(tx, start..range.end, "");
-            }
-            Selection::caret(start)
-        });
+        self.run_delete(buffer, |buffer, at| word_left_from(buffer, at)..at);
     }
 
     pub fn delete_word_forward(&mut self, buffer: &mut Buffer) {
-        self.run_edit(buffer, false, |buffer, tx, _, sel| {
-            let range = sel.range();
-            let end = if range.is_empty() {
-                word_right_from(buffer, range.start)
-            } else {
-                range.end
-            };
-            if end > range.start {
-                buffer.replace_in(tx, range.start..end, "");
-            }
-            Selection::caret(range.start)
-        });
+        self.run_delete(buffer, |buffer, at| at..word_right_from(buffer, at));
     }
 
     /// A line break that keeps the current line's indentation.
@@ -1509,10 +1540,14 @@ impl Cursor {
                 .iter()
                 .map(|s| buffer.offset_to_point(s.range().start))
                 .collect();
-            for &(first, last) in blocks.iter().rev() {
-                let start = line_range(buffer, first).start;
-                let end = line_range(buffer, last).end;
-                buffer.replace_in(tx, start..end, "");
+            // Looked up before the first is taken out: that can join a CR
+            // to an LF. From the last one up, the earlier stay in place.
+            let ranges: Vec<Range<usize>> = blocks
+                .iter()
+                .map(|&(first, last)| line_range(buffer, first).start..line_range(buffer, last).end)
+                .collect();
+            for range in ranges.into_iter().rev() {
+                buffer.replace_in(tx, range, "");
             }
             let last_row = buffer.line_count().saturating_sub(1);
             for (sel, target) in sels.iter_mut().zip(targets) {
@@ -1576,6 +1611,11 @@ impl Cursor {
                 blocks.into_iter().rev().collect()
             };
             for (first, last) in order {
+                // Moving the blocks above can join a CR to an LF, and rows
+                // past the end then are no longer there to move.
+                if last > buffer.line_count() {
+                    continue;
+                }
                 let block = line_range(buffer, first).start..line_range(buffer, last).end;
                 let other_row = if up { first - 1 } else { last + 1 };
                 let other = line_range(buffer, other_row);
@@ -1633,8 +1673,9 @@ impl Cursor {
                 .map(|l| l.chars().take_while(|c| c.is_whitespace()).count())
                 .min()
                 .unwrap_or(0);
-            for (&row, line) in rows.iter().zip(&lines) {
-                let line_start = buffer.line_to_char(row);
+            let mut starts: Vec<usize> = rows.iter().map(|&r| buffer.line_to_char(r)).collect();
+            for (i, line) in lines.iter().enumerate() {
+                let line_start = starts[i];
                 if all_commented {
                     if line.trim().is_empty() {
                         continue;
@@ -1648,6 +1689,7 @@ impl Cursor {
                     };
                     let at = line_start + lead;
                     buffer.replace_in(tx, at..at + width, "");
+                    move_starts(starts[i + 1..].iter_mut(), at, -(width as isize));
                     for sel in sels.iter_mut() {
                         for pos in [&mut sel.anchor, &mut sel.head] {
                             if *pos >= at + width {
@@ -1661,6 +1703,7 @@ impl Cursor {
                     let at = line_start + indent.min(line.chars().count());
                     buffer.replace_in(tx, at..at, prefix);
                     let width = prefix.chars().count();
+                    move_starts(starts[i + 1..].iter_mut(), at, width as isize);
                     for sel in sels.iter_mut() {
                         for pos in [&mut sel.anchor, &mut sel.head] {
                             if *pos >= at {
@@ -2534,6 +2577,60 @@ mod tests {
         assert_eq!(carets(&p), vec![7]);
     }
 
+    /// Runs `command` on `text`, checks the result and that one undo and
+    /// one redo take it back and forth.
+    fn deletes(
+        text: &str,
+        before: &[(usize, usize)],
+        command: impl Fn(&mut TextEditor),
+        left: &str,
+        after: &[usize],
+    ) {
+        let mut e = selected(text, before);
+        let (selections, primary) = (e.selections(), e.selection());
+        command(&mut e);
+        let carets: Vec<Selection> = after.iter().map(|c| Selection::caret(*c)).collect();
+        assert_eq!((e.text().as_str(), e.selections()), (left, carets.clone()));
+        e.undo();
+        assert_eq!(e.text(), text, "one undo");
+        assert_eq!((e.selections(), e.selection()), (selections, primary));
+        e.redo();
+        assert_eq!((e.text().as_str(), e.selections()), (left, carets));
+    }
+
+    #[test]
+    fn deleting_words_at_several_carets_takes_only_what_each_would() {
+        let back = |e: &mut TextEditor| e.delete_word_backward();
+        deletes("aabb", &[(1, 1), (2, 2)], back, "bb", &[0]);
+        deletes("aa", &[(1, 1), (2, 2)], back, "", &[0]);
+        deletes("aa", &[(0, 1), (2, 2)], back, "", &[0]);
+        deletes("foo bar", &[(7, 7), (2, 2)], back, "o ", &[0, 2]);
+        let forward = |e: &mut TextEditor| e.delete_word_forward();
+        deletes(
+            "one two three",
+            &[(1, 1), (2, 2)],
+            forward,
+            "otwo three",
+            &[1],
+        );
+        deletes("( (", &[(0, 0), (1, 1)], forward, "(", &[0]);
+        deletes("a a", &[(0, 0), (2, 1)], forward, "a", &[0]);
+    }
+
+    #[test]
+    fn backspace_at_several_carets_takes_only_what_each_would() {
+        let spaces = format!("{}x", " ".repeat(8));
+        let plain = |e: &mut TextEditor| e.backspace();
+        // 6 goes back to the tab stop at 4, and so does 8.
+        deletes(&spaces, &[(6, 6), (8, 8)], plain, "    x", &[4]);
+        deletes("abc", &[(1, 1), (2, 2), (3, 3)], plain, "", &[0]);
+        let paired = |e: &mut TextEditor| e.backspace_with(true);
+        // After `(` there is an `a`, so the caret there takes `(` alone.
+        deletes("(a)", &[(1, 1), (2, 2)], paired, ")", &[0]);
+        deletes("()", &[(2, 2), (1, 1)], paired, "", &[0]);
+        deletes("x()y()", &[(2, 2), (5, 5)], paired, "xy", &[1, 2]);
+    }
+
     #[test]
     fn set_selections_replaces_them_all() {
         let mut e = multi("abcdef", &[0, 3]);
@@ -2646,5 +2743,118 @@ mod tests {
         b.sync(&buffer);
         assert_eq!(b.selections(), vec![Selection::forward(8..11)]);
         assert!(!b.has_multiple());
+    }
+
+    /// An editor on `text` with these `(anchor, head)` selections.
+    fn selected(text: &str, selections: &[(usize, usize)]) -> TextEditor {
+        let mut e = TextEditor::new(text);
+        let selections = selections
+            .iter()
+            .map(|&(anchor, head)| Selection { anchor, head })
+            .collect();
+        e.cursor.set_selections(&e.buffer, selections, 0);
+        e
+    }
+
+    #[test]
+    fn outdent_finds_every_row_when_a_cr_and_an_lf_join() {
+        for (text, expected, selection) in [
+            ("\r \nx", "\r\nx", (0, 3)),
+            ("\r \n x", "\r\nx", (0, 3)),
+            ("\r\t\nx", "\r\nx", (0, 3)),
+            ("\r\t\n", "\r\n", (0, 2)),
+            ("\r \n\r \n x", "\r\n\r\nx", (0, 5)),
+        ] {
+            let len = text.chars().count();
+            let mut e = selected(text, &[(0, len)]);
+            e.outdent();
+            assert_eq!(e.text(), expected, "{text:?}");
+            let s = e.selection();
+            assert_eq!((s.anchor, s.head), selection, "{text:?}");
+            // One undo step brings back the text and the selection.
+            e.undo();
+            assert_eq!(e.text(), text);
+            let s = e.selection();
+            assert_eq!((s.anchor, s.head), (0, len), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn line_comments_find_every_row_when_breaks_join_or_split() {
+        // Off: the CR and the LF join.
+        let text = "\r//\n//a\n//b";
+        let mut e = selected(text, &[(0, text.len())]);
+        e.toggle_line_comment("// ");
+        assert_eq!(e.text(), "\r\na\nb");
+        e.undo();
+        assert_eq!(e.text(), text);
+        let text = "\r//\n// x\n// y";
+        let mut e = selected(text, &[(0, text.len())]);
+        e.toggle_line_comment("// ");
+        assert_eq!(e.text(), "\r\nx\ny");
+        e.undo();
+        assert_eq!(e.text(), text);
+        // On: a blank row's is put between its CR and its LF, which part.
+        let text = " a\n\r\r\n b\n c";
+        let mut e = selected(text, &[(0, text.len())]);
+        let before = e.text();
+        assert_eq!(before, " a\n\r\n b\n c");
+        e.toggle_line_comment("// ");
+        assert_eq!(e.text(), " // a\n\r// \n // b\n // c");
+        e.undo();
+        assert_eq!(e.text(), before);
+    }
+
+    #[test]
+    fn delete_line_takes_only_the_rows_selected() {
+        // Rows `a\r`, `b\r`, `c\n`, `\n`, `d`: carets in `b` and `c`. Taking
+        // `c` out puts the LF of the row below it after `b`'s CR.
+        let text = "a\nb\rc\n\nd";
+        let mut e = selected(text, &[(2, 2), (4, 4)]);
+        e.delete_line();
+        assert_eq!(e.text(), "a\n\nd");
+        e.undo();
+        assert_eq!(e.text(), text);
+        let text = "a\rx\n\nb";
+        let mut e = selected(text, &[(0, 0), (2, 2)]);
+        e.delete_line();
+        assert_eq!(e.text(), "\nb");
+        // One caret: the CR above and the LF below are side by side.
+        let mut e = selected(text, &[(2, 2)]);
+        e.delete_line();
+        assert_eq!((e.text().as_str(), e.cursor()), ("a\r\nb", 3));
+    }
+
+    #[test]
+    fn moving_several_blocks_does_not_crash_when_breaks_join() {
+        // Swapping the upper blocks joins breaks, so the last block's row
+        // is past the end by its turn.
+        let text = "\n \r \u{c}\n\r\t";
+        let mut e = selected(text, &[(2, 2), (5, 5), (8, 8)]);
+        e.move_line(true);
+        e.undo();
+        assert_eq!(e.text(), text);
+        // The smallest one found, and what skipping that block gives.
+        let mut e = selected("\rx\n\n\r\r", &[(3, 3), (4, 4), (6, 6)]);
+        e.move_line(true);
+        assert_eq!(e.text(), "\r\n\r\nx\r");
+        let carets: Vec<usize> = e.selections().iter().map(|s| s.head).collect();
+        assert_eq!(carets, vec![1, 2, 6]);
+    }
+
+    #[test]
+    fn a_comment_in_the_next_row_keeps_its_place() {
+        // The blank rows' comments land past their CRs, as they always did.
+        for (text, expected) in [
+            ("\r a", "\r//// a"),
+            ("\r\ta", "\r////\ta"),
+            ("\u{2029} a", "\u{2029}//// a"),
+            ("\r\r x", "\r////\r //x"),
+            ("\r\r a", "\r////\r //a"),
+        ] {
+            let mut e = selected(text, &[(0, text.chars().count())]);
+            e.toggle_line_comment("//");
+            assert_eq!(e.text(), expected);
+        }
     }
 }

@@ -58,6 +58,46 @@ impl FileMatches {
     }
 }
 
+/// A search's results together with the query that found them. They only
+/// change together, so acting on a listed match never uses a query built
+/// from fields edited since (a newer search still waiting or running).
+#[derive(Clone, Debug, Default)]
+pub struct Results {
+    query: Option<GrepQuery>,
+    files: Vec<FileMatches>,
+}
+
+impl Results {
+    /// Runs `query` (see [`GrepQuery::search`]).
+    pub fn search(query: GrepQuery, root: &Path, overrides: &[(PathBuf, String)]) -> Results {
+        let files = query.search(root, overrides);
+        Results {
+            query: Some(query),
+            files,
+        }
+    }
+
+    pub fn files(&self) -> &[FileMatches] {
+        &self.files
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// The query that found them.
+    pub fn query(&self) -> Option<&GrepQuery> {
+        self.query.as_ref()
+    }
+
+    /// What Replace All acts on: that query and the files listed. `None`
+    /// when nothing is listed.
+    pub fn to_replace(&self) -> Option<(GrepQuery, Vec<PathBuf>)> {
+        let query = self.query.clone().filter(|_| !self.files.is_empty())?;
+        Some((query, self.files.iter().map(|f| f.path.clone()).collect()))
+    }
+}
+
 fn glob_to_regex(glob: &str) -> Option<Regex> {
     let mut out = String::from("^");
     for c in glob.trim().chars() {
@@ -83,20 +123,25 @@ impl GrepQuery {
         } else {
             regex::escape(pattern)
         };
+        let compile = |source: &str| {
+            RegexBuilder::new(source)
+                .case_insensitive(!options.case_sensitive)
+                .build()
+                .map_err(|e| {
+                    e.to_string()
+                        .lines()
+                        .last()
+                        .unwrap_or("bad pattern")
+                        .trim()
+                        .to_string()
+                })
+        };
+        // On its own first, as the find bar does.
+        let mut re = compile(&source)?;
         if options.whole_word {
             source = format!("(?:^|[^\\w])({source})(?:[^\\w]|$)");
+            re = compile(&source)?;
         }
-        let re = RegexBuilder::new(&source)
-            .case_insensitive(!options.case_sensitive)
-            .build()
-            .map_err(|e| {
-                e.to_string()
-                    .lines()
-                    .last()
-                    .unwrap_or("bad pattern")
-                    .trim()
-                    .to_string()
-            })?;
         let masks = options
             .mask
             .split(',')
@@ -116,14 +161,17 @@ impl GrepQuery {
                 let Some(caps) = self.re.captures_at(line, start) else {
                     break;
                 };
-                let Some(g) = caps.get(1) else { break };
-                if g.end() == g.start() {
-                    start = g.end() + 1;
+                // A match without a word in it counts as an empty word.
+                let whole = caps.get(0).map_or(start, |m| m.end());
+                let g = caps.get(1).map_or(whole..whole, |g| g.range());
+                if g.is_empty() {
+                    // Over one whole character.
+                    start = g.end + line[g.end..].chars().next().map_or(1, char::len_utf8);
                     continue;
                 }
-                out.push(g.start()..g.end());
                 // The lookaround consumed a neighbour; resume at the match's end.
-                start = g.end();
+                start = g.end;
+                out.push(g);
             }
         } else {
             for m in self.re.find_iter(line) {
@@ -306,6 +354,69 @@ impl GrepQuery {
     }
 }
 
+/// Row `row` of `text` as the search counts rows: by `\n` alone, never by
+/// a rope's line breaks (a lone CR, VT, FF, NEL, LS and PS also break a
+/// rope's lines). The last row when `text` has fewer; the byte its line
+/// starts at, and the line without its `\n` and the CR before it.
+fn search_row(text: &str, row: usize) -> (usize, &str) {
+    let mut start = 0;
+    let mut last = (0, "");
+    for (ix, raw) in text.split('\n').enumerate() {
+        last = (start, raw.strip_suffix('\r').unwrap_or(raw));
+        if ix == row {
+            break;
+        }
+        start += raw.len() + 1;
+    }
+    last
+}
+
+/// A search's row and byte range inside that row, as char offsets into
+/// `text`. A match the text no longer has is clamped: a missing row to the
+/// last one, the range to the row's end, and an end inside a character back
+/// to its start.
+pub fn match_chars(text: &str, row: usize, range: &Range<usize>) -> Range<usize> {
+    let (start, line) = search_row(text, row);
+    let clamp = |byte: usize| {
+        let mut byte = byte.min(line.len());
+        while !line.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        start + byte
+    };
+    let (a, b) = (clamp(range.start), clamp(range.end));
+    let from = text[..a].chars().count();
+    from..from + text[a..b.max(a)].chars().count()
+}
+
+impl GrepQuery {
+    /// Whether searching `text` now still finds exactly this match (a
+    /// stored one, before it is replaced).
+    pub fn still_matches(&self, text: &str, row: usize, range: &Range<usize>) -> bool {
+        text.split('\n')
+            .nth(row)
+            .map(|raw| raw.strip_suffix('\r').unwrap_or(raw))
+            .is_some_and(|line| self.find_in_line(line).contains(range))
+    }
+
+    /// Every match in `text` with its replacement, as char ranges: the
+    /// edits that change an open document as `replace_in_text` does a file.
+    pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
+        let mut out = Vec::new();
+        let mut row_start = 0;
+        for raw in text.split('\n') {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            for range in self.find_in_line(line) {
+                let from = row_start + line[..range.start].chars().count();
+                let to = from + line[range.clone()].chars().count();
+                out.push((from..to, self.replacement_for(line, range, replacement)));
+            }
+            row_start += raw.chars().count() + 1;
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +461,78 @@ mod tests {
         .is_err());
     }
 
+    /// The whole-word loop as it was, stepping one byte over an empty word.
+    fn byte_steps(q: &GrepQuery, line: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start <= line.len() {
+            let Some(g) = q.re.captures_at(line, start).and_then(|c| c.get(1)) else {
+                break;
+            };
+            if g.is_empty() {
+                start = g.end() + 1;
+            } else {
+                out.push(g.range());
+                start = g.end();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn empty_words_step_over_whole_characters() {
+        let alphabet = ['a', 'x', ' ', '\u{e9}', '\u{1F600}'];
+        for pattern in ["a*", "^", r"\B", "()", "x*", "a?", "a*x*", "\u{e9}*"] {
+            let g = q(pattern, |o| {
+                o.whole_word = true;
+                o.regex = true;
+            });
+            for len in 0..=4u32 {
+                for n in 0..alphabet.len().pow(len) {
+                    let line: String = (0..len)
+                        .map(|i| alphabet[n / alphabet.len().pow(i) % alphabet.len()])
+                        .collect();
+                    assert_eq!(
+                        g.find_in_line(&line),
+                        byte_steps(&g, &line),
+                        "{pattern:?} in {line:?}"
+                    );
+                }
+            }
+        }
+        let g = q("a*", |o| {
+            o.whole_word = true;
+            o.regex = true;
+        });
+        assert_eq!(g.find_in_line("aaa bbb"), vec![0..3]);
+    }
+
+    #[test]
+    fn a_pattern_must_compile_on_its_own() {
+        for pattern in ["a)|(b", "a)(b", ")(", "a)"] {
+            let new = |whole_word| {
+                let options = GrepOptions {
+                    whole_word,
+                    regex: true,
+                    ..Default::default()
+                };
+                GrepQuery::new(pattern, options).map(|g| g.find_in_line("b a"))
+            };
+            let plain = new(false).unwrap_err();
+            assert!(!plain.is_empty());
+            assert_eq!(new(true), Err(plain), "{pattern}");
+        }
+        assert_eq!(
+            q("a)|(b", |o| o.whole_word = true).find_in_line("x a)|(b y"),
+            vec![2..7]
+        );
+        let g = q("(a)|(b)", |o| {
+            o.whole_word = true;
+            o.regex = true;
+        });
+        assert_eq!(g.find_in_line("b a"), vec![0..1, 2..3]);
+    }
+
     #[test]
     fn mask_and_replace() {
         let g = q("a", |o| o.mask = "*.rs, Cargo.*".into());
@@ -362,6 +545,92 @@ mod tests {
             Some("baz bar\r\nbaz\n")
         );
         assert_eq!(g.replace_in_text("bar", "baz"), None);
+    }
+
+    /// `edits` (char ranges, ascending) made in `text`.
+    fn apply(text: &str, edits: &[(Range<usize>, String)]) -> String {
+        let mut chars: Vec<char> = text.chars().collect();
+        for (range, with) in edits.iter().rev() {
+            chars.splice(range.clone(), with.chars());
+        }
+        chars.into_iter().collect()
+    }
+
+    #[test]
+    fn rows_count_newlines_only() {
+        let g = q("foo", |_| {});
+        for (text, row, at) in [
+            ("a\u{c}b\nfoo\n", 1, 4),
+            ("a\rb\nfoo\n", 1, 4),
+            ("a\u{2028}b\nfoo\n", 1, 4),
+            ("a\u{b}b\u{85}c\u{2029}d\nfoo\n", 1, 8),
+            ("\u{1F600}\u{c}\n\u{1F600}foo\n", 1, 4),
+            ("a\r\n\rfoo\r\n", 1, 4),
+        ] {
+            let found = g.search_text(text);
+            assert_eq!(found.len(), 1, "{text:?}");
+            assert_eq!(found[0].row, row, "{text:?}");
+            let range = &found[0].ranges[0];
+            assert_eq!(match_chars(text, row, range), at..at + 3, "{text:?}");
+            assert!(g.still_matches(text, row, range));
+            // An open document and a file on disk get the same result.
+            let edited = apply(text, &g.replacements(text, "BAR"));
+            assert_eq!(edited, text.replace("foo", "BAR"));
+            assert_eq!(g.replace_in_text(text, "BAR"), Some(edited));
+        }
+    }
+
+    #[test]
+    fn replace_all_uses_the_query_that_found_the_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a.rs"), "foo bar food\n").unwrap();
+        fs::write(root.join("b.txt"), "foo bar\n").unwrap();
+        assert!(Results::default().to_replace().is_none());
+
+        let rs = |p: &str, whole_word| {
+            q(p, |o| {
+                o.mask = "*.rs".into();
+                o.whole_word = whole_word;
+            })
+        };
+        let listed = Results::search(rs("foo", false), root, &[]);
+        // The field now says `bar`, or whole-word is on, or the mask is
+        // empty, and that search has not landed: none of them counts.
+        let newer = [rs("bar", false), rs("foo", true), q("foo", |_| {})];
+        let (query, files) = listed.to_replace().unwrap();
+        assert_eq!(files, vec![root.join("a.rs")]);
+        assert_eq!(query.options, listed.query().unwrap().options);
+        let text = "foo bar food\n";
+        assert_eq!(
+            query.replace_in_text(text, "X").as_deref(),
+            Some("X bar Xd\n")
+        );
+        assert_eq!(apply(text, &query.replacements(text, "X")), "X bar Xd\n");
+        for q in &newer[..2] {
+            assert_ne!(q.replace_in_text(text, "X").as_deref(), Some("X bar Xd\n"));
+        }
+        // An edit since the search: what no longer matches is left alone.
+        assert_eq!(query.replace_in_text("fo bar\n", "X"), None);
+        assert!(query.replacements("fo bar\n", "X").is_empty());
+
+        // Results and query are replaced together; no match, no replacement.
+        let listed = Results::search(rs("absent", false), root, &[]);
+        assert!(listed.is_empty() && listed.to_replace().is_none());
+    }
+
+    #[test]
+    fn a_stored_match_that_no_longer_fits() {
+        // Past the last row, past the row's end, inside a character.
+        assert_eq!(match_chars("ab\ncd", 9, &(1..8)), 4..5);
+        assert_eq!(match_chars("ab\r\ncd", 0, &(1..8)), 1..2);
+        assert_eq!(match_chars("\u{1F600}x", 0, &(2..5)), 0..2);
+        assert_eq!(match_chars("", 3, &(1..2)), 0..0);
+        let g = q("foo", |o| o.whole_word = true);
+        assert!(g.still_matches("a foo", 0, &(2..5)));
+        assert!(!g.still_matches("a foobar", 0, &(2..5)));
+        assert!(!g.still_matches("foo", 0, &(2..5)));
+        assert!(!g.still_matches("foo", 1, &(0..3)));
     }
 
     #[test]
