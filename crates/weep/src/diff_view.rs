@@ -5,9 +5,11 @@
 //! a pencil and a Revert button), a 6 px strip, then the side-by-side diff:
 //! the old text with its numbers right-aligned before a 2 px separator, the
 //! new numbers and text after it, 22 px rows, unchanged runs collapsed to a
-//! wavy separator, added rows washed in `diff.added`. Collapsed files are
-//! 42 px rows. `diff/two-files` and `diff/with-clipboard` show the same
-//! view over two texts of their own.
+//! wavy separator, added rows washed in `diff.added`, and each change's
+//! first row carrying a checkbox in the new numbers' column that stages or
+//! unstages that change alone (`weep_git::Repo::stage_hunk`). Collapsed
+//! files are 42 px rows. `diff/two-files` and `diff/with-clipboard` show
+//! the same view over two texts of their own.
 
 use crate::assets::{file_icon, icon};
 use crate::editor::{styled_line, TextMetrics};
@@ -22,7 +24,10 @@ use gpui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use weep_git::{diff_lines, ops_from_hunks, LineOp, Repo, Status, StatusEntry};
+use weep_git::{
+    changes_from_ops, diff_lines, ops_from_hunks, Change, IndexDiff, LineOp, Repo, Staging, Status,
+    StatusEntry,
+};
 use weep_syntax::{Highlighter, Language, Span};
 
 #[derive(Clone, Debug)]
@@ -79,11 +84,13 @@ struct Side {
 }
 
 enum DiffRow {
-    /// A line on either side; `changed` washes the row.
+    /// A line on either side; `changed` washes the row. The first row of
+    /// each change carries its index (`hunk`), where its checkbox sits.
     Pair {
         old: Option<Side>,
         new: Option<Side>,
         changed: bool,
+        hunk: Option<usize>,
     },
     /// An unchanged run of this many lines folded away.
     Collapsed(usize),
@@ -96,6 +103,8 @@ struct Loaded {
     old: Option<String>,
     new: Option<String>,
     hunks: Option<Vec<weep_git::Hunk>>,
+    /// The staged and unstaged hunks, for each change's checkbox.
+    index: Option<IndexDiff>,
 }
 
 impl Loaded {
@@ -113,6 +122,7 @@ impl Loaded {
             old,
             new,
             hunks: repo.file_diff(entry).ok(),
+            index: repo.index_diff(entry).ok(),
         }
     }
 }
@@ -124,6 +134,8 @@ pub struct DiffView {
     sources: Vec<DiffSource>,
     expanded: Vec<String>,
     rows: HashMap<String, Vec<DiffRow>>,
+    /// The open cards' changes, by key, in the order of the rows' `hunk`.
+    changes: HashMap<String, Vec<Change>>,
     /// The open cards' texts, by key; cleared by every refresh and read
     /// again for the cards that are open.
     loaded: HashMap<String, Loaded>,
@@ -165,6 +177,7 @@ impl DiffView {
             sources: Vec::new(),
             expanded: Vec::new(),
             rows: HashMap::new(),
+            changes: HashMap::new(),
             loaded: HashMap::new(),
             load_generation: 0,
             refreshing: false,
@@ -190,6 +203,7 @@ impl DiffView {
             expanded: sources.iter().map(|s| s.key.clone()).collect(),
             sources,
             rows: HashMap::new(),
+            changes: HashMap::new(),
             loaded: HashMap::new(),
             load_generation: 0,
             refreshing: false,
@@ -376,6 +390,7 @@ impl DiffView {
     /// Computes the rows of every open card whose texts have been read.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
+        self.changes.clear();
         let theme = cx.global::<Theme>().clone();
         for ix in 0..self.sources.len() {
             let key = self.sources[ix].key.clone();
@@ -452,7 +467,9 @@ impl DiffView {
                 LineOp::Remove(o) => (Some(side(&old_lines, &old_spans, o)), None),
                 LineOp::Add(n) => (None, Some(side(&new_lines, &new_spans, n))),
             });
-            self.rows.insert(key, rows);
+            self.rows.insert(key.clone(), rows);
+            // The same runs `build_rows` numbers: one change per run.
+            self.changes.insert(key, changes_from_ops(&ops));
         }
         cx.notify();
     }
@@ -485,6 +502,67 @@ impl DiffView {
             eprintln!("weep: {e:#}");
         }
         cx.emit(DiffViewEvent::Changed);
+    }
+
+    /// How much of change `hunk` of card `ix` the index holds, as its
+    /// checkbox shows it; the file's own state when git's diffs against the
+    /// index have no hunk there (an untracked file, a binary one, or rows
+    /// paired differently), where the checkbox stages the file.
+    fn hunk_state(&self, ix: usize, hunk: usize) -> (CheckState, Option<Staging>) {
+        let source = &self.sources[ix];
+        let staging = self
+            .loaded
+            .get(&source.key)
+            .and_then(|l| l.index.as_ref())
+            .zip(self.changes.get(&source.key).and_then(|c| c.get(hunk)))
+            .and_then(|(diff, change)| diff.staging(change));
+        let state = match staging {
+            Some(Staging::Staged) => CheckState::All,
+            Some(Staging::Partly) => CheckState::Some,
+            Some(Staging::Unstaged) => CheckState::Off,
+            None if source.entry.as_ref().is_some_and(|e| e.staged) => CheckState::All,
+            None => CheckState::Off,
+        };
+        (state, staging)
+    }
+
+    /// A change's checkbox: stages what of it is not staged, or unstages it
+    /// when all of it is (git runs on the background executor); without
+    /// hunks of git's there, the file's checkbox.
+    fn hunk_toggle(&mut self, ix: usize, hunk: usize, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let Some(entry) = self.sources[ix].entry.clone() else {
+            return;
+        };
+        let (state, staging) = self.hunk_state(ix, hunk);
+        let change = self
+            .changes
+            .get(&self.sources[ix].key)
+            .and_then(|c| c.get(hunk))
+            .cloned();
+        let (Some(_), Some(change)) = (staging, change) else {
+            self.stage_toggle(entry, cx);
+            return;
+        };
+        let unstage = state == CheckState::All;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if unstage {
+                        repo.unstage_hunk(&entry, &change)
+                    } else {
+                        repo.stage_hunk(&entry, &change)
+                    }
+                })
+                .await;
+            if let Err(e) = result {
+                eprintln!("weep: {e:#}");
+            }
+            let _ = this.update(cx, |_, cx| cx.emit(DiffViewEvent::Changed));
+        })
+        .detach();
     }
 
     fn stage_toggle_all(&mut self, cx: &mut Context<Self>) {
@@ -574,6 +652,7 @@ fn build_rows(
     };
     let mut rows = Vec::new();
     let mut i = 0;
+    let mut hunk = 0;
     while i < n {
         if changed[i] {
             let mut removes = Vec::new();
@@ -589,19 +668,22 @@ fn build_rows(
             let count = removes.len().max(adds.len());
             let mut removes = removes.into_iter();
             let mut adds = adds.into_iter();
-            for _ in 0..count {
+            for r in 0..count {
                 rows.push(DiffRow::Pair {
                     old: removes.next().flatten(),
                     new: adds.next().flatten(),
                     changed: true,
+                    hunk: (r == 0).then_some(hunk),
                 });
             }
+            hunk += 1;
         } else if visible(i) {
             let (old, new) = make(ops[i]);
             rows.push(DiffRow::Pair {
                 old,
                 new,
                 changed: false,
+                hunk: None,
             });
             i += 1;
         } else {
@@ -926,7 +1008,12 @@ impl DiffView {
                     )
                     .into_any_element()
             }
-            DiffRow::Pair { old, new, changed } => {
+            DiffRow::Pair {
+                old,
+                new,
+                changed,
+                hunk,
+            } => {
                 let wash: Option<Hsla> = if !changed {
                     None
                 } else if new.is_some() && old.is_some() {
@@ -942,7 +1029,7 @@ impl DiffView {
                     .map(|s| s.text.to_string())
                     .unwrap_or_default();
                 let menu = cx.entity();
-                let entry = self.sources[card].entry.clone();
+                let entry = self.sources[card].entry.as_ref();
                 let stage = cx.entity();
                 let number = |side: &Side| {
                     div()
@@ -984,59 +1071,60 @@ impl DiffView {
                             )
                         }),
                     });
+                // The change's checkbox on its first row, in the new side's
+                // number column (a deletion's empty new side too): it stages
+                // or unstages that change alone (the box's form is the
+                // ninth pass's; one per change rather than per row, estimate).
+                let hunk_box = match (*hunk, entry.is_some()) {
+                    (Some(h), true) => {
+                        let (state, _) = self.hunk_state(card, h);
+                        Some(
+                            checkbox(
+                                ElementId::NamedInteger(
+                                    format!("diff-hunk-{card}").into(),
+                                    r as u64,
+                                ),
+                                state,
+                                theme,
+                                m,
+                            )
+                            .size(px(m.diff_checkbox))
+                            .on_click(move |_, _, cx| {
+                                stage.update(cx, |this, cx| this.hunk_toggle(card, h, cx));
+                            }),
+                        )
+                    }
+                    _ => None,
+                };
+                let column = || {
+                    div()
+                        .ml(px(m.diff_new_number_right - m.diff_number_width))
+                        .w(px(m.diff_number_width))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .items_center()
+                        .h(px(m.diff_row))
+                };
+                let new_text =
+                    |side: &Side| text(side).ml(px(m.diff_new_text_x - m.diff_new_number_right));
                 let new_cell = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_start()
                     .when_some(wash, |d, w| d.bg(w))
-                    .map(|d| match new {
-                        Some(side) => {
-                            let column = div()
-                                .ml(px(m.diff_new_number_right - m.diff_number_width))
-                                .w(px(m.diff_number_width))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_end()
-                                .items_center()
-                                .h(px(m.diff_row));
-                            let column = match (changed, entry.clone()) {
-                                // The staged checkbox on a changed row (it
-                                // stages the whole file; hunks are not
-                                // staged on their own, estimate).
-                                (true, Some(entry)) => column.child(
-                                    checkbox(
-                                        ElementId::NamedInteger(
-                                            format!("diff-hunk-{card}").into(),
-                                            r as u64,
-                                        ),
-                                        if entry.staged {
-                                            CheckState::All
-                                        } else {
-                                            CheckState::Off
-                                        },
-                                        theme,
-                                        m,
-                                    )
-                                    .size(px(m.diff_checkbox))
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            let entry = entry.clone();
-                                            stage.update(cx, |this, cx| {
-                                                this.stage_toggle(entry, cx)
-                                            });
-                                        },
-                                    ),
-                                ),
-                                _ => column
+                    .map(|d| match (new, hunk_box) {
+                        (Some(side), Some(b)) => d.child(column().child(b)).child(new_text(side)),
+                        (Some(side), None) => d
+                            .child(
+                                column()
                                     .text_color(theme.line_number)
                                     .child(SharedString::from(side.number.to_string())),
-                            };
-                            d.child(column).child(
-                                text(side).ml(px(m.diff_new_text_x - m.diff_new_number_right)),
                             )
-                        }
-                        None => d,
+                            .child(new_text(side)),
+                        (None, Some(b)) => d.child(column().child(b)),
+                        (None, None) => d,
                     });
                 div()
                     .id(id)
@@ -1272,6 +1360,7 @@ impl DiffView {
                     old,
                     new,
                     changed: true,
+                    ..
                 } => (
                     a + usize::from(new.is_some()),
                     d + usize::from(old.is_some()),
@@ -1525,7 +1614,12 @@ impl DiffView {
                     .child(fold(right))
                     .into_any_element()
             }
-            DiffRow::Pair { old, new, changed } => {
+            DiffRow::Pair {
+                old,
+                new,
+                changed,
+                hunk,
+            } => {
                 let wash: Option<Hsla> = if !changed {
                     None
                 } else if new.is_some() && old.is_some() {
@@ -1535,23 +1629,72 @@ impl DiffView {
                 } else {
                     Some(theme.diff_deleted_bg)
                 };
-                let side =
-                    |side: &Side| {
-                        div()
-                            .flex()
-                            .child(
-                                div()
-                                    .w(cell.cols(digits))
-                                    .flex_shrink_0()
-                                    .text_color(theme.line_number)
-                                    .child(SharedString::from(format!("{:>digits$}", side.number))),
+                let number = |side: &Side| {
+                    div()
+                        .w(cell.cols(digits))
+                        .flex_shrink_0()
+                        .text_color(theme.line_number)
+                        .child(SharedString::from(format!("{:>digits$}", side.number)))
+                        .into_any_element()
+                };
+                // The number column, then the text after a blank cell.
+                let side = |column: gpui::AnyElement, side: Option<&Side>| {
+                    div()
+                        .flex()
+                        .child(column)
+                        .when_some(side, |d, side| {
+                            d.child(div().w(px(cell.w)).flex_shrink_0()).child(
+                                div().text_color(theme.editor_text).child(
+                                    StyledText::new(side.text.clone()).with_runs(side.runs.clone()),
+                                ),
                             )
-                            .child(div().w(px(cell.w)).flex_shrink_0())
-                            .child(div().text_color(theme.editor_text).child(
-                                StyledText::new(side.text.clone()).with_runs(side.runs.clone()),
-                            ))
-                            .into_any_element()
-                    };
+                        })
+                        .into_any_element()
+                };
+                // The change's mark (`[x]`, `[-]`, `[ ]`) in place of the new
+                // side's number on its first row: it stages the change alone.
+                let mark = match (*hunk, self.sources[card].entry.is_some()) {
+                    (Some(h), true) => {
+                        let label = match self.hunk_state(card, h).0 {
+                            CheckState::All => "[x]",
+                            CheckState::Some => "[-]",
+                            CheckState::Off => "[ ]",
+                        };
+                        let stage = cx.entity();
+                        Some(
+                            div()
+                                .w(cell.cols(digits))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger(
+                                            format!("tui-diff-hunk-{card}").into(),
+                                            r as u64,
+                                        ))
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .text_color(theme.text_secondary)
+                                        .hover(|s| s.bg(theme.list_bg_hovered))
+                                        .on_click(move |_, _, cx| {
+                                            stage.update(cx, |this, cx| {
+                                                this.hunk_toggle(card, h, cx)
+                                            })
+                                        })
+                                        .child(label),
+                                )
+                                .into_any_element(),
+                        )
+                    }
+                    _ => None,
+                };
+                let old_side = old.as_ref().map(|s| side(number(s), Some(s)));
+                let new_side = match (new.as_ref(), mark) {
+                    (s, Some(mark)) => Some(side(mark, s)),
+                    (Some(s), None) => Some(side(number(s), Some(s))),
+                    (None, None) => None,
+                };
                 let text_of = new
                     .as_ref()
                     .or(old.as_ref())
@@ -1570,9 +1713,9 @@ impl DiffView {
                             cx.emit(DiffViewEvent::ContextMenu { position, text })
                         });
                     })
-                    .child(half(left, old.as_ref().map(side), wash))
+                    .child(half(left, old_side, wash))
                     .child(rule_gap())
-                    .child(half(right, new.as_ref().map(side), wash))
+                    .child(half(right, new_side, wash))
                     .into_any_element()
             }
         }
@@ -1586,5 +1729,53 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
         (false, _) => 0,
         (true, None) => 1,
         (true, Some(rows)) => rows.len().max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows number each run of changes on its first row, in the order
+    /// `changes_from_ops` lists the changes, so a row's checkbox finds its change.
+    #[test]
+    fn rows_number_their_changes() {
+        // old: a b c d e; new: a x c y z e, then an added last row.
+        let ops = vec![
+            LineOp::Keep(0, 0),
+            LineOp::Remove(1),
+            LineOp::Add(1),
+            LineOp::Keep(2, 2),
+            LineOp::Remove(3),
+            LineOp::Add(3),
+            LineOp::Add(4),
+            LineOp::Keep(4, 5),
+            LineOp::Add(6),
+        ];
+        let side = |n: usize| {
+            Some(Side {
+                number: n + 1,
+                text: SharedString::default(),
+                runs: Vec::new(),
+            })
+        };
+        let rows = build_rows(&ops, |op| match op {
+            LineOp::Keep(o, n) => (side(o), side(n)),
+            LineOp::Remove(o) => (side(o), None),
+            LineOp::Add(n) => (None, side(n)),
+        });
+        let marks: Vec<Option<usize>> = rows
+            .iter()
+            .map(|row| match row {
+                DiffRow::Pair { hunk, .. } => *hunk,
+                DiffRow::Collapsed(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            vec![None, Some(0), None, Some(1), None, None, Some(2)],
+            "one mark per change, on its first row"
+        );
+        assert_eq!(changes_from_ops(&ops).len(), 3);
     }
 }

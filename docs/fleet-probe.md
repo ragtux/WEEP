@@ -719,7 +719,7 @@ Goto Actions, while `Ctrl+Shift+G, Ctrl+Shift+A` is bound in the keymap).
 | Changed Files tab | the header row 16 under the tab row (centre 105.33 at WEEP's tab row against Fleet's 102), the first card 12 lower; cards 6 inside the island, a 40 px open header in `listItem.background.focused` with the checkbox 10.67 in, a 6 px `background.secondary` strip, 22 px rows; collapsed files 42 px rows with the checkbox 14 in and a 1 px `separator.default` under each (estimate) | 88–116, 128–168, 42 px rows |
 | diff columns | old text 6 in, its numbers ending 24 before the 2 px separator, the new numbers ending 34.67 after it, the new text 42.67 after it; the separator at the card's middle | 7.33, 22, 35.33, 42 |
 | diff pairing | git's own hunks (`git diff -U0 -M HEAD`) pair the rows, WEEP's Myers diff only for `diff/two-files` and `diff/with-clipboard`; the trailing empty line after a final newline is paired as context. Against HEAD the fixture's README gains a blank line and "Modified after the commit." (git's `+22,2`); Fleet aligns the blank with the old text's trailing line and shows one added line plus the trailing row washed, WEEP shows both as added | one added row |
-| washes | `diff.added` (`#14835E33`), `diff.deleted`, `diff.modified` from the theme's text attributes; an added row's old side is washed too with `»` at its number column; a changed row's new side carries the file's staging checkbox (it stages the whole file: hunks are not staged on their own, estimate) | `#172E29`, `»`, the hunk checkbox |
+| washes | `diff.added` (`#14835E33`), `diff.deleted`, `diff.modified` from the theme's text attributes; an added row's old side is washed too with `»` at its number column; a changed row's new side carries the file's staging checkbox (it stages the whole file: hunks are not staged on their own, estimate; since "Single hunks staged" (2026-12-01) each change's first row stages that change) | `#172E29`, `»`, the hunk checkbox |
 | fold | a 1 px zigzag in `separator.default` across the row's middle (Fleet's dashed wave; amplitude and period estimates) | a wavy separator |
 | diff menu | "Copy Ctrl+C" with the row's text | the same |
 | line-status popup | Diff opens the Changed Files tab on the file with its card open, as does a double click on a Git tool row, `git/interline-toolbar/show-diff` and `new-diff-tab-tool`; one tab per workspace, custom diffs in tabs of their own | |
@@ -1392,6 +1392,22 @@ the server stopping meanwhile, a name too wide for the view.
 `rename.autoRenameOnTyping` is not built. Its key and default (`true`) are
 in the settings page (from `documentation.yaml`); the label there is an
 estimate, and nothing recorded says what it does.
+
+## Single hunks staged (built 2026-12-01, no pass)
+
+Fleet was not installed and WEEP was not looked at on a screen: what the
+ninth pass recorded of the Changed Files tab (the "hunk checkbox" on a
+changed row's new side, seen on the fixture's one added row) is the only
+Fleet source. No Fleet action id for staging a hunk is known (no inventory
+output was on hand), so none is bound.
+
+| element | WEEP now | source |
+|---|---|---|
+| hunk checkbox | one per change (a run of changed rows), on its first row in the new numbers' column, the other rows of the change keeping their numbers; a deletion's empty new side carries it too. The ninth pass's 14 px checkbox (`git_tool::checkbox`), no new theme key | the form is Fleet's; one per change rather than one per row is an estimate |
+| its state | checked when the index holds all of the change, indeterminate (the header's `–`) when part, empty when none: the change against HEAD set against git's `-U0` hunks HEAD→index and index→work tree. Where those have no hunk (git paired the rows otherwise, a binary file) the box shows and toggles the file, as before | estimate |
+| a click | stages what of the change is unstaged (`git apply --cached --unidiff-zero` of those hunks), or unstages it when all is staged (`--reverse`); an untracked file's one change adds the file. git runs off the main thread, then the tab and the Git tool refresh | estimate |
+| revert one change | `Repo::revert_hunk` (unstage, then `git apply --reverse` on disk) is built and tested; no control calls it, Fleet's form for it in this tab being unknown | not built in the view |
+| tui skin | `[x]`, `[-]` or `[ ]` in place of the new side's number on the change's first row, clickable, in `text.secondary` | WEEP's own |
 
 ## What the shots showed
 
