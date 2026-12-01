@@ -567,7 +567,7 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   selects the name; the server's other occurrences in the file are marked
   (`editor.rename.entries`). All of its look and behaviour is an estimate
   (`docs/fleet-probe.md`, "Inline rename"), and it has not been looked at
-  on a screen; its unit tests compile but have not been run yet.
+  on a screen; its unit tests pass.
 
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
