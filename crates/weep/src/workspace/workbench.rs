@@ -1791,8 +1791,10 @@ impl Workspace {
                 {
                     editor.update(cx, |e, cx| {
                         let text = e.document.read(cx).buffer.text();
-                        if query.still_matches(&text, *row, range) {
-                            e.replace_range(match_chars(&text, *row, range), replacement, cx);
+                        if let Some((range, with)) =
+                            query.replace_one(&text, *row, range, replacement)
+                        {
+                            e.replace_range(range, &with, cx);
                         }
                     });
                 }

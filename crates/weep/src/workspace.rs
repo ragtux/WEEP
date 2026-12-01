@@ -1348,12 +1348,14 @@ impl Workspace {
     }
 
     fn save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self
-            .panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
-            .collect();
-        for editor in editors {
+        let tabs = self.panes.iter().flat_map(|p| &p.tabs);
+        // The active editor first: its carets' rows are not trimmed.
+        let editors = self
+            .active_editor()
+            .into_iter()
+            .chain(tabs.filter_map(|t| t.editor()))
+            .map(|e| (e.clone(), e.read(cx).document.entity_id()));
+        for editor in one_per_document(editors) {
             self.save_editor(&editor, cx);
         }
     }
@@ -4708,6 +4710,32 @@ fn tab_insert_index(same_pane: bool, from: usize, to: Option<usize>, len: usize)
         None => len,
     }
     .min(len)
+}
+
+/// The first of the views of each document.
+fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>) -> Vec<View> {
+    let mut seen = Vec::new();
+    let first = views.filter_map(|(view, document)| {
+        let first = !seen.contains(&document);
+        first.then(|| {
+            seen.push(document);
+            view
+        })
+    });
+    first.collect()
+}
+
+#[cfg(test)]
+mod save_all_tests {
+    use super::one_per_document;
+
+    #[test]
+    fn a_document_in_several_tabs_is_saved_once() {
+        // The active view, then every tab (it again among them).
+        let views = [("b2", 2), ("a1", 1), ("b1", 2), ("c1", 3), ("b2", 2)];
+        assert_eq!(one_per_document(views.into_iter()), ["b2", "a1", "c1"]);
+        assert!(one_per_document::<(), u8>(std::iter::empty()).is_empty());
+    }
 }
 
 #[cfg(test)]

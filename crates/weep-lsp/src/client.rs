@@ -1179,7 +1179,8 @@ mod tests {
             "\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n",
         ] {
             let mut change = |h: &mut Harness, text: &str| {
-                version += 1;
+                // The app's versions count every document: they skip some.
+                version += 3;
                 h.client
                     .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier {
@@ -1192,9 +1193,10 @@ mod tests {
                             text: text.into(),
                         }],
                     });
+                version
             };
             let text = format!("{c}struct A;\nstruct B;\nfn main() {{}}\n");
-            change(&mut h, &text);
+            let sent = change(&mut h, &text);
             let at = text.chars().position(|c| c == 'A').unwrap();
             let edit: WorkspaceEdit = h
                 .ask::<Rename, _>(60, || RenameParams {
@@ -1208,6 +1210,7 @@ mod tests {
                 .expect("a rename");
             let files = crate::workspace_edit_files(&edit);
             assert_eq!(files.len(), 1, "{c:?}");
+            assert_eq!(files[0].version, Some(sent), "{c:?}");
             let renamed = crate::apply(&text, &crate::changes(&text, &files[0].edits, encoding));
             assert_eq!(renamed, text.replace('A', "C"), "{c:?}");
 

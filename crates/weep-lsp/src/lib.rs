@@ -13,6 +13,7 @@
 //! - `position`: LSP positions (UTF-8, UTF-16 or UTF-32 columns, as the
 //!   server negotiated) against WEEP's char offsets.
 //! - `edits`: text edits and workspace edits as char-range replacements.
+//! - `stale`: the versions sent, and whether an edit still fits a file.
 //! - `snippet`: an LSP snippet as plain text with the first tabstop.
 //! - `semantic`: semantic tokens decoded and mapped onto Fleet's
 //!   `textAttributes` keys.
@@ -28,10 +29,14 @@ pub mod position;
 pub mod semantic;
 pub mod servers;
 pub mod snippet;
+pub mod stale;
 pub mod transport;
 
 pub use client::{Client, Event, MessageLevel, RequestId, ResponseError};
-pub use edits::{apply, changes, position_of, workspace_edit_files, FileEdits, TextChange};
+pub use edits::{
+    apply, changes, has_file_operations, position_of, rewrite_files, workspace_edit_files,
+    FileEdits, Rewrite, TextChange,
+};
 pub use lsp_types;
 pub use position::{column_from_lsp, column_to_lsp, Encoding};
 pub use servers::{language_id, ServerCommand};

@@ -5,7 +5,10 @@
 
 use crate::position::{column_from_lsp, column_to_lsp, Encoding};
 use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, Url, WorkspaceEdit};
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 /// One replacement in char offsets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,10 +155,83 @@ pub fn apply(text: &str, changes: &[TextChange]) -> String {
     out
 }
 
+/// A file that is not open, with its edits made but not written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewrite {
+    path: PathBuf,
+    old: String,
+    new: String,
+}
+
+impl Rewrite {
+    /// Reads `path` and makes `edits`. Says why when it cannot be read (one
+    /// that is not there, as for a late answer about a path that moved, is
+    /// not created) or opened for writing.
+    pub fn new(path: &Path, edits: &[TextEdit], encoding: Encoding) -> Result<Rewrite, String> {
+        let old = std::fs::read_to_string(path)
+            .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| cannot_write(path, &e))?;
+        let new = apply(&old, &changes(&old, edits, encoding));
+        Ok(Rewrite {
+            path: path.to_path_buf(),
+            old,
+            new,
+        })
+    }
+}
+
+fn cannot_write(path: &Path, e: &io::Error) -> String {
+    format!("Cannot write {}: {e}", path.display())
+}
+
+/// Over a file that is still there.
+fn overwrite(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(text.as_bytes())
+}
+
+/// Writes all of `files`. When one fails, those written get their old text
+/// back; says what failed, and which did not get it.
+pub fn rewrite_files(files: &[Rewrite]) -> Result<(), String> {
+    for (ix, file) in files.iter().enumerate() {
+        let Err(e) = overwrite(&file.path, &file.new) else {
+            continue;
+        };
+        let mut reason = cannot_write(&file.path, &e);
+        // This one too: it may be written in part.
+        for file in &files[..=ix] {
+            let left = |text: Vec<u8>| text != file.old.as_bytes();
+            if overwrite(&file.path, &file.old).is_err()
+                && std::fs::read(&file.path).is_ok_and(left)
+            {
+                reason.push_str(&format!("; {} was left changed", file.path.display()));
+            }
+        }
+        return Err(reason);
+    }
+    Ok(())
+}
+
+/// Whether a workspace edit also creates, renames or deletes files.
+pub fn has_file_operations(edit: &WorkspaceEdit) -> bool {
+    match &edit.document_changes {
+        Some(DocumentChanges::Operations(ops)) => ops
+            .iter()
+            .any(|op| matches!(op, DocumentChangeOperation::Op(_))),
+        _ => false,
+    }
+}
+
 /// A file's edits out of a workspace edit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileEdits {
     pub uri: Url,
+    /// The version of the document they are for, when the server names
+    /// one: the oldest, should it name several.
+    pub version: Option<i32>,
     pub edits: Vec<TextEdit>,
 }
 
@@ -164,12 +240,17 @@ pub struct FileEdits {
 /// left out: WEEP applies text only.
 pub fn workspace_edit_files(edit: &WorkspaceEdit) -> Vec<FileEdits> {
     let mut out: Vec<FileEdits> = Vec::new();
-    let mut push = |uri: &Url, edits: Vec<TextEdit>| {
+    let mut push = |uri: &Url, version: Option<i32>, edits: Vec<TextEdit>| {
         if let Some(existing) = out.iter_mut().find(|f| &f.uri == uri) {
+            existing.version = match (existing.version, version) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             existing.edits.extend(edits);
         } else {
             out.push(FileEdits {
                 uri: uri.clone(),
+                version,
                 edits,
             });
         }
@@ -194,13 +275,14 @@ pub fn workspace_edit_files(edit: &WorkspaceEdit) -> Vec<FileEdits> {
                     OneOf::Right(a) => a.text_edit.clone(),
                 })
                 .collect();
-            push(&doc.text_document.uri, text_edits);
+            let document = &doc.text_document;
+            push(&document.uri, document.version, text_edits);
         }
     } else if let Some(changes) = &edit.changes {
         let mut uris: Vec<&Url> = changes.keys().collect();
         uris.sort_by_key(|u| u.as_str().to_string());
         for uri in uris {
-            push(uri, changes[uri].clone());
+            push(uri, None, changes[uri].clone());
         }
     }
     out
@@ -363,5 +445,95 @@ mod tests {
         let files = workspace_edit_files(&by_docs);
         assert_eq!(files[0].uri, uri);
         assert_eq!(files[0].edits[0].new_text, "q");
+    }
+
+    #[test]
+    fn a_files_edits_keep_the_version_they_are_for() {
+        let versions = |versions: &[Option<i32>]| {
+            let edits: Vec<_> = versions
+                .iter()
+                .map(|v| {
+                    serde_json::json!({
+                        "textDocument": {"uri": "file:///tmp/a.rs", "version": v},
+                        "edits": [],
+                    })
+                })
+                .collect();
+            let edit = serde_json::json!({ "documentChanges": edits });
+            let edit: WorkspaceEdit = serde_json::from_value(edit).unwrap();
+            assert!(!has_file_operations(&edit));
+            let files = workspace_edit_files(&edit);
+            assert_eq!(files.len(), 1);
+            files[0].version
+        };
+        assert_eq!(versions(&[None]), None);
+        assert_eq!(versions(&[Some(3)]), Some(3));
+        assert_eq!(versions(&[None, Some(3), None]), Some(3));
+        assert_eq!(versions(&[Some(4), Some(3), Some(5)]), Some(3));
+    }
+
+    #[test]
+    fn file_operations_are_noticed() {
+        let uri = "file:///tmp/a.rs";
+        for op in [
+            serde_json::json!({"kind": "create", "uri": uri}),
+            serde_json::json!({"kind": "rename", "oldUri": uri, "newUri": uri}),
+            serde_json::json!({"kind": "delete", "uri": uri}),
+        ] {
+            let edit = serde_json::json!({"documentChanges": [
+                {"textDocument": {"uri": uri, "version": 1}, "edits": []},
+                op,
+            ]});
+            assert!(has_file_operations(&serde_json::from_value(edit).unwrap()));
+        }
+        let edit = serde_json::json!({"changes": {uri: []}});
+        assert!(!has_file_operations(&serde_json::from_value(edit).unwrap()));
+    }
+
+    #[test]
+    fn files_are_rewritten_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| dir.path().join(n)).collect();
+        let edits = [edit(0, 0, 0, 3, "two")];
+        let rewrites = || -> Result<Vec<Rewrite>, String> {
+            let new = |p: &PathBuf| Rewrite::new(p, &edits, Encoding::Utf8);
+            paths.iter().map(new).collect()
+        };
+        let texts = || -> Vec<String> {
+            let read = |p: &PathBuf| std::fs::read_to_string(p).unwrap_or("gone".into());
+            paths.iter().map(read).collect()
+        };
+        for path in &paths[..2] {
+            std::fs::write(path, "one\r\n").unwrap();
+        }
+        // One cannot be read: there is nothing to write.
+        let reason = rewrites().unwrap_err();
+        assert!(reason.starts_with("Cannot read"), "{reason}");
+        std::fs::write(&paths[2], b"\xff").unwrap();
+        assert!(rewrites().unwrap_err().starts_with("Cannot read"));
+        std::fs::write(&paths[2], "one\r\n").unwrap();
+
+        // Made, but not written yet; then the last one goes.
+        let files = rewrites().unwrap();
+        assert_eq!(texts(), ["one\r\n"; 3]);
+        std::fs::remove_file(&paths[2]).unwrap();
+        let reason = rewrite_files(&files).unwrap_err();
+        assert!(reason.starts_with("Cannot write"), "{reason}");
+        assert!(!reason.contains("left changed"), "{reason}");
+        assert_eq!(texts(), ["one\r\n", "one\r\n", "gone"]);
+
+        std::fs::write(&paths[2], "one\r\n").unwrap();
+        assert_eq!(rewrite_files(&files), Ok(()));
+        assert_eq!(texts(), ["two\r\n"; 3]);
+
+        // A read-only file is refused before any is written (root writes
+        // it all the same).
+        let mut permissions = std::fs::metadata(&paths[1]).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&paths[1], permissions.clone()).unwrap();
+        if OpenOptions::new().write(true).open(&paths[1]).is_err() {
+            assert!(rewrites().unwrap_err().starts_with("Cannot write"));
+            assert_eq!(texts(), ["two\r\n"; 3]);
+        }
     }
 }
