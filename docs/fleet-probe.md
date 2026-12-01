@@ -1196,7 +1196,7 @@ an estimate:
 | error text | right under the dot in a 26 px row (`GOTO_ROW_PITCH`), the UI font, `text.dangerous`, 2 above the card's edge (`GOTO_BOTTOM_PAD`); the card grows for the two |
 | when the error shows | as the value is typed, for any text that does not fit, half-typed signs too; never for an empty field |
 | Enter | a bad or an empty value does nothing and the card stays open; a good one jumps, closes the card and focuses the editor |
-| closing | Escape or a click outside, and the editor takes the focus, as with the prompts; opening Goto or a prompt closes the card (not the symbol rename's prompt, which opens by itself once the server answers), and the card closes them; `goto/line` again opens an empty card |
+| closing | Escape or a click outside, and the editor takes the focus, as with the prompts; opening Goto or a prompt closes the card (the symbol rename's too, which opens by itself once the server answers), and the card closes them; `goto/line` again opens an empty card |
 | plain numbers | count from 1; 0 is taken as 1 |
 | signed numbers | from the primary caret's line or column when Enter is pressed, the line and the column each on its own (`+2:5`, `10:-3`); `+0` and `-0` are the caret's own; lines are the text's (folds and soft wraps do not count) and columns are chars |
 | column left out | `42`, `42:`, `+5` and `+5:` go to column 1, a signed line too |

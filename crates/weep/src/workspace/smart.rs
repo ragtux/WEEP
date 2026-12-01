@@ -2583,6 +2583,8 @@ impl Workspace {
         .detach();
         let handle = prompt.read(cx).focus_handle(cx);
         self.prompt = Some(prompt);
+        // The answer may come once the card is open.
+        self.jump_to = None;
         self.focus_later(handle, cx);
         cx.notify();
     }
