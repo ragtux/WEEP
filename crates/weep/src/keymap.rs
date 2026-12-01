@@ -707,6 +707,26 @@ mod tests {
         assert_eq!(presentable_on("alt-enter", Platform::Mac), "⌥↩");
     }
 
+    /// M5: the terminal's Find row is Fleet's `find` (batch 9's menu shows
+    /// "Find Ctrl+F"); on a Mac it is Cmd+F, so Ctrl+F stays the shell's.
+    #[test]
+    fn terminal_find_is_fleets_find() {
+        assert_eq!(action_title("find"), "Find");
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |platform| -> Vec<String> {
+            keymap
+                .resolved(platform)
+                .into_iter()
+                .filter(|r| r.action == "find")
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        assert_eq!(chords(Platform::Linux), vec!["ctrl-f"]);
+        assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
+        assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
+        assert_eq!(bindings("ctrl-f", "find").len(), 1);
+    }
+
     #[test]
     fn table_is_consistent() {
         for id in ACTION_IDS {

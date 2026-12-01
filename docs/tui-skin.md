@@ -268,6 +268,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Already a cell grid: its cell becomes `skin::Cell` (the terminal's own font size and spacing
   are ignored in the tui skin so it shares the grid), inside the panel frame; terminal tabs in the
   frame's top edge; the cursor drawn as the editor's caret.
+- Find: the editor's command line under the grid (the grid gives it its rows; the rule joins
+  the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↳`. Matches fill their cells
+  as the editor's do, the current one in the selection's colour.
 
 ### Run tool
 - A tab per run in the panel's top edge (` ▶ name ` running in `text_positive`, ` ■ name ` when

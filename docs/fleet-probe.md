@@ -748,7 +748,7 @@ folder. Logical px at 1.5 device px per px; the shell is pwsh 7.6.9.
 | scroll-to-bottom | no button while scrolled back and idle, nor with the pointer at the island's corner | shown only while output arrives behind a scrolled-back view (estimate) |
 | wheel | Fleet scrolls by pixels (a part row at the bottom); three notches moved 61 rows, one notch 88 rows up and the next 1 row down; not pinned down | 3 rows a notch |
 | caret | not caught in any shot (the editor's caret blinks; the terminal's presumably too) | the editor's caret colour as a 2 px bar, Block or Underline per `terminal.caretShape`, no blink |
-| right-click menu | Ask AI (Ctrl+.), Fix Command (Ctrl+Shift+., greyed), New Terminal (Ctrl+Shift+`), New Terminal With Profile..., Find (Ctrl+F), Copy (Ctrl+Shift+C, greyed without a selection), Paste (Ctrl+Shift+V), Select All (Ctrl+Shift+A), Clear (greyed in the shot), Page Up (Shift+Page Up), Page Down (Shift+Page Down), Line Up (Alt+Up), Line Down (Alt+Down) | the same without the AI rows and Find |
+| right-click menu | Ask AI (Ctrl+.), Fix Command (Ctrl+Shift+., greyed), New Terminal (Ctrl+Shift+`), New Terminal With Profile..., Find (Ctrl+F), Copy (Ctrl+Shift+C, greyed without a selection), Paste (Ctrl+Shift+V), Select All (Ctrl+Shift+A), Clear (greyed in the shot), Page Up (Shift+Page Up), Page Down (Shift+Page Down), Line Up (Alt+Up), Line Down (Alt+Down) | the same without the AI rows (Find, the search bar, added later: see below) |
 | toggle | Ctrl+` on a focused terminal hides the bottom panel; Ctrl+` again shows it with the terminal focused (its tab blue) | the same |
 | output | paths in the output are painted blue (`#2A60D5`-ish) as links | plain text |
 | empty editor | Fleet's empty state is three cards (Ctrl+K Go To..., Ctrl+Shift+K Actions..., Ctrl+N New File...) over "No recent files" and "Search files with 'Goto' or create a new file", recentred when the bottom panel hides; a click there leaves the focus in the terminal | WEEP's two lines (M3 leftover) |
@@ -759,6 +759,25 @@ Fleet's `ctrl-shift-graveaccent` must bind as `ctrl-~` (`weep-keymap`
 folds it; `graveaccent` itself was unknown to the crate and to the driver
 before). And the bundled `assets/keymap/default.json` is a 182-row subset of
 Fleet's 280-row file; the five terminal rows were added verbatim.
+
+Later (2026-12-01), the terminal's search bar, the menu's Find row, was
+built without a Fleet shot of it (Fleet is not on the machine that built
+it, and it has not been looked at on a screen). What is Fleet's: the row's
+action is `find` with its chord (Ctrl+F on Windows and Linux, as the menu
+showed; Cmd+F on a Mac, where Ctrl+F stays the shell's), as Fleet's keymap
+has no terminal row of its own for it. Everything else is an estimate, the
+least invented form being the editor's measured find bar (fifteenth to
+seventeenth passes): the same field, counter, ↑ ↓, the three toggles and the
+close box at the same metrics, `inputField.*` and `toggleButton.*` keys, in
+the terminal island's top-right corner where the editor's sits, laid over
+the grid (the grid is not pushed down); no chevron and no replace row; Enter
+and Shift+Enter (and the arrows) step, Escape closes and gives the shell the
+keys back; every match washed in `editor.search.results` and the current
+one in the selection's colour, as the editor shows a find; the current match
+on opening is the newest one on or above the view's last row; a step that
+leaves the view scrolls it just far enough; the field seeded with a
+one-line selection under `editor.useSelectionForSearch`; Find placed first
+in the menu's second group.
 
 ## Twelfth pass: M6, batch 11, run and problems (2026-11-02, night)
 
