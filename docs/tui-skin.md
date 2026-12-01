@@ -92,7 +92,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Rows on the grid:** line height = `cell.h`, text at `cell.font_size`, so column `n` of a line
   sits at `text_left + n × cell.w`. Vertical scroll by whole rows; horizontal scroll by whole
   columns. The body starts one cell in from the frame.
-- **Gutter, in cells, left to right:** run/breakpoint (1 cell: `▶` run icon, `●` breakpoint, `○`
+- **Gutter, in cells, left to right:** run/breakpoint (1 cell: `▶` run icon (run.json, Rust sources), `●` breakpoint, `○`
   hint on hover), line numbers right-aligned (the digit count of the last line, at least 3),
   line status (1 cell), fold (1 cell: `▾` open on hover or at a fold head, `▸` folded, always
   shown when folded), then 1 cell of space before the text. Current line number in
@@ -172,6 +172,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   run.json's caret first; the selected row ends in `[ Run ↩ ] [ Debug ⌥↩ ] ⋯` (Debug on `cargo`
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
+
+### Jump to (`goto/line`)
+- A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. A bad value adds a rule and a
+  row under it: `● doesn't match the (+/-)line:(+/-)column pattern` in `text_dangerous` (the
+  dot and the text share the row, cut with `…` in a narrow window). The bottom edge:
+  ` ↵ jump  esc close `.
 
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no

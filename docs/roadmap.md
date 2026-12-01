@@ -128,8 +128,8 @@ is read, not animated), an "in selection" button on the find bar (the mode
 engages by itself when the bar opens on a multi-line selection; whether
 Fleet also shows a toggle is unprobed), the breakpoint hint circle in the
 hovered gutter (M8), the `editor.guides` ruler colour (no theme key names
-it; it uses `editor.indentGuide`), and Fleet's Goto popup geometry for
-`goto/line` (batch 6).
+it; it uses `editor.indentGuide`), and the spacing and error
+details of the "Jump to" card (`goto/line`, M7).
 
 - Done: one document per open file (`crates/weep/src/document.rs`), shared by
   every tab and split that shows it; each view keeps its own cursor, folds
@@ -526,6 +526,23 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   `workspace/applyEdit` from the server.
 - Menus: the editor menu's Quick Fixes..., Refactor ›, Go To ›, Reformat
   Code and Git › rows; the main menu's Code rows.
+- `goto/line` as Fleet's "Jump to" card in the Goto frame
+  (`crates/weep/src/jump_to.rs`): `(+/-)line:(+/-)column`, signed values from
+  the caret, and Fleet's error for a value that does not fit (what the probe
+  did not settle is listed in `docs/fleet-probe.md`, "Jump to, built without
+  Fleet").
+- Done (2026-12-01): run icons in Rust sources (`editor.renderRunInGutter`),
+  from rust-analyzer's `experimental/runnables` (`weep_lsp::runnables`), asked
+  for with the code lenses: at `fn main`, tests, test modules, doctests and
+  benches, one to a row. They move with their lines, and one whose name is
+  edited hides until the next answer; only the last request's answer, about
+  the text as it still is, is shown (`run_icons.rs`,
+  `workspace/smart/runnables.rs`). Icon, menu and clicks are run.json's; each
+  starts a configuration made in memory, named after the server's label
+  ("run debuggee"), its arguments kept separate.
+  `docs/fleet-probe.md`, "Run icons in Rust sources", lists the estimates
+  (all of it but the icon, its menu and `fn main`'s name); not yet looked at
+  on a screen.
 - Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
   thirteenth pass; the declaration, usages and diagnostics shots are still
   to take on Fleet).
@@ -540,12 +557,12 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
 (the server's `tooltip`, label parts' `location` and `textEdits` are not
-read) and asking for the rows in view alone in a large file, the run triangle in the gutter at `fn main` (a code lens),
+read) and asking for the rows in view alone in a large file,
+a probe of Fleet's run icons at tests,
 the inline rename (`editor.rename.current|entries` boxes
 and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
-panel) and the separator between two lenses on one row, `goto/line` as Fleet's "Jump to" card in the Goto frame (an M3
-estimate the pass corrected on paper), `insert-snippet` (Fleet's
+panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
 history items are is unprobed), the inline completion keys (AI), incremental
@@ -617,15 +634,18 @@ configurations.
   the Debug tool's "Run & Debug ⌘R" button), the Debug tool back to it once
   every session has ended; no dimmed library frames; no tooltip over an open
   menu.
+- Done (2026-12-01): Debug on the source files' run icons (M7), for cargo
+  runnables that build one named target: a single test debugs its own test
+  executable with its filter as the arguments. Doctests, benches and other
+  programs' runnables have Run alone. No session has been run from one: the
+  machine had no lldb-dap.
 - Probes: batch 13 as the `debug` scene (twentieth to twenty-second passes)
   and batch 13b as `debug-rest` (twenty-fourth). Fleet 1.48's quick evaluate
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
 
-Left for later: redo bringing back a breakpoint an undo deleted; Rust
-`fn main` / test run icons in source files (Fleet shows them from Smart
-Mode's runnables, with a generated configuration such as "run debuggee";
-WEEP's menu exists only in run.json); adapters for other languages (none installed here, and Fleet's
+Left for later: redo bringing back a breakpoint an undo deleted; a debug
+session from a source file's run icon, on a machine with lldb-dap; adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
 ### Later or never

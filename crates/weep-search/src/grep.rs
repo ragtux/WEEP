@@ -188,44 +188,68 @@ impl GrepQuery {
         self.masks.is_empty() || self.masks.iter().any(|m| m.is_match(name))
     }
 
-    /// The replacement for one matched range, with `$1` groups expanded in
-    /// regex mode; literal otherwise.
+    /// The replacement for one range `find_in_line` found in `line`, with
+    /// `$1` groups expanded in regex mode; literal otherwise. The groups are
+    /// those of the match where it stands: its neighbours count (`\b`, `^`,
+    /// whole words).
     pub fn replacement_for(&self, line: &str, range: Range<usize>, replacement: &str) -> String {
         if !self.options.regex {
             return replacement.to_string();
         }
-        let slice = &line[range];
-        let mut out = String::new();
-        if let Some(caps) = self.re.captures(slice) {
-            caps.expand(&brace_groups(replacement), &mut out);
-            out
+        // A whole word's match starts at the neighbour before it, and the
+        // word is its first group: the pattern's own come after.
+        let (from, shift) = if self.options.whole_word {
+            let before = line[..range.start].char_indices().next_back();
+            (before.map_or(0, |(at, _)| at), 1)
         } else {
-            replacement.to_string()
+            (range.start, 0)
+        };
+        let caps = self.re.captures_at(line, from);
+        match caps.filter(|c| c.get(shift).is_some_and(|m| m.range() == range)) {
+            Some(caps) => {
+                let mut out = String::new();
+                caps.expand(&number_groups(replacement, shift), &mut out);
+                out
+            }
+            None => replacement.to_string(),
         }
     }
 }
 
 /// `$1y` → `${1}y`: the regex crate reads `$1y` as a group named `1y`, while
-/// Fleet's replacement field means group 1 followed by a `y`.
-fn brace_groups(replacement: &str) -> String {
+/// Fleet's replacement field means group 1 followed by a `y`. Each number
+/// (`${1}` too) goes up by `shift`; `$$` stays (it is a `$`).
+fn number_groups(replacement: &str, shift: usize) -> String {
     let mut out = String::with_capacity(replacement.len() + 4);
-    let chars: Vec<char> = replacement.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < chars.len() && chars[j].is_ascii_digit() {
-                j += 1;
+    let mut rest = replacement;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(next) = after.strip_prefix('$') {
+            out.push_str("$$");
+            rest = next;
+            continue;
+        }
+        let braced = after.strip_prefix('{');
+        let name = braced.unwrap_or(after);
+        let digits = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (number, next) = name.split_at(digits);
+        let next = match braced {
+            Some(_) => next.strip_prefix('}'),
+            None => Some(next),
+        };
+        match (number.parse::<usize>(), next) {
+            (Ok(number), Some(next)) => {
+                out.push_str(&format!("${{{}}}", number.saturating_add(shift)));
+                rest = next;
             }
-            out.push_str("${");
-            out.extend(&chars[i + 1..j]);
-            out.push('}');
-            i = j;
-        } else {
-            out.push(chars[i]);
-            i += 1;
+            _ => {
+                out.push('$');
+                rest = after;
+            }
         }
     }
+    out.push_str(rest);
     out
 }
 
@@ -399,6 +423,24 @@ impl GrepQuery {
             .is_some_and(|line| self.find_in_line(line).contains(range))
     }
 
+    /// Replace One of a stored match: its char range in `text` as it is now
+    /// and what replaces it, as `replacements` has them. `None` when it no
+    /// longer matches there.
+    pub fn replace_one(
+        &self,
+        text: &str,
+        row: usize,
+        range: &Range<usize>,
+        replacement: &str,
+    ) -> Option<(Range<usize>, String)> {
+        if !self.still_matches(text, row, range) {
+            return None;
+        }
+        let (_, line) = search_row(text, row);
+        let with = self.replacement_for(line, range.clone(), replacement);
+        Some((match_chars(text, row, range), with))
+    }
+
     /// Every match in `text` with its replacement, as char ranges: the
     /// edits that change an open document as `replace_in_text` does a file.
     pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
@@ -459,6 +501,84 @@ mod tests {
             }
         )
         .is_err());
+    }
+
+    #[test]
+    fn groups_are_those_of_the_match_in_its_line() {
+        for (pattern, whole_word, line, replacement, expected) in [
+            // What the match's own text would not match, or otherwise.
+            (r"\B(o+)\b", false, "foo o", "<$1>", "f<oo> o"),
+            (r"\bo|(o)", false, "foo", "<$1>", "f<o><o>"),
+            (r"^(a)|(a)", false, "aa", "<$1-$2>", "<a-><-a>"),
+            (r"(a)$|(a)", false, "aa", "<$1-$2>", "<-a><a->"),
+            // Whole words: `$1` is the pattern's first group, not the word,
+            // and `$0` has no neighbours.
+            (r"(f)(o+)", true, "a foo-foo", "$2$1", "a oof-oof"),
+            (r"f(o)o", true, "(foo)", "[$0]", "([foo])"),
+            (
+                r"(\w)\w*",
+                true,
+                "\u{e9}a b\u{e9}",
+                "${1}1$11",
+                "\u{e9}1 b1",
+            ),
+            // Only the neighbours make it the second alternative.
+            (r"(a)|(ab)", true, "ab a", "<$1-$2>", "<-ab> <a->"),
+            (r"(?P<x>a)(b)", true, " ab", "$2${x}$x", " baa"),
+            (r"(a)", false, "a", "$$1 $", "$1 $"),
+            (r"(a)", true, "a", "$$1 ${1 $", "$1 ${1 $"),
+        ] {
+            let g = q(pattern, |o| {
+                o.regex = true;
+                o.whole_word = whole_word;
+            });
+            assert_eq!(
+                g.replace_in_text(line, replacement).as_deref(),
+                Some(expected),
+                "{pattern:?} in {line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn replace_one_expands_as_replace_all() {
+        let alphabet = ['a', 'b', ' ', '\u{e9}'];
+        for pattern in [
+            r"\b(a)|(a)\b|(a)",
+            "(a)|(ab)|(b)",
+            "^(a+)|(b+)$|(\u{e9})",
+            "(a*)(b?)",
+            r"(\W)(a)",
+        ] {
+            for whole_word in [false, true] {
+                let g = q(pattern, |o| {
+                    o.regex = true;
+                    o.whole_word = whole_word;
+                });
+                for n in 0..alphabet.len().pow(5) {
+                    let line: String = (0..5)
+                        .map(|i| alphabet[n / alphabet.len().pow(i) % alphabet.len()])
+                        .collect();
+                    let text = format!("\u{c}\r\n{line}\r\n");
+                    let with = "<$0|$1|$2|$3>";
+                    let mut one = Vec::new();
+                    for range in g.find_in_line(&line) {
+                        let (at, with) = g.replace_one(&text, 1, &range, with).unwrap();
+                        // The match was found again: nothing is left as typed.
+                        let expanded = format!("<{}|", &line[range]);
+                        assert!(with.starts_with(&expanded), "{pattern:?} in {line:?}");
+                        one.push((at, with));
+                    }
+                    assert_eq!(one, g.replacements(&text, with), "{pattern:?} in {line:?}");
+                }
+            }
+        }
+        // Literal without regex, and nothing once the match is gone.
+        let g = q("foo", |_| {});
+        let one = |text| g.replace_one(text, 1, &(2..5), "$0");
+        assert_eq!(one("x\n\u{e9}foo"), Some((3..6, "$0".to_string())));
+        assert_eq!(one("x\n\u{e9}fo"), None);
+        assert_eq!(one("x"), None);
     }
 
     /// The whole-word loop as it was, stepping one byte over an empty word.

@@ -10,7 +10,7 @@
 //! rows above declarations (`editor.showCodeVision`), and its inlay hints
 //! are drawn in the lines (`editor.showInlayHints`). All are kept with the
 //! buffer version they were computed for and moved through the edits made
-//! since.
+//! since. So are its runnables, the gutter's run icons (`run_icons.rs`).
 //!
 //! The file's breakpoints (M8) live in the app's `BreakpointStore`, not here;
 //! every edit moves them with their lines. The ones an edit deleted with
@@ -18,6 +18,7 @@
 //! undo steps, so undoing the deletion brings them back.
 
 use crate::breakpoints::{BreakpointStore, Removed, Tracked};
+use crate::run_icons::{Generated, RunIcons};
 use gpui::{Context, EventEmitter};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -121,6 +122,8 @@ pub struct Document {
     /// they change.
     inlay_hints: Vec<Hint>,
     inlay_generation: u64,
+    /// The server's runnables (M7).
+    run_icons: Option<RunIcons>,
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
@@ -180,6 +183,7 @@ impl Document {
             code_vision: None,
             inlay_hints: Vec::new(),
             inlay_generation: 0,
+            run_icons: None,
             indent_source: None,
             disk_modified: None,
             conflict: false,
@@ -561,11 +565,13 @@ impl Document {
         let had = self.diagnostics.is_some()
             || self.semantic.is_some()
             || self.code_vision.is_some()
-            || !self.inlay_hints.is_empty();
+            || !self.inlay_hints.is_empty()
+            || self.run_icons.is_some();
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
         self.replace_inlay_hints(Vec::new());
+        self.run_icons = None;
         self.semantic_generation += 1;
         if had {
             cx.notify();
@@ -671,6 +677,29 @@ impl Document {
             None => self.inlay_hints.clear(),
         }
         self.inlay_generation += 1;
+    }
+
+    /// The server's runnables, as this file's run icons.
+    pub fn set_run_icons(&mut self, icons: RunIcons, cx: &mut Context<Self>) {
+        let icons = Some(icons);
+        if self.run_icons != icons {
+            self.run_icons = icons;
+            cx.notify();
+        }
+    }
+
+    /// The rows of the current text with a run icon of the server's, each
+    /// with the index [`Document::run_icon`] takes.
+    pub fn run_icon_rows(&self) -> Vec<(usize, usize)> {
+        self.run_icons
+            .as_ref()
+            .map(|icons| icons.rows(self.path.as_deref(), &self.buffer))
+            .unwrap_or_default()
+    }
+
+    /// What run icon `ix` starts.
+    pub fn run_icon(&self, ix: usize) -> Option<&Generated> {
+        self.run_icons.as_ref()?.get(ix)
     }
 
     /// Moves the diagnostics' ranges through the edits since their version.

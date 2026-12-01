@@ -1698,6 +1698,7 @@ impl Workspace {
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
         goto.read(cx).focus_handle(cx).focus(window, cx);
         self.goto = Some(goto);
+        self.jump_to = None;
         cx.notify();
     }
 
@@ -1791,8 +1792,10 @@ impl Workspace {
                 {
                     editor.update(cx, |e, cx| {
                         let text = e.document.read(cx).buffer.text();
-                        if query.still_matches(&text, *row, range) {
-                            e.replace_range(match_chars(&text, *row, range), replacement, cx);
+                        if let Some((range, with)) =
+                            query.replace_one(&text, *row, range, replacement)
+                        {
+                            e.replace_range(range, &with, cx);
                         }
                     });
                 }

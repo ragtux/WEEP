@@ -374,7 +374,7 @@ Estimates introduced by this pass, the first targets for the three scenes:
   underline caret 2 px at the cell's bottom.
 - `editor.centerEditorHorizontally` and `distractionFreeMode` centre a
   120-column editor area (`CENTERED_COLUMNS`).
-- The prompt popups (`goto/line`, `new-file`, `files/rename`, line endings,
+- The prompt popups (`new-file`, `files/rename`, line endings,
   paste history) borrow the Run & Debug popup's shape until batch 6:
   600 wide (`PROMPT_WIDTH`), top at 64.67, 24 px rows, a 28 px field.
 - Settings defaults not read off Fleet's Settings tool (batch 8), marked in
@@ -852,8 +852,8 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | documentation pane | 6.67 right of the popup, 330 wide, its top on the popup's; "No documentation" for an item without any; shown after Ctrl+Shift+I and kept for the next popups | the same (the pane's text layout an estimate) |
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
 | status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
-| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle not drawn |
-| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | WEEP's prompt sits under the toolbar (an M3 estimate to correct) |
+| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle built later ("Run icons in Rust sources") |
+| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | the same card (`crates/weep/src/jump_to.rs`); its estimates are under "Jump to, built without Fleet" |
 
 ### Inlay hints (built 2026-12-01, not compared with Fleet)
 
@@ -930,7 +930,7 @@ ones through the keymap). The M2 scenes `find`, `fold` and `wrap` and M7's
 | folded mark | `...`, three periods across the mark's three cells | `…` (one glyph, small and low) → `...` |
 | `goto/line` | centres the line even when it is already in view (the `smart` jump to 29:5) | centred only a line out of view → always centred |
 | wrap scene | soft wrap, relative numbers and the 80 guide from `fleet_settings`; the guide at the same x as WEEP's | the same |
-| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints built later, with estimates (thirteenth pass, "Inlay hints"); the run triangle not yet (M7's "left for later"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
+| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints built later, with estimates (thirteenth pass, "Inlay hints"); the run triangle built later too ("Run icons in Rust sources"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
 | code vision | lines 6 and 7 40.5 apart on a 22 pitch (the row 18.5 tall); the text's ink from x 438.5 (the line's first column, `pub`) 88.5 wide, rows 216.5 to 226 (caps 7.5 tall, baseline 15.5 below the row's top), brightest (94, 94, 96): `editor.interline.text.default` (white at 0x59) on the editor; the current line's wash covers line 7 only | measured after the build (WEEP launched on the fixture's `main.rs`, no input): the same 40.5, rows 216.5 to 226, x 438.5, 88 wide, (94, 94, 96) (`CODE_VISION_*`: 18.5 tall, Inter 10.2, baseline 15.5). Estimates: the 12 px gap between two lenses, the hover colour `editor.interline.text.hovered`, and the click (WEEP lists the locations in the inline usages panel) |
 | find usages (Cmd+U on `Record`) | an inline panel opened under the line in the editor, 4 below it and 7.5 above the next line, 301.5 tall across the whole editor (`editor.interline.background`): "Usages 6 in 1 file" (the declaration left out) centred 20.5 from its top, the file and its usages as rows 24 tall on a 26 pitch in the left third, the matched word on `editor.interline.match.background`; a preview box (`editor.interline.preview.background`) 8.5 from the top, 8 from the right, 6 from the bottom, with the file's sticky line, the usage's line washed, the path in a 26-tall footer and a close cross; a row whose match ends past about 40 chars starts 17 chars before it; the editor scrolled to show the panel with two lines under it | a Goto-framed popup listing 7 rows → the same panel (`usages.rs`, `USAGES_*`); its height is whole display rows (14 of 22 here, 5 short of Fleet's 313), and the "open in tool" mark at the header's right is not drawn |
 
@@ -1201,7 +1201,7 @@ wrong; WEEP now does what Fleet does:
 
 | element | Fleet | WEEP now |
 |---|---|---|
-| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); run icons in Rust sources still missing |
+| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); in Rust sources since 2026-12-01 ("Run icons in Rust sources", below) |
 | Alt+click while stopped | adds a caret ("2 carets"); no quick evaluate; Go to Action offers no `quick-evaluate-expression-with-click` | Alt+click always adds a caret; the action is unbound |
 | quick evaluate | Go to Action lists "Quick Evaluate Expression ⌥⌘E" only with the editor focused; run on `total` it shows nothing within 3 s | WEEP's popup stays (an estimate) |
 | editor menu while stopped | no debugger rows | unchanged (none) |
@@ -1214,6 +1214,64 @@ wrong; WEEP now does what Fleet does:
 
 WEEP's replay also showed a row tooltip drawn over the Breakpoints tool's
 context menu; tooltips now draw nothing while a menu is open.
+
+## Jump to, built without Fleet
+
+`goto/line` as the card the thirteenth pass saw (`crates/weep/src/jump_to.rs`),
+in place of the prompt. No new probe ran. What Fleet showed is the Goto frame,
+the title "Jump to", the 28 px field, and the error's words under a dot; that
+`goto/line` always centres the line is the fifteenth pass's. All of this is
+an estimate:
+
+| what | WEEP (estimate) |
+|---|---|
+| frame | the Goto popup's width, top, border, shadow and `popup.goto.background` (measured there, on this card only known as "the Goto frame"); it ends 10 under the field (`GOTO_LIST_FIELD_GAP`) |
+| title | the Run & Debug popup's title row (`RUN_POPUP_TITLE_HEIGHT` 43.33, `RUN_POPUP_TITLE_LIFT` 6), semibold, at the text of a Goto row |
+| field | the Goto field's sides and text inset, its usual focus ring for a bad value too (Fleet's `inputField.*.error` keys are not used); it opens empty; the placeholder "Line:Column", kept from the old prompt |
+| dot | 6.67 across (`TREE_BADGE_DOT`), 10 under the field, at the title's left edge, in `text.dangerous` |
+| error text | right under the dot in a 26 px row (`GOTO_ROW_PITCH`), the UI font, `text.dangerous`, 2 above the card's edge (`GOTO_BOTTOM_PAD`); the card grows for the two |
+| when the error shows | as the value is typed, for any text that does not fit, half-typed signs too; never for an empty field |
+| Enter | a bad or an empty value does nothing and the card stays open; a good one jumps, closes the card and focuses the editor |
+| closing | Escape or a click outside, and the editor takes the focus, as with the prompts; opening Goto or a prompt closes the card (the symbol rename's too, which opens by itself once the server answers), and the card closes them; `goto/line` again opens an empty card |
+| plain numbers | count from 1; 0 is taken as 1 |
+| signed numbers | from the primary caret's line or column when Enter is pressed, the line and the column each on its own (`+2:5`, `10:-3`); `+0` and `-0` are the caret's own; lines are the text's (folds and soft wraps do not count) and columns are chars |
+| column left out | `42`, `42:`, `+5` and `+5:` go to column 1, a signed line too |
+| line left out | `:5` and `:` do not fit the pattern |
+| out of range | the line is clamped to the first or last one, then the column to the target line's start or end (a signed column counts from the caret's column before that); a number too big for a `usize` fits the pattern and clamps the same way |
+| spaces | none fit, at the ends either: the thirteenth pass's stray space derailed the run, though the notes do not say where in the value it was |
+| other text | only ASCII digits, one sign before each number and one colon |
+| navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
+
+## Run icons in Rust sources (built 2026-12-01, no pass)
+
+Built without Fleet. Known from the passes above: the green triangle at
+`fn main` (thirteenth), the menu, its hint and the clicks there, and the name
+"run debuggee" (twenty-fourth), which is also rust-analyzer's label for that
+runnable. Everything below is an estimate:
+
+| element | WEEP (estimate) |
+|---|---|
+| which lines | every runnable rust-analyzer places in the file: `fn main`, tests, test modules (a file that is a test module itself on line 1), doctests, benches; on the name's line, not the attribute's |
+| icon | `fn main`'s green triangle for all of them, in place of the line number as on run.json rows; a row with a breakpoint shows and clicks the breakpoint, as there |
+| several on one row | one icon: the program, then a test, a bench, a doctest, a module |
+| names | the server's label ("test tests::adds", "test-mod tests", "doctest add", "bench b"); a whole file's, which has no name there, "test-mod <file>" |
+| command | `cargo <cargoArgs> -- <executableArgs>` in the runnable's directory with its environment (over `run.environmentFile`'s); `rust-analyzer.runnables.command` in place of `cargo`, split at spaces; a `shell` runnable's program and arguments as they are |
+| Debug | on cargo runnables that build one named binary, example or test target. Not on doctests, benches, `runnables.command` or `shell` runnables, whose menu has Run and the hint's first half |
+| while typing | asked again 250 ms after the last edit, as the code lenses; an icon whose name is edited hides until the answer |
+| the chords | `run/run-in-context` and `debug/debug-in-context` act on the icon on the caret's row, else start the last configuration again, a generated one too |
+| memory | generated configurations are not listed in the Run & Debug popup or among its recents, and are forgotten when the window closes |
+
+What rust-analyzer 2026-06-01 does (asked directly, on a small package): it
+announces `experimental.runnables.kinds: ["cargo"]` and needs no client
+capability, yet sends `shell` runnables once a `runnables.*.overrideCommand`
+is set. Package-wide ones ("cargo check --workspace") have no location. A
+whole file's tests are labelled "test-mod " and filtered by an empty
+argument. As its workspace loads it answers with no located runnable or
+-32801, and asks for the code lenses again (`workspace/codeLens/refresh`);
+runnables have no refresh of their own. For a bench with its own `main` it
+gives `cargo run --bench`, which cargo rejects: WEEP runs `cargo bench
+--bench`. Cargo refuses `--no-run` with `--doc`, so a doctest leaves nothing
+to debug.
 
 ## What the shots showed
 

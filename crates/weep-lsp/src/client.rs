@@ -1192,6 +1192,43 @@ mod tests {
             .filter(|l| l.range.start.line == 4)
             .all(|l| !crate::lens::shows(l)));
 
+        // Those come as runnables: `main`'s is the binary, on its name.
+        use crate::runnables::{self, RunnableCommand, Runnables, RunnablesParams};
+        assert!(runnables::supported(h.client.capabilities().unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let main = loop {
+            let answer: Value = h
+                .ask::<Runnables, _>(120, || RunnablesParams {
+                    text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                })
+                .expect("runnables");
+            let found = runnables::parse(&answer)
+                .into_iter()
+                .find(|r| r.label == "run probe");
+            if let Some(main) = found {
+                break main;
+            }
+            assert!(Instant::now() < deadline, "no `run probe` in {answer}");
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        let location = main.location.expect("a location");
+        assert_eq!(location.uri, uri);
+        assert_eq!(
+            (location.range.start.line, location.range.start.character),
+            (4, 3)
+        );
+        assert!(main.cwd.is_some());
+        let RunnableCommand::Cargo {
+            cargo_args,
+            executable_args,
+            override_cargo,
+        } = main.command
+        else {
+            panic!("a cargo runnable, got {:?}", main.command);
+        };
+        assert_eq!(cargo_args, ["run", "--package", "probe", "--bin", "probe"]);
+        assert!(executable_args.is_empty() && override_cargo.is_none());
+
         // Inlay hints: `total`'s type after it, `helper`'s parameter before
         // its argument.
         assert!(crate::inlay::provided(h.client.capabilities().unwrap()));
@@ -1228,7 +1265,8 @@ mod tests {
             "\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n",
         ] {
             let mut change = |h: &mut Harness, text: &str| {
-                version += 1;
+                // The app's versions count every document: they skip some.
+                version += 3;
                 h.client
                     .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
                         text_document: VersionedTextDocumentIdentifier {
@@ -1241,9 +1279,10 @@ mod tests {
                             text: text.into(),
                         }],
                     });
+                version
             };
             let text = format!("{c}struct A;\nstruct B;\nfn main() {{}}\n");
-            change(&mut h, &text);
+            let sent = change(&mut h, &text);
             let at = text.chars().position(|c| c == 'A').unwrap();
             let edit: WorkspaceEdit = h
                 .ask::<Rename, _>(60, || RenameParams {
@@ -1257,6 +1296,7 @@ mod tests {
                 .expect("a rename");
             let files = crate::workspace_edit_files(&edit);
             assert_eq!(files.len(), 1, "{c:?}");
+            assert_eq!(files[0].version, Some(sent), "{c:?}");
             let renamed = crate::apply(&text, &crate::changes(&text, &files[0].edits, encoding));
             assert_eq!(renamed, text.replace('A', "C"), "{c:?}");
 

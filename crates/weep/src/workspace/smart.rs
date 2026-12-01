@@ -13,6 +13,8 @@
 //! documents' problems and the semantic tokens as their highlighting
 //! (`editor.semanticHighlighting`).
 
+pub(super) mod runnables;
+
 use super::closing::FormatReply;
 use super::*;
 use crate::document::{DocumentEvent, Lens, Problem, SemanticSpan, Severity};
@@ -41,7 +43,8 @@ use weep_lsp::lsp_types::request::{
     GotoTypeDefinition, HoverRequest, PrepareRenameRequest, References, Rename,
     ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
 };
-use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError};
+use weep_lsp::stale::{is_stale, FileState, Moment, Sent, Source, Versions};
+use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 use weep_syntax::Language;
 
 mod inlay;
@@ -55,6 +58,9 @@ struct Pending {
     formatting: bool,
     /// The document has another path now: the answer counts as an error.
     moved: bool,
+    /// When it was sent, for a command: its `workspace/applyEdit`s come
+    /// before its answer.
+    command: Option<Moment>,
     reply: Reply,
 }
 
@@ -65,6 +71,7 @@ impl Pending {
             about: uri.and_then(Value::as_str).map(str::to_string),
             formatting: method == <Formatting as lsp::request::Request>::METHOD,
             moved: false,
+            command: None,
             reply,
         }
     }
@@ -80,16 +87,39 @@ impl Pending {
     }
 }
 
-/// Edits a file that is not open. One that is not there (a late answer for
-/// a path that moved) is an error, and is not created: what failed and why.
-fn edit_file(
-    path: &Path,
-    edits: &[lsp::TextEdit],
-    enc: Encoding,
-) -> Result<(), (&'static str, std::io::Error)> {
-    let text = std::fs::read_to_string(path).map_err(|e| ("Cannot read file", e))?;
-    let new_text = weep_lsp::apply(&text, &weep_lsp::changes(&text, edits, enc));
-    std::fs::write(path, new_text).map_err(|e| ("Cannot write file", e))
+/// The replies of a server that is gone to its formatting requests, in the
+/// order they were sent: a save may wait for one. The others are dropped.
+fn formatting_replies(pending: HashMap<RequestId, Pending>) -> Vec<(RequestId, Reply)> {
+    let formatting = pending.into_iter().filter(|(_, p)| p.formatting);
+    let mut replies: Vec<_> = formatting.map(|(id, p)| (id, p.reply)).collect();
+    replies.sort_by_key(|(id, _)| *id);
+    replies
+}
+
+/// When the first of the commands in flight was sent: `workspace/applyEdit`
+/// does not say whose edit it is.
+fn command_in_flight(pending: &HashMap<RequestId, Pending>) -> Option<&Moment> {
+    let commands = pending
+        .iter()
+        .filter_map(|(id, p)| Some((id, p.command.as_ref()?)));
+    commands.min_by_key(|(id, _)| **id).map(|(_, sent)| sent)
+}
+
+/// The edits of a formatting answer for the text at buffer version `asked`,
+/// with the text at `now`: none when it has changed since, nor for an error.
+fn formatting_edits(
+    answer: Result<Value, ResponseError>,
+    asked: u64,
+    now: u64,
+) -> Vec<lsp::TextEdit> {
+    if asked != now {
+        return Vec::new();
+    }
+    answer
+        .ok()
+        .and_then(|v| serde_json::from_value::<Option<Vec<lsp::TextEdit>>>(v).ok())
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// A char offset in an open document as the position to send its server,
@@ -117,8 +147,10 @@ fn closed_target(text: &str, range: lsp::Range, enc: Encoding) -> (Range<usize>,
 }
 
 /// What the server was last told about a document: the version number
-/// sent and the text it holds, which positions in its answers refer to.
+/// sent (see `weep_lsp::stale`; `opened` is `didOpen`'s) and the text it
+/// holds, which positions in its answers refer to.
 struct Synced {
+    opened: i32,
     version: i32,
     buffer_version: u64,
     text: String,
@@ -149,6 +181,7 @@ struct Located {
 pub(super) struct SmartMode {
     pub enabled: bool,
     servers: Vec<Server>,
+    versions: Versions,
     /// Languages whose server failed; not retried until the mode is toggled.
     failed: HashMap<Language, String>,
     /// `back` and `forward`: positions jumped from, and where in them we are
@@ -164,8 +197,9 @@ pub(super) struct SmartMode {
     /// after a newer one and must not replace it.
     lens_order: HashMap<PathBuf, (u64, u64)>,
     inlay: inlay::InlayRequests,
-    /// The code actions behind the quick-fix menu and the problem card's rows.
-    fix_actions: Vec<(usize, lsp::CodeActionOrCommand)>,
+    /// The code actions behind the quick-fix menu and the problem card's
+    /// rows, with when they were asked for.
+    fix_actions: Vec<(usize, (Moment, lsp::CodeActionOrCommand))>,
     /// The last completion answer's items (`completionItem/resolve` needs them).
     completion_items: Vec<lsp::CompletionItem>,
     completion_server: Option<usize>,
@@ -186,6 +220,7 @@ impl SmartMode {
         SmartMode {
             enabled,
             servers: Vec::new(),
+            versions: Versions::default(),
             failed: HashMap::new(),
             history: Vec::new(),
             history_ix: 0,
@@ -529,13 +564,34 @@ impl Workspace {
     }
 
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
+        let mut pending = Vec::new();
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();
             // The exit is not awaited: the client is killed on drop if the
             // server lingers.
+            for path in server.open.keys() {
+                self.smart.versions.close(path);
+            }
+            pending.push(server.pending);
         }
         for doc in &self.documents {
             doc.update(cx, |d, cx| d.clear_server_state(cx));
+        }
+        for pending in pending {
+            self.server_gone(pending, cx);
+        }
+    }
+
+    /// No answer comes any more to a server's `pending` requests: its
+    /// formatting failed, so a save that waits for it writes the text as it
+    /// is (if it may: see [`FormatReply`]; a closed window's never is).
+    fn server_gone(&mut self, pending: HashMap<RequestId, Pending>, cx: &mut Context<Self>) {
+        if self.window_closed {
+            return;
+        }
+        for (_, reply) in formatting_replies(pending) {
+            let stopped = ResponseError::new(0, "the server has stopped");
+            reply(self, Err(stopped), cx);
         }
     }
 
@@ -620,6 +676,7 @@ impl Workspace {
                 self.smart.servers[ix].ready = true;
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
+                    self.request_run_icons(&path, cx);
                     self.request_semantic_tokens(&path, cx);
                     self.request_code_vision(&path, cx);
                     self.request_inlay_hints(&path, cx);
@@ -675,11 +732,23 @@ impl Workspace {
                 }
             }
             Event::ApplyEdit { id, edit, .. } => {
-                let enc = self.smart.servers[ix].client.encoding();
-                self.apply_workspace_edit(&edit, enc, cx);
-                self.smart.servers[ix]
+                let command = command_in_flight(&self.smart.servers[ix].pending).cloned();
+                let source = Source::Request(command.as_ref());
+                let result = self.apply_workspace_edit(ix, &edit, source, cx);
+                let server = &mut self.smart.servers[ix];
+                if result.is_ok() {
+                    // What a command's next edits are for.
+                    let files = weep_lsp::workspace_edit_files(&edit);
+                    for path in files.iter().filter_map(|f| weep_lsp::path(&f.uri)) {
+                        let pending = server.pending.values_mut();
+                        for command in pending.filter_map(|p| p.command.as_mut()) {
+                            command.applied(&path, &self.smart.versions);
+                        }
+                    }
+                }
+                server
                     .client
-                    .respond_applied(id, true, None);
+                    .respond_applied(id, result.is_ok(), result.err());
             }
             Event::RefreshSemanticTokens => {
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
@@ -687,9 +756,12 @@ impl Workspace {
                     self.request_semantic_tokens(&path, cx);
                 }
             }
+            // Runnables have no refresh of their own: rust-analyzer's come
+            // and go with its lenses, as its workspace loads.
             Event::RefreshCodeLens => {
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
+                    self.request_run_icons(&path, cx);
                     self.request_code_vision(&path, cx);
                 }
             }
@@ -701,6 +773,9 @@ impl Workspace {
             }
             Event::Exited(code) => {
                 let server = self.smart.servers.remove(ix);
+                for path in server.open.keys() {
+                    self.smart.versions.close(path);
+                }
                 let name = server.client.name().to_string();
                 let message = match code {
                     Some(c) => format!("{name} exited with code {c}"),
@@ -722,6 +797,7 @@ impl Workspace {
                     }
                 }
                 self.smart_refresh_editors(cx);
+                self.server_gone(server.pending, cx);
                 cx.notify();
                 return true;
             }
@@ -742,7 +818,10 @@ impl Workspace {
             return;
         };
         let about = serde_json::to_value(&params).unwrap_or_default();
-        let pending = Pending::new(R::METHOD, &about, Box::new(reply));
+        let mut pending = Pending::new(R::METHOD, &about, Box::new(reply));
+        if R::METHOD == <ExecuteCommand as lsp::request::Request>::METHOD {
+            pending.command = Some(self.smart.versions.moment());
+        }
         let id = s.client.request::<R>(params);
         s.pending.insert(id, pending);
     }
@@ -788,6 +867,7 @@ impl Workspace {
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
+        let version = self.smart.versions.advance();
         let server = &mut self.smart.servers[ix];
         server
             .client
@@ -795,14 +875,15 @@ impl Workspace {
                 text_document: lsp::TextDocumentItem {
                     uri,
                     language_id: weep_lsp::language_id(language.display_name()).to_string(),
-                    version: 1,
+                    version,
                     text: text.clone(),
                 },
             });
         server.open.insert(
             path.clone(),
             Synced {
-                version: 1,
+                opened: version,
+                version,
                 buffer_version,
                 text,
             },
@@ -818,12 +899,15 @@ impl Workspace {
         synced.retain(|id, _| documents.iter().any(|d| d.entity_id() == *id));
         synced.insert(doc.entity_id(), subscription);
         if self.smart.servers[ix].ready {
+            self.request_run_icons(&path, cx);
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
             self.request_inlay_hints(&path, cx);
         }
     }
 
+    /// Sends the document's text unless the server has it. Events come late
+    /// (after the update that edits): what must not wait for them calls it.
     fn smart_document_changed(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
         let (path, text, buffer_version) = {
             let d = doc.read(cx);
@@ -845,7 +929,7 @@ impl Workspace {
         if synced.buffer_version == buffer_version {
             return;
         }
-        synced.version += 1;
+        synced.version = self.smart.versions.advance();
         synced.buffer_version = buffer_version;
         synced.text = text.clone();
         let version = synced.version;
@@ -862,6 +946,7 @@ impl Workspace {
                     text,
                 }],
             });
+        self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
         self.request_inlay_hints(&path, cx);
@@ -894,6 +979,7 @@ impl Workspace {
     pub(super) fn smart_document_closed(&mut self, path: &Path) {
         for server in &mut self.smart.servers {
             if server.open.remove(path).is_some() {
+                self.smart.versions.close(path);
                 if let Some(uri) = weep_lsp::uri(path) {
                     server
                         .client
@@ -903,6 +989,7 @@ impl Workspace {
                 }
             }
         }
+        self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
@@ -1469,8 +1556,10 @@ impl Workspace {
                     .filter(|(p, _)| p == problem)
                     .nth(*fix)
                     .map(|(_, a)| a.clone());
-                if let (Some(action), Some(located)) = (action, self.locate(editor, None, cx)) {
-                    self.apply_action(located.server, action, cx);
+                if let (Some((asked, action)), Some(located)) =
+                    (action, self.locate(editor, None, cx))
+                {
+                    self.apply_action(located.server, asked, action, cx);
                 }
             }
             EditorEvent::ResolveCompletion(ix) => self.resolve_completion(editor, *ix, cx),
@@ -1999,46 +2088,113 @@ impl Workspace {
 
     // ---- edits ----------------------------------------------------------------------
 
-    /// Applies a workspace edit: open documents through their editor in
-    /// one undo step each, other files on disk.
-    pub(super) fn apply_workspace_edit(
+    /// Applies a server's workspace edit to every file or, when it cannot,
+    /// to none: says why, also to the user.
+    fn apply_workspace_edit(
         &mut self,
+        server: usize,
         edit: &lsp::WorkspaceEdit,
-        enc: Encoding,
+        source: Source,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
+        let result = self.try_workspace_edit(server, edit, source, cx);
+        if let Err(reason) = &result {
+            self.notify_error("Edit not applied", reason.clone(), cx);
+        }
+        result
+    }
+
+    /// Open documents are edited through their editor in one undo step
+    /// each, other files on disk. All that can fail comes before the
+    /// documents' edits, and every check before any file is written.
+    fn try_workspace_edit(
+        &mut self,
+        server: usize,
+        edit: &lsp::WorkspaceEdit,
+        source: Source,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(enc) = self.smart.servers.get(server).map(|s| s.client.encoding()) else {
+            return Err("The server has stopped".into());
+        };
+        if weep_lsp::has_file_operations(edit) {
+            return Err("It creates, renames or deletes files, which WEEP does not do".into());
+        }
+        let mut documents = Vec::new();
+        let mut closed = Vec::new();
         for file in weep_lsp::workspace_edit_files(edit) {
             let Some(path) = weep_lsp::path(&file.uri) else {
-                continue;
+                return Err(format!("{} is not a file", file.uri));
             };
+            let document = self.document_at(&path, cx);
+            match &document {
+                Some(document) => documents.push((document.clone(), path.clone(), file.edits)),
+                None => closed.push(Rewrite::new(&path, &file.edits, enc)?),
+            }
+            // After the file was read, which a change would come before.
+            let state = self.file_state(server, &path, document.as_ref(), cx);
+            if is_stale(&path, file.version, source, &self.smart.versions, &state) {
+                let path = relative_display(&self.root, &path);
+                return Err(format!("{path} has changed since the server read it"));
+            }
+        }
+        weep_lsp::rewrite_files(&closed)?;
+        for (document, path, edits) in documents {
+            let text = document.read(cx).buffer.text();
+            let changes = weep_lsp::changes(&text, &edits, enc);
             if let Some(editor) = self.editor_for_path(&path, cx) {
-                let text = editor.read(cx).document.read(cx).buffer.text();
-                let changes = weep_lsp::changes(&text, &file.edits, enc);
                 let edits: Vec<(Range<usize>, String)> =
                     changes.into_iter().map(|c| (c.range, c.text)).collect();
                 editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
-            } else if let Some(doc) = self.document_at(&path, cx) {
-                let text = doc.read(cx).buffer.text();
-                let new_text = weep_lsp::apply(&text, &weep_lsp::changes(&text, &file.edits, enc));
-                doc.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text)));
-            } else if let Err((title, e)) = edit_file(&path, &file.edits, enc) {
-                self.notify_error(title, format!("{}: {e}", path.display()), cx);
+            } else {
+                let new_text = weep_lsp::apply(&text, &changes);
+                document.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text)));
             }
+            // Before the action's command, or the answer to the server.
+            self.smart_document_changed(&document, cx);
+        }
+        Ok(())
+    }
+
+    /// What `is_stale` compares an edit of `path` with, `document` being
+    /// the one open there.
+    fn file_state(
+        &self,
+        server: usize,
+        path: &Path,
+        document: Option<&Entity<Document>>,
+        cx: &App,
+    ) -> FileState {
+        let synced = self.smart.servers.get(server);
+        let synced = synced.and_then(|s| s.open.get(path));
+        let document = document.map(|d| d.read(cx));
+        FileState {
+            sent: synced.zip(document).map(|(synced, d)| Sent {
+                opened: synced.opened,
+                version: synced.version,
+                current: synced.buffer_version == d.buffer.version(),
+            }),
+            unsaved: document.is_some_and(|d| d.is_dirty() || d.conflict || d.disk_changed()),
+            modified: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
         }
     }
 
+    /// Applies an action of the answer to a request sent at `asked`.
     fn apply_action(
         &mut self,
         server: usize,
+        asked: Moment,
         action: lsp::CodeActionOrCommand,
         cx: &mut Context<Self>,
     ) {
-        let enc = self.encoding_of(server);
         match action {
             lsp::CodeActionOrCommand::Command(command) => self.run_command(server, command),
             lsp::CodeActionOrCommand::CodeAction(action) => {
                 if let Some(edit) = &action.edit {
-                    self.apply_workspace_edit(edit, enc, cx);
+                    let source = Source::Answer(&asked);
+                    if self.apply_workspace_edit(server, edit, source, cx).is_err() {
+                        return;
+                    }
                     if let Some(command) = action.command {
                         self.run_command(server, command);
                     }
@@ -2052,7 +2208,12 @@ impl Workspace {
                                     .map_err(|e| ResponseError::new(0, e.to_string()))
                             }) {
                                 if let Some(edit) = &resolved.edit {
-                                    this.apply_workspace_edit(edit, enc, cx);
+                                    // Its range is from when it was asked for.
+                                    let source = Source::Answer(&asked);
+                                    if this.apply_workspace_edit(server, edit, source, cx).is_err()
+                                    {
+                                        return;
+                                    }
                                 }
                                 if let Some(command) = resolved.command {
                                     this.run_command(server, command);
@@ -2080,14 +2241,19 @@ impl Workspace {
     }
 
     /// Code actions for a range of the active editor, with the problems
-    /// there as the context.
+    /// there as the context. `reply` gets when they were asked for.
     fn request_code_actions(
         &mut self,
         editor: &Entity<EditorView>,
         range: Range<usize>,
         only: Option<Vec<lsp::CodeActionKind>>,
-        reply: impl FnOnce(&mut Workspace, usize, Vec<lsp::CodeActionOrCommand>, &mut Context<Workspace>)
-            + 'static,
+        reply: impl FnOnce(
+                &mut Workspace,
+                usize,
+                Moment,
+                Vec<lsp::CodeActionOrCommand>,
+                &mut Context<Workspace>,
+            ) + 'static,
         cx: &mut Context<Self>,
     ) {
         let Some(located) = self.locate(editor, Some(range.start), cx) else {
@@ -2108,6 +2274,7 @@ impl Workspace {
             (end, diagnostics)
         });
         let server = located.server;
+        let asked = self.smart.versions.moment();
         self.request::<CodeActionRequest>(
             server,
             lsp::CodeActionParams {
@@ -2130,7 +2297,7 @@ impl Workspace {
                     .and_then(|v| serde_json::from_value::<Option<lsp::CodeActionResponse>>(v).ok())
                     .flatten()
                     .unwrap_or_default();
-                reply(this, server, actions, cx);
+                reply(this, server, asked, actions, cx);
             },
         );
     }
@@ -2151,7 +2318,7 @@ impl Workspace {
             editor,
             range,
             Some(vec![lsp::CodeActionKind::QUICKFIX]),
-            move |this, _, actions, cx| {
+            move |this, _, asked, actions, cx| {
                 let editor = target;
                 this.smart.fix_actions.retain(|(p, _)| *p != ix);
                 let titles: Vec<String> = actions
@@ -2172,7 +2339,7 @@ impl Workspace {
                             lsp::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none(),
                             lsp::CodeActionOrCommand::Command(_) => true,
                         })
-                        .map(|a| (ix, a)),
+                        .map(|a| (ix, (asked.clone(), a))),
                 );
                 editor.update(cx, |e, cx| e.set_fixes(ix, titles, cx));
             },
@@ -2329,6 +2496,7 @@ impl Workspace {
         let path = located.path.clone();
         let uri = located.uri.clone();
         let position = located.position;
+        let asked = self.smart.versions.moment();
         self.request::<PrepareRenameRequest>(
             server,
             lsp::TextDocumentPositionParams {
@@ -2372,14 +2540,16 @@ impl Workspace {
                         return;
                     }
                 };
-                this.open_rename_prompt(server, uri, position, current, cx);
+                this.open_rename_prompt(server, asked, uri, position, current, cx);
             },
         );
     }
 
+    /// `position` is in the text at `asked`: so must the rename's edit be.
     fn open_rename_prompt(
         &mut self,
         server: usize,
+        asked: Moment,
         uri: lsp::Url,
         position: lsp::Position,
         current: String,
@@ -2402,6 +2572,7 @@ impl Workspace {
                     if new_name.is_empty() {
                         return;
                     }
+                    let asked = asked.clone();
                     this.request::<Rename>(
                         server,
                         lsp::RenameParams {
@@ -2417,8 +2588,8 @@ impl Workspace {
                                 if let Ok(Some(edit)) =
                                     serde_json::from_value::<Option<lsp::WorkspaceEdit>>(v)
                                 {
-                                    let enc = this.encoding_of(server);
-                                    this.apply_workspace_edit(&edit, enc, cx);
+                                    let source = Source::Answer(&asked);
+                                    let _ = this.apply_workspace_edit(server, &edit, source, cx);
                                 }
                             }
                             Err(e) => this.notify_error("Rename", e.message, cx),
@@ -2435,6 +2606,8 @@ impl Workspace {
         .detach();
         let handle = prompt.read(cx).focus_handle(cx);
         self.prompt = Some(prompt);
+        // The answer may come once the card is open.
+        self.jump_to = None;
         self.focus_later(handle, cx);
         cx.notify();
     }
@@ -2456,7 +2629,7 @@ impl Workspace {
             &editor,
             range,
             None,
-            move |this, server, actions, cx| {
+            move |this, server, asked, actions, cx| {
                 if actions.is_empty() {
                     this.notify(
                         Level::Info,
@@ -2478,10 +2651,12 @@ impl Workspace {
                                 lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
                                 lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
                             };
-                            let ws = ws.clone();
+                            let (ws, asked) = (ws.clone(), asked.clone());
                             MenuEntry::custom(title, move |_, cx| {
-                                let action = action.clone();
-                                ws.update(cx, |this, cx| this.apply_action(server, action, cx));
+                                let (asked, action) = (asked.clone(), action.clone());
+                                ws.update(cx, |this, cx| {
+                                    this.apply_action(server, asked, action, cx)
+                                });
                             })
                         }
                     })
@@ -2507,7 +2682,7 @@ impl Workspace {
             &editor,
             range,
             None,
-            |this, server, actions, cx| {
+            |this, server, asked, actions, cx| {
                 let enabled: Vec<lsp::CodeActionOrCommand> = actions
                     .into_iter()
                     .filter(|a| match a {
@@ -2524,7 +2699,7 @@ impl Workspace {
                 match preferred.or(quickfix).or((!enabled.is_empty()).then_some(0)) {
                     Some(ix) => {
                         let action = enabled[ix].clone();
-                        this.apply_action(server, action, cx);
+                        this.apply_action(server, asked, action, cx);
                     }
                     None => this.notify(Level::Info, "Quick Fixes", Some("No fixes available".into()), cx),
                 }
@@ -2548,8 +2723,8 @@ impl Workspace {
             &editor,
             range,
             Some(vec![lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
-            |this, server, actions, cx| match actions.into_iter().next() {
-                Some(action) => this.apply_action(server, action, cx),
+            |this, server, asked, actions, cx| match actions.into_iter().next() {
+                Some(action) => this.apply_action(server, asked, action, cx),
                 None => this.notify(
                     Level::Info,
                     "Optimize Imports",
@@ -2576,8 +2751,8 @@ impl Workspace {
     }
 
     /// Asks the server to format the editor's file. When it answers (also
-    /// with nothing to say) and `still` agrees, its edits are applied and
-    /// `then` runs.
+    /// with nothing to say, or by stopping) and `still` agrees, its edits
+    /// are applied, unless the text has changed since, and `then` runs.
     fn format_editor(
         &mut self,
         editor: &Entity<EditorView>,
@@ -2585,6 +2760,9 @@ impl Workspace {
         then: impl FnOnce(&mut Workspace, &mut Context<Workspace>) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The text the edits are for: the one at `located.version`.
+        let document = editor.read(cx).document.clone();
+        self.smart_document_changed(&document, cx);
         let Some(located) = self.locate(editor, None, cx) else {
             return false;
         };
@@ -2594,6 +2772,7 @@ impl Workspace {
         };
         let editor = editor.clone();
         let server = located.server;
+        let asked = located.version;
         self.request::<Formatting>(
             server,
             lsp::DocumentFormattingParams {
@@ -2612,14 +2791,11 @@ impl Workspace {
                 if !still(this, cx) {
                     return;
                 }
-                let edits = result
-                    .ok()
-                    .and_then(|v| serde_json::from_value::<Option<Vec<lsp::TextEdit>>>(v).ok())
-                    .flatten()
-                    .unwrap_or_default();
+                let now = document.read(cx).buffer.version();
+                let edits = formatting_edits(result, asked, now);
                 if !edits.is_empty() {
                     let enc = this.encoding_of(server);
-                    let text = editor.read(cx).document.read(cx).buffer.text();
+                    let text = document.read(cx).buffer.text();
                     let changes = weep_lsp::changes(&text, &edits, enc);
                     let edits: Vec<(Range<usize>, String)> =
                         changes.into_iter().map(|c| (c.range, c.text)).collect();
@@ -2905,7 +3081,8 @@ mod target_tests {
             edit(at((3, 24), (3, 24)), "!"),
         ];
         std::fs::write(&file, text).unwrap();
-        let result = edit_file(&file, &edits, Encoding::Utf16);
+        let result = Rewrite::new(&file, &edits, Encoding::Utf16)
+            .and_then(|edited| weep_lsp::rewrite_files(&[edited]));
         let written = std::fs::read(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert!(result.is_ok());
@@ -3042,6 +3219,76 @@ mod request_tests {
     }
 
     #[test]
+    fn formatting_is_used_for_the_text_it_was_asked_for_only() {
+        let edit = lsp::TextEdit::new(lsp::Range::default(), " ".into());
+        let answer = || Ok(serde_json::json!([edit]));
+        assert_eq!(formatting_edits(answer(), 7, 7).len(), 1);
+        // Typed or undone since, or formatted by an earlier answer.
+        for now in [6, 8] {
+            assert!(formatting_edits(answer(), 7, now).is_empty());
+        }
+        assert!(formatting_edits(Ok(Value::Null), 7, 7).is_empty());
+        let error = ResponseError::new(0, "the server has stopped");
+        assert!(formatting_edits(Err(error), 7, 7).is_empty());
+    }
+
+    #[test]
+    fn only_formatting_is_answered_for_a_server_that_is_gone() {
+        let about = || serde_json::json!({"textDocument": {"uri": A}});
+        let mut all = HashMap::new();
+        for id in 0..20 {
+            let method = match id % 2 {
+                0 => "textDocument/formatting",
+                _ => "textDocument/rename",
+            };
+            all.insert(RequestId(id), pending(method, about()));
+        }
+        // Also for a file that moved meanwhile.
+        for p in all.values_mut() {
+            p.keep_after_move(A);
+        }
+        let replies = formatting_replies(all).into_iter();
+        let answered: Vec<i64> = replies.map(|(id, _)| id.0).collect();
+        assert_eq!(answered, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+    }
+
+    #[test]
+    fn an_edit_may_be_the_first_commands_in_flight() {
+        let mut versions = Versions::default();
+        let mut all = HashMap::new();
+        let mut add = |id, command: bool| {
+            let mut p = pending("", Value::Null);
+            versions.advance();
+            p.command = command.then(|| versions.moment());
+            all.insert(RequestId(id), p);
+        };
+        add(1, false);
+        add(2, false);
+        assert!(command_in_flight(&HashMap::new()).is_none());
+        for (id, command) in [(3, true), (4, false), (5, true)] {
+            add(id, command);
+        }
+        let first = command_in_flight(&all).unwrap();
+        let path = Path::new("/w/a.rs");
+        let file = |version| FileState {
+            sent: Some(Sent {
+                opened: 1,
+                version,
+                current: true,
+            }),
+            unsaved: false,
+            modified: None,
+        };
+        let stale = |version| {
+            let source = Source::Request(Some(first));
+            is_stale(path, None, source, &versions, &file(version))
+        };
+        // Sent third: before it, and after.
+        assert!(!stale(3));
+        assert!(stale(4));
+    }
+
+    #[test]
     fn a_late_edit_does_not_bring_the_old_path_back() {
         let dir = std::env::temp_dir().join(format!("weep-late-edit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3066,17 +3313,19 @@ mod request_tests {
         let files = weep_lsp::workspace_edit_files(&edit);
         assert_eq!(files.len(), 1);
         let path = weep_lsp::path(&files[0].uri).unwrap();
-        let result = edit_file(&path, &files[0].edits, Encoding::Utf16);
+        let edit_file = |path: &Path| {
+            Rewrite::new(path, &files[0].edits, Encoding::Utf16)
+                .and_then(|edited| weep_lsp::rewrite_files(&[edited]))
+        };
+        let result = edit_file(&path);
         let old_exists = old.exists();
         let kept = std::fs::read_to_string(&new).unwrap();
         // The same edit on a file that is there.
-        let edited = edit_file(&new, &files[0].edits, Encoding::Utf16);
+        let edited = edit_file(&new);
         let text = std::fs::read_to_string(&new).unwrap();
         std::fs::remove_file(&new).unwrap();
         std::fs::remove_dir(&dir).unwrap();
-        let (title, error) = result.unwrap_err();
-        assert_eq!(title, "Cannot read file");
-        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(result.unwrap_err().starts_with("Cannot read"));
         assert!(!old_exists);
         assert_eq!(kept, "one\n");
         assert!(edited.is_ok());
