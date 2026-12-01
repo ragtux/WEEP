@@ -374,7 +374,7 @@ Estimates introduced by this pass, the first targets for the three scenes:
   underline caret 2 px at the cell's bottom.
 - `editor.centerEditorHorizontally` and `distractionFreeMode` centre a
   120-column editor area (`CENTERED_COLUMNS`).
-- The prompt popups (`goto/line`, `new-file`, `files/rename`, line endings,
+- The prompt popups (`new-file`, `files/rename`, line endings,
   paste history) borrow the Run & Debug popup's shape until batch 6:
   600 wide (`PROMPT_WIDTH`), top at 64.67, 24 px rows, a 28 px field.
 - Settings defaults not read off Fleet's Settings tool (batch 8), marked in
@@ -853,7 +853,7 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
 | status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
 | inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | not drawn (left for later: the display map must widen lines) |
-| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | WEEP's prompt sits under the toolbar (an M3 estimate to correct) |
+| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | the same card (`crates/weep/src/jump_to.rs`); its estimates are under "Jump to, built without Fleet" |
 
 ## Fourteenth pass: macOS, the first Mac build (2026-11-03)
 
@@ -1178,6 +1178,33 @@ wrong; WEEP now does what Fleet does:
 
 WEEP's replay also showed a row tooltip drawn over the Breakpoints tool's
 context menu; tooltips now draw nothing while a menu is open.
+
+## Jump to, built without Fleet
+
+`goto/line` as the card the thirteenth pass saw (`crates/weep/src/jump_to.rs`),
+in place of the prompt. No new probe ran. What Fleet showed is the Goto frame,
+the title "Jump to", the 28 px field, and the error's words under a dot; that
+`goto/line` always centres the line is the fifteenth pass's. All of this is
+an estimate:
+
+| what | WEEP (estimate) |
+|---|---|
+| frame | the Goto popup's width, top, border, shadow and `popup.goto.background` (measured there, on this card only known as "the Goto frame"); it ends 10 under the field (`GOTO_LIST_FIELD_GAP`) |
+| title | the Run & Debug popup's title row (`RUN_POPUP_TITLE_HEIGHT` 43.33, `RUN_POPUP_TITLE_LIFT` 6), semibold, at the text of a Goto row |
+| field | the Goto field's sides and text inset, its usual focus ring for a bad value too (Fleet's `inputField.*.error` keys are not used); it opens empty; the placeholder "Line:Column", kept from the old prompt |
+| dot | 6.67 across (`TREE_BADGE_DOT`), 10 under the field, at the title's left edge, in `text.dangerous` |
+| error text | right under the dot in a 26 px row (`GOTO_ROW_PITCH`), the UI font, `text.dangerous`, 2 above the card's edge (`GOTO_BOTTOM_PAD`); the card grows for the two |
+| when the error shows | as the value is typed, for any text that does not fit, half-typed signs too; never for an empty field |
+| Enter | a bad or an empty value does nothing and the card stays open; a good one jumps, closes the card and focuses the editor |
+| closing | Escape or a click outside, and the editor takes the focus, as with the prompts; opening Goto or a prompt closes the card (not the symbol rename's prompt, which opens by itself once the server answers), and the card closes them; `goto/line` again opens an empty card |
+| plain numbers | count from 1; 0 is taken as 1 |
+| signed numbers | from the primary caret's line or column when Enter is pressed, the line and the column each on its own (`+2:5`, `10:-3`); `+0` and `-0` are the caret's own; lines are the text's (folds and soft wraps do not count) and columns are chars |
+| column left out | `42`, `42:`, `+5` and `+5:` go to column 1, a signed line too |
+| line left out | `:5` and `:` do not fit the pattern |
+| out of range | the line is clamped to the first or last one, then the column to the target line's start or end (a signed column counts from the caret's column before that); a number too big for a `usize` fits the pattern and clamps the same way |
+| spaces | none fit, at the ends either: the thirteenth pass's stray space derailed the run, though the notes do not say where in the value it was |
+| other text | only ASCII digits, one sign before each number and one colon |
+| navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
 
 ## What the shots showed
 

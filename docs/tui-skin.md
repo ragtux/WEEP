@@ -169,6 +169,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
 
+### Jump to (`goto/line`)
+- A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. A bad value adds a rule and a
+  row under it: `● doesn't match the (+/-)line:(+/-)column pattern` in `text_dangerous` (the
+  dot and the text share the row, cut with `…` in a narrow window). The bottom edge:
+  ` ↵ jump  esc close `.
+
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no
   title. Rows: kind glyph (1 cell: `ƒ` function, `◇` struct/type, `▪` field, `·` other), the

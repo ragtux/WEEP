@@ -11,6 +11,7 @@ use crate::document::Document;
 use crate::editor::{EditorEvent, EditorView};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::find::{FindBar, FindBarEvent};
+use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
 pub mod closing;
@@ -671,6 +672,8 @@ pub struct Workspace {
     chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
+    /// The "Jump to" card (`goto/line`), when it is open.
+    jump_to: Option<Entity<JumpTo>>,
     /// Texts copied or cut in the editor, most recent first (`editor/paste-from-history`).
     clipboard_history: Vec<String>,
     /// Bumped on every edit; an `autoSave` timer saves only when it still matches.
@@ -828,6 +831,7 @@ impl Workspace {
             disk_poll: None,
             chooser: None,
             prompt: None,
+            jump_to: None,
             clipboard_history: Vec::new(),
             autosave_generation: 0,
             dragging_tab: None,
@@ -1594,6 +1598,7 @@ impl Workspace {
         .detach();
         prompt.read(cx).focus_handle(cx).focus(window, cx);
         self.prompt = Some(prompt);
+        self.jump_to = None;
         cx.notify();
     }
 
@@ -1608,19 +1613,6 @@ impl Workspace {
             // The symbol rename's prompt answers through its own subscription
             // (`workspace/smart.rs`).
             PromptKind::RenameSymbol => {}
-            PromptKind::GotoLine => {
-                let mut parts = text.split(':');
-                let row = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
-                let column = parts
-                    .next()
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                    .unwrap_or(1);
-                if let (Some(row), Some(editor)) = (row, self.active_editor().cloned()) {
-                    editor.update(cx, |e, cx| {
-                        e.goto(row.saturating_sub(1), column.saturating_sub(1), cx)
-                    });
-                }
-            }
             PromptKind::NewFile { dir } => {
                 let name = text.trim();
                 if !name.is_empty() {
@@ -1761,11 +1753,41 @@ impl Workspace {
         }
     }
 
+    /// `goto/line`: the "Jump to" card.
     fn goto_line(&mut self, _: &GotoLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_editor().is_none() {
             return;
         }
-        self.open_prompt(PromptKind::GotoLine, "", Vec::new(), window, cx);
+        let jump_to = cx.new(JumpTo::new);
+        cx.subscribe(&jump_to, Self::on_jump_to_event).detach();
+        jump_to.read(cx).focus_handle(cx).focus(window, cx);
+        self.jump_to = Some(jump_to);
+        // It takes the place of the Goto panel or of a prompt.
+        self.goto = None;
+        self.prompt = None;
+        cx.notify();
+    }
+
+    fn on_jump_to_event(
+        &mut self,
+        jump_to: Entity<JumpTo>,
+        event: &JumpToEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.jump_to.as_ref() != Some(&jump_to) {
+            return;
+        }
+        self.jump_to = None;
+        if let (JumpToEvent::Jump(target), Some(editor)) = (event, self.active_editor().cloned()) {
+            editor.update(cx, |e, cx| {
+                let caret = e.cursor_position(cx);
+                let buffer = &e.document.read(cx).buffer;
+                let to = target.resolve(caret, buffer.line_count(), |row| buffer.line_len(row));
+                e.goto(to.row, to.column, cx);
+            });
+        }
+        self.focus_active_editor(cx);
+        cx.notify();
     }
 
     fn rename_file(&mut self, _: &RenameFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -4479,6 +4501,7 @@ impl Render for Workspace {
                 .map(|c| c.into_any_element())
         };
         let prompt = self.prompt.clone();
+        let jump_to = self.jump_to.clone();
         let drop_tab = cx.entity();
         div()
             .key_context("Workspace")
@@ -4649,6 +4672,7 @@ impl Render for Workspace {
             })
             .children(chooser)
             .children(prompt)
+            .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), cx))
     }
 }

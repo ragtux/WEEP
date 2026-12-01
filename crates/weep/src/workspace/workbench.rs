@@ -1698,6 +1698,7 @@ impl Workspace {
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
         goto.read(cx).focus_handle(cx).focus(window, cx);
         self.goto = Some(goto);
+        self.jump_to = None;
         cx.notify();
     }
 
