@@ -548,8 +548,10 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   to take on Fleet).
 
 - Done: inlay hints (`textDocument/inlayHint`, `editor.showInlayHints`),
-  asked for the whole file when the server is ready, after an edit and on
-  `workspace/inlayHint/refresh`, and moved with the text until the answer.
+  asked for the whole file when the server is ready, after an edit, on
+  `workspace/inlayHint/refresh` and when the setting goes on (never while
+  it is off), and moved with the text until the answer, or hidden where
+  an edit leaves their place unknown.
   They are in the text the shaper gets, never in the buffer; everything that
   maps a column to a place, or a place to a column, goes through
   `crates/weep/src/editor/inlay.rs`, wrapping and vertical movement too.
@@ -557,7 +559,11 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
 (the server's `tooltip`, label parts' `location` and `textEdits` are not
-read) and asking for the rows in view alone in a large file,
+read), asking for the rows in view alone in a large file, a caret at the
+end of a wrapped row (it is the next row's start, so a click on a hint
+there goes before the row's last char, and a drag onto it leaves that
+char out), one goal column for adding carets (by the row) and moving
+them (by the wrapped row) where lines wrap,
 a probe of Fleet's run icons at tests,
 the inline rename (`editor.rename.current|entries` boxes
 and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's

@@ -11,6 +11,16 @@
 use super::*;
 use weep_lsp::inlay::{Hint, Side};
 
+/// What a cursor's goal columns count, hints included: the cells of the
+/// carets' display rows, or those of their whole rows, as carets are added
+/// by. The two are one where lines do not wrap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Goals {
+    #[default]
+    Rows,
+    Segments,
+}
+
 /// A hint on its row, as it is drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LineHint {
@@ -122,6 +132,44 @@ fn hints_with<'a>(hints: &'a [LineHint], cols: &Range<usize>, len: usize) -> &'a
     let start = hints.iter().position(shown).unwrap_or(hints.len());
     let rest = &hints[start..];
     &rest[..rest.iter().take_while(|h| shown(h)).count()]
+}
+
+/// The last column a caret on a display row of `cols` can be at: the end
+/// of one whose row `continues` is the next one's start, where the caret is
+/// drawn.
+fn last_column(cols: &Range<usize>, continues: bool) -> usize {
+    cols.end - usize::from(continues && cols.end > cols.start)
+}
+
+/// The part of a selection on one display row: the columns from the row's
+/// first char, and whether it goes on before and after the row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RowSelection {
+    pub(super) cols: Range<usize>,
+    before: bool,
+    pub(super) after: bool,
+}
+
+/// What `selection` has of a display row that shows the chars `row` (both
+/// offsets); a row that `continues` has no line break to select, so one
+/// from its end on is all on the next.
+pub(super) fn selection_on_row(
+    selection: &Range<usize>,
+    row: &Range<usize>,
+    continues: bool,
+) -> Option<RowSelection> {
+    if selection.is_empty()
+        || selection.start > row.end
+        || selection.end < row.start
+        || (continues && selection.start == row.end)
+    {
+        return None;
+    }
+    Some(RowSelection {
+        cols: selection.start.max(row.start) - row.start..selection.end.min(row.end) - row.start,
+        before: selection.start < row.start,
+        after: selection.end > row.end,
+    })
 }
 
 /// How many of `hints` are before the caret at `column`.
@@ -250,6 +298,63 @@ impl DisplayMap {
         (line, at.column.saturating_sub(cols.start))
     }
 
+    /// Moves the carets by `delta` display rows, each to its own goal.
+    pub(super) fn move_carets(
+        &self,
+        cursor: &mut Cursor,
+        goals: &mut Goals,
+        buffer: &Buffer,
+        delta: isize,
+        select: bool,
+    ) {
+        let now = match self.wrap_cols {
+            Some(_) => Goals::Segments,
+            None => Goals::Rows,
+        };
+        let kept = std::mem::replace(goals, now) == now;
+        if kept && self.is_identity() && self.hints.is_empty() {
+            match (delta.signum(), delta.unsigned_abs()) {
+                (-1, 1) => cursor.move_up(buffer, select),
+                (1, 1) => cursor.move_down(buffer, select),
+                (-1, n) => cursor.move_page(buffer, n, true, select),
+                (_, n) => cursor.move_page(buffer, n, false, select),
+            }
+            return;
+        }
+        cursor.move_each(buffer, select, |buffer, selection, goal| {
+            let goal = goal.filter(|_| kept);
+            let (head, goal) = self.move_rows(buffer, selection.head, goal, delta);
+            (head, Some(goal))
+        });
+    }
+
+    /// A caret on the row above (-1) or below (1), under the caret there.
+    pub(super) fn add_caret(
+        &self,
+        cursor: &mut Cursor,
+        goals: &mut Goals,
+        buffer: &Buffer,
+        delta: isize,
+    ) {
+        let kept = std::mem::replace(goals, Goals::Rows) == Goals::Rows;
+        cursor.add_caret_row(
+            buffer,
+            delta,
+            |at, goal| {
+                let goal = goal.filter(|_| kept);
+                goal.unwrap_or_else(|| self.hints.cell_in_row(at))
+            },
+            |row, cell| self.hints.column_in_row(row, cell),
+        );
+    }
+
+    /// Whether the buffer row goes on after its segment `seg`.
+    pub(super) fn continues(&self, row: usize, seg: usize) -> bool {
+        self.rows
+            .get(row)
+            .is_some_and(|r| seg + 1 < r.segments.len())
+    }
+
     /// Where a caret at `head` goes by `delta` display rows, aiming for the
     /// column of cells `goal` (its own without one): the new offset and
     /// the cell it aims for. Past the first or last row, the text's end.
@@ -286,9 +391,7 @@ impl DisplayMap {
         let (row, seg) = self.at(target as usize);
         let range = self.segment_range(buffer, row, seg);
         let hints = self.hints_in(buffer, row, &self.shown_cols(buffer, row, seg));
-        // The end of a segment with another after it is that one's start.
-        let continues = seg + 1 < self.rows[row].segments.len();
-        let last = range.end - usize::from(continues && range.end > range.start);
+        let last = last_column(&range, self.continues(row, seg));
         let column = column_at_cell(hints, range.start, goal).min(last);
         (buffer.point_to_offset(TextPoint::new(row, column)), goal)
     }
@@ -388,16 +491,33 @@ impl DisplayLine {
         start..end
     }
 
-    /// The display bytes of a selection from caret to caret, the hints
-    /// between them in it; `before` and `after`: it goes on past the
-    /// line's start or end, so the hints there are in it too.
-    pub(super) fn selected_bytes(
+    /// The char a click at the display byte `byte` puts the caret before,
+    /// on the line of the display row of `cols`. Past the last char of a
+    /// row that `continues`, that is the next row's start; with a hint
+    /// there, which is this row's, the last char, to stay on it.
+    pub(super) fn clicked_column(
         &self,
-        a: usize,
-        b: usize,
-        before: bool,
-        after: bool,
-    ) -> Range<usize> {
+        byte: usize,
+        cols: &Range<usize>,
+        continues: bool,
+    ) -> usize {
+        let column = self.char_for_display_byte(byte);
+        if self.first_hint_at(cols.len()).is_some() {
+            (cols.start + column).min(last_column(cols, continues))
+        } else {
+            cols.start + column
+        }
+    }
+
+    /// The display bytes of a selection from caret to caret, the hints
+    /// between them in it; where it goes on before or after the line, the
+    /// hints at that end too.
+    pub(super) fn selected_bytes(&self, selection: &RowSelection) -> Range<usize> {
+        let RowSelection {
+            cols: Range { start: a, end: b },
+            before,
+            after,
+        } = *selection;
         if a == b && !after {
             let caret = self.display_byte_for_char(a);
             return caret..caret;
@@ -544,6 +664,14 @@ mod tests {
         map(&buffer, hints, None).display_line(&buffer, 0, &buffer.line(0), &(0..len))
     }
 
+    fn selected(line: &DisplayLine, a: usize, b: usize, before: bool, after: bool) -> Range<usize> {
+        line.selected_bytes(&RowSelection {
+            cols: a..b,
+            before,
+            after,
+        })
+    }
+
     /// Every char's caret comes back as that char, the carets go up, and
     /// every byte of a hint (its ends too) is its char.
     fn check_round_trips(line: &DisplayLine) {
@@ -583,12 +711,12 @@ mod tests {
                     for b in a..=len {
                         let (x, y) = (plain.char_to_display[a], plain.char_to_display[b]);
                         assert_eq!(plain.display_range(a, b), x..y);
-                        assert_eq!(plain.selected_bytes(a, b, false, false), x..y);
+                        assert_eq!(selected(&plain, a, b, false, false), x..y);
                     }
                     let to = plain.char_to_display[a];
-                    assert_eq!(plain.selected_bytes(0, a, true, false), 0..to);
+                    assert_eq!(selected(&plain, 0, a, true, false), 0..to);
                     let all = to..plain.text.len();
-                    assert_eq!(plain.selected_bytes(a, len, false, true), all);
+                    assert_eq!(selected(&plain, a, len, false, true), all);
                 }
                 assert_eq!(plain.drawn_column(5, true), 5);
                 check_round_trips(&plain);
@@ -691,7 +819,7 @@ mod tests {
     fn selections_go_from_caret_to_caret() {
         // k: 1: T|
         let l = line("1", &[next(0, "k: "), previous(1, ": T")]);
-        let text = |a, b, before, after| &l.text[l.selected_bytes(a, b, before, after)];
+        let text = |a, b, before, after| &l.text[selected(&l, a, b, before, after)];
         assert_eq!(text(0, 1, false, false), "1");
         assert_eq!(text(0, 1, true, false), "k: 1");
         assert_eq!(text(0, 1, false, true), "1: T");
@@ -996,6 +1124,198 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn heads(cursor: &Cursor) -> Vec<usize> {
+        cursor.selections().iter().map(|s| s.head).collect()
+    }
+
+    /// The row and column of the only caret.
+    fn at(cursor: &Cursor, buffer: &Buffer) -> (usize, usize) {
+        assert_eq!(cursor.selections().len(), 1);
+        let at = cursor.cursor_point(buffer);
+        (at.row, at.column)
+    }
+
+    #[test]
+    fn the_primary_carets_goal_wins_where_carets_meet() {
+        let wide = "abcdefghijklmnopqrstuvwxyz";
+        let buffer = Buffer::new(&format!("{wide}\nab\n{wide}"));
+        let code_vision = |mut map: DisplayMap| {
+            map.lenses = vec![2];
+            map.rebuild(&buffer, None);
+            map
+        };
+        let elsewhere = [next(buffer.len_chars(), "n")];
+        for map in [
+            map(&buffer, &[], None),
+            code_vision(map(&buffer, &[], None)),
+            map(&buffer, &elsewhere, None),
+            map(&buffer, &[], Some(40)),
+        ] {
+            for (first, primary) in [(20, 5), (5, 20)] {
+                for select in [false, true] {
+                    let mut cursor = Cursor::new(&buffer);
+                    let mut goals = Goals::default();
+                    cursor.set_cursor(&buffer, first);
+                    cursor.add_caret_at(&buffer, primary);
+                    map.move_carets(&mut cursor, &mut goals, &buffer, 1, select);
+                    assert_eq!(at(&cursor, &buffer), (1, 2));
+                    map.move_carets(&mut cursor, &mut goals, &buffer, 1, select);
+                    assert_eq!(at(&cursor, &buffer), (2, primary));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_caret_keeps_its_own_goal() {
+        let buffer = Buffer::new("abcdef\nabcdef\nx\nx\nabcdef\nabcdef");
+        for hints in [
+            &[][..],
+            &[next(0, "n: "), previous(buffer.len_chars(), ": T")],
+        ] {
+            let map = map(&buffer, hints, None);
+            let mut cursor = Cursor::new(&buffer);
+            let mut goals = Goals::default();
+            cursor.set_cursor(&buffer, buffer.point_to_offset(TextPoint::new(1, 5)));
+            cursor.add_caret_at(&buffer, buffer.point_to_offset(TextPoint::new(2, 0)));
+            for _ in 0..3 {
+                map.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+            }
+            let found: Vec<TextPoint> = heads(&cursor)
+                .into_iter()
+                .map(|head| buffer.offset_to_point(head))
+                .collect();
+            assert_eq!(found, [TextPoint::new(4, 5), TextPoint::new(5, 0)]);
+        }
+    }
+
+    #[test]
+    fn added_and_moved_carets_share_their_goals() {
+        // The second caret is on the short row, aiming for cell 5.
+        let buffer = Buffer::new("abcdef\nx\nabcdef\nabcdef");
+        let hints = [previous(buffer.len_chars(), ": T")];
+        let plain = map(&buffer, &[], None);
+        let hinted = map(&buffer, &hints, None);
+        // Also when the hints come or go in between.
+        for maps in [
+            [&plain, &plain],
+            [&hinted, &hinted],
+            [&plain, &hinted],
+            [&hinted, &plain],
+        ] {
+            let mut cursor = Cursor::new(&buffer);
+            let mut goals = Goals::default();
+            cursor.set_cursor(&buffer, 5);
+            maps[0].add_caret(&mut cursor, &mut goals, &buffer, 1);
+            assert_eq!(heads(&cursor), [5, 8]);
+            maps[1].move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+            assert_eq!(heads(&cursor), [8, 14]);
+            maps[0].move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+            assert_eq!(heads(&cursor), [14, 21]);
+            // And the other way round.
+            cursor.set_cursor(&buffer, 5);
+            maps[0].move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+            assert_eq!(heads(&cursor), [8]);
+            maps[1].add_caret(&mut cursor, &mut goals, &buffer, 1);
+            assert_eq!(heads(&cursor), [8, 14]);
+        }
+        // A horizontal move forgets it.
+        let mut cursor = Cursor::new(&buffer);
+        let mut goals = Goals::default();
+        cursor.set_cursor(&buffer, 5);
+        hinted.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+        cursor.move_left(&buffer, false);
+        hinted.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+        assert_eq!(heads(&cursor), [9]);
+    }
+
+    #[test]
+    fn a_goal_in_one_count_is_never_read_in_the_other() {
+        let buffer = Buffer::new("aaaa bbbb cccc\naaaa bbbb cccc\naaaa bbbb cccc");
+        // `aaaa bbbb ` and `cccc`.
+        let wrapped = map(&buffer, &[], Some(10));
+        let whole = map(&buffer, &[], None);
+        assert_eq!(wrapped.rows[0].segments, vec![0, 10]);
+        let mut cursor = Cursor::new(&buffer);
+        let mut goals = Goals::default();
+        // Added by the row's columns (12), moved by the segment's (2).
+        cursor.set_cursor(&buffer, 12);
+        wrapped.add_caret(&mut cursor, &mut goals, &buffer, 1);
+        assert_eq!((heads(&cursor), goals), (vec![12, 27], Goals::Rows));
+        wrapped.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+        assert_eq!((heads(&cursor), goals), (vec![17, 32], Goals::Segments));
+        // And back: 2 on the second row, not its first segment's end.
+        wrapped.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+        assert_eq!(heads(&cursor), vec![27, 42]);
+        wrapped.add_caret(&mut cursor, &mut goals, &buffer, -1);
+        assert_eq!((heads(&cursor), goals), (vec![12, 27, 42], Goals::Rows));
+        // Wrapping goes off.
+        cursor.set_cursor(&buffer, 12);
+        wrapped.move_carets(&mut cursor, &mut goals, &buffer, 2, false);
+        assert_eq!(heads(&cursor), vec![27]);
+        whole.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
+        assert_eq!((heads(&cursor), goals), (vec![42], Goals::Rows));
+    }
+
+    #[test]
+    fn a_click_on_a_wrapped_rows_last_hint_stays_on_the_row() {
+        let text = "aaaa bbbb cccc";
+        let buffer = Buffer::new(text);
+        let click = |hints: &[Hint], cols: usize, seg: usize, byte: usize| {
+            let map = map(&buffer, hints, Some(cols));
+            let range = map.segment_range(&buffer, 0, seg);
+            let line = map.display_line(&buffer, 0, text, &range);
+            let continues = map.continues(0, seg);
+            let column = line.clicked_column(byte, &range, continues);
+            let there = map.display_row(0, column);
+            (line.text, column, there)
+        };
+        // A type ends the first row, its last char a blank.
+        let hints = [previous(10, ":T")];
+        for byte in 10..=12 {
+            let expected = ("aaaa bbbb :T".to_string(), 9, 0);
+            assert_eq!(click(&hints, 12, 0, byte), expected);
+        }
+        assert_eq!(click(&hints, 12, 0, 3).1, 3);
+        // On the row the text ends on, its end is one.
+        let hints = [previous(14, ":T")];
+        for byte in 4..=6 {
+            let expected = ("cccc:T".to_string(), 14, 1);
+            assert_eq!(click(&hints, 10, 1, byte), expected);
+        }
+        // Without a hint at the end, a click there is as it was.
+        for hints in [&[][..], &[next(0, "n")], &[next(10, "n")]] {
+            let (line, column, there) = click(hints, 11, 0, 99);
+            assert!(line.ends_with("bbbb "));
+            assert_eq!((column, there), (10, 1));
+        }
+    }
+
+    #[test]
+    fn a_selection_from_a_wrap_point_is_on_the_next_row_alone() {
+        let on = |selection: Range<usize>, row: Range<usize>, continues| {
+            selection_on_row(&selection, &row, continues).map(|s| (s.cols, s.before, s.after))
+        };
+        // Rows of 10..20, and 20..25 after its wrap point.
+        assert_eq!(on(20..22, 10..20, true), None);
+        assert_eq!(on(20..22, 20..25, false), Some((0..2, false, false)));
+        // One that comes up to it or goes over it is on both.
+        assert_eq!(on(15..20, 10..20, true), Some((5..10, false, false)));
+        assert_eq!(on(19..22, 10..20, true), Some((9..10, false, true)));
+        assert_eq!(on(19..22, 20..25, false), Some((0..2, true, false)));
+        // From a line's real end its break is selected, with its hints.
+        let end = selection_on_row(&(20..22), &(10..20), false).unwrap();
+        assert_eq!((end.cols.clone(), end.after), (10..10, true));
+        let l = line("abcdefghij", &[previous(10, ": T")]);
+        assert_eq!(&l.text[l.selected_bytes(&end)], ": T");
+        // An empty line's too.
+        assert_eq!(on(5..9, 5..5, false), Some((0..0, false, true)));
+        // Nothing, or on other rows.
+        assert_eq!(on(12..12, 10..20, false), None);
+        assert_eq!(on(21..22, 10..20, false), None);
+        assert_eq!(on(2..9, 10..20, false), None);
     }
 
     #[test]

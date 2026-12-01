@@ -63,6 +63,68 @@ impl Edit {
     }
 }
 
+/// What a char is to what is beside it; the text's ends are blank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharKind {
+    /// A space, a tab, a line break.
+    Blank,
+    /// A letter, a digit or `_`.
+    Word,
+    Other,
+}
+
+impl CharKind {
+    fn of(c: Option<char>) -> CharKind {
+        match c {
+            Some(c) if c.is_alphanumeric() || c == '_' => CharKind::Word,
+            Some(c) if !c.is_whitespace() => CharKind::Other,
+            _ => CharKind::Blank,
+        }
+    }
+}
+
+/// Some text by its chars: its first, its last, and what all of them are
+/// (`Other` when they differ).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub first: CharKind,
+    pub last: CharKind,
+    pub all: CharKind,
+}
+
+impl Piece {
+    /// `None` without any text.
+    fn of(text: &str) -> Option<Piece> {
+        let mut kinds = text.chars().map(|c| CharKind::of(Some(c)));
+        let first = kinds.next()?;
+        let mut piece = Piece {
+            first,
+            last: first,
+            all: first,
+        };
+        for kind in kinds {
+            piece.last = kind;
+            if kind != first {
+                piece.all = CharKind::Other;
+            }
+        }
+        Some(piece)
+    }
+}
+
+/// What an [`Edit`] says nothing about: what its text and the chars on
+/// either side of it are. An undo or a redo puts text back that may belong
+/// to either side, where typed text belongs to the caret's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditText {
+    pub removed: Option<Piece>,
+    pub inserted: Option<Piece>,
+    pub before: CharKind,
+    pub after: CharKind,
+    /// An undo or a redo.
+    pub history: bool,
+}
+
 /// How many recent edits a buffer remembers for views that catch up late.
 const EDIT_LOG: usize = 512;
 
@@ -78,7 +140,7 @@ pub struct Buffer {
     version: u64,
     saved_version: u64,
     /// The last `EDIT_LOG` changes, oldest first, for `edits_since`.
-    edits: VecDeque<Edit>,
+    edits: VecDeque<(Edit, EditText)>,
     /// The line ending the file came with, written back on save.
     crlf: bool,
     /// How this document indents: the width of a level and tab stop, and
@@ -286,25 +348,39 @@ impl Buffer {
     /// The edits applied after `version`, oldest first, or `None` when
     /// `version` is older than the log remembers (the caller then clamps).
     pub fn edits_since(&self, version: u64) -> Option<Vec<Edit>> {
+        let edits = self.edits_with_text_since(version)?;
+        Some(edits.into_iter().map(|(edit, _)| edit).collect())
+    }
+
+    /// `edits_since`, each edit with what its text was.
+    pub fn edits_with_text_since(&self, version: u64) -> Option<Vec<(Edit, EditText)>> {
         if version >= self.version {
             return Some(Vec::new());
         }
-        let first = self.edits.front()?;
+        let (first, _) = self.edits.front()?;
         if first.version > version + 1 {
             return None;
         }
         Some(
             self.edits
                 .iter()
-                .filter(|e| e.version > version)
+                .filter(|(e, _)| e.version > version)
                 .copied()
                 .collect(),
         )
     }
 
     /// Applies one change to the rope, without touching history.
-    fn apply(&mut self, change: &Change) {
+    fn apply(&mut self, change: &Change, history: bool) {
         let old_len = change.removed.chars().count();
+        let before = change.offset.checked_sub(1);
+        let text = EditText {
+            removed: Piece::of(&change.removed),
+            inserted: Piece::of(&change.inserted),
+            before: CharKind::of(before.and_then(|at| self.char_at(at))),
+            after: CharKind::of(self.char_at(change.offset + old_len)),
+            history,
+        };
         if !change.removed.is_empty() {
             self.rope.remove(change.offset..change.offset + old_len);
         }
@@ -315,12 +391,13 @@ impl Buffer {
         if self.edits.len() == EDIT_LOG {
             self.edits.pop_front();
         }
-        self.edits.push_back(Edit {
+        let edit = Edit {
             version: self.version,
             offset: change.offset,
             old_len,
             new_len: change.inserted.chars().count(),
-        });
+        };
+        self.edits.push_back((edit, text));
     }
 
     /// Replaces `range` with `text`, recording the change into `tx`.
@@ -331,7 +408,7 @@ impl Buffer {
             removed,
             inserted: text.to_string(),
         };
-        self.apply(&change);
+        self.apply(&change, false);
         tx.changes.push(change);
     }
 
@@ -358,7 +435,7 @@ impl Buffer {
                 removed: change.inserted.clone(),
                 inserted: change.removed.clone(),
             };
-            self.apply(&inverse);
+            self.apply(&inverse, true);
         }
         let before = tx.before.clone();
         self.redo.push(tx);
@@ -368,7 +445,7 @@ impl Buffer {
     pub(crate) fn redo(&mut self) -> Option<Vec<(usize, usize)>> {
         let tx = self.redo.pop()?;
         for change in &tx.changes {
-            self.apply(change);
+            self.apply(change, true);
         }
         let after = tx.after.clone();
         self.undo.push(tx);
@@ -407,6 +484,62 @@ mod tests {
         assert_eq!(b.offset_to_point(4), Point::new(1, 1));
         assert_eq!(b.point_to_offset(Point::new(1, 99)), 6);
         assert_eq!(b.point_to_offset(Point::new(99, 0)), 7);
+    }
+
+    #[test]
+    fn edits_say_what_their_text_was() {
+        use CharKind::{Blank, Other, Word};
+        let piece = |first, last, all| Some(Piece { first, last, all });
+        assert_eq!(Piece::of(""), None);
+        assert_eq!(Piece::of("\r\n \t\u{2028}"), piece(Blank, Blank, Blank));
+        assert_eq!(Piece::of("é_1漢"), piece(Word, Word, Word));
+        assert_eq!(Piece::of(" x"), piece(Blank, Word, Other));
+        assert_eq!(Piece::of("x::"), piece(Word, Other, Other));
+
+        let mut b = Buffer::new("x = 1");
+        let start = b.version();
+        let mut tx = Transaction::default();
+        b.replace_in(&mut tx, 1..2, "");
+        b.replace_in(&mut tx, 4..4, "\n");
+        b.push_transaction(tx);
+        b.undo();
+        b.redo();
+        let edits = b.edits_with_text_since(start).unwrap();
+        let plain: Vec<Edit> = edits.iter().map(|(e, _)| *e).collect();
+        assert_eq!(b.edits_since(start).unwrap(), plain);
+        let deleted = EditText {
+            removed: piece(Blank, Blank, Blank),
+            inserted: None,
+            before: Word,
+            after: Other,
+            history: false,
+        };
+        let ended = EditText {
+            removed: None,
+            inserted: piece(Blank, Blank, Blank),
+            before: Word,
+            after: Blank,
+            history: false,
+        };
+        let back = |text: EditText, history| EditText { history, ..text };
+        let undone = |text: EditText| EditText {
+            removed: text.inserted,
+            inserted: text.removed,
+            history: true,
+            ..text
+        };
+        let texts: Vec<EditText> = edits.iter().map(|(_, text)| *text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                deleted,
+                ended,
+                undone(ended),
+                undone(deleted),
+                back(deleted, true),
+                back(ended, true),
+            ]
+        );
     }
 
     #[test]

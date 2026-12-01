@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, Language, Span, SyntaxTree};
-use weep_text::{Buffer, Edit, Indent};
+use weep_text::{Buffer, CharKind, Edit, EditText, Indent, Piece};
 
 #[derive(Clone, Debug)]
 pub enum DocumentEvent {
@@ -646,6 +646,13 @@ impl Document {
         self.move_inlay_hints(version);
     }
 
+    /// `editor.showInlayHints` went off.
+    pub fn clear_inlay_hints(&mut self, cx: &mut Context<Self>) {
+        if self.replace_inlay_hints(Vec::new()) {
+            cx.notify();
+        }
+    }
+
     /// The inlay hints in the current text, sorted by offset and side.
     pub fn inlay_hints(&self) -> &[Hint] {
         &self.inlay_hints
@@ -672,7 +679,7 @@ impl Document {
         if self.inlay_hints.is_empty() || version == self.buffer.version() {
             return;
         }
-        match self.buffer.edits_since(version) {
+        match self.buffer.edits_with_text_since(version) {
             Some(edits) => move_hints(&mut self.inlay_hints, &edits),
             None => self.inlay_hints.clear(),
         }
@@ -797,24 +804,92 @@ impl Document {
     }
 }
 
-/// Moves inlay hints through `edits`, each beside the text it belongs to:
-/// what is typed at a type's offset goes before the type, what is typed at
-/// a parameter name's goes after the name. A hint inside replaced text is
-/// dropped.
-fn move_hints(hints: &mut Vec<Hint>, edits: &[Edit]) {
-    for edit in edits {
-        let end = edit.offset + edit.old_len;
-        hints.retain(|h| h.offset <= edit.offset || h.offset >= end);
-        for hint in hints.iter_mut() {
-            let typed_at = edit.old_len == 0 && hint.offset == edit.offset;
-            hint.offset = if typed_at && hint.side == Side::Previous {
-                hint.offset + edit.new_len
-            } else {
-                edit.adjust(hint.offset)
-            };
-        }
+/// Moves inlay hints through `edits`, dropping those whose place an edit
+/// leaves unknown: none until the next answer is better than a wrong one.
+fn move_hints(hints: &mut Vec<Hint>, edits: &[(Edit, EditText)]) {
+    for (edit, text) in edits {
+        hints.retain_mut(|h| match moved_hint(h.offset, h.side, edit, text) {
+            Some(offset) => {
+                h.offset = offset;
+                true
+            }
+            None => false,
+        });
     }
     hints.sort_by_key(|h| (h.offset, h.side));
+}
+
+/// Where an edit leaves a hint at `offset`: beside its own text, the
+/// char on its `side`. An edit that ends or starts there changes either
+/// that text or the one across from it.
+///
+/// - Typed word chars go on with the word at the caret: a name ahead of
+///   its type, an argument behind its parameter's name.
+/// - Blanks, line breaks too, are never a hint's own text: a type stays
+///   before them, a parameter's name goes after them. That is so for an
+///   undo or a redo too, as a hint only outlives an edit to its own text
+///   that left a part of the same word there.
+/// - Other text may be either's (`.` goes on with a call, `;` does not), and
+///   so may the words an undo or a redo puts back. The hint is dropped.
+///
+/// So is one that ends up inside a word or whose text is gone.
+fn moved_hint(offset: usize, side: Side, edit: &Edit, text: &EditText) -> Option<usize> {
+    use CharKind::{Blank, Other, Word};
+    let start = edit.offset;
+    let end = start + edit.old_len;
+    if offset < start || offset > end {
+        return Some(edit.adjust(offset));
+    }
+    if start < offset && offset < end {
+        return None;
+    }
+    // Whether it stays at the edit's start, or goes to its end.
+    let at_start = if edit.old_len == 0 {
+        let Some(inserted) = text.inserted else {
+            return Some(offset);
+        };
+        let own = match side {
+            Side::Previous => text.before,
+            Side::Next => text.after,
+        };
+        match inserted.all {
+            Blank if own != Blank => side == Side::Previous,
+            Word if !text.history => match side {
+                Side::Previous if own == Blank => return None,
+                Side::Previous => own == Other,
+                Side::Next => true,
+            },
+            _ => return None,
+        }
+    } else {
+        let at_start = offset == start;
+        let is_word = |piece: Option<Piece>| piece.is_some_and(|p| p.all == Word);
+        if at_start == (side == Side::Next) {
+            // Its own text: the same word, longer, shorter or another.
+            let rest = if at_start { text.after } else { text.before };
+            let left = match text.inserted {
+                None => rest == Word,
+                inserted => is_word(inserted),
+            };
+            if !is_word(text.removed) || !left {
+                return None;
+            }
+        }
+        at_start
+    };
+    let (left, right) = if at_start {
+        (text.before, text.inserted.map_or(text.after, |p| p.first))
+    } else {
+        (text.inserted.map_or(text.before, |p| p.last), text.after)
+    };
+    if left == Word && right == Word {
+        return None;
+    }
+    Some(if at_start {
+        start
+    } else {
+        start + edit.new_len
+    })
 }
 
 /// Lays `semantic` byte spans over `syntax` ones: the parts of a syntax
@@ -879,36 +954,232 @@ mod tests {
         }
     }
 
-    /// The hints' offsets after `edit` (offset, chars removed, chars put in).
-    fn moved(hints: &[(usize, Side)], edit: (usize, usize, usize)) -> Vec<(usize, Side)> {
-        let mut hints: Vec<Hint> = hints.iter().map(|(o, s)| hint(*o, *s)).collect();
-        let edit = Edit {
-            version: 1,
-            offset: edit.0,
-            old_len: edit.1,
-            new_len: edit.2,
-        };
-        move_hints(&mut hints, &[edit]);
-        hints.iter().map(|h| (h.offset, h.side)).collect()
+    /// A document with hints at each `‹` (a type: the text before it) and
+    /// `›` (a parameter's name: the text after it) of `marked`.
+    struct Hinted {
+        doc: Document,
+        cursor: weep_text::Cursor,
+    }
+
+    impl Hinted {
+        fn new(marked: &str) -> Hinted {
+            let mut text = String::new();
+            let mut hints = Vec::new();
+            for c in marked.chars() {
+                let side = match c {
+                    '‹' => Side::Previous,
+                    '›' => Side::Next,
+                    c => {
+                        text.push(c);
+                        continue;
+                    }
+                };
+                hints.push(hint(text.chars().count(), side));
+            }
+            let mut doc = Document::new(None, &text, &Settings::parse("{}").unwrap());
+            doc.replace_inlay_hints(hints);
+            let cursor = weep_text::Cursor::new(&doc.buffer);
+            Hinted { doc, cursor }
+        }
+
+        /// Runs a command with the caret at `at` and says what it left,
+        /// marked as `new` takes it.
+        fn at(
+            &mut self,
+            at: usize,
+            command: impl FnOnce(&mut weep_text::Cursor, &mut Buffer),
+        ) -> String {
+            self.cursor.set_cursor(&self.doc.buffer, at);
+            self.run(command)
+        }
+
+        fn run(&mut self, command: impl FnOnce(&mut weep_text::Cursor, &mut Buffer)) -> String {
+            let before = self.doc.buffer.version();
+            command(&mut self.cursor, &mut self.doc.buffer);
+            self.doc.move_inlay_hints(before);
+            let mut out = String::new();
+            let mut hints = self.doc.inlay_hints().iter().peekable();
+            let chars: Vec<char> = self.doc.buffer.text().chars().collect();
+            for at in 0..=chars.len() {
+                while let Some(h) = hints.next_if(|h| h.offset == at) {
+                    out.push(if h.side == Side::Previous {
+                        '‹'
+                    } else {
+                        '›'
+                    });
+                }
+                out.extend(chars.get(at));
+            }
+            assert!(hints.next().is_none());
+            out
+        }
+
+        fn undo(&mut self) -> String {
+            self.run(|c, b| c.undo(b))
+        }
+
+        fn redo(&mut self) -> String {
+            self.run(|c, b| c.redo(b))
+        }
     }
 
     #[test]
-    fn inlay_hints_stay_beside_their_text() {
-        use Side::{Next, Previous};
-        let both = [(5, Previous), (5, Next)];
-        // Before and after them.
-        assert_eq!(moved(&both, (2, 0, 3)), [(8, Previous), (8, Next)]);
-        assert_eq!(moved(&both, (2, 2, 0)), [(3, Previous), (3, Next)]);
-        assert_eq!(moved(&both, (6, 1, 4)), both);
-        // Typed at their offset: after the name, before the type (and so
-        // in the order they are drawn again).
-        assert_eq!(moved(&both, (5, 0, 2)), [(5, Next), (7, Previous)]);
-        // Text removed up to them or from them on leaves them.
-        assert_eq!(moved(&both, (4, 1, 0)), [(4, Previous), (4, Next)]);
-        assert_eq!(moved(&both, (5, 3, 1)), both);
-        // Text replaced around them takes them with it.
-        assert_eq!(moved(&both, (4, 2, 2)), []);
-        assert_eq!(moved(&[], (4, 2, 2)), []);
+    fn inlay_hints_follow_typing_beside_their_text() {
+        // A name ahead of its type, an argument behind its parameter's name.
+        let mut h = Hinted::new("let x‹ = f(›1);");
+        assert_eq!(h.at(5, |c, b| c.insert(b, "y")), "let xy‹ = f(›1);");
+        assert_eq!(h.run(|c, b| c.insert(b, "z")), "let xyz‹ = f(›1);");
+        assert_eq!(h.at(12, |c, b| c.insert(b, "2")), "let xyz‹ = f(›21);");
+        assert_eq!(h.run(|c, b| c.insert(b, "3")), "let xyz‹ = f(›231);");
+        assert_eq!(h.at(7, |c, b| c.backspace(b)), "let xy‹ = f(›231);");
+        assert_eq!(h.at(11, |c, b| c.delete(b)), "let xy‹ = f(›31);");
+        // Typing undone takes them back.
+        let mut h = Hinted::new("let x‹ = f(›1);");
+        h.at(5, |c, b| c.insert(b, "y"));
+        h.run(|c, b| c.insert(b, "z"));
+        assert_eq!(h.undo(), "let x‹ = f(›1);");
+        // Elsewhere, and an argument's first char.
+        let mut h = Hinted::new("a b‹ c›(1)");
+        assert_eq!(h.at(0, |c, b| c.insert(b, "//")), "//a b‹ c›(1)");
+        assert_eq!(h.at(8, |c, b| c.delete(b)), "//a b‹ c›()");
+        let mut h = Hinted::new("f(›)");
+        assert_eq!(h.at(2, |c, b| c.insert(b, "1")), "f(›1)");
+    }
+
+    #[test]
+    fn inlay_hints_stay_with_their_text_at_a_line_break() {
+        for indenter in [false, true] {
+            // After a closing brace's label, and after a type.
+            let mut h = Hinted::new("{\n}‹\nx‹");
+            let enter = |c: &mut weep_text::Cursor, b: &mut Buffer| c.newline_with(b, indenter);
+            assert_eq!(h.at(3, enter), "{\n}‹\n\nx‹");
+            assert_eq!(h.at(6, enter), "{\n}‹\n\nx‹\n");
+            assert_eq!(h.undo(), "{\n}‹\n\nx‹");
+            assert_eq!(h.undo(), "{\n}‹\nx‹");
+            assert_eq!(h.redo(), "{\n}‹\n\nx‹");
+            assert_eq!(h.redo(), "{\n}‹\n\nx‹\n");
+        }
+        // At an argument its parameter's name goes along.
+        let mut h = Hinted::new("f(›1);");
+        let enter = |c: &mut weep_text::Cursor, b: &mut Buffer| c.newline_with(b, false);
+        assert_eq!(h.at(2, enter), "f(\n›1);");
+        assert_eq!(h.undo(), "f(›1);");
+        assert_eq!(h.redo(), "f(\n›1);");
+        // `insert_final_newline`.
+        let mut h = Hinted::new("{\n}‹");
+        assert_eq!(
+            h.run(|_, b| {
+                b.ensure_final_newline();
+            }),
+            "{\n}‹\n"
+        );
+    }
+
+    #[test]
+    fn inlay_hints_survive_the_undo_of_a_blank_beside_them() {
+        let mut h = Hinted::new("let x‹ = 1");
+        assert_eq!(h.at(5, |c, b| c.delete(b)), "let x‹= 1");
+        assert_eq!(h.undo(), "let x‹ = 1");
+        assert_eq!(h.redo(), "let x‹= 1");
+        assert_eq!(h.undo(), "let x‹ = 1");
+        let mut h = Hinted::new("f(1, ›2)");
+        assert_eq!(h.at(5, |c, b| c.backspace(b)), "f(1,›2)");
+        assert_eq!(h.undo(), "f(1, ›2)");
+        assert_eq!(h.redo(), "f(1,›2)");
+        // Two lines joined and parted again.
+        let mut h = Hinted::new("}‹\n;");
+        assert_eq!(h.at(1, |c, b| c.delete(b)), "}‹;");
+        assert_eq!(h.undo(), "}‹\n;");
+    }
+
+    #[test]
+    fn inlay_hints_of_an_unknown_place_are_hidden() {
+        // A name's char put back, or one of the word after it.
+        let mut h = Hinted::new("let ab‹ = 1");
+        assert_eq!(h.at(6, |c, b| c.backspace(b)), "let a‹ = 1");
+        assert_eq!(h.undo(), "let ab = 1");
+        let mut h = Hinted::new("f(›12)");
+        assert_eq!(h.at(2, |c, b| c.delete(b)), "f(›2)");
+        assert_eq!(h.undo(), "f(12)");
+        // A blank and then a char of the word after it: in a word at once.
+        let mut h = Hinted::new("a‹ bc");
+        assert_eq!(h.at(1, |c, b| c.delete(b)), "abc");
+        // A redone char.
+        let mut h = Hinted::new("x‹ = 1");
+        h.at(1, |c, b| c.insert(b, "y"));
+        assert_eq!(h.undo(), "x‹ = 1");
+        assert_eq!(h.redo(), "xy = 1");
+        // Its own text gone: a blank put back later would not be beside it.
+        let mut h = Hinted::new("f(›1 + 2)");
+        assert_eq!(h.at(2, |c, b| c.delete(b)), "f( + 2)");
+        let mut h = Hinted::new("x‹ = 1");
+        assert_eq!(h.at(1, |c, b| c.backspace(b)), " = 1");
+        // Signs and mixed text, typed, pasted or taking a text's place.
+        for text in [".", ";", "a b", "= 1", "\n}"] {
+            let mut h = Hinted::new("f()‹");
+            assert_eq!(h.at(3, |c, b| c.insert(b, text)), format!("f(){text}"));
+            let mut h = Hinted::new("f(›1)");
+            assert_eq!(h.at(2, |c, b| c.insert(b, text)), format!("f({text}1)"));
+        }
+        // A name's end that a parameter's hint is after.
+        let mut h = Hinted::new("fn f›()");
+        assert_eq!(h.at(4, |c, b| c.insert(b, "g")), "fn fg()");
+        // No text of its own there: at a line's end, or after a blank.
+        let mut h = Hinted::new("f›\n");
+        assert_eq!(h.at(1, |c, b| c.newline(b)), "f\n\n");
+        let mut h = Hinted::new("f ‹");
+        assert_eq!(h.at(2, |c, b| c.insert(b, "g")), "f g");
+        assert_eq!(Hinted::new("f ‹").at(2, |c, b| c.newline(b)), "f \n");
+        // Text replaced around it, and all of it.
+        let mut h = Hinted::new("ab‹ = 1");
+        let select = |c: &mut weep_text::Cursor, b: &mut Buffer| {
+            c.select(b, 1, 4);
+            c.insert(b, "x");
+        };
+        assert_eq!(h.run(select), "ax 1");
+        let mut h = Hinted::new("›ab‹ c(›1)‹");
+        assert_eq!(h.run(|_, b| b.set_text("x y")), "x y");
+    }
+
+    #[test]
+    fn inlay_hints_stay_beside_a_replaced_word() {
+        // A rename, and what is across from the hints.
+        let mut h = Hinted::new("let ab‹ = f(›12);");
+        let replace = |from: usize, to: usize, text: &'static str| {
+            move |c: &mut weep_text::Cursor, b: &mut Buffer| {
+                c.select(b, from, to);
+                c.insert(b, text);
+            }
+        };
+        assert_eq!(h.run(replace(4, 6, "total")), "let total‹ = f(›12);");
+        assert_eq!(h.run(replace(14, 16, "x")), "let total‹ = f(›x);");
+        assert_eq!(h.run(replace(9, 12, ": u8 =")), "let total‹: u8 =f(›x);");
+        assert_eq!(h.run(replace(15, 17, "g(y, ")), "let total‹: u8 =g(y, ›x);");
+    }
+
+    #[test]
+    fn inlay_hints_follow_several_carets() {
+        let carets = |h: &mut Hinted, at: [usize; 2]| {
+            h.cursor.set_cursor(&h.doc.buffer, at[0]);
+            h.cursor.add_caret_at(&h.doc.buffer, at[1]);
+        };
+        let mut h = Hinted::new("x‹ = f(›1)\ny‹ = f(›2)");
+        carets(&mut h, [1, 10]);
+        assert_eq!(h.run(|c, b| c.insert(b, "z")), "xz‹ = f(›1)\nyz‹ = f(›2)");
+        assert_eq!(h.undo(), "x‹ = f(›1)\ny‹ = f(›2)");
+        carets(&mut h, [6, 15]);
+        assert_eq!(h.run(|c, b| c.insert(b, "3")), "x‹ = f(›31)\ny‹ = f(›32)");
+        let mut h = Hinted::new("x‹ = f(›1)\ny‹ = f(›2)");
+        carets(&mut h, [6, 15]);
+        assert_eq!(h.run(|c, b| c.newline(b)), "x‹ = f(\n›1)\ny‹ = f(\n›2)");
+        assert_eq!(h.undo(), "x‹ = f(›1)\ny‹ = f(›2)");
+        assert_eq!(h.redo(), "x‹ = f(\n›1)\ny‹ = f(\n›2)");
+        // A blank deleted at each, then back.
+        let mut h = Hinted::new("x‹ = f(›1)\ny‹ = f(›2)");
+        carets(&mut h, [1, 10]);
+        assert_eq!(h.run(|c, b| c.delete(b)), "x‹= f(›1)\ny‹= f(›2)");
+        assert_eq!(h.undo(), "x‹ = f(›1)\ny‹ = f(›2)");
+        assert_eq!(h.redo(), "x‹= f(›1)\ny‹= f(›2)");
     }
 
     #[test]

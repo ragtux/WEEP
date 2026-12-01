@@ -37,7 +37,6 @@ use gpui::{
     Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
     UTF16Selection, Window,
 };
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -892,9 +891,8 @@ pub struct EditorView {
     /// A view laid between two lines (`set_interline`): the buffer row it
     /// follows, the display rows it takes, and the view.
     interline: Option<(usize, InterlineHeight, gpui::AnyView)>,
-    /// The display column each caret wants when moving through shorter
-    /// rows, by the offset it is at.
-    goal_column: Option<HashMap<usize, usize>>,
+    /// What the cursor's goal columns count.
+    goals: inlay::Goals,
     /// `expand-selection` steps, so `shrink-selection` retraces them.
     expand_history: Vec<Selection>,
     expand_last: Option<Selection>,
@@ -1051,7 +1049,7 @@ impl EditorView {
             line_wash: None,
             bare: false,
             center_pending: false,
-            goal_column: None,
+            goals: inlay::Goals::default(),
             expand_history: Vec::new(),
             expand_last: None,
             gutter_hovered: false,
@@ -2171,7 +2169,6 @@ impl EditorView {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
-        self.goal_column = None;
         self.expand_last = None;
         self.reveal_carets(cx);
         self.scroll_to_cursor(cx);
@@ -2222,38 +2219,10 @@ impl EditorView {
     /// blocks), each caret keeping its display column, inlay hints counted.
     fn move_vertical(&mut self, delta: isize, select: bool, cx: &App) {
         self.sync_map(cx);
-        if self.map.is_identity() && self.map.hints.is_empty() {
-            self.go(cx, |c, b| match (delta.signum(), delta.unsigned_abs()) {
-                (-1, 1) => c.move_up(b, select),
-                (1, 1) => c.move_down(b, select),
-                (-1, n) => c.move_page(b, n, true, select),
-                (_, n) => c.move_page(b, n, false, select),
-            });
-            self.goal_column = None;
-            return;
-        }
-        let doc = self.document.read(cx);
-        let buffer = &doc.buffer;
+        let buffer = &self.document.read(cx).buffer;
         self.cursor.sync(buffer);
-        let selections = self.cursor.selections();
-        let primary = self.cursor.selection;
-        let goals = self.goal_column.take().unwrap_or_default();
-        let mut kept = HashMap::new();
-        let moved: Vec<Selection> = selections
-            .iter()
-            .map(|s| {
-                let goal = goals.get(&s.head).copied();
-                let (head, goal) = self.map.move_rows(buffer, s.head, goal, delta);
-                kept.insert(head, goal);
-                Selection {
-                    anchor: if select { s.anchor } else { head },
-                    head,
-                }
-            })
-            .collect();
-        let primary_ix = selections.iter().position(|s| *s == primary).unwrap_or(0);
-        self.cursor.set_selections(buffer, moved, primary_ix);
-        self.goal_column = Some(kept);
+        self.map
+            .move_carets(&mut self.cursor, &mut self.goals, buffer, delta, select);
     }
 
     // ---- actions --------------------------------------------------------
@@ -2268,12 +2237,10 @@ impl EditorView {
     }
     fn move_left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_left(b, false));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn move_right(&mut self, _: &MoveRight, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_right(b, false));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2286,32 +2253,26 @@ impl EditorView {
     }
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_left(b, true));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_right(b, true));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_line_start(b, false));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_line_end(b, false));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_line_start(b, true));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.go(cx, |c, b| c.move_line_end(b, true));
-        self.goal_column = None;
         self.after_move(cx);
     }
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2545,15 +2506,10 @@ impl EditorView {
     /// a row move its columns.
     fn add_caret_row(&mut self, delta: isize, cx: &App) {
         self.sync_map(cx);
-        let hints = self.map.hints.clone();
-        self.go(cx, |c, b| {
-            c.add_caret_row(
-                b,
-                delta,
-                |at| hints.cell_in_row(at),
-                |row, cell| hints.column_in_row(row, cell),
-            )
-        });
+        let buffer = &self.document.read(cx).buffer;
+        self.cursor.sync(buffer);
+        self.map
+            .add_caret(&mut self.cursor, &mut self.goals, buffer, delta);
     }
 
     fn add_caret_above(&mut self, _: &AddCaretAbove, _: &mut Window, cx: &mut Context<Self>) {
@@ -3076,7 +3032,8 @@ impl EditorView {
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
         let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
-        let column = range.start + line.char_for_display_byte(disp_byte);
+        let continues = self.map.continues(row, seg);
+        let column = line.clicked_column(disp_byte, &range, continues);
         Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)))
     }
 
@@ -3200,7 +3157,6 @@ impl EditorView {
                 if clicks < 2 {
                     self.dragging = true;
                 }
-                self.goal_column = None;
                 self.expand_last = None;
                 self.restart_blink(cx);
                 cx.notify();
@@ -4914,6 +4870,8 @@ struct LaidOutRow {
     /// Display byte offsets of the spaces, for the whitespace dots.
     spaces: Vec<usize>,
     continuation: bool,
+    /// The row goes on on the next display row.
+    continues: bool,
     /// The blame column's bar colour for this row and, on a chunk's first
     /// row, its label.
     blame: Option<BlameLayout>,
@@ -5537,6 +5495,7 @@ impl Element for EditorElement {
                     folded: folded_layout,
                     spaces,
                     continuation: seg > 0,
+                    continues: map.continues(row, seg),
                     blame,
                 });
                 d += 1;
@@ -5916,18 +5875,15 @@ impl Element for EditorElement {
                     // The selections on this row: each its own rounded rectangle
                     // ending at the row's last character; an empty row shows a short stub.
                     for (sel, _) in &prepaint.selections {
-                        let sel = sel.range();
-                        if sel.is_empty() || sel.start > line_end || sel.end < line_start {
+                        let chars = line_start..line_end;
+                        let sel = inlay::selection_on_row(&sel.range(), &chars, laid.continues);
+                        let Some(sel) = sel else {
                             continue;
-                        }
-                        let a = sel.start.max(line_start) - line_start;
-                        let b = sel.end.min(line_end) - line_start;
-                        let before = sel.start < line_start;
-                        let after = sel.end > line_end;
-                        let bytes = laid.line.selected_bytes(a, b, before, after);
+                        };
+                        let bytes = laid.line.selected_bytes(&sel);
                         let x0 = laid.shaped.x_for_index(bytes.start);
                         let mut x1 = laid.shaped.x_for_index(bytes.end);
-                        if sel.end > line_end && laid.folded.is_none() {
+                        if sel.after && laid.folded.is_none() {
                             // The selection runs past the line break: one character
                             // cell more, or a short stub on an empty row.
                             x1 += if line_end == line_start {
@@ -6545,18 +6501,15 @@ fn paint_tui(
             // The selections: whole cells to the last char, one cell more
             // when the line break is selected (the only cell of an empty row).
             for (sel, _) in &prepaint.selections {
-                let sel = sel.range();
-                if sel.is_empty() || sel.start > line_end || sel.end < line_start {
+                let chars = line_start..line_end;
+                let sel = inlay::selection_on_row(&sel.range(), &chars, laid.continues);
+                let Some(sel) = sel else {
                     continue;
-                }
-                let a = sel.start.max(line_start) - line_start;
-                let b = sel.end.min(line_end) - line_start;
-                let before = sel.start < line_start;
-                let after = sel.end > line_end;
-                let bytes = laid.line.selected_bytes(a, b, before, after);
+                };
+                let bytes = laid.line.selected_bytes(&sel);
                 let x0 = laid.shaped.x_for_index(bytes.start);
                 let mut x1 = laid.shaped.x_for_index(bytes.end);
-                if sel.end > line_end && laid.folded.is_none() {
+                if sel.after && laid.folded.is_none() {
                     x1 += w;
                 }
                 let color = if prepaint.focused {

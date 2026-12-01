@@ -879,6 +879,7 @@ impl Workspace {
         this.refresh_git(cx);
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
+        this.watch_inlay_hints(cx);
         // `autoSave: "OnFocus"`: every dirty document is written when the
         // window loses the focus.
         cx.observe_window_activation(window, |this, window, cx| {

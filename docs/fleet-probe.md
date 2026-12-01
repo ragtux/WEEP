@@ -869,6 +869,7 @@ Everything else is an estimate:
 | what | WEEP's estimate |
 |---|---|
 | `editor.showInlayHints` not set | on (the pass showed hints; that its settings left the key out is not recorded) |
+| `editor.showInlayHints` changed | off hides the hints at once and asks the server for none; on asks for the open files' |
 | font | the editor's face, size and weight, in italic |
 | background | none |
 | padding | one space of the editor font, only on the sides where the server asks for it |
@@ -880,16 +881,16 @@ Everything else is an estimate:
 | caret at a hint | before a type, after a parameter's name (with both there, before the type); typed text goes there. Block and underline carets too, so one before a type covers the type's first cell |
 | Left and Right | a hint is no stop |
 | Up and Down | keep the caret's place as drawn, hints counted; add-caret-above and below too. A place inside a hint is the hint's offset |
-| a click on a hint | its offset |
+| a click on a hint | its offset; on a type that ends a wrapped row, the row's last char, as the row's end is drawn on the next one |
 | hover and quick evaluate on a hint | nothing |
-| selection | from caret to caret as drawn, the hints between them washed; when it goes on to another row, the hints at that end too |
+| selection | from caret to caret as drawn, the hints between them washed; when it goes on to another row, the hints at that end too. One from a wrap point on is on the next row alone |
 | matches, occurrences, brackets, problems | without the hints at their ends, over those inside them; a missing token's underline is after a line's last hint |
 | indent guides, code vision | past the hints in the line's indent |
 | `editor.renderWhitespace` | no marks for a hint's spaces |
 | folded block | the hints of the text it shows, on both sides of the mark |
 | sticky lines | with their hints |
 | previews (the inline usages) | no hints, as with code vision |
-| until the server answers an edit | hints move with the text; one inside replaced text goes |
+| until the server answers an edit | a hint stays beside its own text: typed word chars go on with the word at the caret, and blanks and line breaks go between a hint and the text across from it. One whose place is unknown is hidden: at other text (`.`, `;`, a paste), at a word an undo or a redo puts back, inside a word or replaced text, or with its own text gone |
 
 ## Fourteenth pass: macOS, the first Mac build (2026-11-03)
 

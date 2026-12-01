@@ -743,8 +743,9 @@ impl Cursor {
 
     /// Moves every selection's head to where `target` says, given the
     /// selection and its goal column; `target` returns the new head and
-    /// the goal column to keep.
-    fn move_each(
+    /// the goal column to keep. Those that meet keep the newest's, so the
+    /// primary's.
+    pub fn move_each(
         &mut self,
         buffer: &Buffer,
         select: bool,
@@ -918,13 +919,13 @@ impl Cursor {
 
     /// A new caret on the row above the topmost selection (`delta` -1) or
     /// below the last (1), for a view that draws more in its rows than
-    /// their text: the goal column there of a caret at a point, and the
-    /// column of a row at a goal column.
+    /// their text: the goal column of a caret at a point that has or has
+    /// none yet, and the column of a row at a goal column.
     pub fn add_caret_row(
         &mut self,
         buffer: &Buffer,
         delta: isize,
-        goal_at: impl Fn(Point) -> usize,
+        goal_at: impl Fn(Point, Option<usize>) -> usize,
         column_at: impl Fn(usize, usize) -> usize,
     ) {
         let items = self.sorted_items();
@@ -940,7 +941,7 @@ impl Cursor {
         if row < 0 || row >= buffer.line_count() as isize {
             return;
         }
-        let goal = edge.goal.unwrap_or_else(|| goal_at(point));
+        let goal = goal_at(point, edge.goal);
         let column = column_at(row as usize, goal);
         let at = buffer.point_to_offset(Point::new(row as usize, column));
         self.push_primary(Selection::caret(at), Some(goal));
@@ -949,11 +950,21 @@ impl Cursor {
     /// A new caret on the row above the topmost selection, at the column it
     /// aims for, which the new caret keeps so repeated calls climb straight.
     pub fn add_caret_above(&mut self, buffer: &Buffer) {
-        self.add_caret_row(buffer, -1, |p| p.column, |_, goal| goal);
+        self.add_caret_row(
+            buffer,
+            -1,
+            |p, goal| goal.unwrap_or(p.column),
+            |_, goal| goal,
+        );
     }
 
     pub fn add_caret_below(&mut self, buffer: &Buffer) {
-        self.add_caret_row(buffer, 1, |p| p.column, |_, goal| goal);
+        self.add_caret_row(
+            buffer,
+            1,
+            |p, goal| goal.unwrap_or(p.column),
+            |_, goal| goal,
+        );
     }
 
     /// Replaces every selection: `selections[primary]` becomes the primary,
@@ -2354,7 +2365,7 @@ mod tests {
             cursor.add_caret_row(
                 &buffer,
                 1,
-                |at| at.column + drawn(at.row),
+                |at, goal| goal.unwrap_or(at.column + drawn(at.row)),
                 |row, goal| goal.saturating_sub(drawn(row)),
             );
         }
