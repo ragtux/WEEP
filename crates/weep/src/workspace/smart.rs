@@ -13,6 +13,8 @@
 //! documents' problems and the semantic tokens as their highlighting
 //! (`editor.semanticHighlighting`).
 
+pub(super) mod runnables;
+
 use super::closing::FormatReply;
 use super::*;
 use crate::document::{DocumentEvent, Lens, Problem, SemanticSpan, Severity};
@@ -670,6 +672,7 @@ impl Workspace {
                 self.smart.servers[ix].ready = true;
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
+                    self.request_run_icons(&path, cx);
                     self.request_semantic_tokens(&path, cx);
                     self.request_code_vision(&path, cx);
                 }
@@ -748,9 +751,12 @@ impl Workspace {
                     self.request_semantic_tokens(&path, cx);
                 }
             }
+            // Runnables have no refresh of their own: rust-analyzer's come
+            // and go with its lenses, as its workspace loads.
             Event::RefreshCodeLens => {
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
+                    self.request_run_icons(&path, cx);
                     self.request_code_vision(&path, cx);
                 }
             }
@@ -882,6 +888,7 @@ impl Workspace {
         synced.retain(|id, _| documents.iter().any(|d| d.entity_id() == *id));
         synced.insert(doc.entity_id(), subscription);
         if self.smart.servers[ix].ready {
+            self.request_run_icons(&path, cx);
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
         }
@@ -927,6 +934,7 @@ impl Workspace {
                     text,
                 }],
             });
+        self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
     }
@@ -968,6 +976,7 @@ impl Workspace {
                 }
             }
         }
+        self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);

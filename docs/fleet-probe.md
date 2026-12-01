@@ -1165,7 +1165,7 @@ wrong; WEEP now does what Fleet does:
 
 | element | Fleet | WEEP now |
 |---|---|---|
-| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); run icons in Rust sources still missing |
+| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); in Rust sources since 2026-12-01 ("Run icons in Rust sources", below) |
 | Alt+click while stopped | adds a caret ("2 carets"); no quick evaluate; Go to Action offers no `quick-evaluate-expression-with-click` | Alt+click always adds a caret; the action is unbound |
 | quick evaluate | Go to Action lists "Quick Evaluate Expression ⌥⌘E" only with the editor focused; run on `total` it shows nothing within 3 s | WEEP's popup stays (an estimate) |
 | editor menu while stopped | no debugger rows | unchanged (none) |
@@ -1205,6 +1205,37 @@ an estimate:
 | spaces | none fit, at the ends either: the thirteenth pass's stray space derailed the run, though the notes do not say where in the value it was |
 | other text | only ASCII digits, one sign before each number and one colon |
 | navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
+
+## Run icons in Rust sources (built 2026-12-01, no pass)
+
+Built without Fleet. Known from the passes above: the green triangle at
+`fn main` (thirteenth), the menu, its hint and the clicks there, and the name
+"run debuggee" (twenty-fourth), which is also rust-analyzer's label for that
+runnable. Everything below is an estimate:
+
+| element | WEEP (estimate) |
+|---|---|
+| which lines | every runnable rust-analyzer places in the file: `fn main`, tests, test modules (a file that is a test module itself on line 1), doctests, benches; on the name's line, not the attribute's |
+| icon | `fn main`'s green triangle for all of them, in place of the line number as on run.json rows; a row with a breakpoint shows and clicks the breakpoint, as there |
+| several on one row | one icon: the program, then a test, a bench, a doctest, a module |
+| names | the server's label ("test tests::adds", "test-mod tests", "doctest add", "bench b"); a whole file's, which has no name there, "test-mod <file>" |
+| command | `cargo <cargoArgs> -- <executableArgs>` in the runnable's directory with its environment (over `run.environmentFile`'s); `rust-analyzer.runnables.command` in place of `cargo`, split at spaces; a `shell` runnable's program and arguments as they are |
+| Debug | on cargo runnables that build one named binary, example or test target. Not on doctests, benches, `runnables.command` or `shell` runnables, whose menu has Run and the hint's first half |
+| while typing | asked again 250 ms after the last edit, as the code lenses; an icon whose name is edited hides until the answer |
+| the chords | `run/run-in-context` and `debug/debug-in-context` act on the icon on the caret's row, else start the last configuration again, a generated one too |
+| memory | generated configurations are not listed in the Run & Debug popup or among its recents, and are forgotten when the window closes |
+
+What rust-analyzer 2026-06-01 does (asked directly, on a small package): it
+announces `experimental.runnables.kinds: ["cargo"]` and needs no client
+capability, yet sends `shell` runnables once a `runnables.*.overrideCommand`
+is set. Package-wide ones ("cargo check --workspace") have no location. A
+whole file's tests are labelled "test-mod " and filtered by an empty
+argument. As its workspace loads it answers with no located runnable or
+-32801, and asks for the code lenses again (`workspace/codeLens/refresh`);
+runnables have no refresh of their own. For a bench with its own `main` it
+gives `cargo run --bench`, which cargo rejects: WEEP runs `cargo bench
+--bench`. Cargo refuses `--no-run` with `--doc`, so a doctest leaves nothing
+to debug.
 
 ## What the shots showed
 

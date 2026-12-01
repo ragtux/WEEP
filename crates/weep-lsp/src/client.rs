@@ -1171,6 +1171,43 @@ mod tests {
             .filter(|l| l.range.start.line == 4)
             .all(|l| !crate::lens::shows(l)));
 
+        // Those come as runnables: `main`'s is the binary, on its name.
+        use crate::runnables::{self, RunnableCommand, Runnables, RunnablesParams};
+        assert!(runnables::supported(h.client.capabilities().unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let main = loop {
+            let answer: Value = h
+                .ask::<Runnables, _>(120, || RunnablesParams {
+                    text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                })
+                .expect("runnables");
+            let found = runnables::parse(&answer)
+                .into_iter()
+                .find(|r| r.label == "run probe");
+            if let Some(main) = found {
+                break main;
+            }
+            assert!(Instant::now() < deadline, "no `run probe` in {answer}");
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        let location = main.location.expect("a location");
+        assert_eq!(location.uri, uri);
+        assert_eq!(
+            (location.range.start.line, location.range.start.character),
+            (4, 3)
+        );
+        assert!(main.cwd.is_some());
+        let RunnableCommand::Cargo {
+            cargo_args,
+            executable_args,
+            override_cargo,
+        } = main.command
+        else {
+            panic!("a cargo runnable, got {:?}", main.command);
+        };
+        assert_eq!(cargo_args, ["run", "--package", "probe", "--bin", "probe"]);
+        assert!(executable_args.is_empty() && override_cargo.is_none());
+
         // Rows end at an LF alone: the symbol at the offset is the one
         // renamed and completed, whatever breaks a rope's lines above it.
         let encoding = h.client.encoding();

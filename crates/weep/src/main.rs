@@ -38,6 +38,7 @@ mod list_popup;
 mod menu;
 mod notifications;
 mod popup;
+mod run_icons;
 mod run_popup;
 mod run_tool;
 mod scrollbar;

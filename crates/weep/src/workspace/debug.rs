@@ -13,7 +13,8 @@
 //! its tab selectedFocused on the stop).
 //!
 //! The `debug/*` actions the workspace answers: `debug/debug-in-context`
-//! (the configuration at the caret in run.json, else the last debugged),
+//! (the configuration at the caret in run.json, or of the source file's run
+//! icon on the caret's row, else the last debugged),
 //! resume, pause, the steps, restart (`DebugRestart`, WEEP's own: Fleet's
 //! Restart button has no known id) and stop on the active session, and the
 //! jump-to-tool / new-tool actions of the Debug, Breakpoints and Debugger
@@ -32,6 +33,7 @@
 
 use super::*;
 use crate::debugger::{DebugSession, DebugSessionEvent, Debugger, SessionState};
+use crate::run_icons::Generated;
 use gpui::{EntityId, Subscription};
 use std::collections::{HashMap, HashSet};
 use weep_dap::{AdapterCommand, LaunchRequest, Start};
@@ -65,9 +67,19 @@ fn missing_adapter_message() -> String {
 }
 
 impl Workspace {
-    /// Debugs a configuration: builds a `cargo` row first, launches a
-    /// `command` row's program directly.
+    /// Debugs a row of run.json, and remembers it.
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
+        if self.launch_debug(config, cx) {
+            self.remember_run(&config.name);
+            self.debug.last = Some(config.name.clone());
+            self.run_icons.last_debug = None;
+        }
+    }
+
+    /// Debugs a configuration: builds a `cargo` row first, launches a
+    /// `command` row's program directly. Whether a session was made; a
+    /// notification says why not.
+    pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
         if !crate::run_popup::debuggable(&config.kind) {
             self.notify_error(
                 "Cannot debug",
@@ -77,11 +89,11 @@ impl Workspace {
                 ),
                 cx,
             );
-            return;
+            return false;
         }
         let Some(adapter) = AdapterCommand::find_lldb() else {
             self.notify_error("No debug adapter found", missing_adapter_message(), cx);
-            return;
+            return false;
         };
         let env_file = Self::settings(cx)
             .run_environment_file()
@@ -90,7 +102,7 @@ impl Workspace {
             Ok(c) => c,
             Err(e) => {
                 self.notify_error("Cannot debug", e, cx);
-                return;
+                return false;
             }
         };
         let build = if config.kind == "cargo" {
@@ -98,14 +110,12 @@ impl Workspace {
                 Ok(b) => Some(b),
                 Err(e) => {
                     self.notify_error("Cannot debug", e, cx);
-                    return;
+                    return false;
                 }
             }
         } else {
             None
         };
-        self.remember_run(&config.name);
-        self.debug.last = Some(config.name.clone());
         let session = self.new_debug_session(config.name.clone(), cx);
         self.start_debug_run_tab(
             session.clone(),
@@ -138,6 +148,7 @@ impl Workspace {
             }
         }
         self.reveal_debug_tool(cx);
+        true
     }
 
     /// `debugger/attach-to-process`'s answer: a session on a running process.
@@ -403,7 +414,8 @@ impl Workspace {
     // ---- actions -----------------------------------------------------------------
 
     /// `debug/debug-in-context` (Alt+Shift+R): in run.json the configuration
-    /// at the caret; elsewhere the last debugged again; with nothing to
+    /// at the caret, on a source file's run icon row what the icon runs;
+    /// elsewhere the last debugged again; with nothing to
     /// debug, the Run & Debug popup.
     pub(super) fn debug_in_context(
         &mut self,
@@ -417,6 +429,15 @@ impl Workspace {
                 self.debug_config(&config, cx);
                 return;
             }
+        }
+        if let Some(generated) = self.run_icon_at_caret(cx) {
+            self.debug_generated(generated, cx);
+            return;
+        }
+        if let Some(config) = self.run_icons.last_debug.clone() {
+            let debug = true;
+            self.debug_generated(Generated { config, debug }, cx);
+            return;
         }
         if let Some(name) = self.debug.last.clone() {
             let configs = self.run_configurations_or_notify(cx);

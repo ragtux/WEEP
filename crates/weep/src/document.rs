@@ -9,7 +9,7 @@
 //! (`editor.semanticHighlighting`), and its code lenses are the code vision
 //! rows above declarations (`editor.showCodeVision`). All are kept with the
 //! buffer version they were computed for and moved through the edits made
-//! since.
+//! since. So are its runnables, the gutter's run icons (`run_icons.rs`).
 //!
 //! The file's breakpoints (M8) live in the app's `BreakpointStore`, not here;
 //! every edit moves them with their lines. The ones an edit deleted with
@@ -17,6 +17,7 @@
 //! undo steps, so undoing the deletion brings them back.
 
 use crate::breakpoints::{BreakpointStore, Removed, Tracked};
+use crate::run_icons::{Generated, RunIcons};
 use gpui::{Context, EventEmitter};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -114,6 +115,8 @@ pub struct Document {
     /// The server's code lenses (M7) for the version they were computed at,
     /// sorted by offset.
     code_vision: Option<(u64, Vec<Lens>)>,
+    /// The server's runnables (M7).
+    run_icons: Option<RunIcons>,
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
@@ -171,6 +174,7 @@ impl Document {
             semantic: None,
             semantic_generation: 0,
             code_vision: None,
+            run_icons: None,
             indent_source: None,
             disk_modified: None,
             conflict: false,
@@ -547,11 +551,14 @@ impl Document {
 
     /// Smart Mode went off (or the server left): back to the parser's errors.
     pub fn clear_server_state(&mut self, cx: &mut Context<Self>) {
-        let had =
-            self.diagnostics.is_some() || self.semantic.is_some() || self.code_vision.is_some();
+        let had = self.diagnostics.is_some()
+            || self.semantic.is_some()
+            || self.code_vision.is_some()
+            || self.run_icons.is_some();
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
+        self.run_icons = None;
         self.semantic_generation += 1;
         if had {
             cx.notify();
@@ -616,6 +623,29 @@ impl Document {
             }
         });
         rows
+    }
+
+    /// The server's runnables, as this file's run icons.
+    pub fn set_run_icons(&mut self, icons: RunIcons, cx: &mut Context<Self>) {
+        let icons = Some(icons);
+        if self.run_icons != icons {
+            self.run_icons = icons;
+            cx.notify();
+        }
+    }
+
+    /// The rows of the current text with a run icon of the server's, each
+    /// with the index [`Document::run_icon`] takes.
+    pub fn run_icon_rows(&self) -> Vec<(usize, usize)> {
+        self.run_icons
+            .as_ref()
+            .map(|icons| icons.rows(self.path.as_deref(), &self.buffer))
+            .unwrap_or_default()
+    }
+
+    /// What run icon `ix` starts.
+    pub fn run_icon(&self, ix: usize) -> Option<&Generated> {
+        self.run_icons.as_ref()?.get(ix)
     }
 
     /// Moves the diagnostics' ranges through the edits since their version.

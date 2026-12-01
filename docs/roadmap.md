@@ -531,13 +531,25 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   the caret, and Fleet's error for a value that does not fit (what the probe
   did not settle is listed in `docs/fleet-probe.md`, "Jump to, built without
   Fleet").
+- Done (2026-12-01): run icons in Rust sources (`editor.renderRunInGutter`),
+  from rust-analyzer's `experimental/runnables` (`weep_lsp::runnables`), asked
+  for with the code lenses: at `fn main`, tests, test modules, doctests and
+  benches, one to a row. They move with their lines, and one whose name is
+  edited hides until the next answer; only the last request's answer, about
+  the text as it still is, is shown (`run_icons.rs`,
+  `workspace/smart/runnables.rs`). Icon, menu and clicks are run.json's; each
+  starts a configuration made in memory, named after the server's label
+  ("run debuggee"), its arguments kept separate.
+  `docs/fleet-probe.md`, "Run icons in Rust sources", lists the estimates
+  (all of it but the icon, its menu and `fn main`'s name); not yet looked at
+  on a screen.
 - Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
   thirteenth pass; the declaration, usages and diagnostics shots are still
   to take on Fleet).
 
 Left for later: inlay hints (`textDocument/inlayHint`: Fleet shows
 parameter names and types inside the line, which needs the display map to
-widen lines), the run triangle in the gutter at `fn main` (a code lens),
+widen lines), a probe of Fleet's run icons at tests,
 the inline rename (`editor.rename.current|entries` boxes
 and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
@@ -613,15 +625,18 @@ configurations.
   the Debug tool's "Run & Debug ⌘R" button), the Debug tool back to it once
   every session has ended; no dimmed library frames; no tooltip over an open
   menu.
+- Done (2026-12-01): Debug on the source files' run icons (M7), for cargo
+  runnables that build one named target: a single test debugs its own test
+  executable with its filter as the arguments. Doctests, benches and other
+  programs' runnables have Run alone. No session has been run from one: the
+  machine had no lldb-dap.
 - Probes: batch 13 as the `debug` scene (twentieth to twenty-second passes)
   and batch 13b as `debug-rest` (twenty-fourth). Fleet 1.48's quick evaluate
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
 
-Left for later: redo bringing back a breakpoint an undo deleted; Rust
-`fn main` / test run icons in source files (Fleet shows them from Smart
-Mode's runnables, with a generated configuration such as "run debuggee";
-WEEP's menu exists only in run.json); adapters for other languages (none installed here, and Fleet's
+Left for later: redo bringing back a breakpoint an undo deleted; a debug
+session from a source file's run icon, on a machine with lldb-dap; adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
 ### Later or never

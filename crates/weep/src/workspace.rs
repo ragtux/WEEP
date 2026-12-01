@@ -714,6 +714,8 @@ pub struct Workspace {
     /// Smart Mode (M7): the language servers, the navigation history, the
     /// usages popup.
     smart: smart::SmartMode,
+    /// The source files' run icons (M7): the requests, what they last ran.
+    run_icons: smart::runnables::State,
     /// M8: the debug sessions this workspace started, the last one debugged.
     debug: debug::DebugState,
     /// M8: the Debug, Breakpoints and Debugger Console tools' views.
@@ -857,6 +859,7 @@ impl Workspace {
             run_popup: None,
             recent_runs: layout.recent_runs.clone(),
             smart: smart::SmartMode::new(layout.smart_mode),
+            run_icons: Default::default(),
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)

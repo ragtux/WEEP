@@ -63,10 +63,10 @@ pub enum EditorEvent {
     /// The line-status popup's Diff button: the workspace opens the Changed
     /// Files tab on this file.
     ShowDiff,
-    /// A left click on a run icon in `.fleet/run.json`'s gutter, on
-    /// configuration `config` (its index in the file), with the click's
-    /// Shift and Alt: the workspace opens the icon's menu with its top-left
-    /// corner at `anchor`, or runs or debugs it straight away
+    /// A left click on a run icon: `config` is the configuration's index in
+    /// `.fleet/run.json`, or a source file's icon (`Document::run_icon`).
+    /// With the click's Shift and Alt, the workspace opens the icon's menu
+    /// with its top-left corner at `anchor`, or runs or debugs it straight away
     /// (`run_popup::gutter_click`; twenty-fourth pass).
     RunIcon {
         config: usize,
@@ -1067,8 +1067,9 @@ impl EditorView {
 
     // ---- M6: run icons and problems ---------------------------------------------
 
-    /// The rows of `.fleet/run.json`'s configurations with their index, for
-    /// the gutter's run icons; empty for any other file.
+    /// The rows of the gutter's run icons with their index: those of
+    /// `.fleet/run.json`'s configurations, or of a source file's runnables
+    /// (M7; none in a bare view, a preview).
     fn run_rows(&mut self, cx: &App) -> Vec<(usize, usize)> {
         let doc = self.document.read(cx);
         let is_run_file = doc.path.as_deref().is_some_and(|p| {
@@ -1078,7 +1079,11 @@ impl EditorView {
                     .is_some_and(|n| n == ".fleet")
         });
         if !is_run_file {
-            return Vec::new();
+            return if self.bare {
+                Vec::new()
+            } else {
+                doc.run_icon_rows()
+            };
         }
         let version = doc.buffer.version();
         if let Some((v, rows)) = &self.run_rows {
@@ -3993,7 +3998,7 @@ enum Hit {
     Sticky(usize),
     /// A git line-status bar on the island's edge (the hunk's index).
     LineStatus(usize),
-    /// A run icon in `.fleet/run.json`'s gutter (the configuration's index).
+    /// A run icon (its index, as in `EditorEvent::RunIcon`).
     RunIcon(usize),
     /// A code vision entry: the buffer row it is above and its index there.
     CodeVision(usize, usize),
@@ -4834,7 +4839,7 @@ struct LaidOutRow {
     guides: Vec<(usize, bool)>,
     /// A fold chevron: open, or folded.
     chevron: Option<bool>,
-    /// The row carries a run icon (`.fleet/run.json`, M6).
+    /// The row carries a run icon (`run_rows`).
     run_icon: bool,
     folded: Option<FoldedMarkLayout>,
     /// Display byte offsets of the spaces, for the whitespace dots.
