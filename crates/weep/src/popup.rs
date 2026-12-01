@@ -1,4 +1,4 @@
-//! Small prompt popups under the toolbar: a field (`goto/line`, `new-file`,
+//! Small prompt popups under the toolbar: a field (`new-file`,
 //! `files/rename`) or a list (`editor/change-line-endings`,
 //! `editor/paste-from-history`). Painted from `popup.*`, `inputField.*` and
 //! `listItem.*`. Fleet's Goto popup is batch 6 of the probe plan; until it
@@ -26,8 +26,6 @@ pub const PROMPT_MAX_ROWS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
-    /// "Line:Column" into the active editor.
-    GotoLine,
     /// A file name, created under `dir` and opened.
     NewFile { dir: PathBuf },
     /// A new name for `path`.
@@ -46,7 +44,6 @@ pub enum PromptKind {
 impl PromptKind {
     fn title(&self) -> &'static str {
         match self {
-            PromptKind::GotoLine => "Go to Line:Column",
             PromptKind::NewFile { .. } => "New File",
             PromptKind::Rename { .. } => "Rename",
             PromptKind::NewFolder { .. } => "New Folder",
@@ -58,7 +55,6 @@ impl PromptKind {
 
     fn placeholder(&self) -> &'static str {
         match self {
-            PromptKind::GotoLine => "Line:Column",
             PromptKind::NewFile { .. } => "File name",
             PromptKind::Rename { .. } | PromptKind::RenameSymbol => "New name",
             PromptKind::NewFolder { .. } => "Folder name",
@@ -69,8 +65,7 @@ impl PromptKind {
     fn has_field(&self) -> bool {
         matches!(
             self,
-            PromptKind::GotoLine
-                | PromptKind::NewFile { .. }
+            PromptKind::NewFile { .. }
                 | PromptKind::Rename { .. }
                 | PromptKind::NewFolder { .. }
                 | PromptKind::RenameSymbol

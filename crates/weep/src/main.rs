@@ -31,6 +31,7 @@ mod find;
 mod git_tool;
 mod goto;
 mod input;
+mod jump_to;
 mod keymap;
 mod layout;
 mod list_popup;

@@ -128,8 +128,8 @@ is read, not animated), an "in selection" button on the find bar (the mode
 engages by itself when the bar opens on a multi-line selection; whether
 Fleet also shows a toggle is unprobed), the breakpoint hint circle in the
 hovered gutter (M8), the `editor.guides` ruler colour (no theme key names
-it; it uses `editor.indentGuide`), and Fleet's Goto popup geometry for
-`goto/line` (batch 6).
+it; it uses `editor.indentGuide`), and the spacing and error
+details of the "Jump to" card (`goto/line`, M7).
 
 - Done: one document per open file (`crates/weep/src/document.rs`), shared by
   every tab and split that shows it; each view keeps its own cursor, folds
@@ -526,6 +526,11 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   `workspace/applyEdit` from the server.
 - Menus: the editor menu's Quick Fixes..., Refactor ›, Go To ›, Reformat
   Code and Git › rows; the main menu's Code rows.
+- `goto/line` as Fleet's "Jump to" card in the Goto frame
+  (`crates/weep/src/jump_to.rs`): `(+/-)line:(+/-)column`, signed values from
+  the caret, and Fleet's error for a value that does not fit (what the probe
+  did not settle is listed in `docs/fleet-probe.md`, "Jump to, built without
+  Fleet").
 - Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
   thirteenth pass; the declaration, usages and diagnostics shots are still
   to take on Fleet).
@@ -536,8 +541,7 @@ widen lines), the run triangle in the gutter at `fn main` (a code lens),
 the inline rename (`editor.rename.current|entries` boxes
 and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
-panel) and the separator between two lenses on one row, `goto/line` as Fleet's "Jump to" card in the Goto frame (an M3
-estimate the pass corrected on paper), `insert-snippet` (Fleet's
+panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
 history items are is unprobed), the inline completion keys (AI), incremental
