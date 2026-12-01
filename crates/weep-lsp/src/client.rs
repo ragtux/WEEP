@@ -1329,6 +1329,75 @@ mod tests {
             assert_eq!(range, caret - 3..caret, "{c:?}");
         }
 
+        // Changes as ranges: a rename asked for at the last use (after the
+        // emoji, once it is there) is for the text they make.
+        assert!(crate::sync::incremental(h.client.capabilities()));
+        let mut held: Option<String> = None;
+        for (name, text, ranged) in [
+            ("Abcd", "struct Abcd;\nfn f(_: Abcd) {}\n", false),
+            ("Abcd", "struct Abcd;\n/* é😀 */ fn f(_: Abcd) {}\n", true),
+            // After non-ASCII text on the same line.
+            ("Abcd", "struct Abcd;\n/* é😀 */ fn f(_: &Abcd) {}\n", true),
+            (
+                "Abcd",
+                "struct Abcd;\n/* é😀 */ fn f(_: &Abcd, _: Abcd) {}\n",
+                true,
+            ),
+            // Two edits, on both lines.
+            (
+                "Efgh",
+                "struct Efgh;\n/* é😀 */ fn f(_: &Abcd, _: Efgh) {}\n",
+                true,
+            ),
+            // A CRLF is joined, then split by a space; with that lone CR
+            // before the change, the whole text is sent.
+            ("Efgh", "struct Efgh;\r\n/* é😀 */ fn f(_: Efgh) {}\n", true),
+            (
+                "Efgh",
+                "struct Efgh;\r \n/* é😀 */ fn f(_: Efgh) {}\n",
+                true,
+            ),
+            (
+                "Efgh",
+                "struct Efgh;\r \n/* é😀 */ fn f(_: &Efgh) {}\n",
+                false,
+            ),
+        ] {
+            let change = crate::sync::content_change(
+                held.as_deref().unwrap_or_default(),
+                text,
+                held.is_some(),
+                encoding,
+            );
+            assert_eq!(change.range.is_some(), ranged, "{text:?}");
+            version += 3;
+            h.client
+                .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version,
+                    },
+                    content_changes: vec![change],
+                });
+            held = Some(text.into());
+            let at = text[..text.rfind(name).unwrap()].chars().count();
+            let edit: WorkspaceEdit = h
+                .ask::<Rename, _>(60, || RenameParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(text, at, encoding),
+                    },
+                    new_name: "Renamed".into(),
+                    work_done_progress_params: no_progress(),
+                })
+                .expect("a rename");
+            let files = crate::workspace_edit_files(&edit);
+            assert_eq!(files.len(), 1, "{text:?}");
+            assert_eq!(files[0].version, Some(version), "{text:?}");
+            let renamed = crate::apply(text, &crate::changes(text, &files[0].edits, encoding));
+            assert_eq!(renamed, text.replace(name, "Renamed"));
+        }
+
         h.client.shutdown();
         let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
         assert!(exited.is_some(), "the server did not exit after shutdown");
