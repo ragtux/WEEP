@@ -6419,6 +6419,7 @@ version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

@@ -227,8 +227,9 @@ impl Workspace {
     /// The terminal's right-click menu, as batch 9 caught it: New Terminal,
     /// New Terminal With Profile..., Find, Copy (greyed without a
     /// selection), Paste, Select All, Clear, then Page Up, Page Down, Line
-    /// Up and Line Down with their chords. Fleet's two AI rows and Find
-    /// (its terminal search bar) are left out.
+    /// Up and Line Down with their chords. Fleet's two AI rows are left
+    /// out. Find is Fleet's `find`, which a focused terminal answers with
+    /// its search bar; the separators are estimates.
     fn terminal_context_menu(
         &mut self,
         view: Entity<TerminalView>,
@@ -240,6 +241,7 @@ impl Workspace {
         entries.extend(MenuEntry::action("terminal/new-tool", cx));
         entries.extend(MenuEntry::action("terminal/new-with-profile", cx));
         entries.push(MenuEntry::Separator);
+        entries.extend(MenuEntry::action("find", cx));
         if let Some(mut copy) = MenuEntry::action("terminal/copy", cx) {
             if let MenuEntry::Item(item) = &mut copy {
                 item.enabled = has_selection;

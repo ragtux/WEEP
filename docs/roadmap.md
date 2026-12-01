@@ -387,8 +387,18 @@ program that ignores its terminal closing can run on, past a quit too.
   arrives behind a scrolled-back view.
 - Probes: batch 9 as the `terminal` and `terminal2` scenes, both editors;
   the driver gained a `wheel` step.
+- Done later (2026-12-01): the terminal's search bar, Fleet's `find` on a
+  focused terminal (Ctrl+F, Cmd+F on a Mac; the menu's Find row): the
+  editor's find bar hosted by the terminal (`FindBar::detached`, no replace
+  row), searching the screen and the scrollback through Alacritty's grid
+  regex search (`weep_terminal::Terminal::search`), with match case, whole
+  words and regex, the counter, next and previous round the ends, the view
+  scrolled to the current match, every match painted and kept right as
+  output arrives. Fleet's own bar was never shot: its look is the editor's
+  bar in the terminal's corner, an estimate (`docs/fleet-probe.md`, eleventh
+  pass), and it has not been looked at on a screen yet.
 
-Left for later: Fleet's terminal search bar (Find, Ctrl+F), paths and URLs
+Left for later: paths and URLs
 painted as links, pixel scrolling (Fleet shows a part row at the bottom
 after a wheel notch; the amount per notch was not pinned down), the caret's
 blink (no shot caught Fleet's caret), mouse reporting to full-screen

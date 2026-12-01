@@ -4,6 +4,7 @@
 //! drains Alacritty's events (title, bell, exit) into plain fields.
 
 use crate::profile::Profile;
+use crate::search::{MatchSpan, Search, SearchOptions, SearchStatus};
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -148,6 +149,8 @@ pub struct Snapshot {
     /// Lines of scrollback above the screen.
     pub history: usize,
     pub modes: Modes,
+    /// The find bar's matches on the visible rows.
+    pub matches: Vec<MatchSpan>,
 }
 
 impl Snapshot {
@@ -235,6 +238,8 @@ pub struct Terminal {
     output: bool,
     /// The program's process id, when the platform tells it.
     pid: Option<u32>,
+    /// The find bar's query and its matches, while it has one.
+    search: Option<Search>,
 }
 
 impl Terminal {
@@ -320,6 +325,7 @@ impl Terminal {
             clipboard: None,
             output: false,
             pid,
+            search: None,
         })
     }
 
@@ -364,7 +370,78 @@ impl Terminal {
                 _ => {}
             }
         }
+        if changed {
+            self.rescan();
+        }
         changed
+    }
+
+    /// Searches the screen and the scrollback for `query` (the find bar's
+    /// field) with the bar's toggles, and scrolls to the current match: the
+    /// first at or after the previous query's current one, else the newest
+    /// in view. An empty query clears the search; a bad regex is an `Err`
+    /// with the bar's message, and leaves no matches.
+    pub fn search(&mut self, query: &str, options: SearchOptions) -> Result<(), String> {
+        let origin = self
+            .search
+            .as_ref()
+            .and_then(Search::current_match)
+            .map(|m| *m.start());
+        let mut search = match Search::new(query, options) {
+            Ok(search) => search,
+            Err(message) => {
+                self.search = None;
+                return if message.is_empty() {
+                    Ok(())
+                } else {
+                    Err(message)
+                };
+            }
+        };
+        search.seat(&*self.term.lock(), origin);
+        self.search = Some(search);
+        self.scroll_to_match();
+        Ok(())
+    }
+
+    /// Next (`forward`: toward newer output) or previous match, round the
+    /// ends, scrolled into view.
+    pub fn search_step(&mut self, forward: bool) {
+        if let Some(search) = self.search.as_mut() {
+            search.step(&*self.term.lock(), forward);
+            self.scroll_to_match();
+        }
+    }
+
+    /// The bar closed: no more matches.
+    pub fn clear_search(&mut self) {
+        self.search = None;
+    }
+
+    /// The counter: the current match and how many there are, while a
+    /// query is set.
+    pub fn search_status(&self) -> Option<SearchStatus> {
+        self.search.as_ref().map(Search::status)
+    }
+
+    /// Scrolls the display so the current match's first row shows.
+    pub fn scroll_to_match(&self) {
+        let Some(start) = self
+            .search
+            .as_ref()
+            .and_then(Search::current_match)
+            .map(|m| *m.start())
+        else {
+            return;
+        };
+        self.term.lock().scroll_to_point(start);
+    }
+
+    /// The grid changed under the search: its matches are found again.
+    fn rescan(&mut self) {
+        if let Some(search) = self.search.as_mut() {
+            search.rescan(&*self.term.lock());
+        }
     }
 
     /// Whether the shell wrote anything since the last call.
@@ -412,6 +489,7 @@ impl Terminal {
         self.size = size;
         self.term.lock().resize(size.term_size());
         self.notifier.on_resize(size.window_size());
+        self.rescan();
     }
 
     /// `terminal.lineCapacity` or the caret shape changed.
@@ -457,13 +535,14 @@ impl Terminal {
 
     /// `terminal/clear`: the scrollback goes, and the shell redraws its
     /// prompt on the form feed (Ctrl+L to the line editors).
-    pub fn clear(&self) {
+    pub fn clear(&mut self) {
         {
             let mut term = self.term.lock();
             term.grid_mut().clear_history();
             term.clear_screen(ClearMode::All);
             term.goto(0, 0);
         }
+        self.rescan();
         self.write(b"\x0c".as_slice());
     }
 
@@ -593,6 +672,11 @@ impl Terminal {
             display_offset,
             history: term.history_size(),
             modes: Modes::from(content.mode),
+            matches: self
+                .search
+                .as_ref()
+                .map(|s| s.spans(&*term))
+                .unwrap_or_default(),
         }
     }
 }
@@ -769,6 +853,120 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(terminal.exited.is_some(), "the shell did not exit");
+    }
+
+    /// The find bar against a real shell: matches in the scrollback, the
+    /// view scrolled to them, and kept as more output arrives.
+    #[cfg(unix)]
+    #[test]
+    fn searches_a_shells_scrollback() {
+        let Some(profile) = shell() else {
+            eprintln!("no shell on this machine; skipping");
+            return;
+        };
+        let size = Size {
+            cols: 60,
+            rows: 10,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &profile,
+            None,
+            size,
+            1000,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        // The marker is split in the command so only the output matches.
+        terminal.write(b"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do echo \"weep-\"\"hit-$i\"; done; echo weep-''done\r".as_slice());
+        let snap = wait_for(&mut terminal, |s| {
+            (0..s.rows).any(|r| s.row_text(r) == "weep-done")
+        });
+        assert!(snap.history > 0, "the output did not scroll");
+
+        terminal
+            .search("WEEP-HIT-", SearchOptions::default())
+            .expect("a query");
+        let status = terminal.search_status().unwrap();
+        assert_eq!(status.count, 30);
+        // The newest in view is current, and painted.
+        assert_eq!(status.current, Some(29));
+        let snap = terminal.snapshot();
+        let current = snap.matches.iter().find(|m| m.current).expect("in view");
+        assert!(snap.row_text(current.row).starts_with("weep-hit-30"));
+        assert_eq!(current.cols, 0..9);
+
+        // Back round to the first: the view scrolls up to it.
+        terminal.search_step(true);
+        assert_eq!(terminal.search_status().unwrap().current, Some(0));
+        let snap = terminal.snapshot();
+        assert!(snap.display_offset > 0);
+        let current = snap.matches.iter().find(|m| m.current).expect("in view");
+        assert_eq!(snap.row_text(current.row), "weep-hit-1");
+
+        // Whole words and case: none of these.
+        terminal
+            .search(
+                "WEEP-HIT-",
+                SearchOptions {
+                    case_sensitive: true,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(terminal.search_status().unwrap().count, 0);
+        terminal
+            .search(
+                "weep-hit-1",
+                SearchOptions {
+                    whole_word: true,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(terminal.search_status().unwrap().count, 1);
+        assert!(terminal
+            .search(
+                "[",
+                SearchOptions {
+                    regex: true,
+                    ..SearchOptions::default()
+                }
+            )
+            .is_err());
+        assert_eq!(terminal.search_status(), None);
+
+        // More output: the count follows, the current match stays put.
+        terminal
+            .search(
+                "weep-hit-1\\d",
+                SearchOptions {
+                    regex: true,
+                    ..SearchOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(terminal.search_status().unwrap().count, 10);
+        terminal.search_step(false);
+        let before = terminal.search_status().unwrap().current;
+        terminal.write(b"echo weep-hit-''10x\r".as_slice());
+        // Pumping scans again.
+        let start = std::time::Instant::now();
+        while terminal.search_status().map(|s| s.count) != Some(11)
+            && start.elapsed() < std::time::Duration::from_secs(20)
+        {
+            terminal.pump();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let after = terminal.search_status().unwrap();
+        assert_eq!(after.count, 11);
+        assert_eq!(after.current, before);
+
+        terminal.clear_search();
+        assert!(terminal.snapshot().matches.is_empty());
+        terminal.write(b"exit\r".as_slice());
     }
 
     #[test]

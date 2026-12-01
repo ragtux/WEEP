@@ -476,6 +476,8 @@ impl Pane {
         cx.subscribe(&find, |this, _, event: &FindBarEvent, cx| match event {
             FindBarEvent::Closed => this.focus_active_editor(cx),
             FindBarEvent::Changed => cx.notify(),
+            // The editor's bar searches by itself.
+            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
         })
         .detach();
         Pane {
@@ -3524,8 +3526,20 @@ impl Workspace {
             Some(Tool::DebuggerConsole) => Some(self.debug_views.console.read(cx).tui_bars()),
             _ => None,
         };
+        // A terminal's find bar is a command line under the grid; its rule
+        // joins the frame (`├──┤`), as the editor's does.
+        let find_rows = match tab {
+            Some(ToolTab {
+                tool: Tool::Terminal,
+                instance,
+            }) => self
+                .terminal_view(instance)
+                .map_or(0, |v| v.read(cx).find_tui_rows(cx)),
+            _ => 0,
+        };
         let edges = crate::skin::Edges {
             right: bars.map(|b| b.edge(cell, theme.scrollbar_thumb, *m)),
+            rules_from_bottom: (find_rows > 0).then_some(find_rows).into_iter().collect(),
             ..Default::default()
         };
         crate::skin::framed_edges(
