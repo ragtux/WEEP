@@ -1,0 +1,481 @@
+//! A source file's run icons (M7): the language server's runnables
+//! (`weep_lsp::runnables`) as the rows they are drawn on and as the run
+//! configurations they start. A configuration is made in memory, never
+//! written to `.fleet/run.json`. The gutter, the menu and the clicks are
+//! the run.json icons' own (`editor.rs`, `workspace/runs.rs`);
+//! `workspace/smart/runnables.rs` asks the server.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use weep_lsp::edits::LineIndex;
+use weep_lsp::runnables::{Runnable, RunnableCommand};
+use weep_lsp::Encoding;
+use weep_run::RunConfig;
+use weep_text::{Buffer, Edit};
+
+/// What holds an icon to its row while the text changes, in char offsets.
+#[derive(Clone, Debug, PartialEq)]
+enum Anchor {
+    /// The function's or module's name. An edit that touches it hides the
+    /// icon until the server answers again: its filter names what was.
+    Name(Range<usize>),
+    /// The start of a runnable without a name of its own (a whole file, a
+    /// doctest); deleting the char there hides the icon.
+    Start(usize),
+}
+
+impl Anchor {
+    /// Where it is after `edits`, unless one of them took it.
+    fn moved(&self, edits: &[Edit]) -> Option<usize> {
+        match self {
+            Anchor::Name(name) => {
+                let mut name = name.clone();
+                for e in edits {
+                    if e.offset <= name.end && e.offset + e.old_len >= name.start {
+                        return None;
+                    }
+                    name = e.adjust(name.start)..e.adjust(name.end);
+                }
+                Some(name.start)
+            }
+            Anchor::Start(start) => {
+                let mut at = *start;
+                for e in edits {
+                    if (e.offset..e.offset + e.old_len).contains(&at) {
+                        return None;
+                    }
+                    // Text put right before it moves it, except at the
+                    // file's start, where a whole file's stays.
+                    at = if e.offset == at && at > 0 {
+                        at + e.new_len
+                    } else {
+                        e.adjust(at)
+                    };
+                }
+                Some(at)
+            }
+        }
+    }
+}
+
+/// A configuration a run icon starts, and whether WEEP can debug it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Generated {
+    pub config: RunConfig,
+    pub debug: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Icon {
+    anchor: Anchor,
+    /// The lower wins a row several icons share (`rank`).
+    rank: usize,
+    generated: Generated,
+}
+
+/// The run icons of the file at `path`, for its text at `version`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunIcons {
+    path: PathBuf,
+    version: u64,
+    icons: Vec<Icon>,
+}
+
+impl RunIcons {
+    /// `found`'s icons in the file at `path`, whose `text` the server has
+    /// as buffer `version`. A runnable of no file or of another is left out.
+    pub fn new(
+        path: &Path,
+        version: u64,
+        text: &str,
+        found: &[Runnable],
+        encoding: Encoding,
+    ) -> RunIcons {
+        let index = LineIndex::new(text);
+        let icons = found
+            .iter()
+            .filter_map(|runnable| {
+                let location = runnable.location.as_ref()?;
+                if weep_lsp::path(&location.uri)? != path {
+                    return None;
+                }
+                let range = index.range(location.range, encoding);
+                let one_line = location.range.start.line == location.range.end.line;
+                let anchor = if one_line && !range.is_empty() {
+                    Anchor::Name(range)
+                } else {
+                    Anchor::Start(range.start)
+                };
+                Some(Icon {
+                    anchor,
+                    rank: rank(&runnable.label),
+                    generated: generated(runnable, path),
+                })
+            })
+            .collect();
+        RunIcons {
+            path: path.to_path_buf(),
+            version,
+            icons,
+        }
+    }
+
+    /// The rows with an icon in `buffer`, the current text of the file at
+    /// `path`, each with its icon's index; none for a file that has moved,
+    /// or once the edit log no longer reaches back to the icons' text.
+    pub fn rows(&self, path: Option<&Path>, buffer: &Buffer) -> Vec<(usize, usize)> {
+        if path != Some(self.path.as_path()) {
+            return Vec::new();
+        }
+        let Some(edits) = buffer.edits_since(self.version) else {
+            return Vec::new();
+        };
+        let len = buffer.len_chars();
+        let mut rows: Vec<(usize, usize)> = self
+            .icons
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, icon)| {
+                let at = icon.anchor.moved(&edits)?.min(len);
+                Some((buffer.offset_to_point(at).row, ix))
+            })
+            .collect();
+        rows.sort_by_key(|(row, ix)| (*row, self.icons[*ix].rank, *ix));
+        rows.dedup_by_key(|(row, _)| *row);
+        rows
+    }
+
+    /// What icon `ix` starts.
+    pub fn get(&self, ix: usize) -> Option<&Generated> {
+        self.icons.get(ix).map(|icon| &icon.generated)
+    }
+}
+
+/// Which of several runnables on one row gets its icon, the lowest: the
+/// program before its tests, a test before its module (estimate: Fleet's
+/// choice is unprobed). By rust-analyzer's labels.
+fn rank(label: &str) -> usize {
+    const ORDER: [&str; 5] = ["run", "test", "bench", "doctest", "test-mod"];
+    let word = label.split_whitespace().next().unwrap_or("");
+    ORDER.iter().position(|w| *w == word).unwrap_or(ORDER.len())
+}
+
+/// The configuration's name: the server's label ("run debuggee", as Fleet
+/// names its own; the other labels are an estimate). A whole file's tests
+/// ("test-mod ") get the file's name, which tells their tabs apart.
+fn name(label: &str, path: &Path) -> String {
+    let label = label.trim();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    match label {
+        "" => format!("run {stem}"),
+        "test-mod" => format!("test-mod {stem}"),
+        _ => label.to_string(),
+    }
+}
+
+/// The configuration a runnable of the file at `path` runs as. Every
+/// argument stays one; only `rust-analyzer.runnables.command`, which is
+/// text ("wrapper cargo"), is split into words. Only cargo's own rows can
+/// be debugged, those that leave their one executable to launch: what
+/// another program builds or runs is unknown.
+pub fn generated(runnable: &Runnable, path: &Path) -> Generated {
+    let mut config = RunConfig {
+        name: name(&runnable.label, path),
+        kind: "command".into(),
+        program: None,
+        args: Vec::new(),
+        cargo_args: Vec::new(),
+        working_dir: runnable.cwd.clone(),
+        environment: BTreeMap::from_iter(runnable.environment.iter().cloned()),
+        environment_file: None,
+        depends_on: Vec::new(),
+        allow_parallel_run: false,
+        rest: Default::default(),
+        line: None,
+    };
+    let mut debug = false;
+    match &runnable.command {
+        RunnableCommand::Shell { program, args } => {
+            config.program = Some(program.clone());
+            config.args = args.clone();
+        }
+        RunnableCommand::Cargo {
+            cargo_args,
+            executable_args,
+            override_cargo,
+        } => {
+            let mut args = cargo_args.clone();
+            // rust-analyzer runs a bench's own `main` (`harness = false`)
+            // with `cargo run --bench`, which cargo does not take.
+            if args.first().is_some_and(|a| a == "run") && args.iter().any(|a| a == "--bench") {
+                args[0] = "bench".into();
+            }
+            if !executable_args.is_empty() {
+                args.push("--".into());
+                args.extend(executable_args.iter().cloned());
+            }
+            let mut words = override_cargo.iter().flat_map(|c| c.split_whitespace());
+            match words.next() {
+                Some(program) => {
+                    config.program = Some(program.to_string());
+                    config.args = words.map(str::to_string).chain(args).collect();
+                }
+                None => {
+                    config.kind = "cargo".into();
+                    debug = weep_run::cargo::debugs_its_target(&args);
+                    config.cargo_args = args;
+                }
+            }
+        }
+    }
+    Generated { config, debug }
+}
+
+/// The last request about each file, so that only its answer is shown: an
+/// older one may come late, from before an edit or from before the
+/// server's workspace had loaded. The numbers never start again, so a file
+/// closed and opened again is not given an answer from before.
+#[derive(Default)]
+pub struct Requests {
+    next: u64,
+    last: HashMap<PathBuf, u64>,
+}
+
+impl Requests {
+    /// A new request about `path`, which every earlier one gives way to.
+    pub fn begin(&mut self, path: &Path) -> u64 {
+        self.next += 1;
+        self.last.insert(path.to_path_buf(), self.next);
+        self.next
+    }
+
+    pub fn is_last(&self, path: &Path, number: u64) -> bool {
+        self.last.get(path) == Some(&number)
+    }
+
+    /// The file closed: no request about it counts.
+    pub fn forget(&mut self, path: &Path) {
+        self.last.remove(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weep_lsp::lsp_types::{Location, Position, Range as LspRange};
+    use weep_text::Cursor;
+
+    const TEXT: &str = "fn main() {}\n\n#[test]\nfn adds() {}\n";
+
+    /// The platform's own absolute path: a file URI needs one.
+    fn file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(name)
+    }
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn cargo(label: &str, cargo_args: &[&str], executable_args: &[&str]) -> Runnable {
+        Runnable {
+            label: label.into(),
+            location: None,
+            cwd: Some("/w".into()),
+            environment: vec![("A".into(), "1".into())],
+            command: RunnableCommand::Cargo {
+                cargo_args: strings(cargo_args),
+                executable_args: strings(executable_args),
+                override_cargo: None,
+            },
+        }
+    }
+
+    /// A runnable of `path` whose name spans these (line, column)s.
+    fn at(path: &Path, label: &str, start: (u32, u32), end: (u32, u32)) -> Runnable {
+        Runnable {
+            location: Some(Location::new(
+                weep_lsp::uri(path).unwrap(),
+                LspRange::new(Position::new(start.0, start.1), Position::new(end.0, end.1)),
+            )),
+            ..cargo(label, &["test"], &[])
+        }
+    }
+
+    /// `main`, the test and the whole file, in rust-analyzer's order.
+    fn icons(path: &Path, version: u64) -> RunIcons {
+        let found = [
+            at(path, "test-mod ", (0, 0), (4, 0)),
+            at(path, "run x", (0, 3), (0, 7)),
+            at(path, "test adds", (3, 3), (3, 7)),
+        ];
+        RunIcons::new(path, version, TEXT, &found, Encoding::Utf32)
+    }
+
+    /// The rows after replacing `old` chars at `offset` with `new`.
+    fn rows_after(offset: usize, old: usize, new: &str) -> Vec<(usize, usize)> {
+        let path = file("main.rs");
+        let mut buffer = Buffer::new(TEXT);
+        let icons = icons(&path, buffer.version());
+        let mut cursor = Cursor::new(&buffer);
+        cursor.replace_range(&mut buffer, offset..offset + old, new);
+        icons.rows(Some(&path), &buffer)
+    }
+
+    #[test]
+    fn a_row_has_one_icon_on_its_name() {
+        let path = file("main.rs");
+        let buffer = Buffer::new(TEXT);
+        let icons = icons(&path, buffer.version());
+        // The program's, not the whole file's; the test's on its name, not
+        // its attribute.
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(0, 1), (3, 2)]);
+        assert_eq!(icons.get(1).unwrap().config.name, "run x");
+        assert_eq!(icons.get(3), None);
+        // A renamed file waits for its own answer.
+        assert!(icons.rows(Some(&file("lib.rs")), &buffer).is_empty());
+        assert!(icons.rows(None, &buffer).is_empty());
+    }
+
+    #[test]
+    fn runnables_elsewhere_have_no_icon() {
+        let path = file("main.rs");
+        let found = [
+            cargo("cargo check --workspace", &["check"], &[]),
+            at(&file("other.rs"), "test other", (0, 0), (0, 1)),
+        ];
+        let icons = RunIcons::new(&path, 0, TEXT, &found, Encoding::Utf32);
+        assert!(icons.icons.is_empty());
+    }
+
+    #[test]
+    fn rows_count_in_the_servers_columns() {
+        let path = file("main.rs");
+        let text = "/* 😀 */ fn main() {}\n";
+        let found = [at(&path, "run x", (0, 12), (0, 16))];
+        let icons = RunIcons::new(&path, 0, text, &found, Encoding::Utf16);
+        let start = text.chars().position(|c| c == 'm').unwrap();
+        assert_eq!(icons.icons[0].anchor, Anchor::Name(start..start + 4));
+    }
+
+    #[test]
+    fn icons_follow_edits_and_leave_with_their_name() {
+        // A line added between the two, and inside `main`'s body.
+        assert_eq!(rows_after(13, 0, "\n"), vec![(0, 1), (4, 2)]);
+        assert_eq!(rows_after(11, 0, "\n\n"), vec![(0, 1), (5, 2)]);
+        // A line added above everything: the file's own icon stays up.
+        assert_eq!(rows_after(0, 0, "\n"), vec![(0, 0), (1, 1), (4, 2)]);
+        // The test's name lengthened at its end, changed, or deleted with
+        // its line: its icon goes until the next answer.
+        let name = TEXT.find("adds").unwrap();
+        assert_eq!(rows_after(name + 4, 0, "2"), vec![(0, 1)]);
+        assert_eq!(rows_after(name + 1, 1, "x"), vec![(0, 1)]);
+        assert_eq!(rows_after(name - 3, 13, ""), vec![(0, 1)]);
+        // The whole text replaced: every icon does.
+        assert!(rows_after(0, TEXT.chars().count(), "fn main() {}").is_empty());
+    }
+
+    #[test]
+    fn a_start_moves_with_its_line() {
+        let edit = |offset, old_len, new_len| Edit {
+            version: 1,
+            offset,
+            old_len,
+            new_len,
+        };
+        let doctest = Anchor::Start(10);
+        assert_eq!(doctest.moved(&[edit(10, 0, 1)]), Some(11));
+        assert_eq!(doctest.moved(&[edit(12, 3, 0)]), Some(10));
+        assert_eq!(doctest.moved(&[edit(2, 3, 0)]), Some(7));
+        assert_eq!(doctest.moved(&[edit(8, 3, 1)]), None);
+        assert_eq!(Anchor::Start(0).moved(&[edit(0, 0, 5)]), Some(0));
+    }
+
+    #[test]
+    fn names_are_the_servers_labels() {
+        let path = Path::new("tests/it.rs");
+        assert_eq!(name("run debuggee", path), "run debuggee");
+        assert_eq!(name("test tests::adds", path), "test tests::adds");
+        assert_eq!(name("test-mod tests", path), "test-mod tests");
+        assert_eq!(name("test-mod ", path), "test-mod it");
+        assert_eq!(name("", path), "run it");
+    }
+
+    #[test]
+    fn arguments_stay_separate() {
+        let path = Path::new("src/lib.rs");
+        let root = Path::new("/root");
+        let filter = ["", "a b", "$(x);", "--exact"];
+        let g = generated(&cargo("test-mod ", &["test", "--lib"], &filter), path);
+        assert!(g.debug);
+        assert_eq!(g.config.kind, "cargo");
+        let command = g.config.command(root, None).unwrap();
+        assert_eq!(command.program, "cargo");
+        let all = ["test", "--lib", "--", "", "a b", "$(x);", "--exact"];
+        assert_eq!(command.args, all);
+        assert_eq!(command.cwd, Path::new("/w"));
+        assert_eq!(command.env, vec![("A".to_string(), "1".to_string())]);
+
+        let shell = Runnable {
+            command: RunnableCommand::Shell {
+                program: "my runner".into(),
+                args: strings(&filter),
+            },
+            cwd: None,
+            ..cargo("test x", &[], &[])
+        };
+        let g = generated(&shell, path);
+        assert!(!g.debug);
+        let command = g.config.command(root, None).unwrap();
+        assert_eq!(command.program, "my runner");
+        assert_eq!(command.args, filter);
+        assert_eq!(command.cwd, root);
+    }
+
+    #[test]
+    fn debug_is_offered_where_it_debugs_the_same() {
+        let path = Path::new("src/lib.rs");
+        let debugs = |args: &[&str]| generated(&cargo("x", args, &["t"]), path).debug;
+        assert!(debugs(&["run", "--package", "a", "--bin", "a"]));
+        assert!(debugs(&["test", "--package", "a", "--test", "it"]));
+        assert!(!debugs(&["test", "--doc", "--package", "a"]));
+        assert!(!debugs(&["bench", "--package", "a", "--bench", "b"]));
+
+        let mut wrapped = cargo("run a", &["run", "--bin", "a"], &["x y"]);
+        if let RunnableCommand::Cargo { override_cargo, .. } = &mut wrapped.command {
+            *override_cargo = Some("wrap  cargo".into());
+        }
+        let g = generated(&wrapped, path);
+        assert!(!g.debug);
+        assert_eq!(g.config.program.as_deref(), Some("wrap"));
+        let all = ["cargo", "run", "--bin", "a", "--", "x y"];
+        assert_eq!(g.config.args, all);
+    }
+
+    #[test]
+    fn a_bench_with_its_own_main_runs_as_a_bench() {
+        let row = cargo("run cb", &["run", "--package", "a", "--bench", "cb"], &[]);
+        let g = generated(&row, Path::new("benches/cb.rs"));
+        assert_eq!(
+            g.config.cargo_args,
+            ["bench", "--package", "a", "--bench", "cb"]
+        );
+        assert!(!g.debug);
+    }
+
+    #[test]
+    fn only_the_last_request_counts() {
+        let (a, b) = (Path::new("a.rs"), Path::new("b.rs"));
+        let mut requests = Requests::default();
+        let old = requests.begin(a);
+        let other = requests.begin(b);
+        let new = requests.begin(a);
+        assert!(!requests.is_last(a, old));
+        assert!(requests.is_last(a, new) && requests.is_last(b, other));
+        // Closed and opened again.
+        requests.forget(a);
+        assert!(!requests.is_last(a, new));
+        requests.begin(a);
+        assert!(!requests.is_last(a, old) && !requests.is_last(a, new));
+    }
+}

@@ -136,12 +136,12 @@ pub enum GutterClick {
     Debug,
 }
 
-/// The click on a run icon of a configuration of type `kind`, by its
+/// The click on the run icon of a configuration WEEP can debug or not, by its
 /// modifiers (Shift before Alt: estimate, Fleet's Shift+Alt+click unprobed).
-pub fn gutter_click(shift: bool, alt: bool, kind: &str) -> GutterClick {
+pub fn gutter_click(shift: bool, alt: bool, debug: bool) -> GutterClick {
     if shift {
         GutterClick::Run
-    } else if alt && debuggable(kind) {
+    } else if alt && debug {
         GutterClick::Debug
     } else {
         GutterClick::Menu
@@ -209,11 +209,11 @@ pub fn gutter_run_hint(debug: bool, platform: Platform) -> String {
     }
 }
 
-/// The run icon's menu for a configuration of type `kind`: Run, and Debug
-/// where WEEP can debug the row (as the popup's Alt+Enter decides).
-pub fn gutter_run_rows(kind: &str) -> Vec<GutterRunRow> {
+/// The run icon's menu: Run, and Debug where WEEP can debug it (a run.json
+/// row as [`debuggable`] says, a source file's as `run_icons.rs` does).
+pub fn gutter_run_rows(debug: bool) -> Vec<GutterRunRow> {
     let mut rows = vec![GutterRunRow::Run];
-    if debuggable(kind) {
+    if debug {
         rows.push(GutterRunRow::Debug);
     }
     rows
@@ -965,7 +965,8 @@ mod tests {
     #[test]
     fn debug_buttons_and_gesture_targets() {
         assert!(debug_button("cargo") && !debug_button("command"));
-        assert!(debuggable("command") && !debuggable("docker"));
+        assert!(debuggable("cargo") && debuggable("command"));
+        assert!(!debuggable("docker") && !debuggable("gradle"));
     }
 
     #[test]
@@ -973,12 +974,11 @@ mod tests {
         use GutterRunRow::*;
         // A plain click opens the menu, Shift+click runs, Alt+click debugs
         // where WEEP can (else the menu, as a plain click).
-        assert_eq!(gutter_click(false, false, "cargo"), GutterClick::Menu);
-        assert_eq!(gutter_click(true, false, "cargo"), GutterClick::Run);
-        assert_eq!(gutter_click(false, true, "cargo"), GutterClick::Debug);
-        assert_eq!(gutter_click(false, true, "command"), GutterClick::Debug);
-        assert_eq!(gutter_click(false, true, "gradle"), GutterClick::Menu);
-        assert_eq!(gutter_click(true, true, "gradle"), GutterClick::Run);
+        assert_eq!(gutter_click(false, false, true), GutterClick::Menu);
+        assert_eq!(gutter_click(true, false, true), GutterClick::Run);
+        assert_eq!(gutter_click(false, true, true), GutterClick::Debug);
+        assert_eq!(gutter_click(false, true, false), GutterClick::Menu);
+        assert_eq!(gutter_click(true, true, false), GutterClick::Run);
         assert_eq!(
             gutter_run_hint(true, Platform::Mac),
             "⇧Click on icon to Run, ⌥Click to Debug"
@@ -993,9 +993,8 @@ mod tests {
         );
         assert_eq!(Run.icon().0, "weep/run-gutter");
         assert_eq!(Debug.icon().0, "expui/run/debug");
-        assert_eq!(gutter_run_rows("cargo"), vec![Run, Debug]);
-        assert_eq!(gutter_run_rows("command"), vec![Run, Debug]);
-        assert_eq!(gutter_run_rows("gradle"), vec![Run]);
+        assert_eq!(gutter_run_rows(true), vec![Run, Debug]);
+        assert_eq!(gutter_run_rows(false), vec![Run]);
         assert_eq!(Run.label("debug fixture"), "Run 'debug fixture'");
         assert_eq!(Debug.label("debug fixture"), "Debug 'debug fixture'");
         assert_eq!(Debug.label(""), "Debug");

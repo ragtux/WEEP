@@ -1,6 +1,7 @@
 //! Run configurations in the workspace (M6): `.fleet/run.json` read through
 //! `weep-run`, the Run & Debug popup (`run-and-debug`), `run/run-in-context`
-//! (the configuration at the caret in run.json, else the last run),
+//! (the configuration at the caret in run.json, or of the source file's run
+//! icon on the caret's row, else the last run),
 //! `run/rerun`, `stop-run-configurations` and `run/stop`, the gutter's run
 //! icons, "Edit Run Configurations..." and `run/delete-configuration`; one
 //! run tool tab per started configuration in the bottom panel. The popup's
@@ -10,9 +11,20 @@
 use super::*;
 use crate::debugger::DebugSession;
 use crate::menu::{MenuEntry, MenuIcon};
+use crate::run_icons::Generated;
 use crate::run_popup::{GutterClick, GutterRunRow, RunPopup, RunPopupEvent};
 use crate::run_tool::{RunView, RunViewEvent};
 use weep_run::{Command, RunConfig, RunFile};
+
+/// What a gutter run icon stands for.
+#[derive(Clone)]
+enum IconTarget {
+    /// A configuration of run.json, by its index, read again as it starts.
+    Row(usize),
+    /// A source file's (M7), as it was when clicked: the icons may change
+    /// while the menu is open.
+    Source(Box<Generated>),
+}
 
 impl Workspace {
     pub(super) fn run_file_path(&self) -> PathBuf {
@@ -73,19 +85,27 @@ impl Workspace {
         self.recent_runs.retain(|n| n != name);
         self.recent_runs.insert(0, name.to_string());
         self.recent_runs.truncate(20);
+        self.run_icons.last_run = None;
         self.save_layout();
+    }
+
+    /// Runs a row of run.json, and remembers it.
+    pub(super) fn run_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
+        if self.launch_config(config, cx) {
+            self.remember_run(&config.name);
+        }
     }
 
     /// Runs a configuration: its command in a run tab (the tab of an earlier
     /// run with the same name, when that is not running and the row does not
-    /// allow parallel runs).
-    pub(super) fn run_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
+    /// allow parallel runs). Whether it has a command; a notification says
+    /// why not.
+    pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
         let env_file = Self::settings(cx)
             .run_environment_file()
             .map(|f| self.root.join(f));
         match config.command(&self.root, env_file.as_deref()) {
             Ok(command) => {
-                self.remember_run(&config.name);
                 self.start_run(
                     command,
                     config.name.clone(),
@@ -93,8 +113,12 @@ impl Workspace {
                     config.allow_parallel_run,
                     cx,
                 );
+                true
             }
-            Err(e) => self.notify_error("Cannot run", e, cx),
+            Err(e) => {
+                self.notify_error("Cannot run", e, cx);
+                false
+            }
         }
     }
 
@@ -205,9 +229,20 @@ impl Workspace {
         }
     }
 
-    /// M8: a left click on a gutter run icon (twenty-fourth pass): Shift
-    /// runs configuration `ix`, Alt debugs it where WEEP can, a plain click
-    /// opens the icon's menu at `anchor` (`run_popup::gutter_click`).
+    /// Runs or debugs what a gutter run icon stands for.
+    fn start_icon(&mut self, target: &IconTarget, row: GutterRunRow, cx: &mut Context<Self>) {
+        match (target, row) {
+            (IconTarget::Row(ix), GutterRunRow::Run) => self.run_configuration_at(*ix, cx),
+            (IconTarget::Row(ix), GutterRunRow::Debug) => self.debug_configuration_at(*ix, cx),
+            (IconTarget::Source(g), GutterRunRow::Run) => self.run_generated(g.config.clone(), cx),
+            (IconTarget::Source(g), GutterRunRow::Debug) => self.debug_generated(*g.clone(), cx),
+        }
+    }
+
+    /// M8: a left click on gutter run icon `ix` (twenty-fourth pass), a
+    /// source file's or run.json's: Shift runs its configuration, Alt debugs
+    /// it where WEEP can, a plain click opens the icon's menu at `anchor`
+    /// (`run_popup::gutter_click`).
     pub(super) fn run_icon_click(
         &mut self,
         editor: &Entity<EditorView>,
@@ -217,17 +252,25 @@ impl Workspace {
         alt: bool,
         cx: &mut Context<Self>,
     ) {
-        let configs = self.run_configurations_or_notify(cx);
-        let Some(config) = configs.get(ix) else {
-            return;
-        };
-        match crate::run_popup::gutter_click(shift, alt, &config.kind) {
-            GutterClick::Run => self.run_configuration_at(ix, cx),
-            GutterClick::Debug => self.debug_configuration_at(ix, cx),
-            GutterClick::Menu => {
-                let (name, kind) = (config.name.clone(), config.kind.clone());
-                self.run_icon_menu(editor, ix, &name, &kind, anchor, cx)
+        let source = editor.read(cx).document.read(cx).run_icon(ix).cloned();
+        let (target, name, debug) = match source {
+            Some(g) => {
+                let (name, debug) = (g.config.name.clone(), g.debug);
+                (IconTarget::Source(Box::new(g)), name, debug)
             }
+            None => {
+                let configs = self.run_configurations_or_notify(cx);
+                let Some(config) = configs.get(ix) else {
+                    return;
+                };
+                let debug = crate::run_popup::debuggable(&config.kind);
+                (IconTarget::Row(ix), config.name.clone(), debug)
+            }
+        };
+        match crate::run_popup::gutter_click(shift, alt, debug) {
+            GutterClick::Run => self.start_icon(&target, GutterRunRow::Run, cx),
+            GutterClick::Debug => self.start_icon(&target, GutterRunRow::Debug, cx),
+            GutterClick::Menu => self.run_icon_menu(editor, target, &name, debug, anchor, cx),
         }
     }
 
@@ -238,25 +281,21 @@ impl Workspace {
     fn run_icon_menu(
         &mut self,
         editor: &Entity<EditorView>,
-        ix: usize,
+        target: IconTarget,
         name: &str,
-        kind: &str,
+        debug: bool,
         anchor: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let entity = cx.entity();
         let green = cx.global::<Theme>().icon_green;
-        let rows = crate::run_popup::gutter_run_rows(kind);
-        let debug = rows.contains(&GutterRunRow::Debug);
-        let mut entries: Vec<MenuEntry> = rows
+        let mut entries: Vec<MenuEntry> = crate::run_popup::gutter_run_rows(debug)
             .into_iter()
             .map(|row| {
                 let entity = entity.clone();
+                let target = target.clone();
                 let mut entry = MenuEntry::custom(row.label(name), move |_, cx| {
-                    entity.update(cx, |this, cx| match row {
-                        GutterRunRow::Run => this.run_configuration_at(ix, cx),
-                        GutterRunRow::Debug => this.debug_configuration_at(ix, cx),
-                    });
+                    entity.update(cx, |this, cx| this.start_icon(&target, row, cx));
                 });
                 if let MenuEntry::Item(item) = &mut entry {
                     item.shortcut = crate::keymap::hint_for(cx, row.chord_action()).map(Into::into);
@@ -458,7 +497,8 @@ impl Workspace {
     }
 
     /// `run/run-in-context` (Ctrl+Shift+R): in run.json the configuration at
-    /// the caret; elsewhere the last run again; with nothing to run, the popup.
+    /// the caret, on a source file's run icon row what the icon runs;
+    /// elsewhere the last run again; with nothing to run, the popup.
     pub(super) fn run_in_context(
         &mut self,
         _: &RunInContext,
@@ -471,6 +511,11 @@ impl Workspace {
                 self.run_config(&config, cx);
                 return;
             }
+        }
+        let at_caret = self.run_icon_at_caret(cx).map(|g| g.config);
+        if let Some(config) = at_caret.or_else(|| self.run_icons.last_run.clone()) {
+            self.run_generated(config, cx);
+            return;
         }
         if let Some(name) = self.recent_runs.first().cloned() {
             let configs = self.run_configurations_or_notify(cx);
