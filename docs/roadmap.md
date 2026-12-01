@@ -318,10 +318,25 @@ the Git tool's filter and chip menus, the History tool's chips, the Git
 submenus, Fleet's two-chord git shortcuts in the keymap, and dates in the
 machine's zone.
 
-Left for later: staging single hunks (the diff's row checkbox stages the
-file), "Create New Branch...", `git.enable3WayDiffView` (conflicts show as
-a plain diff), and a Fleet pass over the estimates the tenth pass lists
-(the filter and chip menus, the dialogs' wording, the fold's wave).
+Single hunks followed on 2026-12-01 without Fleet (`docs/fleet-probe.md`,
+"Single hunks staged"): each change in the Changed Files tab has its own
+checkbox, on its first row in the new numbers' column, that stages or
+unstages that change alone and shows it half staged when the index holds
+part of it (`[x]` `[-]` `[ ]` in the tui skin). `weep-git` builds a patch
+of the chosen `-U0` hunks and feeds it to `git apply --cached` (with
+`--reverse` to unstage), and `Repo::revert_hunk` reverses one on disk
+(no control calls it yet: Fleet's form for it is unknown). Tested on real
+repositories for new, deleted and renamed files, no final newline, CRLF
+with and without `core.autocrlf`, and names with spaces, quotes and
+non-ASCII; the view is checked by `cargo check` and a unit test only, not
+looked at on a screen. The checkbox's form is the ninth pass's; one per
+change rather than per row is an estimate.
+
+Left for later: "Create New Branch...", `git.enable3WayDiffView`
+(conflicts show as a plain diff), a control for reverting one hunk in the
+Changed Files tab, and a Fleet pass over the estimates the tenth pass lists
+(the filter and chip menus, the dialogs' wording, the fold's wave) and over
+the hunk checkbox.
 
 - Status colours in the tree and tabs (`vcs/*` icons, `tree.*`), line
   status in the gutter (`editor.showLineStatus`), branch tag in the toolbar

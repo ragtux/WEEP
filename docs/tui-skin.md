@@ -262,7 +262,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   and `[ Stage ] [ Revert ]` at its right end. Inside, two columns of rows split by a vertical
   rule joining the box (`┬ │ ┴`), each with its own line-number gutter in cells; added rows filled
   with `diff_added_bg`, deleted with `diff_deleted_bg`, changed with `diff_modified_bg`; hunks
-  separated by a `⋯ 12 lines ⋯` row.
+  separated by a `⋯ 12 lines ⋯` row. Each change's first row shows `[x]`, `[-]` or `[ ]` (all,
+  part or none of it staged) right-aligned in the new side's number cells instead of the number;
+  a click stages or unstages that change alone, while `[ Stage ]` takes the whole file.
 
 ### Terminal tool
 - Already a cell grid: its cell becomes `skin::Cell` (the terminal's own font size and spacing
