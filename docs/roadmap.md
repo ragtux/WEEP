@@ -472,8 +472,8 @@ tokens decoded and mapped onto Fleet's `textAttributes` keys, Markdown as
 plain lines), tested against the real rust-analyzer (ready, hover,
 definition, completion, tokens, shutdown). The app's `workspace/smart.rs`
 runs one server per language (rust-analyzer, found on `PATH` or through
-rustup), feeds it the open documents (full text on every edit) and asks on
-the editors' behalf; `editor/smart.rs` paints the popups. Every size of the
+rustup), feeds it the open documents (what changed on every edit, see
+below) and asks on the editors' behalf; `editor/smart.rs` paints the popups. Every size of the
 new surfaces is an estimate until the `smart` scene runs on Fleet with Smart
 Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
 
@@ -568,6 +568,13 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   (`editor.rename.entries`). All of its look and behaviour is an estimate
   (`docs/fleet-probe.md`, "Inline rename"), and it has not been looked at
   on a screen; its unit tests pass.
+- Done (2026-12-01): incremental `didChange` (`weep_lsp::sync`) for a server
+  that takes it: one range and its new text, found by comparing the text
+  the server has with the buffer's, in the server's encoding, never
+  splitting a char or a CRLF. The whole text is sent until the server is
+  ready, to any other server (also one whose sync kind is None or missing),
+  and when a lone CR comes before the range's end (servers disagree on
+  whether it ends a line). Edits far apart send what is between them too.
 
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
@@ -586,8 +593,7 @@ own panel for a code vision click (unprobed: WEEP's is the inline usages
 panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
-history items are is unprobed), the inline completion keys (AI), incremental
-`didChange` (WEEP sends the whole text), `toolchains`, servers for the other
+history items are is unprobed), the inline completion keys (AI), `toolchains`, servers for the other
 languages, a `cargo check` run's diagnostics shown as they arrive (the
 server's `checkOnSave` runs; its progress shows in the lightning's tooltip),
 and Fleet's Smart Mode popup under the lightning (WEEP shows a menu).

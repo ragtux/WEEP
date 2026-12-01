@@ -44,6 +44,7 @@ use weep_lsp::lsp_types::request::{
     ResolveCompletionItem, SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use weep_lsp::stale::{is_stale, FileState, Moment, Sent, Source, Versions};
+use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 use weep_syntax::Language;
 
@@ -155,6 +156,38 @@ struct Synced {
     version: i32,
     buffer_version: u64,
     text: String,
+}
+
+impl Synced {
+    /// The `didChange` that gives the server `text`, which this then says
+    /// it has: a range in the encoding of an `incremental` server, else the
+    /// whole text. None, with nothing changed, when the server has that
+    /// version of the buffer or there is no `uri` to send it for.
+    fn change(
+        &mut self,
+        uri: Option<lsp::Url>,
+        text: String,
+        buffer_version: u64,
+        incremental: Option<Encoding>,
+        versions: &mut Versions,
+    ) -> Option<lsp::DidChangeTextDocumentParams> {
+        if self.buffer_version == buffer_version {
+            return None;
+        }
+        let uri = uri?;
+        let encoding = incremental.unwrap_or_default();
+        let change = content_change(&self.text, &text, incremental.is_some(), encoding);
+        self.version = versions.advance();
+        self.buffer_version = buffer_version;
+        self.text = text;
+        Some(lsp::DidChangeTextDocumentParams {
+            text_document: lsp::VersionedTextDocumentIdentifier {
+                uri,
+                version: self.version,
+            },
+            content_changes: vec![change],
+        })
+    }
 }
 
 pub(super) struct Server {
@@ -930,26 +963,17 @@ impl Workspace {
         let Some(synced) = server.open.get_mut(&path) else {
             return;
         };
-        if synced.buffer_version == buffer_version {
-            return;
-        }
-        synced.version = self.smart.versions.advance();
-        synced.buffer_version = buffer_version;
-        synced.text = text.clone();
-        let version = synced.version;
-        let Some(uri) = weep_lsp::uri(&path) else {
+        let incremental = incremental(server.client.capabilities());
+        let Some(params) = synced.change(
+            weep_lsp::uri(&path),
+            text,
+            buffer_version,
+            incremental.then(|| server.client.encoding()),
+            &mut self.smart.versions,
+        ) else {
             return;
         };
-        server
-            .client
-            .notify::<DidChangeTextDocument>(lsp::DidChangeTextDocumentParams {
-                text_document: lsp::VersionedTextDocumentIdentifier { uri, version },
-                content_changes: vec![lsp::TextDocumentContentChangeEvent {
-                    range: None,
-                    range_length: None,
-                    text,
-                }],
-            });
+        server.client.notify::<DidChangeTextDocument>(params);
         self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
@@ -3062,6 +3086,61 @@ mod request_tests {
 
     fn pending(method: &str, params: Value) -> Pending {
         Pending::new(method, &params, Box::new(|_, _, _| {}))
+    }
+
+    #[test]
+    fn synced_is_what_was_sent() {
+        let mut versions = Versions::default();
+        let opened = versions.advance();
+        let mut synced = Synced {
+            opened,
+            version: opened,
+            buffer_version: 7,
+            text: "one\n".into(),
+        };
+        let state = |s: &Synced| (s.opened, s.version, s.buffer_version, s.text.clone());
+        let uri = || Some(A.parse().unwrap());
+        let before = state(&synced);
+
+        // The server has it, or there is nothing to send it for: no
+        // version is used.
+        let enc = Some(Encoding::Utf16);
+        let same = synced.change(uri(), "one\n".into(), 7, enc, &mut versions);
+        assert!(same.is_none());
+        let lost = synced.change(None, "ones\n".into(), 8, enc, &mut versions);
+        assert!(lost.is_none());
+        assert_eq!(state(&synced), before);
+
+        // A range, then nothing new in a new version of the buffer, the
+        // whole text (a server that is not ready, say) and a range again.
+        let mut version = opened;
+        for (text, buffer_version, incremental, sent, ranged) in [
+            ("ones\n", 8, enc, "s", true),
+            ("ones\n", 10, enc, "", true),
+            ("two\n", 11, None, "two\n", false),
+            ("two!\n", 12, enc, "!", true),
+        ] {
+            let params = synced
+                .change(
+                    uri(),
+                    text.into(),
+                    buffer_version,
+                    incremental,
+                    &mut versions,
+                )
+                .unwrap();
+            version += 1;
+            assert_eq!(params.text_document.uri.as_str(), A);
+            assert_eq!(params.text_document.version, version);
+            let [change] = params.content_changes.as_slice() else {
+                panic!("one change, got {:?}", params.content_changes);
+            };
+            assert_eq!(change.text, sent);
+            assert_eq!(change.range.is_some(), ranged);
+            let now = (opened, version, buffer_version, text.to_string());
+            assert_eq!(state(&synced), now);
+        }
+        assert_eq!(versions.advance(), version + 1);
     }
 
     #[test]

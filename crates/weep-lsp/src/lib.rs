@@ -14,6 +14,7 @@
 //!   server negotiated) against WEEP's char offsets.
 //! - `edits`: text edits and workspace edits as char-range replacements.
 //! - `stale`: the versions sent, and whether an edit still fits a file.
+//! - `sync`: the change `didChange` sends, a range where the server takes one.
 //! - `snippet`: an LSP snippet as plain text with the first tabstop.
 //! - `semantic`: semantic tokens decoded and mapped onto Fleet's
 //!   `textAttributes` keys.
@@ -34,6 +35,7 @@ pub mod semantic;
 pub mod servers;
 pub mod snippet;
 pub mod stale;
+pub mod sync;
 pub mod transport;
 
 pub use client::{Client, Event, MessageLevel, RequestId, ResponseError};
