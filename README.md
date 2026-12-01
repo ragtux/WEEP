@@ -109,7 +109,7 @@ The lightning in the toolbar attaches a language server — rust-analyzer today,
 semantic highlighting over tree-sitter's, completion with additional edits and snippets,
 parameter info, documentation on hover, go to declaration and type declaration, find
 usages, back and forward, rename across files, optimize imports, reformat and format on
-save, code vision. Inlay hints, the inline rename and other languages' servers are still
+save, code vision, inlay hints. The inline rename and other languages' servers are still
 ahead. The debugger runs over DAP through lldb-dap: breakpoints in the gutter, the Debug,
 Breakpoints and Debugger Console tools, stepping, watches and the floating debug panel.
 

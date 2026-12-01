@@ -533,6 +533,9 @@ pub mod metrics {
     pub const CODE_VISION_FONT: f32 = 10.2;
     pub const CODE_VISION_BASELINE: f32 = 15.5;
     pub const CODE_VISION_GAP: f32 = 12.;
+    /// The chars of an inlay hint's label before it is cut short with `…`
+    /// (estimate: the thirteenth pass shows one of 37 whole).
+    pub const INLAY_HINT_MAX_CHARS: usize = 60;
     /// `editor.renderWhitespace` "All": a space is a 1.5 px dot centred in
     /// its cell (the sixteenth pass's `wrap` scene: 480-481.5 x 87-88.5 in
     /// "short line", `editor.whitespaceIndicator`); WEEP drew `·`, 3 x 2.5.

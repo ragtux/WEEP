@@ -10,9 +10,11 @@
 //! Buffer rows map to display rows through a [`DisplayMap`]: a folded block
 //! hides its rows, a soft-wrapped line takes several. Text is painted a
 //! display row at a time through gpui's shaper; only the rows in view are
-//! shaped each frame, so the cost is the viewport, not the file.
+//! shaped each frame, so the cost is the viewport, not the file. Inlay
+//! hints are in the text the shaper gets, never in the buffer (`inlay`).
 
 pub mod debug; // M8: quick evaluate (agent E)
+mod inlay;
 pub mod smart;
 
 use crate::actions::*;
@@ -22,7 +24,7 @@ use crate::document::{Document, DocumentEvent, Problem, Severity};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{
-    metrics::{CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES},
+    metrics::{CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, INLAY_HINT_MAX_CHARS},
     Metrics, Theme,
 };
 use crate::tooltip::Tooltip;
@@ -35,6 +37,7 @@ use gpui::{
     Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
     UTF16Selection, Window,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -316,6 +319,8 @@ struct ViewOptions {
     problem_tooltip: bool,
     /// M7: `editor.showCodeVision`.
     code_vision: bool,
+    /// M7: `editor.showInlayHints`.
+    inlay_hints: bool,
     /// M8: `editor.showBreakpoints`.
     show_breakpoints: bool,
 }
@@ -350,6 +355,7 @@ impl ViewOptions {
             file_status: settings.editor_show_file_status(),
             problem_tooltip: settings.editor_show_tooltip_on_hover(),
             code_vision: settings.editor_show_code_vision(),
+            inlay_hints: settings.editor_show_inlay_hints(),
             show_breakpoints: settings.editor_show_breakpoints(),
         }
     }
@@ -556,6 +562,10 @@ struct DisplayMap {
     blocks: Vec<(usize, usize)>,
     /// Buffer rows with code vision above them (sorted).
     lenses: Vec<usize>,
+    /// The inlay hints, and what they were laid out for: the document's
+    /// generation, the buffer's version and the wrap width (none: off).
+    hints: inlay::Hints,
+    hints_for: Option<(u64, u64, Option<usize>)>,
     rows: Vec<RowInfo>,
     /// The display rows that are code vision rows (sorted).
     lens_rows: Vec<usize>,
@@ -571,11 +581,14 @@ struct DisplayMap {
 /// text with tabs expanded, as the shaper sees it). Fleet's rule, from the
 /// sixteenth pass's `wrap` scene: at 104 columns `col001 … col015` filled the
 /// first row exactly and the second began with the space before `col016`.
-fn wrap_points(line: &str, tab_width: usize, cols: usize) -> Vec<usize> {
+/// `hints` is what each char has beside it on its row, in columns
+/// (`inlay::cells_by_char`; empty: nothing).
+fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Vec<usize> {
     let cols = cols.max(1);
     let mut starts = vec![0];
     let mut seg_start_char = 0;
     let mut column = 0;
+    let mut hinted = 0;
     let mut last_blank: Option<usize> = None;
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
@@ -586,7 +599,8 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize) -> Vec<usize> {
         } else {
             1
         };
-        if column + width > cols && i > seg_start_char {
+        let beside = hints.get(i).copied().unwrap_or(0);
+        if column + hinted + width + beside > cols && i > seg_start_char {
             let at = match last_blank {
                 _ if c == ' ' || c == '\t' => i,
                 Some(b) if b > seg_start_char => b + 1,
@@ -595,6 +609,7 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize) -> Vec<usize> {
             starts.push(at);
             seg_start_char = at;
             column = 0;
+            hinted = 0;
             last_blank = None;
             i = at;
             continue;
@@ -603,6 +618,7 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize) -> Vec<usize> {
             last_blank = Some(i);
         }
         column += width;
+        hinted += beside;
         i += 1;
     }
     starts
@@ -664,7 +680,12 @@ impl DisplayMap {
             }
             let segments = match wrap_cols {
                 Some(cols) if hidden_until.is_none() => {
-                    wrap_points(&buffer.line(row), buffer.indent.width, cols)
+                    let line = buffer.line(row);
+                    let hints = match self.hints.row(row) {
+                        [] => Vec::new(),
+                        hints => inlay::cells_by_char(hints, line.chars().count()),
+                    };
+                    wrap_points(&line, buffer.indent.width, cols, &hints)
                 }
                 _ => vec![0],
             };
@@ -871,8 +892,9 @@ pub struct EditorView {
     /// A view laid between two lines (`set_interline`): the buffer row it
     /// follows, the display rows it takes, and the view.
     interline: Option<(usize, InterlineHeight, gpui::AnyView)>,
-    /// The display column the caret wants when moving through shorter rows.
-    goal_column: Option<usize>,
+    /// The display column each caret wants when moving through shorter
+    /// rows, by the offset it is at.
+    goal_column: Option<HashMap<usize, usize>>,
     /// `expand-selection` steps, so `shrink-selection` retraces them.
     expand_history: Vec<Selection>,
     expand_last: Option<Selection>,
@@ -887,6 +909,8 @@ pub struct EditorView {
     /// scroll), and the one under the pointer.
     lens_boxes: Vec<(usize, usize, Range<Pixels>)>,
     lens_hovered: Option<(usize, usize)>,
+    /// The rows with inlay hints as the last frame drew them.
+    hinted_rows: Vec<inlay::HintedRow>,
     /// The git line-status bar under the pointer, and the one whose popup
     /// (↓ ↑ Revert Diff ×) is open, as indices into the document's hunks.
     status_hovered: Option<usize>,
@@ -1033,6 +1057,7 @@ impl EditorView {
             gutter_hovered: false,
             breakpoint_menu_row: None,
             lens_boxes: Vec::new(),
+            hinted_rows: Vec::new(),
             lens_hovered: None,
             hovered_row: None,
             status_hovered: None,
@@ -1204,7 +1229,7 @@ impl EditorView {
         if x < px(0.) {
             return None;
         }
-        let col = (x / self.space_px.max(px(1.))).floor() as usize;
+        let col = self.column_under(row, x)?;
         let doc = self.document.read(cx);
         if row >= doc.buffer.line_count() {
             return None;
@@ -1887,7 +1912,25 @@ impl EditorView {
             self.map.move_folds(buffer);
         }
         let wrap_cols = self.wrap_columns();
-        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols {
+        // The inlay hints (`editor.showInlayHints`); none in a bare view.
+        let shown = self.options.inlay_hints && !self.bare;
+        let theme = cx.global::<Theme>();
+        let color = if Skin::current(cx) == Skin::Tui {
+            theme.text_tertiary
+        } else {
+            theme.text_secondary
+        };
+        let hints_for = shown.then(|| (doc.inlay_generation(), version, wrap_cols));
+        let mut rewrap = false;
+        if self.map.hints_for != hints_for {
+            let hints = if shown { doc.inlay_hints() } else { &[] };
+            let hints = inlay::Hints::new(hints, buffer, wrap_cols, color);
+            rewrap = wrap_cols.is_some() && self.map.hints != hints;
+            self.map.hints = hints;
+            self.map.hints_for = hints_for;
+        }
+        self.map.hints.set_color(color);
+        if self.map.version != Some(version) || self.map.wrap_cols != wrap_cols || rewrap {
             self.map.rebuild(buffer, wrap_cols);
         }
     }
@@ -2123,6 +2166,7 @@ impl EditorView {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.goal_column = None;
         self.expand_last = None;
         self.reveal_carets(cx);
         self.scroll_to_cursor(cx);
@@ -2170,10 +2214,10 @@ impl EditorView {
     // ---- vertical movement through the map -------------------------------------
 
     /// Up or down by display rows (a wrapped line's segments, past folded
-    /// blocks), keeping the caret's display column; `rows` display rows.
+    /// blocks), each caret keeping its display column, inlay hints counted.
     fn move_vertical(&mut self, delta: isize, select: bool, cx: &App) {
         self.sync_map(cx);
-        if self.map.is_identity() {
+        if self.map.is_identity() && self.map.hints.is_empty() {
             self.go(cx, |c, b| match (delta.signum(), delta.unsigned_abs()) {
                 (-1, 1) => c.move_up(b, select),
                 (1, 1) => c.move_down(b, select),
@@ -2188,41 +2232,14 @@ impl EditorView {
         self.cursor.sync(buffer);
         let selections = self.cursor.selections();
         let primary = self.cursor.selection;
-        let last_display = self.map.total.saturating_sub(1) as isize;
-        let mut goal = self.goal_column;
+        let goals = self.goal_column.take().unwrap_or_default();
+        let mut kept = HashMap::new();
         let moved: Vec<Selection> = selections
             .iter()
             .map(|s| {
-                let point = buffer.offset_to_point(s.head);
-                let seg = self.map.segment_of(point.row, point.column);
-                let seg_start = self.map.segment_range(buffer, point.row, seg).start;
-                let column_in_seg = goal.unwrap_or(point.column - seg_start);
-                if goal.is_none() && *s == primary {
-                    goal = Some(column_in_seg);
-                }
-                let d = self.map.display_row(point.row, point.column) as isize;
-                let mut target = (d + delta).clamp(0, last_display);
-                // Past an interline block's rows, to the text on its far side.
-                while self.map.is_gap(target as usize) {
-                    let next = target + delta.signum();
-                    if !(0..=last_display).contains(&next) {
-                        target = d;
-                        break;
-                    }
-                    target = next;
-                }
-                let head = if target == d {
-                    if delta < 0 {
-                        0
-                    } else {
-                        buffer.len_chars()
-                    }
-                } else {
-                    let (row, seg) = self.map.at(target as usize);
-                    let range = self.map.segment_range(buffer, row, seg);
-                    let col = (range.start + column_in_seg).min(range.end);
-                    buffer.point_to_offset(TextPoint::new(row, col))
-                };
+                let goal = goals.get(&s.head).copied();
+                let (head, goal) = self.map.move_rows(buffer, s.head, goal, delta);
+                kept.insert(head, goal);
                 Selection {
                     anchor: if select { s.anchor } else { head },
                     head,
@@ -2231,7 +2248,7 @@ impl EditorView {
             .collect();
         let primary_ix = selections.iter().position(|s| *s == primary).unwrap_or(0);
         self.cursor.set_selections(buffer, moved, primary_ix);
-        self.goal_column = goal;
+        self.goal_column = Some(kept);
     }
 
     // ---- actions --------------------------------------------------------
@@ -2519,12 +2536,27 @@ impl EditorView {
 
     // ---- multiple carets ------------------------------------------------------
 
+    /// Above (-1) or below (1), under the carets there: the inlay hints of
+    /// a row move its columns.
+    fn add_caret_row(&mut self, delta: isize, cx: &App) {
+        self.sync_map(cx);
+        let hints = self.map.hints.clone();
+        self.go(cx, |c, b| {
+            c.add_caret_row(
+                b,
+                delta,
+                |at| hints.cell_in_row(at),
+                |row, cell| hints.column_in_row(row, cell),
+            )
+        });
+    }
+
     fn add_caret_above(&mut self, _: &AddCaretAbove, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.add_caret_above(b));
+        self.add_caret_row(-1, cx);
         self.after_move(cx);
     }
     fn add_caret_below(&mut self, _: &AddCaretBelow, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.add_caret_below(b));
+        self.add_caret_row(1, cx);
         self.after_move(cx);
     }
     fn add_carets_to_line_ends(
@@ -3004,8 +3036,8 @@ impl EditorView {
         let fold = self.map.fold_at_head(row).cloned();
         let line_text = buffer.line(row);
         if let Some(fold) = fold {
-            let head_col = fold.inner.start - buffer.line_to_char(row);
-            let line = DisplayLine::new(&line_text[..byte_of_col(&line_text, head_col)]);
+            let head = self.map.shown_cols(buffer, row, seg);
+            let line = self.map.display_line(buffer, row, &line_text, &head);
             let shaped =
                 shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
             let mark_left = shaped.width;
@@ -3014,12 +3046,11 @@ impl EditorView {
                 return Hit::FoldedMark(row);
             }
             if x >= mark_right {
-                let tail_line = DisplayLine::new(
-                    &buffer.line(fold.end_row)[byte_of_col(
-                        &buffer.line(fold.end_row),
-                        fold.inner.end - buffer.line_to_char(fold.end_row),
-                    )..],
-                );
+                let tail_col = fold.inner.end - buffer.line_to_char(fold.end_row);
+                let end_text = buffer.line(fold.end_row);
+                let tail_line = self
+                    .map
+                    .display_tail(buffer, fold.end_row, &end_text, tail_col);
                 let tail = shape_display_line(
                     &tail_line,
                     &[],
@@ -3029,17 +3060,14 @@ impl EditorView {
                     window,
                 );
                 let disp = tail.closest_index_for_x(x - mark_right);
-                let col = fold.inner.end - buffer.line_to_char(fold.end_row)
-                    + tail_line.char_for_display_byte(disp);
+                let col = tail_col + tail_line.char_for_display_byte(disp);
                 return Hit::Text(buffer.point_to_offset(TextPoint::new(fold.end_row, col)));
             }
             let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
             let column = line.char_for_display_byte(disp_byte);
             return Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)));
         }
-        let seg_text =
-            &line_text[byte_of_col(&line_text, range.start)..byte_of_col(&line_text, range.end)];
-        let line = DisplayLine::with_start_column(seg_text, range.start, buffer.indent.width);
+        let line = self.map.display_line(buffer, row, &line_text, &range);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
         let disp_byte = shaped.closest_index_for_x(x.max(px(0.)));
@@ -4175,14 +4203,10 @@ impl EntityInputHandler for EditorView {
         let doc = self.document.read(cx);
         let at = doc.buffer.offset_to_point(offset);
         let theme = cx.global::<Theme>();
-        let seg = self.map.segment_of(at.row, at.column);
-        let range = self.map.segment_range(&doc.buffer, at.row, seg);
-        let text = doc.buffer.line(at.row);
-        let seg_text = &text[byte_of_col(&text, range.start)..byte_of_col(&text, range.end)];
-        let line = DisplayLine::with_start_column(seg_text, range.start, doc.buffer.indent.width);
+        let (line, column) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let x = shaped.x_for_index(line.display_byte_for_char(at.column - range.start));
+        let x = shaped.x_for_index(line.display_byte_for_char(column));
         let lh = self.line_height();
         let d = self.map.display_row(at.row, at.column);
         Some(Bounds::new(
@@ -4565,15 +4589,20 @@ impl Render for EditorView {
 
 /// A source line (or a wrapped segment of one) made ready for the shaper:
 /// tabs expanded to spaces, with the maps between source chars and display
-/// bytes both ways.
+/// bytes both ways. Inlay hints are in the text too (see `inlay`); every
+/// map is plain without them.
+#[derive(Clone)]
 struct DisplayLine {
     text: String,
-    /// Display byte offset of each source char, plus one past the end.
+    /// Display byte offset of each source char, plus one past the end
+    /// (after the hints there).
     char_to_display: Vec<usize>,
     /// Source byte offset of each source char, plus one past the end.
     char_to_source: Vec<usize>,
     /// Display byte ranges of the tabs, for the whitespace glyphs.
     tabs: Vec<Range<usize>>,
+    hints: Vec<inlay::HintSpan>,
+    hint_color: Hsla,
 }
 
 impl DisplayLine {
@@ -4584,13 +4613,30 @@ impl DisplayLine {
     /// `source` starts at display column `start_column` (a wrapped segment),
     /// so its tabs expand to the right stops.
     fn with_start_column(source: &str, start_column: usize, tab_width: usize) -> Self {
+        DisplayLine::with_hints(source, start_column, tab_width, &[], 0)
+    }
+
+    /// With `hints` (sorted) at their chars, `source`'s first being `first`
+    /// of its row. Tabs are as wide as without them.
+    fn with_hints(
+        source: &str,
+        start_column: usize,
+        tab_width: usize,
+        mut hints: &[inlay::LineHint],
+        first: usize,
+    ) -> Self {
         let tab_width = tab_width.max(1);
         let mut text = String::with_capacity(source.len());
         let mut char_to_display = Vec::with_capacity(source.len() + 1);
         let mut char_to_source = Vec::with_capacity(source.len() + 1);
         let mut tabs = Vec::new();
+        let mut spans = Vec::new();
         let mut column = start_column;
         for (byte, c) in source.char_indices() {
+            if !hints.is_empty() {
+                let at = first + char_to_display.len();
+                inlay::put_hints(&mut text, &mut spans, &mut hints, at, first);
+            }
             char_to_display.push(text.len());
             char_to_source.push(byte);
             if c == '\t' {
@@ -4604,6 +4650,8 @@ impl DisplayLine {
                 column += 1;
             }
         }
+        let end = first + char_to_display.len();
+        inlay::put_hints(&mut text, &mut spans, &mut hints, end, first);
         char_to_display.push(text.len());
         char_to_source.push(source.len());
         DisplayLine {
@@ -4611,14 +4659,23 @@ impl DisplayLine {
             char_to_display,
             char_to_source,
             tabs,
+            hints: spans,
+            hint_color: Hsla::default(),
         }
     }
 
+    /// Where the caret before a char is (with hints there, `inlay`).
     fn display_byte_for_char(&self, column: usize) -> usize {
-        self.char_to_display[column.min(self.char_to_display.len() - 1)]
+        let column = column.min(self.char_to_display.len() - 1);
+        self.caret_by_hints(column)
+            .unwrap_or(self.char_to_display[column])
     }
 
+    /// The char at a display byte; a hint, its ends too, is the one it is at.
     fn char_for_display_byte(&self, byte: usize) -> usize {
+        if let Some(column) = self.column_by_hints(byte) {
+            return column;
+        }
         match self.char_to_display.binary_search(&byte) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
@@ -4765,7 +4822,19 @@ fn line_runs(
             strikethrough: None,
         });
     }
-    runs
+    if line.hints.is_empty() {
+        return runs;
+    }
+    // Italic in both skins: another font, so a hint and the text beside it
+    // never join in a ligature.
+    inlay::style_hints(runs, &line.hints, |len| TextRun {
+        len,
+        font: editor_font(base_weight, true, theme, options),
+        color: line.hint_color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    })
 }
 
 /// A glyph painted on its own (the whitespace dots and arrows, the folded mark).
@@ -5095,6 +5164,7 @@ impl Element for EditorElement {
         let lens_hovered = self.editor.read(cx).lens_hovered;
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
+        let mut hinted_rows: Vec<inlay::HintedRow> = Vec::new();
         let map = folds;
         let mut rows = Vec::new();
         let mut mark_rows = Vec::new();
@@ -5290,13 +5360,8 @@ impl Element for EditorElement {
                 let fold = map.fold_at_head(row).cloned();
                 let char_start = doc.buffer.line_to_char(row);
                 // A folded head shows its text up to the fold, then the mark.
-                let (seg_cols, folded) = match &fold {
-                    Some(f) => {
-                        let head_col = (f.inner.start - char_start).min(cols.end);
-                        (cols.start..head_col, Some(f))
-                    }
-                    None => (cols.clone(), None),
-                };
+                let seg_cols = map.shown_cols(&doc.buffer, row, seg);
+                let folded = fold.as_ref();
                 let seg_source = &source
                     [byte_of_col(&source, seg_cols.start)..byte_of_col(&source, seg_cols.end)];
                 let seg_byte_start = byte_of_col(&source, seg_cols.start);
@@ -5313,7 +5378,7 @@ impl Element for EditorElement {
                         )
                     })
                     .collect();
-                let line = DisplayLine::with_start_column(seg_source, seg_cols.start, tab_width);
+                let line = map.display_line(&doc.buffer, row, &source, &seg_cols);
                 let shaped =
                     shape_display_line(&line, &seg_spans, &theme, tm.font_size, &options, window);
                 let folded_layout = folded.map(|f| {
@@ -5334,8 +5399,7 @@ impl Element for EditorElement {
                         .end
                         .saturating_sub(end_line_start)
                         .min(end_source.chars().count());
-                    let tail_text = &end_source[byte_of_col(&end_source, tail_col)..];
-                    let tail_line = DisplayLine::new(tail_text);
+                    let tail_line = map.display_tail(&doc.buffer, f.end_row, &end_source, tail_col);
                     let tail =
                         shape_display_line(&tail_line, &[], &theme, tm.font_size, &options, window);
                     FoldedMarkLayout {
@@ -5409,10 +5473,7 @@ impl Element for EditorElement {
                     .map(|(r, kind)| {
                         let a = r.start.clamp(seg_char_start, char_end) - seg_char_start;
                         let b = r.end.min(char_end) - seg_char_start;
-                        (
-                            line.display_byte_for_char(a)..line.display_byte_for_char(b),
-                            *kind,
-                        )
+                        (line.display_range(a, b), *kind)
                     })
                     .collect();
                 let guides = if options.indent_guides && seg == 0 {
@@ -5423,7 +5484,7 @@ impl Element for EditorElement {
                             let current = current_block
                                 .as_ref()
                                 .is_some_and(|(c, rows)| *c == col && rows.contains(&row));
-                            (col, current)
+                            (line.drawn_column(col, true), current)
                         })
                         .collect()
                 } else {
@@ -5444,11 +5505,19 @@ impl Element for EditorElement {
                     line.text
                         .char_indices()
                         .filter(|(b, c)| *c == ' ' && !line.tabs.iter().any(|t| t.contains(b)))
+                        .filter(|(b, _)| line.hint_at(*b).is_none())
                         .map(|(b, _)| b)
                         .collect()
                 } else {
                     Vec::new()
                 };
+                if seg == 0 && !line.hints.is_empty() {
+                    hinted_rows.push(inlay::HintedRow {
+                        row,
+                        line: line.clone(),
+                        shaped: shaped.clone(),
+                    });
+                }
                 rows.push(LaidOutRow {
                     display: d,
                     row,
@@ -5490,6 +5559,12 @@ impl Element for EditorElement {
                             _ => break,
                         }
                     }
+                    if !map.hints.row(row).is_empty() {
+                        let source = doc.buffer.line(row);
+                        let cols = map.shown_cols(&doc.buffer, row, 0);
+                        let line = map.display_line(&doc.buffer, row, &source, &cols);
+                        column = line.drawn_column(column, false);
+                    }
                     let mut x = space_width * column as f32;
                     let mut entries = Vec::new();
                     for (ix, lens) in row_lenses.iter().enumerate() {
@@ -5520,7 +5595,8 @@ impl Element for EditorElement {
                     .collect();
                 for head in heads {
                     let source = doc.buffer.line(head);
-                    let line = DisplayLine::with_start_column(&source, 0, tab_width);
+                    let cols = 0..doc.buffer.line_len(head);
+                    let line = map.display_line(&doc.buffer, head, &source, &cols);
                     let line_start = doc.buffer.line_to_byte(head);
                     let line_end = line_start + source.len();
                     let head_spans: Vec<(Range<usize>, &'static str)> = spans
@@ -5559,6 +5635,7 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
+            editor.hinted_rows = hinted_rows;
             if tm.cell.is_some() {
                 // What the tui frame's right edge paints: the bar in rows and
                 // the marks Fleet's scrollbar carries.
@@ -5840,8 +5917,11 @@ impl Element for EditorElement {
                         }
                         let a = sel.start.max(line_start) - line_start;
                         let b = sel.end.min(line_end) - line_start;
-                        let x0 = laid.shaped.x_for_index(laid.line.display_byte_for_char(a));
-                        let mut x1 = laid.shaped.x_for_index(laid.line.display_byte_for_char(b));
+                        let before = sel.start < line_start;
+                        let after = sel.end > line_end;
+                        let bytes = laid.line.selected_bytes(a, b, before, after);
+                        let x0 = laid.shaped.x_for_index(bytes.start);
+                        let mut x1 = laid.shaped.x_for_index(bytes.end);
                         if sel.end > line_end && laid.folded.is_none() {
                             // The selection runs past the line break: one character
                             // cell more, or a short stub on an empty row.
@@ -6466,8 +6546,11 @@ fn paint_tui(
                 }
                 let a = sel.start.max(line_start) - line_start;
                 let b = sel.end.min(line_end) - line_start;
-                let x0 = laid.shaped.x_for_index(laid.line.display_byte_for_char(a));
-                let mut x1 = laid.shaped.x_for_index(laid.line.display_byte_for_char(b));
+                let before = sel.start < line_start;
+                let after = sel.end > line_end;
+                let bytes = laid.line.selected_bytes(a, b, before, after);
+                let x0 = laid.shaped.x_for_index(bytes.start);
+                let mut x1 = laid.shaped.x_for_index(bytes.end);
                 if sel.end > line_end && laid.folded.is_none() {
                     x1 += w;
                 }
@@ -6771,11 +6854,11 @@ mod tests {
         // Fleet at 104 columns: the first row ends with col015 exactly, the
         // second starts at the space before col016 and keeps its trailing
         // space, the third starts at col030.
-        assert_eq!(wrap_points(&line, 4, 104), vec![0, 104, 203]);
+        assert_eq!(wrap_points(&line, 4, 104, &[]), vec![0, 104, 203]);
         // A word longer than the row breaks hard; blanks after a full row of
         // text start the next one.
-        assert_eq!(wrap_points("abcdefghij", 4, 4), vec![0, 4, 8]);
-        assert_eq!(wrap_points("abcd  ef", 4, 4), vec![0, 4]);
+        assert_eq!(wrap_points("abcdefghij", 4, 4, &[]), vec![0, 4, 8]);
+        assert_eq!(wrap_points("abcd  ef", 4, 4, &[]), vec![0, 4]);
     }
 
     #[test]

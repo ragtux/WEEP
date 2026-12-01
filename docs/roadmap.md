@@ -530,9 +530,17 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   thirteenth pass; the declaration, usages and diagnostics shots are still
   to take on Fleet).
 
-Left for later: inlay hints (`textDocument/inlayHint`: Fleet shows
-parameter names and types inside the line, which needs the display map to
-widen lines), the run triangle in the gutter at `fn main` (a code lens),
+- Done: inlay hints (`textDocument/inlayHint`, `editor.showInlayHints`),
+  asked for the whole file when the server is ready, after an edit and on
+  `workspace/inlayHint/refresh`, and moved with the text until the answer.
+  They are in the text the shaper gets, never in the buffer; everything that
+  maps a column to a place, or a place to a column, goes through
+  `crates/weep/src/editor/inlay.rs`, wrapping and vertical movement too.
+
+Left for later: a Fleet pass over the inlay hints' estimates
+(`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
+(the server's `tooltip`, label parts' `location` and `textEdits` are not
+read) and asking for the rows in view alone in a large file, the run triangle in the gutter at `fn main` (a code lens),
 the inline rename (`editor.rename.current|entries` boxes
 and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages

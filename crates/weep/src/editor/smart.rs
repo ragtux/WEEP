@@ -281,7 +281,7 @@ impl EditorView {
     /// menu opens there).
     pub fn caret_window_point(&mut self, window: &mut Window, cx: &mut App) -> Point<Pixels> {
         let caret = self.caret(cx);
-        let bounds = self.char_bounds(caret, window, cx);
+        let bounds = self.char_bounds(caret, true, window, cx);
         self.last_bounds.origin + bounds.origin
     }
 
@@ -682,7 +682,7 @@ impl EditorView {
         if x < px(0.) {
             return None;
         }
-        let col = (x / self.space_px.max(px(1.))).floor() as usize;
+        let col = self.column_under(row, x)?;
         let doc = self.document.read(cx);
         if row >= doc.buffer.line_count() {
             return None;
@@ -712,22 +712,29 @@ impl EditorView {
 
     // ---- geometry ----------------------------------------------------------------
 
-    /// A char's cell, relative to the editor element's origin.
-    fn char_bounds(&mut self, offset: usize, window: &mut Window, cx: &App) -> Bounds<Pixels> {
+    /// A char's cell, relative to the editor element's origin, or with
+    /// `caret` the caret's before it (inlay hints may be between the two).
+    fn char_bounds(
+        &mut self,
+        offset: usize,
+        caret: bool,
+        window: &mut Window,
+        cx: &App,
+    ) -> Bounds<Pixels> {
         self.sync_map(cx);
         let doc = self.document.read(cx);
         let offset = offset.min(doc.buffer.len_chars());
         let at = doc.buffer.offset_to_point(offset);
         let theme = cx.global::<Theme>();
-        let seg = self.map.segment_of(at.row, at.column);
-        let range = self.map.segment_range(&doc.buffer, at.row, seg);
-        let text = doc.buffer.line(at.row);
-        let seg_text = &text[byte_of_col(&text, range.start)..byte_of_col(&text, range.end)];
-        let line = DisplayLine::with_start_column(seg_text, range.start, doc.buffer.indent.width);
+        let (line, col) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let col = at.column.saturating_sub(range.start);
-        let x = shaped.x_for_index(line.display_byte_for_char(col));
+        let byte = if caret {
+            line.display_byte_for_char(col)
+        } else {
+            line.display_range(col, col).start
+        };
+        let x = shaped.x_for_index(byte);
         let lh = self.line_height();
         let d = self.map.display_row(at.row, at.column);
         Bounds::new(
@@ -859,7 +866,7 @@ impl EditorView {
             let p = self.smart.completion.as_ref().expect("open");
             self.adjust_range(p.start..p.start, p.version, cx).start
         };
-        let anchor = self.char_bounds(start, window, cx);
+        let anchor = self.char_bounds(start, true, window, cx);
         let font_size = self.tm.font_size;
         let popup = self.smart.completion.as_mut().expect("open");
         let max_rows = m.completion_max_rows as usize;
@@ -1096,7 +1103,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let caret = self.caret(cx);
-        let anchor = self.char_bounds(caret, window, cx);
+        let anchor = self.char_bounds(caret, true, window, cx);
         let font_size = self.tm.font_size;
         let chord = crate::keymap::hint_for(cx, "show-documentation");
         let help = &self.smart.signature.as_ref().expect("open").help;
@@ -1205,11 +1212,11 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (anchor_offset, lines) = {
+        let (anchor_offset, at_caret, lines) = {
             let h = self.smart.hover.as_ref().expect("open");
-            (h.anchor, h.lines.clone())
+            (h.anchor, !h.from_mouse, h.lines.clone())
         };
-        let anchor = self.char_bounds(anchor_offset, window, cx);
+        let anchor = self.char_bounds(anchor_offset, at_caret, window, cx);
         let shown = lines.len().min(
             ((m.smart_popup_max_height - 2. * m.smart_popup_pad_y) / m.smart_popup_line) as usize,
         );
@@ -1368,7 +1375,7 @@ impl EditorView {
             let p = self.smart.completion.as_ref().expect("open");
             self.adjust_range(p.start..p.start, p.version, cx).start
         };
-        let anchor = self.char_bounds(start, window, cx);
+        let anchor = self.char_bounds(start, true, window, cx);
         let all_cols = crate::skin::Cell::fit(bounds.size.width, cell.w);
         let all_rows = crate::skin::Cell::fit(bounds.size.height, cell.h);
         let popup = self.smart.completion.as_mut().expect("open");
@@ -1612,7 +1619,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let caret = self.caret(cx);
-        let anchor = self.char_bounds(caret, window, cx);
+        let anchor = self.char_bounds(caret, true, window, cx);
         let all_cols = crate::skin::Cell::fit(bounds.size.width, cell.w);
         let help = &self.smart.signature.as_ref().expect("open").help;
         let active_sig = help.active_signature.unwrap_or(0) as usize;
@@ -1727,11 +1734,11 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let (anchor_offset, lines) = {
+        let (anchor_offset, at_caret, lines) = {
             let h = self.smart.hover.as_ref().expect("open");
-            (h.anchor, h.lines.clone())
+            (h.anchor, !h.from_mouse, h.lines.clone())
         };
-        let anchor = self.char_bounds(anchor_offset, window, cx);
+        let anchor = self.char_bounds(anchor_offset, at_caret, window, cx);
         let all_cols = crate::skin::Cell::fit(bounds.size.width, cell.w);
         let all_rows = crate::skin::Cell::fit(bounds.size.height, cell.h);
         let cap = ((m.smart_popup_max_width / cell.w).round() as usize).max(20);

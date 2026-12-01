@@ -916,7 +916,17 @@ impl Cursor {
 
     // ---- adding and removing carets -------------------------------------
 
-    fn add_caret_rows(&mut self, buffer: &Buffer, delta: isize) {
+    /// A new caret on the row above the topmost selection (`delta` -1) or
+    /// below the last (1), for a view that draws more in its rows than
+    /// their text: the goal column there of a caret at a point, and the
+    /// column of a row at a goal column.
+    pub fn add_caret_row(
+        &mut self,
+        buffer: &Buffer,
+        delta: isize,
+        goal_at: impl Fn(Point) -> usize,
+        column_at: impl Fn(usize, usize) -> usize,
+    ) {
         let items = self.sorted_items();
         let edge = if delta < 0 {
             items.first()
@@ -930,19 +940,20 @@ impl Cursor {
         if row < 0 || row >= buffer.line_count() as isize {
             return;
         }
-        let column = edge.goal.unwrap_or(point.column);
+        let goal = edge.goal.unwrap_or_else(|| goal_at(point));
+        let column = column_at(row as usize, goal);
         let at = buffer.point_to_offset(Point::new(row as usize, column));
-        self.push_primary(Selection::caret(at), Some(column));
+        self.push_primary(Selection::caret(at), Some(goal));
     }
 
     /// A new caret on the row above the topmost selection, at the column it
     /// aims for, which the new caret keeps so repeated calls climb straight.
     pub fn add_caret_above(&mut self, buffer: &Buffer) {
-        self.add_caret_rows(buffer, -1);
+        self.add_caret_row(buffer, -1, |p| p.column, |_, goal| goal);
     }
 
     pub fn add_caret_below(&mut self, buffer: &Buffer) {
-        self.add_caret_rows(buffer, 1);
+        self.add_caret_row(buffer, 1, |p| p.column, |_, goal| goal);
     }
 
     /// Replaces every selection: `selections[primary]` becomes the primary,
@@ -2330,6 +2341,26 @@ mod tests {
         assert_eq!(u.cursor(), 5);
         u.insert("!");
         assert_eq!(u.text(), "abcde!f\nx!\nabcde!f");
+    }
+
+    #[test]
+    fn a_caret_added_to_a_row_goes_by_the_views_columns() {
+        // The view draws 3 columns before every other row's text.
+        let buffer = Buffer::new("abcdef\nabcdef\nx\nabcdef");
+        let drawn = |row: usize| if row % 2 == 0 { 3 } else { 0 };
+        let mut cursor = Cursor::new(&buffer);
+        cursor.set_cursor(&buffer, 2);
+        for _ in 0..3 {
+            cursor.add_caret_row(
+                &buffer,
+                1,
+                |at| at.column + drawn(at.row),
+                |row, goal| goal.saturating_sub(drawn(row)),
+            );
+        }
+        let heads: Vec<usize> = cursor.selections().iter().map(|s| s.head).collect();
+        // Columns 2, 5, 1 (the short row's end) and 5.
+        assert_eq!(heads, vec![2, 12, 15, 21]);
     }
 
     #[test]

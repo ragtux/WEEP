@@ -852,8 +852,44 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | documentation pane | 6.67 right of the popup, 330 wide, its top on the popup's; "No documentation" for an item without any; shown after Ctrl+Shift+I and kept for the next popups | the same (the pane's text layout an estimate) |
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
 | status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
-| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | not drawn (left for later: the display map must widen lines) |
+| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle not drawn |
 | Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | WEEP's prompt sits under the toolbar (an M3 estimate to correct) |
+
+### Inlay hints (built 2026-12-01, not compared with Fleet)
+
+From Fleet: the hints are inside the line, italic, in the secondary text
+colour (the row above), and a label of 37 chars is whole. The themes have no
+key for them, so the colour is `text.secondary`. The documentation names one
+setting, `editor.showInlayHints`, without a description, so the Settings tab
+has no row for it. Which hints there are is the server's choice: Fleet's
+`rust-analyzer.inlayHints.*` keys go to rust-analyzer with its others.
+
+Everything else is an estimate:
+
+| what | WEEP's estimate |
+|---|---|
+| `editor.showInlayHints` not set | on (the pass showed hints; that its settings left the key out is not recorded) |
+| font | the editor's face, size and weight, in italic |
+| background | none |
+| padding | one space of the editor font, only on the sides where the server asks for it |
+| long labels | cut short with `…` past 60 chars (`INLAY_HINT_MAX_CHARS`); with soft wrap on, the hints on either side of a char also take at most a third of the row |
+| soft wrap | a type stays on the row of the char before it, a parameter's name on the row of the char after it; a hint never breaks |
+| tabs | as wide as without the hints before them |
+| order at one offset | types, then parameter names, else the server's order |
+| a hint of no kind | goes with the text before it when the server pads its left alone, else with the text after it |
+| caret at a hint | before a type, after a parameter's name (with both there, before the type); typed text goes there. Block and underline carets too, so one before a type covers the type's first cell |
+| Left and Right | a hint is no stop |
+| Up and Down | keep the caret's place as drawn, hints counted; add-caret-above and below too. A place inside a hint is the hint's offset |
+| a click on a hint | its offset |
+| hover and quick evaluate on a hint | nothing |
+| selection | from caret to caret as drawn, the hints between them washed; when it goes on to another row, the hints at that end too |
+| matches, occurrences, brackets, problems | without the hints at their ends, over those inside them; a missing token's underline is after a line's last hint |
+| indent guides, code vision | past the hints in the line's indent |
+| `editor.renderWhitespace` | no marks for a hint's spaces |
+| folded block | the hints of the text it shows, on both sides of the mark |
+| sticky lines | with their hints |
+| previews (the inline usages) | no hints, as with code vision |
+| until the server answers an edit | hints move with the text; one inside replaced text goes |
 
 ## Fourteenth pass: macOS, the first Mac build (2026-11-03)
 
@@ -894,7 +930,7 @@ ones through the keymap). The M2 scenes `find`, `fold` and `wrap` and M7's
 | folded mark | `...`, three periods across the mark's three cells | `…` (one glyph, small and low) → `...` |
 | `goto/line` | centres the line even when it is already in view (the `smart` jump to 29:5) | centred only a line out of view → always centred |
 | wrap scene | soft wrap, relative numbers and the 80 guide from `fleet_settings`; the guide at the same x as WEEP's | the same |
-| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints and the run triangle not yet (M7's "left for later"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
+| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints built later, with estimates (thirteenth pass, "Inlay hints"); the run triangle not yet (M7's "left for later"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
 | code vision | lines 6 and 7 40.5 apart on a 22 pitch (the row 18.5 tall); the text's ink from x 438.5 (the line's first column, `pub`) 88.5 wide, rows 216.5 to 226 (caps 7.5 tall, baseline 15.5 below the row's top), brightest (94, 94, 96): `editor.interline.text.default` (white at 0x59) on the editor; the current line's wash covers line 7 only | measured after the build (WEEP launched on the fixture's `main.rs`, no input): the same 40.5, rows 216.5 to 226, x 438.5, 88 wide, (94, 94, 96) (`CODE_VISION_*`: 18.5 tall, Inter 10.2, baseline 15.5). Estimates: the 12 px gap between two lenses, the hover colour `editor.interline.text.hovered`, and the click (WEEP lists the locations in the inline usages panel) |
 | find usages (Cmd+U on `Record`) | an inline panel opened under the line in the editor, 4 below it and 7.5 above the next line, 301.5 tall across the whole editor (`editor.interline.background`): "Usages 6 in 1 file" (the declaration left out) centred 20.5 from its top, the file and its usages as rows 24 tall on a 26 pitch in the left third, the matched word on `editor.interline.match.background`; a preview box (`editor.interline.preview.background`) 8.5 from the top, 8 from the right, 6 from the bottom, with the file's sticky line, the usage's line washed, the path in a 26-tall footer and a close cross; a row whose match ends past about 40 chars starts 17 chars before it; the editor scrolled to show the panel with two lines under it | a Goto-framed popup listing 7 rows → the same panel (`usages.rs`, `USAGES_*`); its height is whole display rows (14 of 22 here, 5 short of Fleet's 313), and the "open in tool" mark at the header's right is not drawn |
 
@@ -1051,7 +1087,7 @@ regenerated between the Fleet and the WEEP run.
 | stopped line | the row washed (61, 40, 44) on (23, 24, 25) from the gutter's edge, 18 rows tall (189-207 here) like WEEP's; the breakpoint dot stays, no arrow | (51, 36, 54) with the caret on the row (the current line's wash under it, to check), an arrow over the dot |
 | floating panel | top right of the editor island, 8 buttons as the Processes row, no grip; a tooltip "Step Into ⌘;" style | top centre, 5 buttons and a grip |
 | attach dialog | "Attach to Process", the field's placeholder "Enter host:port or search process", a group header "LLDB", rows "pid name" (no command line), no count | name, command line, the pid right-aligned, the count at the title's right |
-| type hints | rust-analyzer's inlay hints (`: Vec<Point>`, `: String`, `: i32`, `&Point`) | none (M7 left them for later) |
+| type hints | rust-analyzer's inlay hints (`: Vec<Point>`, `: String`, `: i32`, `&Point`) | built later, with estimates (thirteenth pass, "Inlay hints") |
 
 What WEEP's run also showed: the scene's click on the variables landed on
 the second frame (`<fn() as FnOnce>::call_once`), so the watch `total * 2`
