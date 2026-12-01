@@ -82,6 +82,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// git's global option that takes the paths after `--` as names, not
+/// patterns: a file called `a*.rs` or `[x].txt` is that file alone.
+const LITERAL: &str = "--literal-pathspecs";
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = git_command(dir, args)
         .output()
@@ -200,6 +204,7 @@ impl Repo {
         let out = git(
             &self.root,
             &[
+                LITERAL,
                 "diff",
                 "-U0",
                 "--no-color",
@@ -220,6 +225,7 @@ impl Repo {
     pub fn file_diff(&self, entry: &StatusEntry) -> Result<Vec<Hunk>> {
         let rel = self.relative(&entry.path);
         let mut args = vec![
+            LITERAL,
             "diff",
             "-U0",
             "--no-color",
@@ -590,7 +596,7 @@ impl Repo {
             Status::Added => {
                 git(
                     &self.root,
-                    &["rm", "--quiet", "--cached", "--force", "--", &rel],
+                    &[LITERAL, "rm", "--quiet", "--cached", "--force", "--", &rel],
                 )?;
                 trash_file(&entry.path)
             }
@@ -600,16 +606,23 @@ impl Repo {
                     .as_ref()
                     .map(|p| self.relative(p))
                     .ok_or_else(|| anyhow::anyhow!("a rename without its old path"))?;
-                git(&self.root, &["reset", "--quiet", "--", &old, &rel])?;
-                git(&self.root, &["checkout", "--quiet", "HEAD", "--", &old])?;
+                git(&self.root, &[LITERAL, "reset", "--quiet", "--", &old, &rel])?;
+                git(
+                    &self.root,
+                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &old],
+                )?;
                 if entry.path.exists() {
                     trash_file(&entry.path)?;
                 }
                 Ok(())
             }
             Status::Modified | Status::Deleted | Status::Conflict => {
-                let _ = git(&self.root, &["reset", "--quiet", "--", &rel]);
-                git(&self.root, &["checkout", "--quiet", "HEAD", "--", &rel]).map(|_| ())
+                let _ = git(&self.root, &[LITERAL, "reset", "--quiet", "--", &rel]);
+                git(
+                    &self.root,
+                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &rel],
+                )
+                .map(|_| ())
             }
             Status::Ignored => Ok(()),
         }
@@ -971,7 +984,7 @@ fn hunks_touching(patch: Option<&FilePatch>, touch: impl Fn(&PatchHunk) -> bool)
 /// driver, git's own `a/` `b/` prefixes whatever the user's config says,
 /// paths taken literally.
 const PATCH_DIFF: [&str; 8] = [
-    "--literal-pathspecs",
+    LITERAL,
     "diff",
     "-U0",
     "--no-color",
@@ -1367,7 +1380,7 @@ impl Repo {
     /// `git add` on the paths (the Git tool's checkboxes).
     pub fn stage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec!["add", "--"];
+        let mut args = vec![LITERAL, "add", "--"];
         args.extend(rels.iter().map(String::as_str));
         git(&self.root, &args).map(|_| ())
     }
@@ -1375,7 +1388,7 @@ impl Repo {
     /// `git reset` on the paths.
     pub fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec!["reset", "--quiet", "--"];
+        let mut args = vec![LITERAL, "reset", "--quiet", "--"];
         args.extend(rels.iter().map(String::as_str));
         git(&self.root, &args).map(|_| ())
     }
@@ -2170,6 +2183,61 @@ mod tests {
         assert_eq!(t.index("auto.txt"), "a\nb\nc\nD\n");
         repo.revert_hunk(&entry, &changes[0]).unwrap();
         assert_eq!(t.read("auto.txt"), "a\r\nb\r\nc\r\nD\r\n");
+    }
+
+    /// Names git would read as patterns: `[ab].txt` matches `a.txt`, `[rs].md`
+    /// `r.md` (no `*` or `?`: Windows forbids them in names). Each call
+    /// touches the one file named.
+    #[test]
+    fn takes_paths_literally() {
+        let Some(t) = TestRepo::new(&[
+            ("[ab].txt", "x\n"),
+            ("a.txt", "a\n"),
+            ("[rs].md", "s\n"),
+            ("r.md", "r\n"),
+        ]) else {
+            return;
+        };
+        let repo = &t.repo;
+        for (name, text) in [
+            ("[ab].txt", "X\n"),
+            ("a.txt", "A\n"),
+            ("[rs].md", "S\n"),
+            ("r.md", "R\n"),
+        ] {
+            t.write(name, text);
+        }
+        let staged = |name: &str| t.entry(name).staged;
+        repo.stage(&[repo.root.join("[ab].txt"), repo.root.join("[rs].md")])
+            .unwrap();
+        assert!(staged("[ab].txt") && staged("[rs].md"));
+        assert!(!staged("a.txt") && !staged("r.md"));
+        repo.stage(&[repo.root.join("a.txt"), repo.root.join("r.md")])
+            .unwrap();
+        repo.unstage(&[repo.root.join("[ab].txt"), repo.root.join("[rs].md")])
+            .unwrap();
+        assert!(!staged("[ab].txt") && !staged("[rs].md"));
+        assert!(staged("a.txt") && staged("r.md"));
+        let hunks = repo.file_diff(&t.entry("[ab].txt")).unwrap();
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old, vec!["x".to_string()]);
+        assert_eq!(
+            repo.line_status(&repo.root.join("[rs].md")).unwrap().len(),
+            1
+        );
+        repo.revert(&t.entry("[ab].txt")).unwrap();
+        repo.revert(&t.entry("[rs].md")).unwrap();
+        assert_eq!(t.read("[ab].txt"), "x\n");
+        assert_eq!(t.read("[rs].md"), "s\n");
+        assert_eq!(t.read("a.txt"), "A\n", "the pattern's match is untouched");
+        assert_eq!(t.read("r.md"), "R\n");
+        assert!(staged("a.txt") && staged("r.md"));
+        // One change of a pattern-named file.
+        t.write("[ab].txt", "x\ny\n");
+        let (entry, changes) = t.changes("[ab].txt");
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("[ab].txt"), "x\ny\n");
+        assert_eq!(t.index("a.txt"), "A\n");
     }
 
     #[test]
