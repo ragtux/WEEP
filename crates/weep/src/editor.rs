@@ -2797,6 +2797,17 @@ impl EditorView {
         self.after_edit(cx);
     }
 
+    /// A server's edit (a rename, a quick fix, a reformat): the carets stay
+    /// where they were in the text.
+    pub fn replace_ranges_in_place(
+        &mut self,
+        edits: Vec<(Range<usize>, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |c, b| c.replace_ranges_in_place(b, edits));
+        self.after_edit(cx);
+    }
+
     /// Lays `view` between buffer row `row` and the next over `rows` display
     /// rows that show no text, scrolling with the text (Fleet's interline:
     /// the inline usages); `None` removes it.
@@ -6020,7 +6031,7 @@ impl Element for EditorElement {
                 // The run icon (M6, batch 11): `icon.background.green` in a 16 px
                 // box in place of the number, or after it (`ff.runIconsAfterLineNumbers`).
                 // A breakpoint in the same place hides it (M8).
-                if laid.run_icon && !(marked && !options.run_after_numbers) {
+                if laid.run_icon && (options.run_after_numbers || !marked) {
                     let x = if options.run_after_numbers {
                         number_right + px(4.)
                     } else {

@@ -358,7 +358,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 Screenshots of the real window are the test. Where no input can be scripted (macOS without
 accessibility permission), `WEEP_KEYS` drives a new window from inside: comma-separated steps of
 gpui keystrokes (`cmd-p`, `comma` for `,`), `type:text`, `wait:ms`, and mouse steps in logical
-window pixels split by `;`: `move:x;y`, `click:x;y`, `rclick:x;y`, `scroll:x;y;dy` (negative
+window pixels split by `;`: `move:x;y`, `click:x;y`, `rclick:x;y`, `shift-click:x;y`, `alt-click:x;y`, `scroll:x;y;dy` (negative
 scrolls down), `drag:x1;y1;x2;y2` and `hold:x1;y1;x2;y2` (a drag left pressed, for the ghost).
 Run with `--skin tui` and a scratch `WEEP_CONFIG_DIR`, and capture only WEEP's window. Synthetic
 input lands only while the window is active, so run one probe at a time.

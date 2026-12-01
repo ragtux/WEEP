@@ -1243,7 +1243,7 @@ an estimate:
 | other text | only ASCII digits, one sign before each number and one colon |
 | navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
 
-## Run icons in Rust sources (built 2026-12-01, no pass)
+## Run icons in Rust sources (built 2026-12-01, no Fleet pass)
 
 Built without Fleet. Known from the passes above: the green triangle at
 `fn main` (thirteenth), the menu, its hint and the clicks there, and the name
@@ -1274,7 +1274,41 @@ gives `cargo run --bench`, which cargo rejects: WEEP runs `cargo bench
 --bench`. Cargo refuses `--no-run` with `--doc`, so a doctest leaves nothing
 to debug.
 
-## Inline rename (built 2026-12-01, no pass)
+Looked at on WEEP's own screen (2026-12-01, Linux, KDE on Wayland,
+rust-analyzer 2026-06-01, a scratch package with a binary, a library with
+a doctest and a test module, and a `harness = false` bench; driven by
+`WEEP_KEYS`, shot with spectacle; Fleet not installed, so nothing compared):
+
+- Icons where the server puts them: `fn main` (line 3), the test module's
+  `mod tests` line, each `#[test]` fn on its `fn` line (not the
+  attribute's), the bench's `fn main`, and the doctest on the first line
+  of its doc comment (`/// Adds two numbers.`, five lines above the `fn`:
+  rust-analyzer gives a doctest no name range). Where Fleet draws a
+  doctest's is unknown.
+- A blank line typed above them all moved every icon down with its line.
+- A click opened the menu under the icon: "Run 'test tests::adds'" with
+  Ctrl+Shift+R, "Debug 'test tests::adds'" with Alt+Shift+R and the hint
+  line; on the bench "Run 'run cb'" and the hint's first half only.
+- Shift+click ran: a run tab "test tests::adds" with
+  `cargo test --package probe --lib -- tests::adds --exact --nocapture
+  --include-ignored`, and "run cb" with `cargo bench --package probe
+  --bench cb` (rust-analyzer's `cargo run --bench` rewritten). With the
+  caret on `fn main`'s row, Ctrl+Shift+R ran "run probe" (`cargo run
+  --package probe --bin probe`).
+- Alt+click debugged the test (`debug/debug-in-context` from an icon):
+  `cargo test --no-run` built the test executable, nixpkgs' lldb-dap
+  21.1.8 (`nix-shell -p lldb`, put on `PATH`) was found, and the session
+  stopped at a line breakpoint in the test, with the thread
+  "tests::adds" selected and the line marked. That first showed the
+  harness's main thread in `syscall` instead: lldb-dap's first `threads`
+  answer after the stop lists the main thread alone, and the session took
+  the first listed over the thread the stop named (fixed in
+  `debugger.rs`, `stop_thread`).
+
+Not looked at: the tui skin's icon, an icon with a breakpoint on its row,
+`rust-analyzer.runnables.command`, a whole file that is a test module.
+
+## Inline rename (built 2026-12-01, no Fleet pass)
 
 Fleet's inline rename was never shot: how it looks and behaves here is an
 estimate, apart from the names of its keys. `editor.rename.current` and
@@ -1300,6 +1334,41 @@ unprobed and not used.
 | out of view | scrolling leaves the field with the name, under the sticky lines. Typing scrolls back to it. Scrolled sideways, the field stays at the view's edge |
 | a name on two rows | one wider than a wrapped row: the field is over its first row's part, the rest is still drawn under it |
 | after Enter | the field closes and the old name shows until the edit comes. A refusal, an error, no answer, and nothing to rename are notifications |
+
+Looked at on WEEP's own screen (2026-12-01, the same setup as the run
+icons above; the rows say what the estimates above look like, not whether
+they match Fleet):
+
+- F2 on a local (`second`) opened the field over the name, in its row and
+  font, the name selected, a 1 px blue frame round it, the server's two
+  other occurrences in the file boxed in green; the `: i32` hint after the
+  name was covered once the new name was longer. Typing replaced the
+  selection; Enter applied rust-analyzer's edit to every occurrence in one
+  step.
+- On a name right after a parameter hint (`left: first`) the field began
+  after the hint.
+- At `--zoom 1.5` with soft wrap on, on the last of a long line's wrapped
+  rows: the field on that row, sized and placed at the zoom.
+- `rename.selectOnRename: false`: the caret stayed where it was in the
+  name (`add|_numbers`); typed text went in there.
+- A free function used from another file: `src/lib.rs`, not open, was
+  rewritten on disk, `src/main.rs` in its buffer.
+- Escape closed the field and the focus went back to the editor, the
+  caret where it had been; "zz" typed into a field over `first` stayed in
+  a field as wide as `first`.
+- A line appended to the file on disk closed the field with "Cancelled:
+  the file has changed since"; a click in the text elsewhere closed it
+  quietly.
+
+Two defects showed, both fixed: after Enter the caret jumped to the end
+of the last occurrence the edit replaced (a server's edits now keep the
+carets where they were in the text, `Cursor::replace_ranges_in_place`,
+for renames, quick fixes and reformatting alike), and a reload from disk
+put the caret at the file's end, so F2 right after found nothing to
+rename (`Buffer::set_text` now replaces only what differs).
+
+Not looked at: the tui skin, an input method composing, a second window,
+the server stopping meanwhile, a name too wide for the view.
 
 `rename.autoRenameOnTyping` is not built. Its key and default (`true`) are
 in the settings page (from `documentation.yaml`); the label there is an

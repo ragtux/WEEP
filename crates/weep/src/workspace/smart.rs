@@ -1555,10 +1555,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            EditorEvent::CloseInterline => {
-                if self.smart.usages.as_ref().is_some_and(|(e, _)| e == editor) {
-                    self.close_usages(cx);
-                }
+            EditorEvent::CloseInterline
+                if self.smart.usages.as_ref().is_some_and(|(e, _)| e == editor) =>
+            {
+                self.close_usages(cx);
             }
             EditorEvent::Completion { explicit } => self.request_completion(editor, *explicit, cx),
             EditorEvent::SignatureHelp => self.request_signature(editor, cx),
@@ -2173,7 +2173,7 @@ impl Workspace {
             if let Some(editor) = self.editor_for_path(&path, cx) {
                 let edits: Vec<(Range<usize>, String)> =
                     changes.into_iter().map(|c| (c.range, c.text)).collect();
-                editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
+                editor.update(cx, |e, cx| e.replace_ranges_in_place(edits, cx));
             } else {
                 let new_text = weep_lsp::apply(&text, &changes);
                 document.update(cx, |d, cx| d.edit(cx, |b| b.set_text(&new_text)));
@@ -2687,7 +2687,7 @@ impl Workspace {
                     let changes = weep_lsp::changes(&text, &edits, enc);
                     let edits: Vec<(Range<usize>, String)> =
                         changes.into_iter().map(|c| (c.range, c.text)).collect();
-                    editor.update(cx, |e, cx| e.replace_ranges(edits, cx));
+                    editor.update(cx, |e, cx| e.replace_ranges_in_place(edits, cx));
                 }
                 then(this, cx);
             },

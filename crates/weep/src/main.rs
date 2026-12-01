@@ -155,6 +155,12 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
         ScrollDelta, ScrollWheelEvent,
     };
     let (kind, args) = step.split_once(':')?;
+    // `shift-click:` and `alt-click:` hold the modifier through the click.
+    let (modifiers, kind) = match kind {
+        "shift-click" => (Modifiers::shift(), "click"),
+        "alt-click" => (Modifiers::alt(), "click"),
+        _ => (Modifiers::default(), kind),
+    };
     let n: Vec<f32> = args
         .split(';')
         .filter_map(|v| v.trim().parse().ok())
@@ -164,14 +170,14 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
         PlatformInput::MouseMove(MouseMoveEvent {
             position: p,
             pressed_button,
-            modifiers: Modifiers::default(),
+            modifiers,
         })
     };
     let press = |p, button| {
         PlatformInput::MouseDown(MouseDownEvent {
             button,
             position: p,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 1,
             first_mouse: false,
         })
@@ -180,7 +186,7 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
         PlatformInput::MouseUp(MouseUpEvent {
             button,
             position: p,
-            modifiers: Modifiers::default(),
+            modifiers,
             click_count: 1,
         })
     };
@@ -227,7 +233,8 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
 /// stands for `,` as in `cmd-comma`); `type:text` types text, `wait:ms`
 /// pauses (each step waits 300 ms). Mouse steps take window coordinates in
 /// logical pixels, split by `;`: `move:x;y` hovers, `click:x;y`,
-/// `rclick:x;y`, `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
+/// `rclick:x;y`, `shift-click:x;y` and `alt-click:x;y` (the modifier held
+/// through the click), `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
 /// scrolls down) and `drag:x1;y1;x2;y2` presses, moves in steps and releases
 /// (`hold:` the same without the release, to see what is dragged).
 fn probe_keys(window: &mut gpui::Window, cx: &mut App) {

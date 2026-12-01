@@ -181,15 +181,33 @@ impl Buffer {
         }
     }
 
-    /// Replaces the whole text (a reload from disk), as one undo step.
+    /// Replaces the whole text (a reload from disk), as one undo step. Only
+    /// what differs is replaced: the start and the end the two texts share
+    /// stay, and with them the carets, the breakpoints and the run icons on
+    /// them (a reload once put every caret at the file's end).
     pub fn set_text(&mut self, text: &str) {
-        let len = self.rope.len_chars();
+        let old: Vec<char> = self.rope.chars().collect();
+        let new: Vec<char> = text.chars().collect();
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(new.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let removed = prefix..old.len() - suffix;
+        let inserted: String = new[prefix..new.len() - suffix].iter().collect();
+        if removed.is_empty() && inserted.is_empty() {
+            return;
+        }
         let mut tx = Transaction {
-            before: vec![(0, 0)],
-            after: vec![(0, 0)],
+            before: vec![(prefix, prefix)],
+            after: vec![(prefix, prefix)],
             ..Default::default()
         };
-        self.replace_in(&mut tx, 0..len, text);
+        self.replace_in(&mut tx, removed, &inserted);
         self.push_transaction(tx);
     }
 
@@ -472,6 +490,35 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_text_replaces_only_what_differs() {
+        // A line added at the end on disk: a caret on line 4 stays there.
+        let mut b = Buffer::new("fn main() {\n    let a = 1;\n}\n");
+        let v = b.version();
+        b.set_text("fn main() {\n    let a = 1;\n}\n// more\n");
+        let edits = b.edits_since(v).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            (edits[0].offset, edits[0].old_len, edits[0].new_len),
+            (29, 0, 8)
+        );
+        assert_eq!(edits[0].adjust(16), 16);
+        // Repeated chars where the texts meet are not counted twice.
+        let mut b = Buffer::new("aaa");
+        let v = b.version();
+        b.set_text("aaaa");
+        let e = &b.edits_since(v).unwrap()[0];
+        assert_eq!((e.offset, e.old_len, e.new_len), (3, 0, 1));
+        b.set_text("b");
+        assert_eq!(b.text(), "b");
+        // The same text is no edit; undo brings the old one back.
+        let v = b.version();
+        b.set_text("b");
+        assert_eq!(b.version(), v);
+        b.undo();
+        assert_eq!(b.text(), "aaaa");
+    }
 
     #[test]
     fn lines_and_points() {

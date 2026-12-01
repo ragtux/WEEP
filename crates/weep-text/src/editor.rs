@@ -11,6 +11,24 @@ use crate::indent::Indent;
 use crate::search::{Query, SearchOptions};
 use std::ops::Range;
 
+/// Where the char offset `at` is once `edits` (sorted, apart: each range and
+/// the length of its new text) have all replaced their ranges. A place
+/// inside a range keeps its distance from the range's start, up to the new
+/// text's end; the range's end stays the end. Text put at `at` comes after it.
+pub fn moved(at: usize, edits: &[(Range<usize>, usize)]) -> usize {
+    let mut shift = 0isize;
+    for (range, new_len) in edits {
+        if at <= range.start {
+            break;
+        }
+        if at < range.end {
+            return (range.start as isize + shift) as usize + (at - range.start).min(*new_len);
+        }
+        shift += *new_len as isize - range.len() as isize;
+    }
+    (at as isize + shift).max(0) as usize
+}
+
 /// A selection as char offsets: `anchor` is where it started, `head` is
 /// where the caret is. Equal when nothing is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1381,6 +1399,46 @@ impl Cursor {
         self.finish(buffer, tx, false);
     }
 
+    /// The same edits as [`Cursor::replace_ranges`], in one undo step, for
+    /// someone else's edit (a rename, a quick fix, a reformat): every
+    /// selection stays where it was in the text, moved by the edits ([`moved`]).
+    pub fn replace_ranges_in_place(
+        &mut self,
+        buffer: &mut Buffer,
+        mut edits: Vec<(Range<usize>, String)>,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        let len = buffer.len_chars();
+        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        let lens: Vec<(Range<usize>, usize)> = edits
+            .iter()
+            .map(|(r, text)| (r.start.min(len)..r.end.min(len), text.chars().count()))
+            .collect();
+        let map = |s: Selection| Selection {
+            anchor: moved(s.anchor, &lens),
+            head: moved(s.head, &lens),
+        };
+        let mut tx = Transaction {
+            before: self.pairs(),
+            ..Default::default()
+        };
+        let primary = map(self.selection);
+        let extra: Vec<Selection> = self.extra.iter().map(|e| map(e.selection)).collect();
+        for ((range, _), (_, text)) in lens.iter().zip(&edits).rev() {
+            buffer.replace_in(&mut tx, range.clone(), text);
+        }
+        let len = buffer.len_chars();
+        self.selection = primary.clamped(len);
+        for (e, selection) in self.extra.iter_mut().zip(extra) {
+            e.selection = selection.clamped(len);
+            e.goal = None;
+        }
+        self.goal_column = None;
+        self.finish(buffer, tx, false);
+    }
+
     pub fn backspace(&mut self, buffer: &mut Buffer) {
         self.backspace_with(buffer, false);
     }
@@ -1959,6 +2017,7 @@ impl TextEditor {
         insert(text: &str);
         replace_range(range: Range<usize>, text: &str);
         replace_ranges(edits: Vec<(Range<usize>, String)>);
+        replace_ranges_in_place(edits: Vec<(Range<usize>, String)>);
         backspace();
         backspace_with(pairs: bool);
         delete();
@@ -2720,6 +2779,37 @@ mod tests {
         );
         e.add_caret_at(0);
         assert_eq!(carets(&e), vec![0], "the last caret stays");
+    }
+
+    #[test]
+    fn edits_from_elsewhere_leave_the_carets_in_place() {
+        // A rename of `second` with the caret at its start, and a second
+        // caret inside the last one, as the screen showed it jumping away.
+        let text = "let second = 1;\nf(second);\ng(second);";
+        let mut e = multi(text, &[4, 31]);
+        let at = |from: usize| from..from + "second".len();
+        e.replace_ranges_in_place(vec![
+            (at(29), "total".to_string()),
+            (at(4), "total".to_string()),
+            (at(18), "total".to_string()),
+        ]);
+        assert_eq!(e.text(), "let total = 1;\nf(total);\ng(total);");
+        assert_eq!(carets(&e), vec![4, 29]);
+        e.undo();
+        assert_eq!(carets(&e), vec![4, 31]);
+
+        let edits = [(2..4, 5), (6..6, 3), (8..10, 0)];
+        // Before, at a range's start, inside, at its end, after them all.
+        assert_eq!(moved(1, &edits), 1);
+        assert_eq!(moved(2, &edits), 2);
+        assert_eq!(moved(3, &edits), 3);
+        assert_eq!(moved(4, &edits), 7);
+        // At an insertion: the text comes after the caret.
+        assert_eq!(moved(6, &edits), 9);
+        assert_eq!(moved(9, &edits), 11 + 3);
+        assert_eq!(moved(12, &edits), 12 + 3 + 3 - 2);
+        // Inside a range whose new text is shorter: its end.
+        assert_eq!(moved(9, &[(8..12, 0)]), 8);
     }
 
     #[test]

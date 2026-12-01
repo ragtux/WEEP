@@ -541,8 +541,11 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   starts a configuration made in memory, named after the server's label
   ("run debuggee"), its arguments kept separate.
   `docs/fleet-probe.md`, "Run icons in Rust sources", lists the estimates
-  (all of it but the icon, its menu and `fn main`'s name); not yet looked at
-  on a screen.
+  (all of it but the icon, its menu and `fn main`'s name). Looked at on
+  WEEP's screen on Linux (2026-12-01, not against Fleet): icons at `fn
+  main`, the test module, each test, a doctest (on its doc comment's first
+  line) and a bench; they moved with their lines, the menu opened, Shift+click
+  and Ctrl+Shift+R ran with the right `cargo` lines.
 - Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
   thirteenth pass; the declaration, usages and diagnostics shots are still
   to take on Fleet).
@@ -566,8 +569,14 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   checks (`weep_lsp::stale`) are as they were. `rename.selectOnRename`
   selects the name; the server's other occurrences in the file are marked
   (`editor.rename.entries`). All of its look and behaviour is an estimate
-  (`docs/fleet-probe.md`, "Inline rename"), and it has not been looked at
-  on a screen; its unit tests pass.
+  (`docs/fleet-probe.md`, "Inline rename"). Looked at on WEEP's screen on
+  Linux (2026-12-01, not against Fleet): placement beside hints, on a
+  wrapped row and at zoom 1.5, `rename.selectOnRename` both ways, typing,
+  the other occurrences, Enter across two files, Escape, a click outside
+  and a change on disk. That found and fixed two defects: the caret jumped
+  to the last replaced occurrence after Enter (a server's edits now leave
+  the carets in place), and a reload put the caret at the file's end (it
+  now replaces only what differs).
 - Done (2026-12-01): incremental `didChange` (`weep_lsp::sync`) for a server
   that takes it: one range and its new text, found by comparing the text
   the server has with the buffer's, in the server's encoding, never
@@ -664,15 +673,24 @@ configurations.
 - Done (2026-12-01): Debug on the source files' run icons (M7), for cargo
   runnables that build one named target: a single test debugs its own test
   executable with its filter as the arguments. Doctests, benches and other
-  programs' runnables have Run alone. No session has been run from one: the
-  machine had no lldb-dap.
+  programs' runnables have Run alone. Run on Linux (2026-12-01) with
+  nixpkgs' lldb-dap 21.1.8 (`nix-shell -p lldb`) on `PATH`, which
+  `weep-dap` found: Alt+click on a test's icon built it, launched it and
+  stopped at a line breakpoint in the test. The thread shown was first the
+  harness's main one: lldb-dap's first `threads` answer after the stop
+  missed the test's thread, and the session preferred that list to the
+  thread the stop named (fixed). With that lldb-dap, two of `weep-dap`'s
+  own lldb tests fail (`rust_expressions_through_lldb`: no Rust value
+  formatters on `&points[0]`; `a_panic_stops_on_the_rust_panic_breakpoint`:
+  the `rust_panic` function breakpoint is not verified); the other ten pass.
 - Probes: batch 13 as the `debug` scene (twentieth to twenty-second passes)
   and batch 13b as `debug-rest` (twenty-fourth). Fleet 1.48's quick evaluate
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
 
-Left for later: redo bringing back a breakpoint an undo deleted; a debug
-session from a source file's run icon, on a machine with lldb-dap; adapters for other languages (none installed here, and Fleet's
+Left for later: redo bringing back a breakpoint an undo deleted; Rust's
+value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
+(the two lldb tests above); adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
 ### Later or never
