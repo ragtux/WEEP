@@ -20,9 +20,10 @@ use lsp_types::{
     CodeLensClientCapabilities, CodeLensWorkspaceClientCapabilities, CompletionClientCapabilities,
     CompletionItemCapability, CompletionItemCapabilityResolveSupport, ConfigurationParams,
     GeneralClientCapabilities, HoverClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, LogMessageParams, MarkupKind, MessageType, ParameterInformationSettings,
-    ProgressParams, ProgressParamsValue, PublishDiagnosticsClientCapabilities,
-    PublishDiagnosticsParams, RenameClientCapabilities, SemanticTokenModifier, SemanticTokenType,
+    InitializedParams, InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities,
+    LogMessageParams, MarkupKind, MessageType, ParameterInformationSettings, ProgressParams,
+    ProgressParamsValue, PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams,
+    RenameClientCapabilities, SemanticTokenModifier, SemanticTokenType,
     SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
     SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensServerCapabilities,
     SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, ShowMessageParams,
@@ -118,6 +119,8 @@ pub enum Event {
     RefreshSemanticTokens,
     /// `workspace/codeLens/refresh`.
     RefreshCodeLens,
+    /// `workspace/inlayHint/refresh`.
+    RefreshInlayHints,
     /// The server's stdout closed; its exit code when it had exited.
     Exited(Option<i32>),
 }
@@ -557,7 +560,6 @@ impl Client {
             | "client/registerCapability"
             | "client/unregisterCapability"
             | "window/showMessageRequest"
-            | "workspace/inlayHint/refresh"
             | "workspace/diagnostic/refresh" => self.respond(id, Ok(Value::Null)),
             "workspace/semanticTokens/refresh" => {
                 self.respond(id, Ok(Value::Null));
@@ -566,6 +568,10 @@ impl Client {
             "workspace/codeLens/refresh" => {
                 self.respond(id, Ok(Value::Null));
                 events.push(Event::RefreshCodeLens);
+            }
+            "workspace/inlayHint/refresh" => {
+                self.respond(id, Ok(Value::Null));
+                events.push(Event::RefreshInlayHints);
             }
             "workspace/configuration" => {
                 let items = serde_json::from_value::<ConfigurationParams>(params)
@@ -685,6 +691,9 @@ pub fn client_capabilities() -> ClientCapabilities {
             code_lens: Some(CodeLensWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
+            inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
             ..Default::default()
         }),
         text_document: Some(TextDocumentClientCapabilities {
@@ -761,6 +770,12 @@ pub fn client_capabilities() -> ClientCapabilities {
             // Fleet's code vision (`editor.showCodeVision`).
             code_lens: Some(CodeLensClientCapabilities {
                 dynamic_registration: Some(false),
+            }),
+            // `editor.showInlayHints`; nothing is resolved later, so a
+            // label comes whole.
+            inlay_hint: Some(InlayHintClientCapabilities {
+                dynamic_registration: Some(false),
+                resolve_support: None,
             }),
             semantic_tokens: Some(SemanticTokensClientCapabilities {
                 requests: SemanticTokensClientCapabilitiesRequests {
@@ -842,15 +857,16 @@ mod tests {
     use super::*;
     use lsp_types::notification::{DidChangeTextDocument, DidOpenTextDocument};
     use lsp_types::request::{
-        CodeLensRequest, CodeLensResolve, Completion, GotoDefinition, HoverRequest, Rename,
-        SemanticTokensFullRequest,
+        CodeLensRequest, CodeLensResolve, Completion, GotoDefinition, HoverRequest,
+        InlayHintRequest, Rename, SemanticTokensFullRequest,
     };
     use lsp_types::{
         CodeLens, CodeLensParams, CompletionParams, CompletionResponse, CompletionTextEdit,
         DidChangeTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-        GotoDefinitionResponse, Hover, HoverParams, PartialResultParams, RenameParams,
-        SemanticTokensParams, SemanticTokensResult, TextDocumentContentChangeEvent,
-        TextDocumentItem, VersionedTextDocumentIdentifier, WorkspaceEdit,
+        GotoDefinitionResponse, Hover, HoverParams, InlayHint, InlayHintParams,
+        PartialResultParams, RenameParams, SemanticTokensParams, SemanticTokensResult,
+        TextDocumentContentChangeEvent, TextDocumentItem, VersionedTextDocumentIdentifier,
+        WorkspaceEdit,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -898,6 +914,11 @@ mod tests {
             v["textDocument"]["completion"]["completionItem"]["snippetSupport"],
             json!(true)
         );
+        assert_eq!(v["workspace"]["inlayHint"]["refreshSupport"], json!(true));
+        assert_eq!(
+            v["textDocument"]["inlayHint"],
+            json!({"dynamicRegistration": false})
+        );
     }
 
     /// A tiny Cargo project for rust-analyzer.
@@ -911,7 +932,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(
             dir.path().join("src/main.rs"),
-            "fn helper(x: u32) -> u32 {\n    x + 1\n}\n\nfn main() {\n    let total = helper(41);\n    println!(\"{total}\");\n}\n\nstruct Probe;\n\nimpl Clone for Probe {\n    fn clone(&self) -> Probe {\n        Probe\n    }\n}\n",
+            "fn helper(amount: u32) -> u32 {\n    amount + 1\n}\n\nfn main() {\n    let total = helper(41);\n    println!(\"{total}\");\n}\n\nstruct Probe;\n\nimpl Clone for Probe {\n    fn clone(&self) -> Probe {\n        Probe\n    }\n}\n",
         )
         .unwrap();
         dir
@@ -1170,6 +1191,34 @@ mod tests {
             .iter()
             .filter(|l| l.range.start.line == 4)
             .all(|l| !crate::lens::shows(l)));
+
+        // Inlay hints: `total`'s type after it, `helper`'s parameter before
+        // its argument.
+        assert!(crate::inlay::provided(h.client.capabilities().unwrap()));
+        let encoding = h.client.encoding();
+        let now = text.replace("    println!", "    total.\n    println!");
+        let index = crate::edits::LineIndex::new(&now);
+        let answer: Vec<InlayHint> = h
+            .ask::<InlayHintRequest, _>(120, || InlayHintParams {
+                work_done_progress_params: no_progress(),
+                text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                range: crate::inlay::whole(&index, encoding),
+            })
+            .expect("inlay hints");
+        let hints = crate::inlay::hints(answer, &index, encoding);
+        let find = |label: &str| {
+            hints
+                .iter()
+                .find(|hint| hint.label == label)
+                .unwrap_or_else(|| panic!("{label:?} in {hints:?}"))
+        };
+        let total = find(": u32");
+        assert_eq!(total.offset, now.find("total").unwrap() + "total".len());
+        assert_eq!(total.side, crate::inlay::Side::Previous);
+        let amount = find("amount:");
+        assert_eq!(amount.offset, now.find("41").unwrap());
+        assert_eq!(amount.side, crate::inlay::Side::Next);
+        assert!(amount.padding_right);
 
         // Rows end at an LF alone: the symbol at the offset is the one
         // renamed and completed, whatever breaks a rope's lines above it.

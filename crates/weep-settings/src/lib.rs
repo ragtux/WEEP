@@ -316,6 +316,13 @@ impl Settings {
         self.bool("editor.showCodeVision").unwrap_or(true)
     }
 
+    /// `editor.showInlayHints`: the documentation names the key alone. On
+    /// by default (an estimate: Fleet showed hints in the thirteenth pass
+    /// without the key set).
+    pub fn editor_show_inlay_hints(&self) -> bool {
+        self.bool("editor.showInlayHints").unwrap_or(true)
+    }
+
     // M8: the floating debug panel.
     /// `editor.showFloatingDebugPanel`: the Settings page's "Show floating
     /// debug toolbar" (Run and Debug), off by default.

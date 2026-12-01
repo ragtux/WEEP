@@ -7,7 +7,8 @@
 //! diagnostics replace the parser's syntax errors as the problems, and its
 //! semantic tokens colour spans over the tree-sitter highlighting
 //! (`editor.semanticHighlighting`), and its code lenses are the code vision
-//! rows above declarations (`editor.showCodeVision`). All are kept with the
+//! rows above declarations (`editor.showCodeVision`), and its inlay hints
+//! are drawn in the lines (`editor.showInlayHints`). All are kept with the
 //! buffer version they were computed for and moved through the edits made
 //! since.
 //!
@@ -20,9 +21,10 @@ use crate::breakpoints::{BreakpointStore, Removed, Tracked};
 use gpui::{Context, EventEmitter};
 use std::ops::Range;
 use std::path::PathBuf;
+use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, Language, Span, SyntaxTree};
-use weep_text::{Buffer, Indent};
+use weep_text::{Buffer, Edit, Indent};
 
 #[derive(Clone, Debug)]
 pub enum DocumentEvent {
@@ -114,6 +116,11 @@ pub struct Document {
     /// The server's code lenses (M7) for the version they were computed at,
     /// sorted by offset.
     code_vision: Option<(u64, Vec<Lens>)>,
+    /// The server's inlay hints (M7) in the current text (`edit` moves
+    /// them), in the order they are drawn, and a counter bumped whenever
+    /// they change.
+    inlay_hints: Vec<Hint>,
+    inlay_generation: u64,
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
@@ -171,6 +178,8 @@ impl Document {
             semantic: None,
             semantic_generation: 0,
             code_vision: None,
+            inlay_hints: Vec::new(),
+            inlay_generation: 0,
             indent_source: None,
             disk_modified: None,
             conflict: false,
@@ -304,6 +313,7 @@ impl Document {
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
+        self.replace_inlay_hints(Vec::new());
     }
 
     /// The indentation the buffer edits with: `editor.tabSize` and
@@ -353,6 +363,7 @@ impl Document {
         );
         f(&mut self.buffer);
         if self.buffer.version() != before {
+            self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
             }
@@ -547,11 +558,14 @@ impl Document {
 
     /// Smart Mode went off (or the server left): back to the parser's errors.
     pub fn clear_server_state(&mut self, cx: &mut Context<Self>) {
-        let had =
-            self.diagnostics.is_some() || self.semantic.is_some() || self.code_vision.is_some();
+        let had = self.diagnostics.is_some()
+            || self.semantic.is_some()
+            || self.code_vision.is_some()
+            || !self.inlay_hints.is_empty();
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
+        self.replace_inlay_hints(Vec::new());
         self.semantic_generation += 1;
         if had {
             cx.notify();
@@ -616,6 +630,47 @@ impl Document {
             }
         });
         rows
+    }
+
+    /// The server's inlay hints for buffer `version`.
+    pub fn set_inlay_hints(&mut self, version: u64, hints: Vec<Hint>, cx: &mut Context<Self>) {
+        if self.replace_inlay_hints(hints) {
+            cx.notify();
+        }
+        self.move_inlay_hints(version);
+    }
+
+    /// The inlay hints in the current text, sorted by offset and side.
+    pub fn inlay_hints(&self) -> &[Hint] {
+        &self.inlay_hints
+    }
+
+    /// What says whether `inlay_hints` changed since a view last read them.
+    pub fn inlay_generation(&self) -> u64 {
+        self.inlay_generation
+    }
+
+    /// Whether these are other hints than before.
+    fn replace_inlay_hints(&mut self, hints: Vec<Hint>) -> bool {
+        let changed = self.inlay_hints != hints;
+        if changed {
+            self.inlay_hints = hints;
+            self.inlay_generation += 1;
+        }
+        changed
+    }
+
+    /// Moves the inlay hints through the edits since `version` (none are
+    /// left when the log no longer reaches back to it).
+    fn move_inlay_hints(&mut self, version: u64) {
+        if self.inlay_hints.is_empty() || version == self.buffer.version() {
+            return;
+        }
+        match self.buffer.edits_since(version) {
+            Some(edits) => move_hints(&mut self.inlay_hints, &edits),
+            None => self.inlay_hints.clear(),
+        }
+        self.inlay_generation += 1;
     }
 
     /// Moves the diagnostics' ranges through the edits since their version.
@@ -713,6 +768,26 @@ impl Document {
     }
 }
 
+/// Moves inlay hints through `edits`, each beside the text it belongs to:
+/// what is typed at a type's offset goes before the type, what is typed at
+/// a parameter name's goes after the name. A hint inside replaced text is
+/// dropped.
+fn move_hints(hints: &mut Vec<Hint>, edits: &[Edit]) {
+    for edit in edits {
+        let end = edit.offset + edit.old_len;
+        hints.retain(|h| h.offset <= edit.offset || h.offset >= end);
+        for hint in hints.iter_mut() {
+            let typed_at = edit.old_len == 0 && hint.offset == edit.offset;
+            hint.offset = if typed_at && hint.side == Side::Previous {
+                hint.offset + edit.new_len
+            } else {
+                edit.adjust(hint.offset)
+            };
+        }
+    }
+    hints.sort_by_key(|h| (h.offset, h.side));
+}
+
 /// Lays `semantic` byte spans over `syntax` ones: the parts of a syntax
 /// span under a semantic span give way to it. Both inputs are sorted and
 /// non-overlapping; the output is too.
@@ -763,6 +838,73 @@ mod tests {
 
     fn span(range: Range<usize>, attribute: &'static str) -> Span {
         Span { range, attribute }
+    }
+
+    fn hint(offset: usize, side: Side) -> Hint {
+        Hint {
+            offset,
+            label: "h".into(),
+            side,
+            padding_left: false,
+            padding_right: false,
+        }
+    }
+
+    /// The hints' offsets after `edit` (offset, chars removed, chars put in).
+    fn moved(hints: &[(usize, Side)], edit: (usize, usize, usize)) -> Vec<(usize, Side)> {
+        let mut hints: Vec<Hint> = hints.iter().map(|(o, s)| hint(*o, *s)).collect();
+        let edit = Edit {
+            version: 1,
+            offset: edit.0,
+            old_len: edit.1,
+            new_len: edit.2,
+        };
+        move_hints(&mut hints, &[edit]);
+        hints.iter().map(|h| (h.offset, h.side)).collect()
+    }
+
+    #[test]
+    fn inlay_hints_stay_beside_their_text() {
+        use Side::{Next, Previous};
+        let both = [(5, Previous), (5, Next)];
+        // Before and after them.
+        assert_eq!(moved(&both, (2, 0, 3)), [(8, Previous), (8, Next)]);
+        assert_eq!(moved(&both, (2, 2, 0)), [(3, Previous), (3, Next)]);
+        assert_eq!(moved(&both, (6, 1, 4)), both);
+        // Typed at their offset: after the name, before the type (and so
+        // in the order they are drawn again).
+        assert_eq!(moved(&both, (5, 0, 2)), [(5, Next), (7, Previous)]);
+        // Text removed up to them or from them on leaves them.
+        assert_eq!(moved(&both, (4, 1, 0)), [(4, Previous), (4, Next)]);
+        assert_eq!(moved(&both, (5, 3, 1)), both);
+        // Text replaced around them takes them with it.
+        assert_eq!(moved(&both, (4, 2, 2)), []);
+        assert_eq!(moved(&[], (4, 2, 2)), []);
+    }
+
+    #[test]
+    fn inlay_hints_follow_the_buffer_and_its_undo() {
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(None, "let x = 1;\n", &settings);
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        assert!(doc.replace_inlay_hints(vec![hint(5, Side::Previous)]));
+        assert!(!doc.replace_inlay_hints(vec![hint(5, Side::Previous)]));
+        let generation = doc.inlay_generation();
+        let before = doc.buffer.version();
+        cursor.set_cursor(&doc.buffer, 5);
+        cursor.insert(&mut doc.buffer, "yz");
+        doc.move_inlay_hints(before);
+        assert_eq!(doc.inlay_hints()[0].offset, 7);
+        assert_ne!(doc.inlay_generation(), generation);
+        // The text has none of it.
+        assert_eq!(doc.buffer.text(), "let xyz = 1;\n");
+        assert_eq!(doc.buffer.text_for_file(), "let xyz = 1;\n");
+        let before = doc.buffer.version();
+        cursor.undo(&mut doc.buffer);
+        doc.move_inlay_hints(before);
+        assert_eq!(doc.inlay_hints()[0].offset, 5);
+        doc.retarget(None);
+        assert!(doc.inlay_hints().is_empty());
     }
 
     #[test]

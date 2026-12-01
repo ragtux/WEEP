@@ -19,9 +19,11 @@
 //! - `servers`: which server runs for which language, and where it is.
 //! - `markup`: Markdown from hovers and documentation as plain lines.
 //! - `lens`: code lenses as Fleet's code vision rows (runnables left out).
+//! - `inlay`: inlay hints as labels at char offsets.
 
 pub mod client;
 pub mod edits;
+pub mod inlay;
 pub mod lens;
 pub mod markup;
 pub mod position;

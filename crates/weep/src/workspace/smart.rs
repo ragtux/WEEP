@@ -44,6 +44,8 @@ use weep_lsp::lsp_types::request::{
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError};
 use weep_syntax::Language;
 
+mod inlay;
+
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
 
 /// A request in flight.
@@ -161,6 +163,7 @@ pub(super) struct SmartMode {
     /// older answer (from before the server's workspace had loaded) can end
     /// after a newer one and must not replace it.
     lens_order: HashMap<PathBuf, (u64, u64)>,
+    inlay: inlay::InlayRequests,
     /// The code actions behind the quick-fix menu and the problem card's rows.
     fix_actions: Vec<(usize, lsp::CodeActionOrCommand)>,
     /// The last completion answer's items (`completionItem/resolve` needs them).
@@ -189,6 +192,7 @@ impl SmartMode {
             tokens_epoch: HashMap::new(),
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
+            inlay: Default::default(),
             fix_actions: Vec::new(),
             completion_items: Vec::new(),
             completion_server: None,
@@ -618,6 +622,7 @@ impl Workspace {
                 for path in paths {
                     self.request_semantic_tokens(&path, cx);
                     self.request_code_vision(&path, cx);
+                    self.request_inlay_hints(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
                 cx.notify();
@@ -686,6 +691,12 @@ impl Workspace {
                 let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
                 for path in paths {
                     self.request_code_vision(&path, cx);
+                }
+            }
+            Event::RefreshInlayHints => {
+                let paths: Vec<PathBuf> = self.smart.servers[ix].open.keys().cloned().collect();
+                for path in paths {
+                    self.request_inlay_hints(&path, cx);
                 }
             }
             Event::Exited(code) => {
@@ -809,6 +820,7 @@ impl Workspace {
         if self.smart.servers[ix].ready {
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
+            self.request_inlay_hints(&path, cx);
         }
     }
 
@@ -852,6 +864,7 @@ impl Workspace {
             });
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
+        self.request_inlay_hints(&path, cx);
     }
 
     fn smart_document_saved(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
@@ -893,6 +906,7 @@ impl Workspace {
         self.smart.tokens_epoch.remove(path);
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
+        self.smart.inlay.forget(path);
     }
 
     /// A file or folder moved: the servers hear `didClose` for the open
