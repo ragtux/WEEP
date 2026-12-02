@@ -2605,15 +2605,18 @@ impl EditorView {
     fn complete_statement(
         &mut self,
         _: &CompleteStatement,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(language) = self.language(cx) else {
-            return;
-        };
         if self.read_only {
             return;
         }
+        let Some(language) = self.language(cx) else {
+            // A file no grammar reads (plain text): the line below, as in
+            // Markdown.
+            self.newline_below(&NewlineBelow, window, cx);
+            return;
+        };
         let (heads, primary) = self.with_buffer(cx, |c, _| {
             let heads: Vec<usize> = c.selections().iter().map(|s| s.head).collect();
             let primary = heads.iter().position(|&h| h == c.selection.head);
