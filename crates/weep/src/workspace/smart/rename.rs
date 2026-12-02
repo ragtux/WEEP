@@ -29,7 +29,6 @@ struct Target {
     editor: Entity<EditorView>,
     path: PathBuf,
     uri: lsp::Url,
-    language: Language,
     position: lsp::Position,
     /// The caret's char offset, which `position` is.
     caret: usize,
@@ -217,8 +216,7 @@ impl Workspace {
         let document = editor.read(cx).document.clone();
         self.smart_document_changed(&document, cx);
         let located = self.locate(&editor, None, cx);
-        let language = editor.read(cx).language(cx);
-        let (Some(located), Some(language)) = (located, language) else {
+        let Some(located) = located else {
             self.rename_file(&RenameFile, window, cx);
             return;
         };
@@ -230,7 +228,6 @@ impl Workspace {
             editor,
             path: located.path,
             uri: located.uri.clone(),
-            language,
             position: located.position,
             text,
             asked: self.smart.versions.moment(),
@@ -285,7 +282,7 @@ impl Workspace {
         }
         let document = target.editor.read(cx).document.clone();
         let enc = self
-            .server_for(target.language)
+            .server_for(&target.path)
             .map(|server| self.encoding_of(server))
             .unwrap_or_default();
         let name = prepared(answer, &document.read(cx).buffer, target.caret, enc);
@@ -407,7 +404,7 @@ impl Workspace {
         let Some(Open { target, .. }) = self.close_rename(cx) else {
             return;
         };
-        let Some(server) = self.server_for(target.language) else {
+        let Some(server) = self.server_for(&target.path) else {
             return self.tell_rename_ended(Why::NotServed, cx);
         };
         // A reply is dropped when no answer can come any more (the server
@@ -424,7 +421,7 @@ impl Workspace {
         .detach();
         let Target {
             uri,
-            language,
+            path,
             position,
             asked,
             ..
@@ -441,8 +438,7 @@ impl Workspace {
             },
             move |this, answer, cx| {
                 let _ = answered.send(());
-                // Another server's exit may have moved this one.
-                match (edit_of(answer), this.server_for(language)) {
+                match (edit_of(answer), this.server_for(&path)) {
                     (Ok(edit), Some(server)) => {
                         // It tells the user itself when it refuses.
                         let source = Source::Answer(&asked);
@@ -463,7 +459,7 @@ impl Workspace {
         let Some(Open { target, field, .. }) = &self.smart.rename.open else {
             return;
         };
-        let Some(server) = self.server_for(target.language) else {
+        let Some(server) = self.server_for(&target.path) else {
             return;
         };
         let capabilities = self.smart.servers[server].client.capabilities();

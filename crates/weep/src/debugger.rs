@@ -110,8 +110,23 @@ pub enum RunLineKind {
 /// How the session was started, to start it again ([`DebugSession::restart`]).
 #[derive(Clone, Debug)]
 enum Origin {
-    Build(weep_run::cargo::DebugBuild, AdapterCommand),
+    Build(Build, AdapterCommand),
     Start(AdapterCommand, Start),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Build {
+    Cargo(weep_run::cargo::DebugBuild),
+    Source(weep_run::source::NativeBuild),
+}
+
+impl Build {
+    fn command(&self) -> &weep_run::Command {
+        match self {
+            Self::Cargo(b) => &b.command,
+            Self::Source(b) => &b.command,
+        }
+    }
 }
 
 /// The adapter's command line as the run tab prints it.
@@ -548,9 +563,6 @@ pub struct DebugSession {
     client: Option<Client>,
     pending: HashMap<RequestId, Pending>,
     evals: HashMap<RequestId, oneshot::Sender<Result<Variable, String>>>,
-    /// The lines `Client::start` sent per file; their answers come with ids
-    /// this side never saw.
-    initial: HashMap<PathBuf, Vec<usize>>,
     /// The adapter's verdict per file and line.
     verified: HashMap<PathBuf, HashMap<usize, bool>>,
     /// The adapter's breakpoint ids, to place its later `breakpoint` events.
@@ -643,7 +655,6 @@ impl DebugSession {
             client: None,
             pending: HashMap::new(),
             evals: HashMap::new(),
-            initial: HashMap::new(),
             verified: HashMap::new(),
             breakpoint_ids: HashMap::new(),
             unsent: BTreeSet::new(),
@@ -766,10 +777,6 @@ impl DebugSession {
             .map(|(path, list)| (path.to_path_buf(), source_breakpoints(list)))
             .filter(|(_, list)| !list.is_empty())
             .collect();
-        self.initial = breakpoints
-            .iter()
-            .map(|(path, list)| (path.clone(), list.iter().map(|b| b.line).collect()))
-            .collect();
         for (path, _) in &breakpoints {
             self.remember_key(path);
         }
@@ -803,20 +810,23 @@ impl DebugSession {
     /// the run tab, then launches the picked executable under `adapter`.
     pub fn build_then_start(
         &mut self,
-        build: weep_run::cargo::DebugBuild,
+        build: Build,
         adapter: AdapterCommand,
         cx: &mut Context<Self>,
     ) {
         self.origin = Some(Origin::Build(build.clone(), adapter.clone()));
         self.follow_breakpoints(cx);
-        self.push_output(RunLineKind::Command, build.command.display.clone());
+        self.push_output(RunLineKind::Command, build.command().display.clone());
         let (tx, mut rx) = unbounded::<()>();
-        let run = match weep_run::Run::spawn(&build.command, move || {
+        let run = match weep_run::Run::spawn(build.command(), move || {
             let _ = tx.unbounded_send(());
         }) {
             Ok(run) => run,
             Err(e) => {
-                self.fail(format!("cargo could not start: {e}"), cx);
+                self.fail(
+                    format!("{} could not start: {e}", build.command().program),
+                    cx,
+                );
                 return;
             }
         };
@@ -867,7 +877,7 @@ impl DebugSession {
     fn build_finished(
         &mut self,
         code: Option<i32>,
-        build: &weep_run::cargo::DebugBuild,
+        build: &Build,
         artifacts: &[weep_run::cargo::Artifact],
         adapter: &AdapterCommand,
         cx: &mut Context<Self>,
@@ -883,6 +893,24 @@ impl DebugSession {
             self.fail(message, cx);
             return;
         }
+        let build = match build {
+            Build::Cargo(build) => build,
+            Build::Source(build) => {
+                self.start(
+                    adapter,
+                    Start::Launch(weep_dap::LaunchRequest {
+                        program: build.executable(),
+                        cwd: build.command.cwd.clone(),
+                        args: Vec::new(),
+                        env: Vec::new(),
+                        stop_on_entry: false,
+                        run_in_terminal: false,
+                    }),
+                    cx,
+                );
+                return;
+            }
+        };
         match weep_run::cargo::pick(artifacts, build.target, &build.selector) {
             Ok(picked) => {
                 if !picked.others.is_empty() {
@@ -983,9 +1011,9 @@ impl DebugSession {
         let Some(client) = self.client.as_mut() else {
             return;
         };
-        let panic = filters.iter().any(|f| f == RUST_PANIC);
+        let panic = client.is_lldb() && filters.iter().any(|f| f == RUST_PANIC);
         let others: Vec<String> = filters.into_iter().filter(|f| f != RUST_PANIC).collect();
-        if panic || !starting {
+        if client.is_lldb() && (panic || !starting) {
             let list: Vec<FunctionBreakpoint> = panic
                 .then(|| FunctionBreakpoint {
                     name: RUST_PANIC.to_string(),
@@ -1156,18 +1184,14 @@ impl DebugSession {
     /// Handles one event of the client (gpui-free).
     fn on_event(&mut self, event: Event) -> Effects {
         match event {
+            Event::ConfiguringBreakpoints { id, path, lines } => {
+                let key = self.store_key(path);
+                self.pending.insert(id, Pending::SetBreakpoints(key, lines));
+                Effects::default()
+            }
             Event::Response { id, result } => {
-                let pending = match self.pending.remove(&id) {
-                    Some(p) => p,
-                    // `Client::start`'s own `setBreakpoints`.
-                    None => match &result {
-                        Ok(Response::SetBreakpoints { path, .. }) => {
-                            let key = self.store_key(path.clone());
-                            let lines = self.initial.remove(&key).unwrap_or_default();
-                            Pending::SetBreakpoints(key, lines)
-                        }
-                        _ => return Effects::default(),
-                    },
+                let Some(pending) = self.pending.remove(&id) else {
+                    return Effects::default();
                 };
                 self.on_response(pending, result)
             }
@@ -1890,7 +1914,6 @@ impl DebugSession {
         for (_, tx) in self.evals.drain() {
             let _ = tx.send(Err("the debug session restarted".into()));
         }
-        self.initial.clear();
         self.verified.clear();
         self.breakpoint_ids.clear();
         self.unsent.clear();
@@ -3063,7 +3086,11 @@ note: run with `RUST_BACKTRACE=1`
     fn breakpoint_answers_become_verdicts() {
         let mut s = DebugSession::new("x".into());
         let path = PathBuf::from("/w/src/main.rs");
-        s.initial.insert(path.clone(), vec![1, 7]);
+        s.on_event(Event::ConfiguringBreakpoints {
+            id: RequestId(42),
+            path: path.clone(),
+            lines: vec![1, 7],
+        });
         // `Client::start`'s own request: an id this side never saw.
         let e = s.on_event(Event::Response {
             id: RequestId(42),
@@ -3315,7 +3342,11 @@ note: run with `RUST_BACKTRACE=1`
         let canonical = file.canonicalize().unwrap();
         assert_eq!(s.store_key(canonical.clone()), file);
         // The initial answer, by its canonical path, lands on the key.
-        s.initial.insert(file.clone(), vec![0]);
+        s.on_event(Event::ConfiguringBreakpoints {
+            id: RequestId(9),
+            path: canonical.clone(),
+            lines: vec![0],
+        });
         let e = s.on_event(Event::Response {
             id: RequestId(9),
             result: Ok(Response::SetBreakpoints {

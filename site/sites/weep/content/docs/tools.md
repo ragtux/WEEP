@@ -53,11 +53,15 @@ rerun button. Errors are underlined in the editor and listed in the problems wid
 
 ## Smart Mode
 
-The toolbar's lightning starts a language server — today rust-analyzer, on `PATH` or
-through rustup. With it on: diagnostics and quick fixes, semantic highlighting, completion,
-parameter info, hover documentation, go to declaration and type declaration, find usages,
-back and forward, rename, optimize imports, reformat and format on save. Inlay hints, code
-vision and inline rename are not built.
+The toolbar's lightning enables language servers for the files you open. WEEP
+uses clangd for C/C++, gopls for Go, rust-analyzer for Rust, and typescript-language-server
+or vtsls for JavaScript and TypeScript. Completion, hover, navigation, diagnostics,
+rename, inlay hints and formatting depend on the server's capabilities.
+
+To debug, set a breakpoint in the gutter and choose **Debug in Context**.
+WEEP can use the active file in a workspace without a run configuration.
+Native programs use LLDB, Go uses Delve, and Node.js uses Microsoft js-debug.
+The [project README](https://github.com/ragtux/WEEP#smart-mode) lists the required tools.
 
 ## Settings
 

@@ -79,7 +79,7 @@ pub struct SmartState {
     signature: Option<SignaturePopup>,
     hover: Option<HoverPopup>,
     /// The quick fixes fetched for the expanded problem: its index, titles.
-    pub(super) fixes: Option<(usize, Vec<String>)>,
+    fixes: Option<ProblemFixes>,
     fixes_for: Option<usize>,
     /// `show-documentation` toggled the pane; it stays for later popups.
     docs_wanted: bool,
@@ -89,6 +89,12 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+}
+
+struct ProblemFixes {
+    problem: usize,
+    asked: weep_lsp::stale::Moment,
+    actions: Vec<weep_lsp::lsp_types::CodeActionOrCommand>,
 }
 
 fn is_word(c: char) -> bool {
@@ -107,6 +113,39 @@ fn kind_disc(kind: Option<CompletionItemKind>) -> Option<&'static str> {
 }
 
 impl EditorView {
+    pub fn completion_item(&self, ix: usize) -> Option<&CompletionItem> {
+        self.smart
+            .completion
+            .as_ref()?
+            .candidates
+            .get(ix)
+            .map(|c| &c.item)
+    }
+
+    pub fn problem_fix(
+        &self,
+        problem: usize,
+        ix: usize,
+    ) -> Option<(
+        weep_lsp::stale::Moment,
+        weep_lsp::lsp_types::CodeActionOrCommand,
+    )> {
+        let fixes = self.smart.fixes.as_ref().filter(|f| f.problem == problem)?;
+        Some((fixes.asked.clone(), fixes.actions.get(ix)?.clone()))
+    }
+
+    pub(super) fn fix_titles(&self, problem: Option<usize>) -> Vec<String> {
+        self.smart
+            .fixes
+            .iter()
+            .filter(|f| Some(f.problem) == problem)
+            .flat_map(|f| &f.actions)
+            .map(|a| match a {
+                weep_lsp::lsp_types::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+                weep_lsp::lsp_types::CodeActionOrCommand::Command(c) => c.title.clone(),
+            })
+            .collect()
+    }
     // ---- what the workspace tells the view ------------------------------------
 
     /// Whether a server serves this document, and the chars after which it
@@ -249,8 +288,21 @@ impl EditorView {
     }
 
     /// The quick fixes the server offers for a problem (its index).
-    pub fn set_fixes(&mut self, problem: usize, titles: Vec<String>, cx: &mut Context<Self>) {
-        self.smart.fixes = Some((problem, titles));
+    pub fn set_fixes(
+        &mut self,
+        problem: usize,
+        asked: weep_lsp::stale::Moment,
+        actions: Vec<weep_lsp::lsp_types::CodeActionOrCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.smart.fixes_for != Some(problem) {
+            return;
+        }
+        self.smart.fixes = Some(ProblemFixes {
+            problem,
+            asked,
+            actions,
+        });
         cx.notify();
     }
 

@@ -505,8 +505,8 @@ negotiated, edits as char-range changes, snippets as plain text, semantic
 tokens decoded and mapped onto Fleet's `textAttributes` keys, Markdown as
 plain lines), tested against the real rust-analyzer (ready, hover,
 definition, completion, tokens, shutdown). The app's `workspace/smart.rs`
-runs one server per language (rust-analyzer, found on `PATH` or through
-rustup), feeds it the open documents (what changed on every edit, see
+runs one server per language family in a workspace (including a shared clangd for
+C/C++ and a shared TypeScript server for JS/TS), feeds it the open documents (what changed on every edit, see
 below) and asks on the editors' behalf; `editor/smart.rs` paints the popups. Every size of the
 new surfaces is an estimate until the `smart` scene runs on Fleet with Smart
 Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
@@ -636,8 +636,8 @@ own panel for a code vision click (unprobed: WEEP's is the inline usages
 panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
-history items are is unprobed), the inline completion keys (AI), `toolchains`, servers for the other
-languages, a `cargo check` run's diagnostics shown as they arrive (the
+history items are is unprobed), the inline completion keys (AI), `toolchains`,
+a `cargo check` run's diagnostics shown as they arrive (the
 server's `checkOnSave` runs; its progress shows in the lightning's tooltip),
 and Fleet's Smart Mode popup under the lightning (WEEP shows a menu).
 
@@ -722,10 +722,13 @@ configurations.
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
 
+WEEP now selects LLDB for native programs, Delve for Go, js-debug for Node,
+debugpy for Python and lua-debug for Lua. Debug in Context can build or launch
+the active source file. See the [language and adapter table](../README.md#smart-mode).
+
 Left for later: redo bringing back a breakpoint an undo deleted; Rust's
 value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
-(the two lldb tests above); adapters for other languages (none installed here, and Fleet's
-run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
+(the two lldb tests above); `java.debugger.*` (Java, likely never).
 
 ### Later or never
 

@@ -10,11 +10,12 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+find-msvc-tools.workspace = true
 
 # The run's process group: `kill`, `waitid` and SIGCHLD's disposition,
 # which the standard library has no calls for.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

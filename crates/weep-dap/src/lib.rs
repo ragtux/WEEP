@@ -17,6 +17,7 @@ mod adapters;
 mod client;
 mod eval;
 pub mod protocol;
+mod socket;
 pub mod transport;
 
 pub use adapters::{find_on_path, rust_init_commands, rust_init_commands_for};
@@ -226,6 +227,13 @@ pub enum Response {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The client submits these exact lines during an initial handshake or
+    /// when a Node target inherits its launcher's breakpoints.
+    ConfiguringBreakpoints {
+        id: RequestId,
+        path: PathBuf,
+        lines: Vec<usize>,
+    },
     Response {
         id: RequestId,
         result: Result<Response, String>,

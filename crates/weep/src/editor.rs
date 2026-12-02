@@ -1571,10 +1571,7 @@ impl EditorView {
                         // The server's quick fixes for this problem (M7), one
                         // row each under the message; "No fixes available"
                         // while there are none (batch 11's wording).
-                        let fixes: Vec<String> = match &self.smart.fixes {
-                            Some((for_ix, titles)) if *for_ix == ix => titles.clone(),
-                            _ => Vec::new(),
-                        };
+                        let fixes = self.fix_titles(Some(ix));
                         let extra = fixes.len().saturating_sub(1) as f32 * m.smart_popup_line;
                         card_height += m.problems_expanded_height + 2. * m.problems_expanded_border
                             - 2. * m.problems_card_pad
@@ -3669,10 +3666,7 @@ impl EditorView {
                 .iter()
                 .position(|p| p.range.start <= head && head <= p.range.end.max(p.range.start + 1));
             let expanded = at_caret.or(self.problem_expanded.filter(|ix| *ix < count));
-            let fixes: Vec<String> = match (&self.smart.fixes, expanded) {
-                (Some((for_ix, titles)), Some(ix)) if *for_ix == ix => titles.clone(),
-                _ => Vec::new(),
-            };
+            let fixes = self.fix_titles(expanded);
             let doc = self.document.read(cx);
             let mut widest = 0;
             let mut lines: Vec<gpui::AnyElement> = Vec::new();

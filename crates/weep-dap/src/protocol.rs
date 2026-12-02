@@ -56,11 +56,11 @@ pub fn to_protocol(n: usize) -> i64 {
     n as i64 + 1
 }
 
-pub(crate) fn initialize_arguments() -> Value {
+pub(crate) fn initialize_arguments(adapter_id: &str) -> Value {
     json!({
         "clientID": "weep",
         "clientName": "WEEP",
-        "adapterID": "lldb-dap",
+        "adapterID": adapter_id,
         "locale": "en-US",
         "linesStartAt1": true,
         "columnsStartAt1": true,
@@ -71,8 +71,39 @@ pub(crate) fn initialize_arguments() -> Value {
         "supportsMemoryReferences": false,
         "supportsProgressReporting": false,
         "supportsInvalidatedEvent": false,
-        "supportsStartDebuggingRequest": false,
+        "supportsStartDebuggingRequest": adapter_id == "pwa-node",
     })
+}
+
+pub(crate) fn managed_launch(adapter: &str, launch: &LaunchRequest, runtime: &Path) -> Value {
+    let env: std::collections::BTreeMap<_, _> = launch.env.iter().cloned().collect();
+    let mut args = json!({
+        "request": "launch", "name": "WEEP", "program": launch.program,
+        "args": launch.args, "cwd": launch.cwd, "env": env, "stopOnEntry": launch.stop_on_entry,
+    });
+    if adapter == "lua" {
+        args["type"] = json!("lua");
+        args["workspaceFolder"] = json!(launch.cwd);
+        args["luaVersion"] = json!("lua54");
+        args["console"] = json!("internalConsole");
+        args["arg"] = json!(launch.args);
+    } else if adapter == "delve" {
+        args["mode"] = json!("debug");
+        args["outputMode"] = json!("remote");
+    } else if adapter == "js-debug" {
+        args["type"] = json!("pwa-node");
+        args["console"] = json!("internalConsole");
+        args["autoAttachChildProcesses"] = json!(false);
+        args["skipFiles"] = json!(["<node_internals>/**"]);
+        args["runtimeExecutable"] = json!(runtime);
+    } else {
+        args["type"] = json!("python");
+        args["console"] = json!("internalConsole");
+        args["python"] = json!([runtime]);
+        args["subProcess"] = json!(false);
+        args["redirectOutput"] = json!(true);
+    }
+    args
 }
 
 /// lldb-dap's `launch` arguments: the program, its arguments, folder and
@@ -246,7 +277,15 @@ fn source_path(v: &Value) -> Option<PathBuf> {
         .get("path")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
+        .map(|path| {
+            // LLVM's Windows PDB reader can collapse the leading pair of
+            // slashes of an extended-length path to one in a stack frame.
+            if cfg!(windows) && path.starts_with(r"\?\") {
+                PathBuf::from(format!("\\{path}"))
+            } else {
+                PathBuf::from(path)
+            }
+        })
 }
 
 pub fn breakpoint(v: &Value) -> Breakpoint {
@@ -785,7 +824,7 @@ mod tests {
         };
         assert_eq!(launch_arguments(&launch, &[]).get("runInTerminal"), None);
         assert_eq!(
-            initialize_arguments()["supportsRunInTerminalRequest"],
+            initialize_arguments("lldb-dap")["supportsRunInTerminalRequest"],
             json!(true)
         );
         let request = run_in_terminal_request(

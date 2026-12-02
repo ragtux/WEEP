@@ -19,6 +19,13 @@ pub use symbols::{symbol_chain, Symbol, SymbolKind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,
+    C,
+    Cpp,
+    Go,
+    JavaScript,
+    Jsx,
+    TypeScript,
+    Tsx,
     Json,
     Toml,
     Markdown,
@@ -26,9 +33,20 @@ pub enum Language {
 
 impl Language {
     pub fn from_path(path: &Path) -> Option<Language> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let extension = path.extension()?.to_str()?;
+        if extension == "C" || extension == "H" {
+            return Some(Language::Cpp);
+        }
+        let ext = extension.to_ascii_lowercase();
         Some(match ext.as_str() {
             "rs" => Language::Rust,
+            "c" => Language::C,
+            "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "ipp" | "inl" => Language::Cpp,
+            "go" => Language::Go,
+            "js" | "mjs" | "cjs" => Language::JavaScript,
+            "jsx" => Language::Jsx,
+            "ts" | "mts" | "cts" => Language::TypeScript,
+            "tsx" => Language::Tsx,
             "json" | "jsonc" => Language::Json,
             "toml" => Language::Toml,
             "md" | "markdown" => Language::Markdown,
@@ -40,6 +58,13 @@ impl Language {
     pub fn display_name(self) -> &'static str {
         match self {
             Language::Rust => "Rust",
+            Language::C => "C",
+            Language::Cpp => "C++",
+            Language::Go => "Go",
+            Language::JavaScript => "JavaScript",
+            Language::Jsx => "JSX",
+            Language::TypeScript => "TypeScript",
+            Language::Tsx => "TSX",
             Language::Json => "JSON",
             Language::Toml => "TOML",
             Language::Markdown => "Markdown",
@@ -49,31 +74,36 @@ impl Language {
     /// The line-comment prefix `toggle_line_comment` uses.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Rust => Some("// "),
             Language::Toml => Some("# "),
             Language::Json | Language::Markdown => None,
+            _ => Some("// "),
         }
     }
 
     /// The block-comment delimiters, for a block-comment toggle.
     pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Language::Rust => Some(("/*", "*/")),
             Language::Markdown => Some(("<!--", "-->")),
             Language::Json | Language::Toml => None,
+            _ => Some(("/*", "*/")),
         }
     }
 
     /// Whether typing an opening bracket or quote inserts its closer.
     pub fn auto_pairs(self) -> bool {
-        match self {
-            Language::Rust | Language::Json | Language::Toml | Language::Markdown => true,
-        }
+        true
     }
 
-    pub fn all() -> [Language; 4] {
+    pub fn all() -> [Language; 11] {
         [
             Language::Rust,
+            Language::C,
+            Language::Cpp,
+            Language::Go,
+            Language::JavaScript,
+            Language::Jsx,
+            Language::TypeScript,
+            Language::Tsx,
             Language::Json,
             Language::Toml,
             Language::Markdown,
@@ -133,7 +163,7 @@ pub struct Span {
 }
 
 pub struct Highlighter {
-    configs: HashMap<Language, HighlightConfiguration>,
+    configs: &'static HashMap<Language, HighlightConfiguration>,
     inner: TsHighlighter,
 }
 
@@ -145,6 +175,15 @@ impl Default for Highlighter {
 
 impl Highlighter {
     pub fn new() -> Self {
+        static CONFIGS: std::sync::OnceLock<HashMap<Language, HighlightConfiguration>> =
+            std::sync::OnceLock::new();
+        Highlighter {
+            configs: CONFIGS.get_or_init(Self::configurations),
+            inner: TsHighlighter::new(),
+        }
+    }
+
+    fn configurations() -> HashMap<Language, HighlightConfiguration> {
         let names: Vec<&str> = CAPTURES.iter().map(|(n, _)| *n).collect();
         let mut configs = HashMap::new();
         let mut add = |lang: Language, config: Result<HighlightConfiguration, _>| match config {
@@ -200,10 +239,36 @@ impl Highlighter {
                 "",
             ),
         );
-        Highlighter {
-            configs,
-            inner: TsHighlighter::new(),
+        let cpp = format!(
+            "{}\n{}",
+            tree_sitter_c::HIGHLIGHT_QUERY,
+            tree_sitter_cpp::HIGHLIGHT_QUERY
+        );
+        let js = tree_sitter_javascript::HIGHLIGHT_QUERY;
+        let jsx = format!("{js}\n{}", tree_sitter_javascript::JSX_HIGHLIGHT_QUERY);
+        let ts = format!("{js}\n{}", tree_sitter_typescript::HIGHLIGHTS_QUERY);
+        let tsx = format!("{ts}\n{}", tree_sitter_javascript::JSX_HIGHLIGHT_QUERY);
+        for (language, query) in [
+            (Language::C, tree_sitter_c::HIGHLIGHT_QUERY),
+            (Language::Cpp, cpp.as_str()),
+            (Language::Go, tree_sitter_go::HIGHLIGHTS_QUERY),
+            (Language::JavaScript, js),
+            (Language::Jsx, jsx.as_str()),
+            (Language::TypeScript, ts.as_str()),
+            (Language::Tsx, tsx.as_str()),
+        ] {
+            add(
+                language,
+                HighlightConfiguration::new(
+                    structure::grammar(language),
+                    language.display_name(),
+                    query,
+                    "",
+                    "",
+                ),
+            );
         }
+        configs
     }
 
     pub fn supports(&self, language: Language) -> bool {
@@ -285,6 +350,49 @@ mod tests {
         assert!(!h
             .highlight(Language::Markdown, b"# Title\n\ntext\n")
             .is_empty());
+    }
+
+    #[test]
+    fn native_go_and_node_files_parse_and_highlight() {
+        let mut highlighter = Highlighter::new();
+        for (file, source, keyword) in [
+            ("main.c", "int main(void) { return 0; }", "return"),
+            ("main.cpp", "class Sample {};", "class"),
+            ("main.go", "package main\nfunc main() {}", "func"),
+            ("main.mjs", "export function sample() {}", "function"),
+            (
+                "view.jsx",
+                "export function App() { return <div/> }",
+                "return",
+            ),
+            (
+                "main.cts",
+                "export function sample(): number { return 1 }",
+                "return",
+            ),
+            (
+                "view.tsx",
+                "export function App() { return <div/> }",
+                "return",
+            ),
+        ] {
+            let language = Language::from_path(Path::new(file)).unwrap();
+            assert!(
+                SyntaxTree::parse(language, source)
+                    .unwrap()
+                    .errors()
+                    .is_empty(),
+                "{file}"
+            );
+            let start = source.find(keyword).unwrap();
+            let spans = highlighter.highlight(language, source.as_bytes());
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| s.range.contains(&start) && s.attribute == "keyword"),
+                "{file}: {spans:?}"
+            );
+        }
     }
 
     #[test]

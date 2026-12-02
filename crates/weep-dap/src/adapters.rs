@@ -9,6 +9,90 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 impl AdapterCommand {
+    pub fn find_lua_debug() -> Option<Self> {
+        let program = find_on_path("lua-debug").or_else(|| {
+            let bin = windows_tools()?.join("lua-debug-2.3.0/extension/bin/lua-debug.exe");
+            bin.is_file().then_some(bin)
+        })?;
+        Some(Self {
+            name: "lua".into(),
+            program,
+            args: Vec::new(),
+        })
+    }
+
+    /// Delve chooses a free loopback port and prints it on stdout.
+    pub fn find_delve() -> Option<Self> {
+        Some(Self {
+            name: "delve".into(),
+            program: find_on_path("dlv")?,
+            args: vec!["dap".into(), "--listen=127.0.0.1:0".into()],
+        })
+    }
+
+    /// Microsoft's standalone js-debug release. WEEP_JS_DEBUG_PATH accepts
+    /// the unpacked js-debug directory or the server script itself.
+    pub fn find_js_debug(node: PathBuf) -> Result<Self, String> {
+        let script = std::env::var_os("WEEP_JS_DEBUG_PATH")
+            .map(PathBuf::from)
+            .map(|p| if p.is_dir() { p.join("src/dapDebugServer.js") } else { p })
+            .or_else(|| {
+                let script = windows_tools()?.join("js-debug/src/dapDebugServer.js");
+                script.is_file().then_some(script)
+            })
+            .or_else(|| {
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|p| p.join("dapDebugServer.js"))
+                    .find(|p| p.is_file())
+            })
+            .filter(|p| p.is_file())
+            .ok_or("Install Microsoft's standalone js-debug and set WEEP_JS_DEBUG_PATH to its dapDebugServer.js or unpacked js-debug directory.")?;
+        // Node's module loader expects a normal drive path, while
+        // canonicalize() adds the Windows extended-length prefix.
+        let script = std::path::absolute(script).map_err(|e| e.to_string())?;
+        Ok(Self {
+            name: "js-debug".into(),
+            program: node,
+            args: vec![
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                "127.0.0.1".into(),
+            ],
+        })
+    }
+
+    pub(crate) fn adapter_id(&self) -> &str {
+        match self.name.as_str() {
+            "js-debug" => "pwa-node",
+            "delve" => "go",
+            _ => &self.name,
+        }
+    }
+
+    /// The target's interpreter also runs debugpy. Prefer WEEP's private
+    /// installation when present, otherwise use the interpreter's package.
+    pub fn debugpy(python: PathBuf) -> Self {
+        let private = windows_tools().map(|dir| dir.join("python-debug/debugpy/adapter"));
+        let args = match private.filter(|dir| dir.join("__main__.py").is_file()) {
+            Some(dir) => vec![dir.to_string_lossy().into_owned()],
+            None => vec!["-m".into(), "debugpy.adapter".into()],
+        };
+        Self {
+            name: "debugpy".into(),
+            program: python,
+            args,
+        }
+    }
+
+    pub(crate) fn launch_arguments(&self, launch: &crate::LaunchRequest) -> serde_json::Value {
+        match self.name.as_str() {
+            "delve" | "js-debug" | "debugpy" | "lua" => {
+                crate::protocol::managed_launch(&self.name, launch, &self.program)
+            }
+            _ => crate::protocol::launch_arguments(launch, &rust_init_commands()),
+        }
+    }
+
     /// lldb-dap: on `PATH`, then `xcrun -f lldb-dap` on macOS, then the
     /// versioned LLVM installs on Linux (`lldb-dap-NN` on `PATH`,
     /// `/usr/lib/llvm-NN/bin/lldb-dap`), then `lldb-vscode` (its old name)
@@ -20,6 +104,30 @@ impl AdapterCommand {
             program,
             args: Vec::new(),
         })
+    }
+}
+
+fn windows_tools() -> Option<PathBuf> {
+    cfg!(windows)
+        .then(|| std::env::var_os("LOCALAPPDATA"))
+        .flatten()
+        .map(|dir| PathBuf::from(dir).join("WEEP/tools"))
+}
+
+/// Some Windows LLVM builds link the CPython 3.10 DLL. A private embedded
+/// runtime beside WEEP's tools can satisfy that dependency for LLDB alone.
+pub(crate) fn lldb_environment(cmd: &mut std::process::Command) {
+    let Some(python) = windows_tools().map(|dir| dir.join("python310")) else {
+        return;
+    };
+    if !python.join("python310.dll").is_file() {
+        return;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(path) =
+        std::env::join_paths(std::env::split_paths(&path).chain(std::iter::once(python)))
+    {
+        cmd.env("PATH", path);
     }
 }
 

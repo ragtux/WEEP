@@ -4243,6 +4243,11 @@ impl Workspace {
             right.push(
                 language
                     .map(|l| l.display_name())
+                    .or_else(|| {
+                        path.as_deref()
+                            .and_then(weep_lsp::servers::other_language_for_path)
+                            .map(|l| l.display_name)
+                    })
                     .unwrap_or("Plain text")
                     .into(),
             );
