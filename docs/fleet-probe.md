@@ -1522,6 +1522,22 @@ while the menu is open. In a 1280 × 550 WEEP window at 110%, the Auto Save
 menu also opens above its control, exposing all three choices. Selecting Off
 by mouse persisted the setting.
 
+## Windows UI and Goto preview at 100%
+
+In the side-by-side 100% capture, the ink for Search in the Files header was
+40 × 9 pixels in Fleet and 43 × 11 in WEEP. Its top was three pixels higher
+in WEEP. At 110% both already measured 46 × 11. The Windows UI now uses
+Inter at 12.5 logical pixels at 100% and 14 at 110%. The new 100% capture
+measures 41 × 9 with the same top as Fleet. The four Goto tab labels begin
+at x=315, 367, 436 and 492 in both images. The status bar filename
+`api_test.go` measures 64 × 12 in WEEP and 63 × 12 in Fleet.
+
+With the caret after `"testing"` on line 6, Recent shows that line in the
+preview. The first glyph of `package` starts at x=354 in both previews. In
+the main editor that glyph was already 66 pixels from the island's left edge.
+In Settings, the Theme, Zoom, Keymap and Auto save fields start at y=283, 323,
+363 and 403 in both captures and are 24 pixels tall.
+
 ## What this does not settle
 
 Interaction details (hover timings, drag thresholds, what double-click does

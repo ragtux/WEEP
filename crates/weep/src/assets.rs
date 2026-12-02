@@ -248,6 +248,12 @@ pub fn file_icon(name: &str) -> &'static str {
     if matches!(lower.as_str(), ".clang-format" | "_clang-format") {
         return YAML_ICON;
     }
+    if matches!(
+        lower.as_str(),
+        "go.mod" | "go.sum" | "go.work" | "go.work.sum"
+    ) {
+        return GO_ICON;
+    }
     let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "go" => GO_ICON,

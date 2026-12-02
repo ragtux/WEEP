@@ -17,14 +17,14 @@
 //! (`GotoPanelViewState`) and the recent rows (`RecentNavigationEntity`).
 
 use crate::actions::{PopupDown, PopupPageDown, PopupPageUp, PopupUp};
-use crate::assets::{file_icon, icon};
+use crate::assets::{file_icon, file_type_icon, icon};
 use crate::dialog::{button, ButtonKind};
 use crate::document::Document;
-use crate::editor::EditorView;
+use crate::editor::{EditorView, GotoPreview};
 use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
-use crate::search_tool::{frame, toggle_button, Overrides};
+use crate::search_tool::{frame, toggle_button, toggle_surface, Overrides};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -34,6 +34,7 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels, ScrollHandle, SharedString,
     StyledText, Task, Window,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -251,6 +252,7 @@ pub struct GotoSources {
     pub files: Arc<FileIndex>,
     /// Files opened before, most recent first.
     pub recent: Vec<PathBuf>,
+    pub file_carets: HashMap<PathBuf, weep_text::Point>,
     /// The open documents' symbols, the active file first.
     pub symbols: Vec<(PathBuf, Vec<Symbol>)>,
     pub tools: Vec<Tool>,
@@ -266,6 +268,29 @@ pub struct GotoSources {
     pub overrides: Overrides,
     pub exclude: Vec<String>,
     pub search_big_files: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum PreviewLocation {
+    File(Option<weep_text::Point>),
+    Symbol(Range<usize>),
+    TextMatch(usize, Range<usize>),
+}
+
+impl GotoTarget {
+    fn preview_location(
+        &self,
+        carets: &HashMap<PathBuf, weep_text::Point>,
+    ) -> Option<(&Path, PreviewLocation)> {
+        match self {
+            Self::File(path) => Some((path, PreviewLocation::File(carets.get(path).copied()))),
+            Self::Symbol { path, range } => Some((path, PreviewLocation::Symbol(range.clone()))),
+            Self::TextMatch { path, row, range } => {
+                Some((path, PreviewLocation::TextMatch(*row, range.clone())))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -631,7 +656,7 @@ impl GotoPanel {
             GotoTarget::File(self.sources.files.absolute(rel)),
         );
         item.icon = Some(file_icon(&name));
-        item.detail = dir.map(Into::into);
+        item.detail = dir.map(|dir| dir.replace('/', std::path::MAIN_SEPARATOR_STR).into());
         item
     }
 
@@ -648,7 +673,7 @@ impl GotoPanel {
                     .strip_prefix(root)
                     .ok()
                     .and_then(|r| r.parent())
-                    .map(|d| d.to_string_lossy().replace('\\', "/"))
+                    .map(|d| d.to_string_lossy().into_owned())
                     .filter(|d| !d.is_empty());
                 let mut item = Self::item(name.clone(), &m, GotoTarget::File(path.clone()));
                 item.icon = Some(file_icon(&name));
@@ -1079,26 +1104,14 @@ impl GotoPanel {
             self.preview = None;
             return;
         };
-        enum Where {
-            Start,
-            Bytes(Range<usize>),
-            Line(usize, Range<usize>),
-        }
-        let (path, at) = match &item.target {
-            GotoTarget::File(p) => (p.clone(), Where::Start),
-            GotoTarget::Symbol { path, range } => (path.clone(), Where::Bytes(range.clone())),
-            GotoTarget::TextMatch { path, row, range } => {
-                (path.clone(), Where::Line(*row, range.clone()))
-            }
-            _ => {
-                self.preview = None;
-                return;
-            }
+        let Some((path, at)) = item.target.preview_location(&self.sources.file_carets) else {
+            self.preview = None;
+            return;
         };
         let editor = match &self.preview {
-            Some((p, e)) if *p == path => e.clone(),
+            Some((p, e)) if p == path => e.clone(),
             _ => {
-                let Some(document) = (self.open_document)(&path, cx) else {
+                let Some(document) = (self.open_document)(path, cx) else {
                     self.preview = None;
                     return;
                 };
@@ -1107,14 +1120,18 @@ impl GotoPanel {
                     e.read_only = true;
                     e
                 });
-                self.preview = Some((path.clone(), editor.clone()));
+                self.preview = Some((path.to_owned(), editor.clone()));
                 editor
             }
         };
         editor.update(cx, |e, cx| match at {
-            Where::Start => e.goto(0, 0, cx),
-            Where::Bytes(range) => e.select_bytes(range, cx),
-            Where::Line(row, range) => {
+            PreviewLocation::File(caret) => e.preview_file(caret, cx),
+            PreviewLocation::Symbol(range) => {
+                e.goto_preview = Some(GotoPreview::Match);
+                e.select_bytes(range, cx);
+            }
+            PreviewLocation::TextMatch(row, range) => {
+                e.goto_preview = Some(GotoPreview::Match);
                 let text = e.document.read(cx).buffer.text();
                 let chars = match_chars(&text, row, &range);
                 e.select_range(chars, cx);
@@ -1150,6 +1167,7 @@ impl GotoPanel {
         row: &Row,
         theme: &Theme,
         m: &Metrics,
+        active: bool,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         match row {
@@ -1211,7 +1229,13 @@ impl GotoPanel {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_color(text_color)
-                            .when(selected, |d| d.bg(theme.list_bg_focused))
+                            .when(selected, |d| {
+                                d.bg(if active {
+                                    theme.list_bg_focused
+                                } else {
+                                    theme.list_bg_selected
+                                })
+                            })
                             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                             .on_mouse_move({
                                 let entity = entity.clone();
@@ -1244,12 +1268,11 @@ impl GotoPanel {
                             })
                             .children(
                                 item.icon
-                                    .map(|path| icon(path, m.icon_size, theme.icon_secondary)),
+                                    .map(|path| file_type_icon(path, m.icon_size, theme)),
                             )
                             .child(div().flex_shrink_0().child(styled))
                             .children(item.detail.clone().map(|d| {
                                 div()
-                                    .ml(px(m.popup_row_icon_gap))
                                     .min_w_0()
                                     .truncate()
                                     .text_color(theme.list_text_secondary)
@@ -1270,14 +1293,20 @@ impl GotoPanel {
         }
     }
 
-    fn render_tabs(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
+    fn render_tabs(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity();
         let current = self.mode.tab();
         let preview_hint = hint_for(cx, "toggle-goto-preview");
         let toggle = entity.clone();
         div()
             .pt(px(m.goto_tab_top - 1.))
-            .px(px(m.goto_pad - 1.))
+            .px(px(m.popup_pad - 1.))
             .h(px(m.goto_tab_top - 1. + m.goto_tab_height))
             .flex_shrink_0()
             .flex()
@@ -1293,13 +1322,21 @@ impl GotoPanel {
                     .flex()
                     .items_center()
                     .rounded(px(m.panel_tab_radius))
-                    .border(px(m.editor_tab_border))
+                    .border(crate::theme::outward_stroke(window, m.editor_tab_border))
                     .cursor_pointer()
                     .whitespace_nowrap()
                     .map(|d| {
                         if selected {
-                            d.bg(theme.tab_bg_selected_focused)
-                                .border_color(theme.tab_border_selected_focused)
+                            let (fill, stroke) = if window.is_window_active() {
+                                (
+                                    theme.tab_bg_selected_focused,
+                                    theme.tab_border_selected_focused,
+                                )
+                            } else {
+                                (theme.tab_bg_selected, theme.tab_border_selected)
+                            };
+                            d.bg(fill)
+                                .border_color(stroke)
                                 .text_color(theme.tab_text_selected)
                         } else {
                             d.border_color(gpui::transparent_black())
@@ -1374,18 +1411,17 @@ impl GotoPanel {
             .children(Filter::ALL.into_iter().enumerate().map(|(ix, filter)| {
                 let on = current == Some(filter);
                 let entity = entity.clone();
-                button(
+                toggle_surface(
                     ElementId::NamedInteger("goto-filter".into(), ix as u64),
-                    filter.label().into(),
-                    if on {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                    false,
+                    on,
                     theme,
                     m,
                 )
+                .h(px(m.goto_chip_height))
+                .min_w(px(m.goto_chip_min_width))
+                .px(px(m.goto_pad))
+                .whitespace_nowrap()
+                .child(filter.label())
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| {
                         // The chip that is on turns off: back to everything.
@@ -1659,7 +1695,9 @@ impl Render for GotoPanel {
         };
         let avail = (inner_height - list_top - below).max(0.);
         let preview_height = if show_preview {
-            (avail - m.goto_block_gap).max(0.) * GOTO_PREVIEW_SHARE
+            // The divider sits two logical pixels below the midpoint of the
+            // space shared by results and preview. The footer stays anchored.
+            ((avail - m.goto_block_gap) * GOTO_PREVIEW_SHARE - 2. * m.zoom).max(0.)
         } else {
             0.
         };
@@ -1673,7 +1711,7 @@ impl Render for GotoPanel {
             .rows
             .iter()
             .enumerate()
-            .map(|(ix, row)| self.render_row(ix, row, &theme, &m, cx))
+            .map(|(ix, row)| self.render_row(ix, row, &theme, &m, window.is_window_active(), cx))
             .collect();
         let empty = self.rows.is_empty();
         let empty_text: SharedString = match self.mode {
@@ -1733,7 +1771,7 @@ impl Render for GotoPanel {
                                 .child("Recent Workspaces"),
                         )
                     } else {
-                        d.child(self.render_tabs(&theme, &m, cx))
+                        d.child(self.render_tabs(&theme, &m, window, cx))
                     }
                 })
                 .child(self.render_field(field_focused, window, &theme, &m, cx))
@@ -1794,6 +1832,7 @@ impl Render for GotoPanel {
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
+                                    .pt(px(m.goto_preview_inset))
                                     .children(preview.map(|(_, editor)| editor))
                                     // The field keeps the keyboard: clicks on the preview go nowhere.
                                     .child(div().absolute().inset_0().occlude()),
@@ -2423,6 +2462,39 @@ impl GotoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_preview_uses_its_own_caret_without_displacing_search_matches() {
+        let path = PathBuf::from("api_test.go");
+        let other = PathBuf::from("graph.go");
+        let caret = weep_text::Point::new(5, 10);
+        let carets = HashMap::from([(path.clone(), caret)]);
+        assert_eq!(
+            GotoTarget::File(path.clone()).preview_location(&carets),
+            Some((path.as_path(), PreviewLocation::File(Some(caret))))
+        );
+        assert_eq!(
+            GotoTarget::File(other.clone()).preview_location(&carets),
+            Some((other.as_path(), PreviewLocation::File(None)))
+        );
+        let symbol = GotoTarget::Symbol {
+            path: path.clone(),
+            range: 80..89,
+        };
+        assert_eq!(
+            symbol.preview_location(&carets),
+            Some((path.as_path(), PreviewLocation::Symbol(80..89)))
+        );
+        let hit = GotoTarget::TextMatch {
+            path: path.clone(),
+            row: 18,
+            range: 4..9,
+        };
+        assert_eq!(
+            hit.preview_location(&carets),
+            Some((path.as_path(), PreviewLocation::TextMatch(18, 4..9)))
+        );
+    }
 
     #[test]
     fn a_chord_closes_its_own_list_and_switches_to_another() {

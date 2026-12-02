@@ -3,7 +3,7 @@
 //! and groups of its left tree, each row's label, the `settings.json` key it
 //! writes (from `documentation.yaml`), the kind of control and Fleet's
 //! default as the page displayed it. Rows whose key Fleet's documentation
-//! does not name (the AI rows, inlay hints, the scrollbar toggles, the shell
+//! does not name (the AI rows, the scrollbar toggles, the shell
 //! integration rows, the collaboration username) are left out rather than
 //! bound to a guessed key.
 
@@ -153,11 +153,10 @@ pub const SECTIONS: &[Section] = &[
             title: None,
             items: &[
                 item("Theme", "theme", Kind::Dropdown(THEMES), "\"dark\""),
-                // WEEP's own row: Fleet has no skin (`weep.skin`).
-                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
                 item("Zoom", "zoomLevel", Kind::Dropdown(ZOOMS), "1.0"),
                 item("Keymap", "keymap", Kind::Dropdown(KEYMAPS), "\"fleet\""),
                 item("Auto save", "autoSave", Kind::Dropdown(AUTO_SAVE), "\"OnFocus\""),
+                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
             ],
         }],
     },
@@ -184,6 +183,12 @@ pub const SECTIONS: &[Section] = &[
                         "editor.showCodeVision",
                         "true",
                         "Show markers in the code with the number of usages and implementations (code vision)",
+                    ),
+                    described(
+                        "Show inlay hints",
+                        "editor.showInlayHints",
+                        "true",
+                        "Show additional information in the code, such as parameter names and inferred types",
                     ),
                     described(
                         "Show sticky lines",

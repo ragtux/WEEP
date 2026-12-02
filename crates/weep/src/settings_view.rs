@@ -17,15 +17,15 @@ use crate::search_tool::frame;
 use crate::settings::{self, Scope};
 use crate::settings_schema::{option_label, values_equal, Item, Kind, SECTIONS};
 use crate::skin::{self, Cell, Skin};
-use crate::theme::{Metrics, Theme};
+use crate::theme::{outward_stroke, Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
     ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, Hitbox, HitboxBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollAnchor, ScrollHandle,
     ScrollWheelEvent, SharedString, StyledText, Window,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -43,6 +43,8 @@ pub struct SettingsView {
     root: PathBuf,
     scope: Scope,
     selected: TreeRow,
+    scroll_to: Option<TreeRow>,
+    collapsed_sections: HashSet<usize>,
     /// The text fields, one per key, made when first shown.
     fields: HashMap<&'static str, Entity<TextInput>>,
     /// The key of the open dropdown; its list hangs under the control.
@@ -103,6 +105,8 @@ impl SettingsView {
             root,
             scope: Scope::Global,
             selected: TreeRow::Section(0),
+            scroll_to: None,
+            collapsed_sections: HashSet::new(),
             fields: HashMap::new(),
             dropdown: None,
             content_scroll: ScrollHandle::new(),
@@ -126,6 +130,7 @@ impl SettingsView {
             return;
         }
         self.scope = scope;
+        self.scroll_to = None;
         self.fields.clear();
         self.dropdown = None;
         self.selected = TreeRow::Section(
@@ -185,57 +190,6 @@ impl SettingsView {
         })
     }
 
-    /// The height of one item row in a card.
-    fn item_height(item: &Item, m: &Metrics) -> f32 {
-        m.settings_row
-            + item
-                .description
-                .map(|_| 2. * m.settings_description_line)
-                .unwrap_or(0.)
-    }
-
-    /// Where a section (or a group inside it) starts in the content column.
-    fn offset_of(&self, row: TreeRow, m: &Metrics) -> f32 {
-        let mut y = 0.;
-        for (s, section) in SECTIONS.iter().enumerate() {
-            if self.section_count(s) == 0 {
-                continue;
-            }
-            if row == TreeRow::Section(s) {
-                return y;
-            }
-            y += m.settings_title_top + m.settings_title_line + m.settings_title_gap;
-            y += m.settings_card_pad;
-            let mut first = true;
-            for (g, group) in section.groups.iter().enumerate() {
-                if self.group_count(s, g) == 0 {
-                    continue;
-                }
-                if row == TreeRow::Group(s, g) {
-                    let lead = if first {
-                        m.settings_card_pad + m.settings_title_gap
-                    } else {
-                        m.settings_group_spacer
-                    };
-                    return (y - lead).max(0.);
-                }
-                if group.title.is_some() {
-                    if first {
-                        first = false;
-                    } else {
-                        y += m.settings_group_spacer;
-                    }
-                    y += m.settings_group_top + m.settings_group_title_line + m.settings_group_gap;
-                }
-                for item in group.items.iter().filter(|i| self.matches(i)) {
-                    y += Self::item_height(item, m);
-                }
-            }
-            y += m.settings_card_pad + m.settings_card_gap;
-        }
-        y
-    }
-
     /// Scrolls to the group titled `title` (`terminal/select-default-profile`
     /// lands on Tools > Terminal).
     pub fn show_group(&mut self, title: &str, cx: &mut Context<Self>) {
@@ -251,7 +205,6 @@ impl SettingsView {
 
     fn select(&mut self, row: TreeRow, cx: &mut Context<Self>) {
         self.selected = row;
-        let m = *cx.global::<Metrics>();
         if Skin::current(cx) == Skin::Tui {
             // The page's top row becomes the section's title or the group's
             // heading (`render_tui_content` keeps it inside the page).
@@ -269,8 +222,7 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let y = self.offset_of(row, &m);
-        self.content_scroll.set_offset(point(px(0.), px(-y)));
+        self.scroll_to = Some(row);
         cx.notify();
     }
 
@@ -333,7 +285,7 @@ impl SettingsView {
                 m,
                 &entity,
             ));
-            if titled {
+            if titled && (!self.collapsed_sections.contains(&s) || !self.query.is_empty()) {
                 for (g, group) in section.groups.iter().enumerate() {
                     let n = self.group_count(s, g);
                     if n == 0 {
@@ -365,6 +317,22 @@ impl SettingsView {
             .flex()
             .flex_col()
             .children(rows)
+            .child(
+                div()
+                    .id("settings-edit-json")
+                    .mt(px(m.settings_group_spacer))
+                    .h(px(m.settings_tree_row))
+                    .pl(px(m.settings_tree_chevron_x))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(theme.link)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(EditSettingsFile), cx)
+                    })
+                    .child("Edit in settings.json"),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -381,6 +349,7 @@ impl SettingsView {
     ) -> gpui::AnyElement {
         let selected = self.selected == row;
         let entity = entity.clone();
+        let toggle = entity.clone();
         let id = match row {
             TreeRow::Section(s) => ElementId::NamedInteger("settings-section".into(), s as u64),
             TreeRow::Group(s, g) => {
@@ -411,16 +380,37 @@ impl SettingsView {
                     .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.select(row, cx)))
                     .when(chevron, |d| {
+                        let TreeRow::Section(s) = row else {
+                            return d;
+                        };
+                        let collapsed =
+                            self.collapsed_sections.contains(&s) && self.query.is_empty();
                         d.child(
                             div()
+                                .id("settings-toggle-section")
                                 .absolute()
                                 .left(px(m.settings_tree_chevron_x))
                                 .size(px(m.icon_size))
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .when(self.query.is_empty(), |d| {
+                                    d.on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        toggle.update(cx, |this, cx| {
+                                            if !this.collapsed_sections.remove(&s) {
+                                                this.collapsed_sections.insert(s);
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                })
                                 .child(icon(
-                                    "expui/general/chevronDown",
+                                    if collapsed {
+                                        "expui/general/chevronRight"
+                                    } else {
+                                        "expui/general/chevronDown"
+                                    },
                                     m.icon_size,
                                     theme.icon_secondary,
                                 )),
@@ -466,6 +456,7 @@ impl SettingsView {
         item: &'static Item,
         theme: &Theme,
         m: &Metrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let entity = cx.entity();
@@ -492,11 +483,12 @@ impl SettingsView {
                 let key = item.key;
                 let toggle = entity.clone();
                 return div()
-                    .min_h(px(Self::item_height(item, m)))
+                    .min_h(px(m.settings_row))
                     .relative()
                     .children(mark)
                     .pl(px(m.settings_card_pad_x + indent))
                     .pr(px(m.settings_card_pad_right))
+                    .py(px(m.settings_card_pad))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -553,8 +545,9 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .rounded(px(m.button_radius))
-                    .border(px(m.control_border))
+                    .border(outward_stroke(window, m.zoom))
                     .border_color(theme.dropdown_border)
+                    .hover(|s| s.border_color(theme.dropdown_border_hovered))
                     .bg(theme.dropdown_bg)
                     .text_color(theme.dropdown_text)
                     .cursor_pointer()
@@ -572,6 +565,8 @@ impl SettingsView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .child(SharedString::from(option_label(options, &value))),
                     )
                     .child(icon(
@@ -591,7 +586,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .rounded(px(m.button_radius))
-                    .border(px(m.control_border))
+                    .border(outward_stroke(window, m.zoom))
                     .border_color(theme.input_border)
                     .bg(theme.input_bg)
                     .child(div().flex_1().min_w_0().h_full().child(input))
@@ -658,8 +653,13 @@ impl SettingsView {
         &mut self,
         theme: &Theme,
         m: &Metrics,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let target = self.scroll_to.take();
+        let scroll = self.content_scroll.clone();
+        let anchor_for =
+            |row| (target == Some(row)).then(|| ScrollAnchor::for_handle(scroll.clone()));
         let mut blocks: Vec<gpui::AnyElement> = Vec::new();
         for (s, section) in SECTIONS.iter().enumerate() {
             if self.section_count(s) == 0 {
@@ -676,6 +676,14 @@ impl SettingsView {
                     }
                     card.push(
                         div()
+                            .id(ElementId::NamedInteger(
+                                "settings-content-group".into(),
+                                (s * 100 + g) as u64,
+                            ))
+                            .when_some(anchor_for(TreeRow::Group(s, g)), |d, anchor| {
+                                anchor.scroll_to(window, cx);
+                                d.anchor_scroll(Some(anchor))
+                            })
                             .h(px(m.settings_group_title_line))
                             .mt(px(m.settings_group_top))
                             .mb(px(m.settings_group_gap))
@@ -692,18 +700,31 @@ impl SettingsView {
                 }
                 for item in group.items.iter() {
                     if self.matches(item) {
-                        card.push(self.render_item(item, theme, m, cx));
+                        card.push(self.render_item(item, theme, m, window, cx));
                     }
                 }
             }
+            let title_top = if blocks.is_empty() {
+                m.settings_title_top
+            } else {
+                m.settings_section_top
+            };
             blocks.push(
                 div()
+                    .id(ElementId::NamedInteger(
+                        "settings-content-section".into(),
+                        s as u64,
+                    ))
+                    .when_some(anchor_for(TreeRow::Section(s)), |d, anchor| {
+                        anchor.scroll_to(window, cx);
+                        d.anchor_scroll(Some(anchor))
+                    })
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .mt(px(m.settings_title_top))
+                            .mt(px(title_top))
                             .h(px(m.settings_title_line))
                             .mb(px(m.settings_title_gap))
                             .pl(px(m.settings_title_pad_x))
@@ -723,7 +744,6 @@ impl SettingsView {
                             .flex_col()
                             .children(card),
                     )
-                    .child(div().h(px(m.settings_card_gap)))
                     .into_any_element(),
             );
         }
@@ -929,7 +949,7 @@ impl Render for SettingsView {
                             .flex()
                             .child(
                                 frame(focused, window, &theme, &m)
-                                    .border(px(m.control_border))
+                                    .border(outward_stroke(window, m.zoom))
                                     .h(px(m.settings_field_height))
                                     .pl(px(m.settings_control_pad_x))
                                     .gap(px(m.popup_row_icon_gap))
@@ -1008,7 +1028,7 @@ impl Render for SettingsView {
                             .flex()
                             .gap(px(m.settings_content_gap))
                             .child(self.render_tree(&theme, &m, cx))
-                            .child(self.render_content(&theme, &m, cx)),
+                            .child(self.render_content(&theme, &m, window, cx)),
                     ),
             )
             .into_any_element()

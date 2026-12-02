@@ -43,6 +43,7 @@ use gpui::{
     MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -457,6 +458,12 @@ impl Tab {
     fn path(&self, cx: &App) -> Option<PathBuf> {
         self.editor().and_then(|e| e.read(cx).path(cx))
     }
+
+    fn file_caret(&self, cx: &mut App) -> Option<(PathBuf, weep_text::Point)> {
+        self.editor()?.update(cx, |editor, cx| {
+            Some((editor.path(cx)?, editor.cursor_position(cx)))
+        })
+    }
 }
 
 struct Pane {
@@ -710,6 +717,7 @@ pub struct Workspace {
     window_closed: bool,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
+    closed_file_carets: HashMap<PathBuf, weep_text::Point>,
     goto_preview_hidden: bool,
     /// The workspace's files for `goto/file`, rebuilt when the disk changes.
     file_index: Arc<FileIndex>,
@@ -865,6 +873,7 @@ impl Workspace {
             asking: None,
             window_closed: false,
             recent: layout.recent.clone(),
+            closed_file_carets: HashMap::new(),
             goto_preview_hidden: layout.goto_preview_hidden,
             file_index: Arc::new(FileIndex::default()),
             notifications_open: false,
@@ -956,6 +965,13 @@ impl Workspace {
     // ---- tabs ---------------------------------------------------------------
 
     fn find_tab(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
+        let active = &self.panes[self.active_pane];
+        if let Some(ix) = active
+            .active
+            .filter(|&ix| active.tabs[ix].path(cx).as_deref() == Some(path))
+        {
+            return Some((self.active_pane, ix));
+        }
         self.panes.iter().enumerate().find_map(|(p, pane)| {
             pane.tabs
                 .iter()
@@ -1168,6 +1184,9 @@ impl Workspace {
         let existing_preview = pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx));
         match (preview, existing_preview) {
             (true, Some(ix)) => {
+                if let Some((path, caret)) = pane.tabs[ix].file_caret(cx) {
+                    self.closed_file_carets.insert(path, caret);
+                }
                 pane.tabs[ix].view = TabView::Editor(editor);
                 pane.active = Some(ix);
             }
@@ -1288,7 +1307,8 @@ impl Workspace {
     /// calls `after_activate`.
     fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
-        if let Some(path) = tab.path(cx) {
+        if let Some((path, caret)) = tab.file_caret(cx) {
+            self.closed_file_carets.insert(path.clone(), caret);
             self.closed.push(path);
         }
         drop(tab);
@@ -1732,6 +1752,12 @@ impl Workspace {
             }
         }
         self.smart_refresh_editors(cx);
+        for (path, caret) in self.closed_file_carets.clone() {
+            if let Some(moved) = moved_path(&path, from, &to) {
+                self.closed_file_carets.remove(&path);
+                self.closed_file_carets.insert(moved, caret);
+            }
+        }
         for path in self.recent.iter_mut().chain(&mut self.closed) {
             if let Some(moved) = moved_path(path, from, &to) {
                 *path = moved;
@@ -2458,7 +2484,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded(px(m.editor_tab_radius))
-                    .border(device_line(window, m.editor_tab_border))
+                    .border(crate::theme::outward_stroke(window, m.editor_tab_border))
                     .border_color(border)
                     .bg(bg)
                     .text_color(text)

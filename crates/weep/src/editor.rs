@@ -870,6 +870,12 @@ impl DisplayMap {
 
 // ---- the view ------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GotoPreview {
+    File { known_caret: bool },
+    Match,
+}
+
 pub struct EditorView {
     pub document: Entity<Document>,
     /// This view's carets and selections on the document.
@@ -929,6 +935,7 @@ pub struct EditorView {
     space_px: Pixels,
     /// A preview (the Goto panel's): no edit changes the buffer.
     pub read_only: bool,
+    pub goto_preview: Option<GotoPreview>,
     /// Paints the caret's line in this colour instead of the current line's
     /// (the inline usages' preview washes the usage's line).
     pub line_wash: Option<Hsla>,
@@ -1072,6 +1079,7 @@ impl EditorView {
             sticky_rows: Vec::new(),
             space_px: px(0.),
             read_only: false,
+            goto_preview: None,
             run_rows: None,
             problems_open: false,
             problem_expanded: None,
@@ -2870,6 +2878,22 @@ impl EditorView {
         // pass, the `smart` scene's jump to 29:5).
         self.center_cursor_always(cx);
         self.restart_blink(cx);
+        cx.notify();
+    }
+
+    /// Show the last caret in a file preview. Keep the top of a file visible
+    /// while the caret fits, centering only when the result is farther down.
+    pub fn preview_file(&mut self, caret: Option<TextPoint>, cx: &mut Context<Self>) {
+        self.goto_preview = Some(GotoPreview::File {
+            known_caret: caret.is_some(),
+        });
+        let point = caret.unwrap_or_default();
+        self.go(cx, |cursor, buffer| {
+            cursor.goto(buffer, point.row, point.column)
+        });
+        self.scroll_y = px(0.);
+        self.scroll_x = px(0.);
+        self.center_pending = true;
         cx.notify();
     }
 
@@ -5026,7 +5050,9 @@ impl Element for EditorElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let theme = cx.global::<Theme>().clone();
         let mut options = ViewOptions::from(&cx.global::<AppSettings>().settings);
-        if self.editor.read(cx).bare {
+        let goto_preview = self.editor.read(cx).goto_preview;
+        let has_caret = goto_preview != Some(GotoPreview::File { known_caret: false });
+        if self.editor.read(cx).bare || goto_preview.is_some() {
             options.file_status = false;
             options.scrollbar_marks = false;
         }
@@ -5057,6 +5083,13 @@ impl Element for EditorElement {
         if tm.cell.is_none() {
             // Fleet's gutter holds the line count's digits in the editor font.
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
+            if goto_preview.is_some() {
+                // The read-only Goto preview has no folding controls between
+                // the line number and the first glyph.
+                tm.gutter_width =
+                    tm.gutter_number_right + cx.global::<Metrics>().goto_preview_inset;
+                options.foldings = false;
+            }
         }
         let settings = cx.global::<AppSettings>().settings.clone();
         let lh = px(tm.line_height);
@@ -5104,7 +5137,11 @@ impl Element for EditorElement {
             editor.last_bounds = bounds;
             if editor.center_pending && bounds.size.height > px(0.) {
                 editor.center_pending = false;
-                editor.center_cursor_always(cx);
+                if matches!(goto_preview, Some(GotoPreview::File { .. })) {
+                    editor.center_cursor(cx);
+                } else {
+                    editor.center_cursor_always(cx);
+                }
             }
             editor
                 .document
@@ -5125,7 +5162,7 @@ impl Element for EditorElement {
                 editor.scroll_y = px(cell.h) * row.max(0.);
                 editor.scroll_x = px(snap_to(f32::from(editor.scroll_x), cell.w));
             }
-            let (cursor, selections) = editor.with_buffer(cx, |c, b| {
+            let (cursor, mut selections) = editor.with_buffer(cx, |c, b| {
                 (
                     c.cursor_point(b),
                     c.selections()
@@ -5134,10 +5171,14 @@ impl Element for EditorElement {
                         .collect::<Vec<_>>(),
                 )
             });
+            if !has_caret {
+                selections.clear();
+            }
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
                 Some(entries) => (entries, BoxKind::RenameEntry),
-                None => (editor.occurrences(cx), BoxKind::Occurrence),
+                None if has_caret => (editor.occurrences(cx), BoxKind::Occurrence),
+                None => (Vec::new(), BoxKind::Occurrence),
             };
             (
                 editor.document.clone(),
@@ -5426,7 +5467,7 @@ impl Element for EditorElement {
                     && options.line_numbers != LineNumbers::Off
                     && (run_index.is_none() || options.run_after_numbers || tm.cell.is_some());
                 let number = show_number.then(|| {
-                    let color = if row == cursor.row {
+                    let color = if has_caret && row == cursor.row {
                         theme.line_number_current
                     } else {
                         theme.line_number
