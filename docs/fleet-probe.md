@@ -4167,3 +4167,14 @@ on the real profile, which aborted on its own profile lock without opening a win
 else of the user's was touched that the lane could see. The `editor`, `find`, `rings` and
 `tabs` scenes ran through on WEEP with the new click.
 
+
+## Leftover gaps: start-gaps (Linux, `xprobe.py` displays 121 and 221, scale 2, 2026-12-02)
+
+Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP).
+
+- **A snapshot restored into an open document** (no Fleet probe: WEEP's own Snapshots tool). The
+  conversion the restore did inside gpui code (the snapshot's CRLF pairs to LF, then
+  `minimal_edit`) is now `weep_history::restore_edit`, tested on a real buffer: a CRLF snapshot
+  into an LF document stays LF and replaces only the line that differs, an LF snapshot into a
+  CRLF document is saved as CRLF, a lone CR stays (as a document opening a file keeps one), no
+  final newline in the snapshot leaves none, bytes that are not UTF-8 read lossily.

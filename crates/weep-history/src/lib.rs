@@ -612,6 +612,22 @@ pub fn minimal_edit(now: &str, then: &str) -> Option<(std::ops::Range<usize>, St
     ))
 }
 
+/// The edit that restores a snapshot's bytes into an open document whose
+/// text is `now`. An open document holds LF endings whatever its file uses
+/// (it writes its own endings back on save), so the snapshot's CRLF pairs
+/// become LF first; a lone CR stays, as the document keeps one when it opens
+/// a file. Bytes that are not UTF-8 are read lossily. None when nothing
+/// differs.
+pub fn restore_edit(now: &str, snapshot: &[u8]) -> Option<(std::ops::Range<usize>, String)> {
+    let then = String::from_utf8_lossy(snapshot);
+    let then = if then.contains("\r\n") {
+        then.replace("\r\n", "\n")
+    } else {
+        then.into_owned()
+    };
+    minimal_edit(now, &then)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,6 +902,51 @@ mod tests {
         assert_eq!(minimal_edit("aaaa", "aa"), Some((2..4, String::new())));
         assert_eq!(minimal_edit("", "x"), Some((0..0, "x".into())));
         assert_eq!(minimal_edit("é1ü", "é2ü"), Some((1..2, "2".into())));
+    }
+
+    /// `restore_edit` applied as the workspace applies it: to the open
+    /// document's buffer, which is then saved with its own endings.
+    fn restored(file: &str, snapshot: &str) -> (String, String) {
+        let mut editor = weep_text::TextEditor::new(file);
+        if let Some((range, text)) = restore_edit(&editor.text(), snapshot.as_bytes()) {
+            editor.replace_range(range, &text);
+        }
+        (editor.buffer.text(), editor.buffer.text_for_file())
+    }
+
+    #[test]
+    fn restore_edits_follow_the_documents_endings() {
+        // A CRLF snapshot into an LF document: the document stays LF.
+        assert_eq!(
+            restored("a\nB\nc\n", "a\r\nb\r\nc\r\n"),
+            ("a\nb\nc\n".into(), "a\nb\nc\n".into())
+        );
+        // Only the line that differs is replaced, not every ending.
+        assert_eq!(
+            restore_edit("a\nB\nc\n", b"a\r\nb\r\nc\r\n"),
+            Some((2..3, "b".into()))
+        );
+        // An LF snapshot into a CRLF document: saved as CRLF.
+        assert_eq!(
+            restored("a\r\nB\r\nc\r\n", "a\nb\nc\n"),
+            ("a\nb\nc\n".into(), "a\r\nb\r\nc\r\n".into())
+        );
+        // A CRLF snapshot equal to a CRLF document but for endings: nothing.
+        assert_eq!(restore_edit("a\nb\n", b"a\r\nb\r\n"), None);
+        // A lone CR stays as it is in the snapshot.
+        assert_eq!(restore_edit("a\nb", b"a\rb"), Some((1..2, "\r".into())));
+        assert_eq!(
+            restored("x\n", "a\rb\r\nc"),
+            ("a\rb\nc".into(), "a\rb\nc".into())
+        );
+        // No final newline in the snapshot: none in the document either.
+        assert_eq!(
+            restored("a\r\nb\r\n", "a\r\nb"),
+            ("a\nb".into(), "a\r\nb".into())
+        );
+        assert_eq!(restore_edit("a\nb\n", b"a\nb"), Some((3..4, String::new())));
+        // Bytes that are not UTF-8 read lossily.
+        assert_eq!(restore_edit("a", b"a\xff"), Some((1..1, "\u{FFFD}".into())));
     }
 
     #[test]

@@ -393,9 +393,8 @@ impl Workspace {
                 .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
                 .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
             if let Some(editor) = editor {
-                let then = lossy(&d.old).replace("\r\n", "\n");
                 let now = editor.read(cx).document.read(cx).buffer.text();
-                if let Some((range, text)) = weep_history::minimal_edit(&now, &then) {
+                if let Some((range, text)) = weep_history::restore_edit(&now, &d.old) {
                     editor.update(cx, |e, cx| e.replace_ranges(vec![(range, text)], cx));
                 }
                 restored += 1;

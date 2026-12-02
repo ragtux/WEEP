@@ -6516,6 +6516,7 @@ dependencies = [
  "tempfile",
  "weep-git",
  "weep-search",
+ "weep-text",
 ]
 
 [[package]]
