@@ -65,11 +65,12 @@ same Inter release the app bundles; `LICENSE-Inter.txt` ships beside them.
 
 ## The marks
 
-`assets/logo.svg` is the boxed block wordmark of the original WEEP.CC logo
-(`weep.cc/` in the old bouncing-logo page), redrawn as plain polygons so it
-needs no font: black ink on a white plate, which reads on both themes.
-`assets/favicon.svg` is its W alone on the same plate, because the whole word
-is unreadable at 16 px.
+`assets/logo.svg` is the logo, the 🥲 (U+1F972) from Google's Noto Emoji as
+published, and `assets/favicon.svg` is its simplified form for small sizes. They
+are copies of `emoji_u1f972.svg` and `logo-small.svg` in
+`crates/weep/assets/icons/noto`, and `docs/img/marks/weep.svg`, the README's
+mark, is a copy of the first. Both are Apache 2.0;
+`assets/LICENSE-Noto-Emoji.txt` ships beside them and the legal page links to it.
 
 ## Deploying
 

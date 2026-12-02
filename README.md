@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/marks/weep.svg" alt="WEEP" width="229" height="90">
+  <img src="docs/img/marks/weep.svg" alt="WEEP" width="112" height="112">
 </p>
 
 <h1 align="center">WEEP</h1>
@@ -222,6 +222,10 @@ built from `site/` in this repository.
 
 WEEP is MIT; see [LICENSE](LICENSE). It bundles Inter and JetBrains Mono (SIL OFL) and icons
 from JetBrains' IntelliJ Platform `expui` set (Apache 2.0, header in every file); WEEP's own
-icons are MIT. The bundled themes are value tables in Fleet's file format carrying the colors
+icons are MIT. The logo is the 🥲 from Google's
+[Noto Emoji](https://github.com/googlefonts/noto-emoji) (copyright 2013 Google, Inc.,
+Apache 2.0), with simplified versions for small sizes and the toolbar; see
+[its notice](crates/weep/assets/icons/noto/LICENSE.txt). WEEP is not affiliated with
+Google. The bundled themes are value tables in Fleet's file format carrying the colors
 Fleet 1.48 renders with; see `docs/fleet-probe.md`. JetBrains and Fleet are trademarks of
 JetBrains s.r.o.

@@ -13,7 +13,8 @@
 #                               fonts, themes and keymap are compiled in
 #     LICENSE.txt               WEEP (MIT)
 #     licenses/                 what the binary bundles: Inter and JetBrains Mono
-#                               (OFL), JetBrains' expui icons (Apache-2.0)
+#                               (OFL), JetBrains' expui icons and the Noto Emoji
+#                               logo (Apache-2.0)
 #
 # The checks: a Mach-O binary with the architectures asked for, an ad-hoc signature
 # (arm64 refuses to run unsigned, and `lipo` drops the one cargo makes), and an
@@ -122,6 +123,7 @@ assets=crates/weep/assets
 cp "$assets/fonts/LICENSE-Inter.txt" "$stage/licenses/Inter-OFL.txt"
 cp "$assets/fonts/LICENSE-JetBrainsMono.txt" "$stage/licenses/JetBrainsMono-OFL.txt"
 cp "$assets/icons/expui/LICENSE.txt" "$stage/licenses/expui-icons-NOTICE.txt"
+cp "$assets/icons/noto/LICENSE.txt" "$stage/licenses/noto-emoji-NOTICE.txt"
 cp "$assets/icons/expui/LICENSE-Apache-2.0.txt" "$stage/licenses/Apache-2.0.txt"
 
 # Ad-hoc signature, over the finished bundle: `lipo` writes an unsigned binary, and

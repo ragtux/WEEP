@@ -17,7 +17,8 @@ Native Rust/GPUI code editor in the shape of JetBrains Fleet.
   `Skin::current(cx) == Skin::Tui`, leaving the Fleet branch untouched.
 - Clean room on the binary: nothing from the Fleet distribution except what is openly
   licensed (the OFL fonts). Icons are JetBrains' Apache-licensed expui set or WEEP's own
-  drawings (`crates/weep/assets/icons/*/LICENSE.txt`).
+  drawings; the logo is Noto Emoji's U+1F972, Apache-licensed
+  (`crates/weep/assets/icons/*/LICENSE.txt`).
 - One text model (`weep-text`) and one highlighter (`weep-syntax`), both free of gpui and tested
   on their own.
 
@@ -39,7 +40,7 @@ crates/weep-git      Git through the `git` binary (no gpui): branch and branches
 crates/ztracing      WEEP's MIT no-op for Zed's GPL-3.0 `ztracing`, put in through `[patch]` in `Cargo.toml` (gpui -> sum_tree needs only `#[instrument]`); write it from the Apache-licensed callers, never from Zed's source
 docs/                fleet-probe.md (measurements and provenance), roadmap.md (milestones), probe-plan.md (method and harnesses), tui-skin.md (the tui skin: rules and every element's form)
 tools/fleet-probe    scripts: inventory Fleet's actions/settings/theme keys, coverage vs WEEP, extract themes, measure screenshots
-tools/icons          make_icons.py (weep.ico, weep.icns and weep.png from the logo)
+tools/icons          make_icons.py (weep.ico, weep.icns and weep.png from the logo in assets/icons/noto, through rsvg-convert)
 tools/linux          package.sh (release build, checks, dist/ tar.gz with the .desktop entry)
 tools/macos          package.sh (release build of both arches, WEEP.app, dist/ zip)
 tools/windows        package.ps1 (release build, checks, dist/ zip)

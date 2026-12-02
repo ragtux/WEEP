@@ -13,8 +13,8 @@
      the large marks; #5B9BF0 for links on the dark page (7.0:1) and
      button.primary's #0870E4 darkened to #0A5FC2 on paper (5.9:1), both clear
      of AA for body text.
-   - The mark itself is ink on paper, black and white, as the WEEP.CC logo has
-     always been; the blue is spent on links and kickers. */
+   - The mark is Noto Emoji's U+1F972 in its own yellow; the blue is spent on
+     links and kickers. */
 
 /* ---------- the faces ----------
    Subset to Latin plus the punctuation, arrows and marks the content uses, from
@@ -194,7 +194,7 @@ html[data-layout="doc"] main { padding-top:38px; }
    the point of a brand mark. The shared sheet frames .prose img for
    screenshots; a logo is not one, and it needs its own line. */
 .hero .mark {
-  display:block; width:168px; height:auto; margin:0 0 30px;
+  display:block; width:112px; height:auto; margin:0 0 30px;
   border:0; border-radius:0;
 }
 .hero h1 {

@@ -408,7 +408,7 @@ fn render_fleet(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("weep/logo", m.logo_size, theme.icon_primary)),
+                    .child(icon("noto/logo", m.logo_size, theme.icon_primary)),
             )
             .child(
                 icon_button("menu", "expui/general/menu", theme, m)
