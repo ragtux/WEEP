@@ -18,7 +18,7 @@
 //! grid of a [`Snapshot`], a line wrapped over several rows read as one
 //! line, a wide character as one character over its two cells.
 
-use crate::terminal::Snapshot;
+use crate::terminal::{Cell, Snapshot};
 use regex::Regex;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -287,27 +287,41 @@ pub fn grid_links(snapshot: &Snapshot, resolver: &Resolver) -> Vec<GridLink> {
         }
         let last = row;
         row += 1;
-        // The line's text, each char with its cells and hyperlink.
-        let mut text = String::new();
-        let mut cells: Vec<(usize, Range<usize>, Option<u16>)> = Vec::new();
+        // The line's text, each char with its row (`None` past the view's
+        // edges: the snapshot's lead and tail rows), cells and hyperlink.
+        let cols = snapshot.cols;
+        let mut rows: Vec<(Option<usize>, &[Cell])> = Vec::new();
+        if first == 0 {
+            rows.extend(snapshot.lead.chunks(cols.max(1)).map(|r| (None, r)));
+        }
         for r in first..=last {
-            for col in 0..snapshot.cols {
-                let Some(cell) = snapshot.cell(r, col) else {
-                    break;
-                };
+            let start = (r * cols).min(snapshot.cells.len());
+            let end = ((r + 1) * cols).min(snapshot.cells.len());
+            rows.push((Some(r), &snapshot.cells[start..end]));
+        }
+        if last + 1 == snapshot.rows && snapshot.wrapped.get(last).copied().unwrap_or(false) {
+            rows.extend(snapshot.tail.chunks(cols.max(1)).map(|r| (None, r)));
+        }
+        let mut text = String::new();
+        let mut cells: Vec<(Option<usize>, Range<usize>, Option<u16>)> = Vec::new();
+        for (r, row_cells) in rows {
+            for (col, cell) in row_cells.iter().enumerate() {
                 if cell.flags.spacer {
                     continue;
                 }
                 let width = if cell.flags.wide { 2 } else { 1 };
                 text.push(cell.c);
-                cells.push((r, col..(col + width).min(snapshot.cols), cell.hyperlink));
+                cells.push((r, col..(col + width).min(cols), cell.hyperlink));
             }
         }
+        // The cells of a link on the rows shown; none for one wholly past
+        // the edges.
         let spans_of = |range: Range<usize>| -> Vec<(usize, Range<usize>)> {
             let mut spans: Vec<(usize, Range<usize>)> = Vec::new();
             for (r, cols, _) in &cells[range] {
+                let Some(r) = r else { continue };
                 match spans.last_mut() {
-                    Some((lr, lc)) if lr == r && lc.end == cols.start => lc.end = cols.end,
+                    Some((lr, lc)) if *lr == *r && lc.end == cols.start => lc.end = cols.end,
                     _ => spans.push((*r, cols.clone())),
                 }
             }
@@ -326,12 +340,15 @@ pub fn grid_links(snapshot: &Snapshot, resolver: &Resolver) -> Vec<GridLink> {
             }
             if let Some(uri) = snapshot.hyperlinks.get(id as usize) {
                 claimed.push(start..i);
-                let (target, _) = url_link(uri, resolver);
-                out.push(GridLink {
-                    spans: spans_of(start..i),
-                    target,
-                    kind: Kind::Underlined,
-                });
+                let spans = spans_of(start..i);
+                if !spans.is_empty() {
+                    let (target, _) = url_link(uri, resolver);
+                    out.push(GridLink {
+                        spans,
+                        target,
+                        kind: Kind::Underlined,
+                    });
+                }
             }
         }
         for link in find_links(&text, resolver) {
@@ -341,11 +358,14 @@ pub fn grid_links(snapshot: &Snapshot, resolver: &Resolver) -> Vec<GridLink> {
             {
                 continue;
             }
-            out.push(GridLink {
-                spans: spans_of(link.range),
-                target: link.target,
-                kind: link.kind,
-            });
+            let spans = spans_of(link.range);
+            if !spans.is_empty() {
+                out.push(GridLink {
+                    spans,
+                    target: link.target,
+                    kind: link.kind,
+                });
+            }
         }
     }
     out
@@ -524,6 +544,8 @@ mod tests {
             matches: Vec::new(),
             wrapped: rows.iter().map(|(_, w)| *w).collect(),
             hyperlinks: Vec::new(),
+            lead: Vec::new(),
+            tail: Vec::new(),
         }
     }
 
@@ -537,6 +559,58 @@ mod tests {
             assert_eq!(links[0].target, file("/ws/src/main.rs", Some((2, 1))));
             assert!(links[0].contains(1, 3));
             assert!(!links[0].contains(1, 9));
+        });
+    }
+
+    /// `rows` as the cells of rows past an edge.
+    fn edge(cols: usize, rows: &[&str]) -> Vec<Cell> {
+        let rows: Vec<(&str, bool)> = rows.iter().map(|r| (*r, true)).collect();
+        grid(cols, &rows).cells
+    }
+
+    #[test]
+    fn a_line_the_views_edges_cut_is_read_whole() {
+        with(FILES, |r| {
+            // The path's first row is above the view: its rest is still a
+            // link, on the rows shown only (the walk: plain text before).
+            let mut snap = grid(10, &[("main.rs:2 ", false), ("next      ", false)]);
+            snap.lead = edge(10, &["x /ws/src/"]);
+            let links = grid_links(&snap, r);
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].spans, vec![(0, 0..9)]);
+            assert_eq!(links[0].target, file("/ws/src/main.rs", Some((2, 1))));
+            // An underlined URL going on below the view.
+            let mut snap = grid(10, &[("top       ", false), ("see https:", true)]);
+            snap.tail = edge(10, &["//a.org/xy", "z end     "]);
+            let links = grid_links(&snap, r);
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].spans, vec![(1, 4..10)]);
+            assert_eq!(links[0].target, Target::Url("https://a.org/xyz".into()));
+            assert_eq!(links[0].kind, Kind::Underlined);
+            // The tail is read only when the last row wraps on, the lead only
+            // into the first row; a link wholly past the edges is none.
+            let mut snap = grid(10, &[("https://b.", false)]);
+            snap.tail = edge(10, &["org/      "]);
+            assert_eq!(
+                grid_links(&snap, r)[0].target,
+                Target::Url("https://b".into())
+            );
+            let mut snap = grid(10, &[("bc        ", false)]);
+            snap.lead = edge(10, &["see https:", "//c.org/ a"]);
+            assert!(grid_links(&snap, r).is_empty());
+            // A program's hyperlink cut by the top keeps its URI.
+            let mut snap = grid(10, &[("rest here ", false)]);
+            snap.lead = edge(10, &["link text "]);
+            for col in 0..10 {
+                snap.lead[col].hyperlink = Some(0);
+            }
+            for col in 0..4 {
+                snap.cells[col].hyperlink = Some(0);
+            }
+            snap.hyperlinks = vec!["https://d.org/".into()];
+            let links = grid_links(&snap, r);
+            assert_eq!(links[0].spans, vec![(0, 0..4)]);
+            assert_eq!(links[0].target, Target::Url("https://d.org/".into()));
         });
     }
 

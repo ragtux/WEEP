@@ -4045,7 +4045,7 @@ run tabs) and the light theme for a sample.
    tab row) left no view taking the keys: what was typed next went nowhere. Cause not found.
 3. A link to another file with an anchor (`guide.md#second-part`) opens the file at its top:
    the preview drops the fragment (markdown-port, by its doc).
-4. A wrapped absolute path whose first row is scrolled above the view shows the rest as plain
+4. *(Settled: "Leftovers: fixes after the walk".)* A wrapped absolute path whose first row is scrolled above the view shows the rest as plain
    text and cannot be Ctrl+clicked (links read the rows on screen; terminal-port meeting M10's
    pixel scroll).
 5. A `workingDir` the run cannot enter (`$PROJECT_DIR$/sub`: WEEP expands no macros) says "Could
@@ -4299,3 +4299,19 @@ had the focus, keeps it). Seen after: 495-510 keep the editor's focus, 509 and 5
 bottom edge (769, 771) give the terminal the keys, scrolled back or not, with the find bar open
 (507 kept the editor, 512 the terminal), and with `nvim -u NONE -c 'set mouse=a'` a press on its
 top row after one on the strip let `:q!` end it (`pgrep`).
+
+**3. A link cut by the view's edges.** `grid_links` read lines from the snapshot's rows only, so
+a wrapped path whose first row had scrolled above the view was read from its middle (no `/` in
+front: plain text). The snapshot now also carries the rows past its edges that belong to its
+first and last lines (`Snapshot::lead`, the rows above that wrap into the first row, and
+`Snapshot::tail`, the rows below while the last one wraps on; 16 at most each way, an estimate:
+a link is not longer), not painted; `grid_links` reads each cut line whole and keeps the spans on
+the rows shown, a link wholly past the edges being none. OSC 8 hyperlinks cut so keep their URI;
+underlined URLs and the `link`-coloured paths alike. Tested on its own (`links.rs`) and with a
+real shell (`a_link_cut_by_the_views_top`, three rows of a path over 16 columns). Seen: an
+absolute `src/main.rs:3:1` path over two rows, one notch back so only its second row showed, in
+the link colour and opened at 3:1 by Ctrl+click; a URL over two rows with only a sliver of its
+first row at the view's bottom, a plain click handed the whole URL (to `/end`) to the stand-in
+`xdg-open`; the tui skin, the second row of a path at the frame's top, Ctrl+click opened 5:1.
+Fleet was not looked at for this: its terminal reads a wrapped path whole (terminal-port lane),
+and a link that vanishes when its first row scrolls off is a defect, not a form.

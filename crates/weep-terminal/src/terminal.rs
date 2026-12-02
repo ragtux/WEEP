@@ -170,6 +170,12 @@ pub struct Snapshot {
     pub wrapped: Vec<bool>,
     /// The OSC 8 hyperlinks' URIs on screen, which cells point into.
     pub hyperlinks: Vec<String>,
+    /// The rows above `cells` whose line wraps into its first row, top
+    /// first, `cols` cells each: not painted, read by the links, so one the
+    /// view's top cuts is still found whole (M10's pixel scroll).
+    pub lead: Vec<Cell>,
+    /// The rows below `cells` while its last row's line wraps on, likewise.
+    pub tail: Vec<Cell>,
 }
 
 impl Snapshot {
@@ -826,50 +832,80 @@ impl Terminal {
         // screen, then the screen's own as `display_iter` would give them.
         let grid = term.grid();
         let top = -(display_offset as i32) - above as i32;
-        for row in 0..rows {
-            for col in 0..cols {
-                let point = Point::new(Line(top + row as i32), Column(col));
-                let cell = &grid[point];
-                let flags = cell.flags;
-                if flags.contains(Flags::WRAPLINE) {
-                    wrapped[row] = true;
-                }
-                let hyperlink = cell.hyperlink().map(|link| {
-                    let key = (link.id().to_string(), link.uri().to_string());
-                    match hyperlinks.iter().position(|k| *k == key) {
-                        Some(ix) => ix as u16,
-                        None => {
-                            hyperlinks.push(key);
-                            (hyperlinks.len() - 1) as u16
-                        }
+        let mut convert = |point: Point| {
+            let cell = &grid[point];
+            let flags = cell.flags;
+            let hyperlink = cell.hyperlink().map(|link| {
+                let key = (link.id().to_string(), link.uri().to_string());
+                match hyperlinks.iter().position(|k| *k == key) {
+                    Some(ix) => ix as u16,
+                    None => {
+                        hyperlinks.push(key);
+                        (hyperlinks.len() - 1) as u16
                     }
-                });
-                let mut fg = resolve(cell.fg, colors, true);
-                let mut bg = resolve(cell.bg, colors, false);
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
                 }
-                cells[row * cols + col] = Cell {
-                    c: cell.c,
-                    fg,
-                    bg,
-                    flags: CellFlags {
-                        bold: flags.intersects(Flags::BOLD),
-                        dim: flags.intersects(Flags::DIM),
-                        italic: flags.intersects(Flags::ITALIC),
-                        underline: flags.intersects(Flags::ALL_UNDERLINES),
-                        strikeout: flags.contains(Flags::STRIKEOUT),
-                        inverse: flags.contains(Flags::INVERSE),
-                        hidden: flags.contains(Flags::HIDDEN),
-                        wide: flags.contains(Flags::WIDE_CHAR),
-                        spacer: flags
-                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
-                    },
-                    selected: selection.is_some_and(|s| s.contains(point)),
-                    hyperlink,
-                };
+            });
+            let mut fg = resolve(cell.fg, colors, true);
+            let mut bg = resolve(cell.bg, colors, false);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            Cell {
+                c: cell.c,
+                fg,
+                bg,
+                flags: CellFlags {
+                    bold: flags.intersects(Flags::BOLD),
+                    dim: flags.intersects(Flags::DIM),
+                    italic: flags.intersects(Flags::ITALIC),
+                    underline: flags.intersects(Flags::ALL_UNDERLINES),
+                    strikeout: flags.contains(Flags::STRIKEOUT),
+                    inverse: flags.contains(Flags::INVERSE),
+                    hidden: flags.contains(Flags::HIDDEN),
+                    wide: flags.contains(Flags::WIDE_CHAR),
+                    spacer: flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                },
+                selected: selection.is_some_and(|s| s.contains(point)),
+                hyperlink,
+            }
+        };
+        let wraps = |line: i32| {
+            (0..cols).any(|col| {
+                grid[Point::new(Line(line), Column(col))]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+            })
+        };
+        for (row, wraps_on) in wrapped.iter_mut().enumerate() {
+            let line = top + row as i32;
+            *wraps_on = wraps(line);
+            for col in 0..cols {
+                cells[row * cols + col] = convert(Point::new(Line(line), Column(col)));
             }
         }
+        // The rest of a line the view's edges cut, for the links: the rows
+        // above that wrap into the first row, and the rows below while the
+        // last one wraps on ([`EDGE_ROWS`] at most each way).
+        let oldest = -(term.history_size() as i32);
+        let newest = screen as i32 - 1;
+        let mut first = top;
+        while first > oldest && top - first < EDGE_ROWS && wraps(first - 1) {
+            first -= 1;
+        }
+        let bottom = top + rows as i32 - 1;
+        let mut last = bottom;
+        while last < newest && last - bottom < EDGE_ROWS && wraps(last) {
+            last += 1;
+        }
+        let mut edge = |lines: std::ops::Range<i32>| -> Vec<Cell> {
+            lines
+                .flat_map(|line| (0..cols).map(move |col| Point::new(Line(line), Column(col))))
+                .map(&mut convert)
+                .collect()
+        };
+        let lead = edge(first..top);
+        let tail = edge(bottom + 1..last + 1);
         let cursor = term::point_to_viewport(display_offset, content.cursor.point)
             .filter(|p| p.line < screen && p.column.0 < cols)
             .map(|p| Cursor {
@@ -895,9 +931,15 @@ impl Terminal {
                 .unwrap_or_default(),
             wrapped,
             hyperlinks: hyperlinks.into_iter().map(|(_, uri)| uri).collect(),
+            lead,
+            tail,
         }
     }
 }
+
+/// How many rows past the view's edges a line they cut is read for its
+/// links (a link is not longer).
+const EDGE_ROWS: i32 = 16;
 
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -1165,6 +1207,67 @@ mod tests {
         assert_eq!(links[0].kind, Kind::Underlined);
         assert_eq!(links[1].spans, vec![(3, 0..4)]);
         assert_eq!(links[1].target, Target::Url("https://example.org/".into()));
+    }
+
+    /// A path wrapped over rows whose first ones have gone above the view:
+    /// the snapshot carries them, so the rest on screen is still a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cut_by_the_views_top() {
+        use crate::links::{grid_links, Resolver, Target};
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("sub/src/main.rs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let line = format!("x {}:1:4", file.display());
+        let profile = Profile::new(
+            "probe",
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!("printf '%s\\r\\nend\\r\\n' '{line}'; sleep 5"),
+            ],
+        );
+        // Three rows: the path's last row, "end", and the empty last one.
+        let size = Size {
+            cols: 16,
+            rows: 3,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &profile,
+            Some(&root),
+            size,
+            100,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let snap = wait_for(&mut terminal, |s| {
+            (0..s.rows).any(|r| s.row_text(r) == "end")
+        });
+        assert!(line.chars().count() > 32, "{line}");
+        assert!(!snap.lead.is_empty() && snap.lead.len() % 16 == 0);
+        let lead: String = snap.lead.iter().map(|c| c.c).collect();
+        assert!(line.starts_with(&lead), "{lead:?}");
+        let bases = vec![root.clone()];
+        let resolver = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &Resolver::disk,
+        };
+        let links = grid_links(&snap, &resolver);
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(links[0].spans[0].0, 0);
+        assert_eq!(
+            links[0].target,
+            Target::File {
+                path: file.clone(),
+                position: Some((1, 4)),
+            }
+        );
     }
 
     /// A debug adapter's `runInTerminal`: a program with its own
