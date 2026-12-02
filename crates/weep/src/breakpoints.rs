@@ -478,6 +478,7 @@ fn menu_with<const N: usize>(
                     enabled: true,
                     on_select: Some(f),
                     icon: None,
+                    extra: Default::default(),
                 })
             };
             match row {
@@ -503,6 +504,7 @@ fn menu_with<const N: usize>(
                     enabled: true,
                     on_select: None,
                     icon: None,
+                    extra: Default::default(),
                 }),
             }
         })

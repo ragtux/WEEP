@@ -146,9 +146,20 @@ pub struct Document {
     /// git status; against the saved text, not the unsaved edits (estimate:
     /// Fleet diffs the buffer).
     pub hunks: Vec<weep_git::Hunk>,
+    /// M10: git holds the file unmerged (read with the git status): its
+    /// editors draw the marker blocks with Fleet's chips (merge-20).
+    pub merge_conflict: bool,
     /// Breakpoints edits deleted with their lines, until their undo step is
     /// undone or leaves the stack (M8, `breakpoints::Removed`).
     removed_breakpoints: Removed,
+    /// M10 (`file_states.rs`): the file's state as Fleet shows it. Its path
+    /// is gone from disk (the tab's title struck through), it cannot be
+    /// written (edits refused with the read-only card), or it is past
+    /// `localBigFileMinimumThreshold` and was not read (its size; the
+    /// editor shows the big-file empty state and the text stays empty).
+    gone: bool,
+    read_only: bool,
+    too_big: Option<u64>,
 }
 
 fn modified_time(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -200,11 +211,19 @@ impl Document {
             disk_modified: None,
             conflict: false,
             hunks: Vec::new(),
+            merge_conflict: false,
             removed_breakpoints: Removed::default(),
             annotations: Annotations::default(),
             coverage: None,
             coverage_rows: None,
+            gone: false,
+            read_only: false,
+            too_big: None,
         };
+        doc.read_only = doc
+            .path
+            .as_deref()
+            .is_some_and(crate::file_states::read_only);
         doc.disk_modified = doc.path.as_deref().and_then(modified_time);
         doc.refresh_indent(settings);
         doc
@@ -213,6 +232,15 @@ impl Document {
     pub fn set_hunks(&mut self, hunks: Vec<weep_git::Hunk>, cx: &mut Context<Self>) {
         if self.hunks != hunks {
             self.hunks = hunks;
+            cx.emit(DocumentEvent::StatusChanged);
+            cx.notify();
+        }
+    }
+
+    /// Whether git holds the file unmerged (M10, merge-20).
+    pub fn set_merge_conflict(&mut self, conflict: bool, cx: &mut Context<Self>) {
+        if self.merge_conflict != conflict {
+            self.merge_conflict = conflict;
             cx.emit(DocumentEvent::StatusChanged);
             cx.notify();
         }
@@ -242,6 +270,9 @@ impl Document {
 
     /// The file on disk is newer (or older) than what was read or written.
     pub fn disk_changed(&self) -> bool {
+        if self.too_big.is_some() {
+            return false;
+        }
         let now = self.path.as_deref().and_then(modified_time);
         differs_from_disk(self.disk_modified, now)
     }
@@ -275,6 +306,9 @@ impl Document {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
+        if self.too_big.is_some() {
+            return Ok(());
+        }
         let text = std::fs::read_to_string(&path)?;
         self.edit(cx, |buffer| buffer.set_text(&text));
         self.buffer.mark_saved();
@@ -295,6 +329,44 @@ impl Document {
 
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_dirty()
+    }
+
+    /// The file's path is gone from disk (M10: the tab's title struck through).
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    /// The file cannot be written (M10: edits are refused with Fleet's card).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// The file's size when it was too big to read (M10: the big-file empty state).
+    pub fn too_big(&self) -> Option<u64> {
+        self.too_big
+    }
+
+    pub fn set_too_big(&mut self, size: Option<u64>) {
+        self.too_big = size;
+    }
+
+    /// Looks at the file again for the disk poll: gone or back, writable or
+    /// not. Repaints the views and answers true when either changed.
+    pub fn check_file(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(path) = self.path.as_deref() else {
+            return false;
+        };
+        let gone = !path.exists();
+        let read_only = !gone && crate::file_states::read_only(path);
+        if gone == self.gone && (gone || read_only == self.read_only) {
+            return false;
+        }
+        self.gone = gone;
+        if !gone {
+            self.read_only = read_only;
+        }
+        cx.notify();
+        true
     }
 
     /// The file moved (`files/rename`): the language follows the new name.
@@ -413,6 +485,11 @@ impl Document {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
+        // A file that was never read, or one that cannot be written and
+        // holds no edits, has nothing to write.
+        if self.too_big.is_some() || (self.read_only && !self.is_dirty()) {
+            return Ok(());
+        }
         let trim = self
             .editorconfig
             .trim_trailing_whitespace
@@ -450,6 +527,12 @@ impl Document {
         self.conflict = false;
         cx.emit(DocumentEvent::Saved);
         cx.notify();
+    }
+
+    /// The highlight key painted at `byte` when the text was last painted
+    /// (`spans`), if a span covers it.
+    pub fn attribute_at(&self, byte: usize) -> Option<&'static str> {
+        attribute_at(&self.spans, byte)
     }
 
     /// The tree-sitter spans for the current text, computed once per version.
@@ -1029,9 +1112,31 @@ fn merge_spans(syntax: Vec<Span>, semantic: Vec<(Range<usize>, &'static str)>) -
     out
 }
 
+/// The key of the innermost (shortest) span covering `byte`.
+fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
+    spans
+        .iter()
+        .filter(|s| s.range.start <= byte && byte < s.range.end)
+        .min_by_key(|s| s.range.len())
+        .map(|s| s.attribute)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_attribute_at_a_byte_is_the_innermost_spans() {
+        let spans = vec![
+            span(0..20, "string"),
+            span(4..7, "keyword"),
+            span(10..12, "number"),
+        ];
+        assert_eq!(attribute_at(&spans, 5), Some("keyword"));
+        assert_eq!(attribute_at(&spans, 0), Some("string"));
+        assert_eq!(attribute_at(&spans, 7), Some("string"));
+        assert_eq!(attribute_at(&spans, 25), None);
+    }
 
     fn span(range: Range<usize>, attribute: &'static str) -> Span {
         Span { range, attribute }

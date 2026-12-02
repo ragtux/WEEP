@@ -25,7 +25,9 @@ macro_rules! bundle {
 
 bundle!(
     "icons/noto/logo.svg",
+    "icons/weep/lightning-filled.svg",
     "icons/weep/panel-left.svg",
+    "icons/weep/folder.svg", // M10: the startup page's outlined folder
     "icons/weep/panel-bottom.svg",
     "icons/weep/panel-right.svg",
     "icons/weep/grid.svg",
@@ -42,15 +44,22 @@ bundle!(
     "icons/weep/breakpoint.svg",
     "icons/weep/console.svg",
     "icons/weep/diff.svg",
+    "icons/weep/revert-change.svg",
     "icons/weep/snapshot.svg",
     "icons/weep/preview.svg",
     "icons/weep/check.svg",
+    "icons/weep/warning-filled.svg",
     "icons/weep/arrow-up.svg",
     "icons/weep/arrow-down.svg",
     "icons/weep/match-case.svg",
     "icons/weep/whole-word.svg",
     "icons/weep/regex.svg",
     "icons/weep/sliders.svg",
+    // M10 (search-forms): the Search tool's outlined sliders and folder, and
+    // the Notifications popup's crossed bell (WEEP's own drawings).
+    "icons/weep/sliders-outline.svg",
+    "icons/weep/folder-outline.svg",
+    "icons/weep/notifications-off.svg",
     "icons/weep/circle.svg",
     "icons/weep/exclamation.svg",
     "icons/weep/run-gutter.svg",
@@ -108,6 +117,9 @@ bundle!(
     "icons/expui/general/redo.svg",
     "icons/expui/general/pin.svg",
     "icons/expui/general/locked.svg",
+    // M10: the big-file empty state's error circle (`file_states.rs`).
+    "icons/expui/status/errorOutline.svg",
+    "icons/expui/status/infoOutline.svg",
     "icons/expui/general/show.svg",
     "icons/expui/general/hide.svg",
     "icons/expui/general/user.svg",

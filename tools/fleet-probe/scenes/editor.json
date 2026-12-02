@@ -6,7 +6,8 @@
   "settle_ms": 6000,
   "manual": [
     "Fleet: if the Trust dialog shows, the steps press Escape, which keeps Smart Mode off (Preview).",
-    "Fleet: src/main.rs is opened through Goto; the caret is sent to line 1."
+    "Fleet: src/main.rs is opened through Goto; the caret is sent to line 1.",
+    "WEEP: the same steps (until the M10 pass WEEP opened the file from the command line, which also revealed it in the tree)."
   ],
   "steps": {
     "fleet": [
@@ -24,17 +25,26 @@
       ["shot", "editor"]
     ],
     "weep": [
-      ["wait", 1000],
+      ["wait", 2000],
+      ["key", "escape"],
+      ["wait", 500],
+      ["key", "ctrl+k"],
+      ["wait", 800],
+      ["type", "main.rs"],
+      ["wait", 1500],
+      ["key", "enter"],
+      ["wait", 2000],
+      ["key", "ctrl+home"],
+      ["wait", 800],
       ["shot", "editor"]
     ]
   },
-  "weep_args": ["{workspace}/src/main.rs"],
   "scans": [
-    {"name": "left island column (left of the chevrons, below the toolbar)", "axis": "y", "at": 18.67, "edges": ["island top", "Files tab top", "Files tab bottom", "root row top", "root row bottom"], "from": 30},
-    {"name": "editor island column (clear of text)", "axis": "y", "at": 1000, "edges": ["island top", "current line top", "current line bottom", "island bottom"]},
-    {"name": "tab row", "axis": "x", "at": 56, "to": 700, "edges": ["island left", "Files tab left", "Files tab right"]},
-    {"name": "root row", "axis": "x", "at": 87.33, "to": 400, "edges": ["island left", "root row left"]},
-    {"name": "line 2 (blank)", "axis": "x", "at": 109, "from": 300, "edges": ["left island right", "editor island left"]}
+    {"name": "left island column (left of the chevrons, below the toolbar)", "axis": "y", "at": 18.67, "edges": ["island top", "Files tab top (its 1 px border)", "Files tab bottom", "selected row top (src/main.rs, revealed)", "selected row bottom", "island bottom", "status bar"], "from": 30},
+    {"name": "editor island column (clear of text, below the toolbar: Linux Fleet's caption buttons move its icons left)", "axis": "y", "at": 1000, "from": 30, "edges": ["island top", "current line top", "current line bottom", "island bottom"]},
+    {"name": "tab row (above the label: at scale 2 glyph gaps are runs)", "axis": "x", "at": 46, "to": 370, "edges": ["island left", "Files tab left (its 1 px border)", "Files tab right", "island right"]},
+    {"name": "root row (above the label; unselected once the tree reveals main.rs)", "axis": "x", "at": 78, "to": 370, "edges": ["island left", "island right"]},
+    {"name": "line 2 (blank)", "axis": "x", "at": 109, "from": 300, "edges": ["left island right", "editor island left", "gutter (current line number)", "scrollbar thumb left", "island right"]}
   ],
   "samples": [
     {"name": "window background", "at": [4, 400], "key": "background.primary"},

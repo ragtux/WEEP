@@ -792,7 +792,12 @@ impl Client {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
-                    let mut init = crate::rust_init_commands();
+                    // M10: the formatters of the toolchain chosen for the
+                    // folder the debuggee starts in (an attach: WEEP's own).
+                    let mut init = match &self.start {
+                        Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
+                        _ => crate::rust_init_commands(),
+                    };
                     if self.is_lldb() {
                         // lldb-dap gives a frame its file only when LLDB's
                         // setting would not show disassembly at the frame's

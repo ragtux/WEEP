@@ -20,6 +20,7 @@
     ],
     "weep": [
       ["wait", 1000],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
       ["key", "ctrl+home"], ["wait", 300],
       ["key", "ctrl+h"], ["wait", 800], ["shot", "replace"],
       ["type", "Record"], ["wait", 400], ["key", "tab"], ["wait", 300], ["type", "Row"], ["wait", 600], ["shot", "replace-typed"],

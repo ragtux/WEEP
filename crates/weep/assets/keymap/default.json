@@ -331,12 +331,24 @@
       "action": "insert-newline-character"
     },
     {
+      "key": "ctrl-n",
+      "action": "insert-snippet"
+    },
+    {
       "key": "ctrl-j",
       "action": "join-lines"
     },
     {
       "mac": "cmd-m",
       "action": "minimize-window"
+    },
+    {
+      "key": "alt-down",
+      "action": "go-to-next-history-item"
+    },
+    {
+      "key": "alt-up",
+      "action": "go-to-prev-history-item"
     },
     {
       "key": "alt-down",
@@ -1031,6 +1043,11 @@
     {
       "key": "alt-numpadenter",
       "action": "quick-fixes"
+    },
+    {
+      "mac": "cmd-p",
+      "key": "ctrl-p",
+      "action": "show-quick-fixes-preview"
     },
     {
       "key": "alt-shift-f",

@@ -1,0 +1,39 @@
+{
+  "name": "confirm",
+  "about": "M10 (Linux): Fleet's confirm dialog, reached through the tree's menu on the `long` folder (a file's Delete... has no dialog, a folder's asks: 'Delete Folder'), with the pointer then on the Cancel button for its hovered colour; then the Notifications popup under the bell, empty. Escape leaves the dialog without deleting. The tree rows are a fresh tree's (`long` at y 192); the menu's Delete... row is 185 under the click.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["move", 60, 192], ["click", "right"], ["wait", 1000], ["shot", "folder-menu"],
+      ["move", 100, 377], ["wait", 300], ["click"], ["wait", 1500], ["shot", "delete-folder"],
+      ["move", 750, 168], ["wait", 600], ["shot", "cancel-hovered"],
+      ["key", "escape"], ["wait", 800],
+      ["move", 1094, 18], ["wait", 300], ["click"], ["wait", 1200], ["shot", "notifications"],
+      ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 1000],
+      ["move", 60, 192], ["click", "right"], ["wait", 600], ["shot", "folder-menu"],
+      ["move", 100, 377], ["wait", 300], ["click"], ["wait", 800], ["shot", "delete-folder"],
+      ["move", 750, 168], ["wait", 600], ["shot", "cancel-hovered"],
+      ["key", "escape"], ["wait", 500],
+      ["move", 1230, 18], ["wait", 300], ["click"], ["wait", 800], ["shot", "notifications"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "scans": [
+    {"name": "dialog column (x=600)", "axis": "y", "at": 600, "from": 40, "to": 230, "edges": ["dialog top", "dialog bottom"]},
+    {"name": "dialog row (y=70)", "axis": "x", "at": 70, "from": 370, "to": 900, "edges": ["dialog left", "dialog right"]},
+    {"name": "buttons column (x=735)", "axis": "y", "at": 735, "from": 140, "to": 200, "edges": ["Cancel top", "Cancel bottom"]},
+    {"name": "buttons row (y=176)", "axis": "x", "at": 176, "from": 700, "to": 880, "edges": ["Cancel left", "Cancel right", "Delete ring left", "Delete ring right"]}
+  ],
+  "samples": [
+    {"name": "dialog fill", "at": [600, 120], "key": "popup.background"},
+    {"name": "Cancel fill", "at": [731, 176], "key": "button.secondary.background.default"},
+    {"name": "Delete fill", "at": [804, 176], "key": "button.dangerous.background.default"},
+    {"name": "Delete ring", "at": [798.5, 176], "key": "button.dangerous.focusOutline"}
+  ]
+}

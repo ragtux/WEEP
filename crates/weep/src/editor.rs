@@ -14,12 +14,18 @@
 //! hints are in the text the shaper gets, never in the buffer (`inlay`).
 
 mod annotate; // M9: line-end notes, gutter marks, coverage stripes
+mod blame; // M10: the blame column in Fleet's form
 pub mod debug; // M8: quick evaluate (agent E)
+mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
 mod inlay;
-pub mod name_edit;
+mod markers; // M10: a conflicted file's marker blocks and their chips
+pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
+mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
 pub mod smart;
+pub use embed::{follow_in, Embed};
+mod snippet; // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
 use crate::breakpoints::{BreakpointStore, Look};
@@ -28,7 +34,10 @@ use crate::document::{Document, DocumentEvent, Problem, Severity};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{
-    metrics::{CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, INLAY_HINT_MAX_CHARS},
+    metrics::{
+        CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
+        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+    },
     Metrics, Theme,
 };
 use crate::tooltip::Tooltip;
@@ -83,6 +92,9 @@ pub enum EditorEvent {
     /// Escape in the editor while an interline view (the inline usages) is
     /// open: the workspace closes it.
     CloseInterline,
+    /// M10: the inline rename's Enter, end or settings mark
+    /// (`editor/rename.rs`).
+    Rename(rename::RenameEvent),
     /// M9: a click on a gutter mark (`annotations::GutterMark`, as
     /// `Document::gutter_marks` gave it), the pointer at `anchor` in the
     /// window: the workspace asks the server what it leads to
@@ -124,6 +136,20 @@ pub enum EditorEvent {
     ResolveCompletion(usize),
     Accepted {
         command: Option<weep_lsp::lsp_types::Command>,
+    },
+    /// M10 (`editor/problems.rs`): the quick fixes popup asks for the
+    /// preview of one of its fixes, or applies one of the fixes at the caret
+    /// (a problem's own go through `ApplyProblemFix`); the problems widget's
+    /// sliders button asks for its "Sort by" menu at a window point.
+    QuickFixPreview {
+        source: problems::FixSource,
+        item: usize,
+    },
+    ApplyQuickFix {
+        item: usize,
+    },
+    ProblemsSortMenu {
+        at: Point<Pixels>,
     },
 }
 
@@ -169,10 +195,17 @@ pub struct TextMetrics {
     pub line_status_popup_left: f32,
     pub line_status_popup_width: f32,
     pub line_status_popup_height: f32,
+    /// The blame column (`editor/blame.rs`): its width, where its dates
+    /// end and its authors start, all laid out per frame from its text.
     pub blame_width: f32,
+    pub blame_date_width: f32,
+    pub blame_author_x: f32,
     pub blame_text_x: f32,
+    pub blame_author_gap: f32,
+    pub blame_text_end: f32,
     pub blame_bar_x: f32,
     pub blame_bar_width: f32,
+    pub blame_wash_gap: f32,
     pub icon_size: f32,
     pub folded_mark_cells: f32,
     pub folded_mark_radius: f32,
@@ -184,6 +217,15 @@ pub struct TextMetrics {
     pub code_vision_font: f32,
     pub code_vision_baseline: f32,
     pub code_vision_gap: f32,
+    /// The rule between two lenses: its top under the row's and its height.
+    pub code_vision_separator_top: f32,
+    pub code_vision_separator_height: f32,
+    /// The pixels beside an inlay hint past its cells (`inlay::Pads`): before
+    /// and after a hint of the text before it, after a parameter's name. None
+    /// on the tui grid, where a hint is whole cells.
+    pub inlay_hint_gap_before: f32,
+    pub inlay_hint_gap_after: f32,
+    pub inlay_hint_gap_parameter: f32,
     /// A rendered space's dot (Fleet's skin; the tui skin draws `·`).
     pub whitespace_dot: f32,
     pub sticky_shadow: f32,
@@ -199,8 +241,6 @@ pub struct TextMetrics {
 /// The tui gutter, in cells from the left: the run icon (1), the line
 /// numbers (`digits`), the line status (1), the fold mark (1) and a space.
 const TUI_GUTTER_EXTRA: usize = 4;
-/// The tui blame column, in cells: the label and a space after it.
-const TUI_BLAME_COLS: usize = 18;
 
 /// The gutter's digit columns: the last line number's digits, at least
 /// 3 (so a file growing past 99 lines keeps its gutter); none without
@@ -218,66 +258,6 @@ fn snap_to(v: f32, pitch: f32) -> f32 {
         return v;
     }
     (v / pitch).round() * pitch
-}
-
-/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// A blame line's day (`2025-12-31` once `Repo::blame` swapped it in, or
-/// unix seconds) as days since the epoch.
-fn blame_days(date: &str) -> Option<i64> {
-    if let Ok(t) = date.parse::<i64>() {
-        return Some(t.div_euclid(86_400));
-    }
-    let mut parts = date.get(..10)?.split('-');
-    let y = parts.next()?.parse().ok()?;
-    let m = parts.next()?.parse().ok()?;
-    let d = parts.next()?.parse().ok()?;
-    Some(days_from_civil(y, m, d))
-}
-
-/// An age in days as the tui blame column prints it: `3d`, `5w`, `4mo`, `2y`.
-fn short_age(days: i64) -> String {
-    let days = days.max(0);
-    if days < 14 {
-        format!("{days}d")
-    } else if days < 60 {
-        format!("{}w", days / 7)
-    } else if days < 730 {
-        format!("{}mo", days / 30)
-    } else {
-        format!("{}y", days / 365)
-    }
-}
-
-/// The tui blame column's label, `author 2d` in exactly `cols` chars: the
-/// author truncated with `…` so the age always fits, padded on the right.
-fn blame_cell_label(author: &str, age: &str, cols: usize) -> String {
-    let age_cols = age.chars().count();
-    let room = cols.saturating_sub(age_cols + 1);
-    let mut name: String = author.chars().take(room).collect();
-    if author.chars().count() > room && room > 0 {
-        name = author.chars().take(room - 1).collect();
-        name.push('…');
-    }
-    let pad = cols.saturating_sub(name.chars().count() + age_cols);
-    format!("{name}{}{age}", " ".repeat(pad))
-}
-
-/// Today as days since the epoch (UTC; the blame ages are whole days).
-fn today_days() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 86_400) as i64)
-        .unwrap_or(0)
 }
 
 /// What the tui frame's right edge paints for the view: the scroll bar in
@@ -310,6 +290,7 @@ struct ViewOptions {
     line_numbers: LineNumbers,
     caret_shape: CaretShape,
     caret_blink: bool,
+    smooth_caret: bool,
     whitespace: bool,
     guides: Vec<usize>,
     show_guides: bool,
@@ -355,6 +336,7 @@ impl ViewOptions {
             line_numbers: settings.editor_line_numbers(),
             caret_shape: settings.editor_caret_shape(),
             caret_blink: settings.editor_caret_blinking_enabled(),
+            smooth_caret: settings.editor_caret_smooth_animation(),
             whitespace: settings.editor_render_whitespace(),
             guides: settings.editor_guides(),
             show_guides: settings.editor_show_visual_guides(),
@@ -444,10 +426,15 @@ impl TextMetrics {
             line_status_popup_left: m.line_status_popup_left,
             line_status_popup_width: m.line_status_popup_width,
             line_status_popup_height: m.line_status_popup_height,
-            blame_width: m.blame_width,
+            blame_width: 0.,
+            blame_date_width: 0.,
+            blame_author_x: 0.,
             blame_text_x: m.blame_text_x,
+            blame_author_gap: m.blame_author_gap,
+            blame_text_end: m.blame_text_end,
             blame_bar_x: m.blame_bar_x,
             blame_bar_width: m.blame_bar_width,
+            blame_wash_gap: m.blame_wash_gap,
             icon_size: m.icon_size,
             folded_mark_cells: m.folded_mark_cells,
             folded_mark_radius: m.folded_mark_radius,
@@ -455,6 +442,11 @@ impl TextMetrics {
             code_vision_font: m.code_vision_font,
             code_vision_baseline: m.code_vision_baseline,
             code_vision_gap: m.code_vision_gap,
+            code_vision_separator_top: m.code_vision_separator_top,
+            code_vision_separator_height: m.code_vision_separator_height,
+            inlay_hint_gap_before: m.inlay_hint_gap_before,
+            inlay_hint_gap_after: m.inlay_hint_gap_after,
+            inlay_hint_gap_parameter: m.inlay_hint_gap_parameter,
             whitespace_dot: m.whitespace_dot,
             sticky_shadow: m.sticky_shadow,
             wrap_indent: m.wrap_indent,
@@ -522,11 +514,15 @@ impl TextMetrics {
         self.code_vision_height = cell.h;
         self.code_vision_font = cell.font_size;
         self.code_vision_gap = w;
+        self.inlay_hint_gap_before = 0.;
+        self.inlay_hint_gap_after = 0.;
+        self.inlay_hint_gap_parameter = 0.;
         self.sticky_shadow = 0.;
         self.wrap_indent = snap_to(self.wrap_indent, w);
         self.wrap_reserve = 0.;
-        self.blame_width = col(TUI_BLAME_COLS);
         self.blame_text_x = 0.;
+        self.blame_author_gap = 0.;
+        self.blame_text_end = 0.;
         self.blame_bar_x = 0.;
         self.blame_bar_width = 0.;
         self.cell = Some(cell);
@@ -591,9 +587,10 @@ struct DisplayMap {
     /// Buffer rows with code vision above them (sorted).
     lenses: Vec<usize>,
     /// The inlay hints, and what they were laid out for: the document's
-    /// generation, the buffer's version and the wrap width (none: off).
+    /// generation, the buffer's version, the wrap width and the pixel gaps
+    /// (`inlay::Pads`, as bits) (none: off).
     hints: inlay::Hints,
-    hints_for: Option<(u64, u64, Option<usize>)>,
+    hints_for: Option<(u64, u64, Option<usize>, [u32; 4])>,
     rows: Vec<RowInfo>,
     /// The display rows that are code vision rows (sorted).
     lens_rows: Vec<usize>,
@@ -955,6 +952,9 @@ pub struct EditorView {
     space_px: Pixels,
     /// A preview (the Goto panel's): no edit changes the buffer.
     pub read_only: bool,
+    /// M10: Fleet's read-only card is up, shown when the caret was here
+    /// (`editor/read_only.rs`); it goes when the caret moves.
+    read_only_hint: Option<usize>,
     /// Paints the caret's line in this colour instead of the current line's
     /// (the inline usages' preview washes the usage's line).
     pub line_wash: Option<Hsla>,
@@ -989,9 +989,16 @@ pub struct EditorView {
     tui_bar_drag: bool,
     badge: (usize, usize, usize),
     blame_hovered: bool,
-    /// How far below the editor's top the status badge sits: the part of
-    /// the find bar's band the text is not pushed under (`FindBar`).
+    /// How far below the editor's top the status badge sits: under the find
+    /// bar's band while the bar is open (`FindBar`).
     status_top: Pixels,
+    /// `editor.caretSmoothAnimation`: the caret's glide to where it went,
+    /// in the text's own coordinates (x in the row, y from the first line).
+    caret_glide: Option<Glide>,
+    /// The room the find bar adds above the first line while it is open
+    /// (Fleet's 52, 86 with the replace row): the view may scroll this far
+    /// above the text, and the bar covers that much of the view's top.
+    top_inset: Pixels,
     /// M8: the active debug session, observed for its execution point.
     debug_watch: Option<gpui::Subscription>,
     /// M7: the inline rename, while its field is open here.
@@ -1001,6 +1008,18 @@ pub struct EditorView {
     /// M9: the gutter marks as last laid out, by buffer row (rows with a
     /// run icon have none), for clicks and tooltips.
     gutter_marks: Vec<(usize, crate::annotations::GutterMark)>,
+    /// M10: the snippet session running in this view (`editor/snippet.rs`).
+    snippet: Option<weep_text::Session>,
+    /// M10: the snippets for this view's file, read once per path.
+    snippet_defs: Option<(Option<PathBuf>, std::rc::Rc<Vec<weep_settings::SnippetDef>>)>,
+    /// M10: hosted inside another surface (`editor/embed.rs`).
+    embed: Option<Embed>,
+    /// A hosted view's caret row to bring into view, in window
+    /// coordinates: the host scrolls (`take_embed_reveal`).
+    embed_reveal: std::cell::Cell<Option<(Pixels, Pixels)>>,
+    /// M10: git's marker blocks of an unmerged file, per buffer version
+    /// (`editor/markers.rs`).
+    markers: Option<(u64, Vec<weep_git::MarkerBlock>)>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1103,6 +1122,7 @@ impl EditorView {
             sticky_rows: Vec::new(),
             space_px: px(0.),
             read_only: false,
+            read_only_hint: None,
             run_rows: None,
             problems_open: false,
             problem_expanded: None,
@@ -1117,11 +1137,18 @@ impl EditorView {
             tui_bar_drag: false,
             badge: (0, 0, 0),
             status_top: px(0.),
+            top_inset: px(0.),
+            caret_glide: None,
             blame_hovered: false,
             debug_watch: None,
             rename: None,
             macro_expansion: None,
             gutter_marks: Vec::new(),
+            snippet: None,
+            snippet_defs: None,
+            embed: None,
+            embed_reveal: std::cell::Cell::new(None),
+            markers: None,
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -1325,7 +1352,11 @@ impl EditorView {
 
     /// The file status badge, the problems widget over the editor's top
     /// right, and the hovered problem's tooltip (batch 11, twelfth pass).
-    fn render_problems(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_problems(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
         if !self.options.file_status {
             return out;
@@ -1410,7 +1441,10 @@ impl EditorView {
             } else {
                 "Open Problems"
             };
+            // Its margin's lower corners are rounded as the badge's (M10 pass, `wrap`:
+            // the wash of a wrapped line shows round them).
             let badge = cutout(ui(div()))
+                .rounded_b(px(m.file_status_radius))
                 .child(
                     box_20(div().id("file-status"))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_problems(cx)))
@@ -1446,8 +1480,10 @@ impl EditorView {
                 .iter()
                 .position(|p| p.range.start <= head && head <= p.range.end.max(p.range.start + 1));
             let expanded = at_caret.or(self.problem_expanded.filter(|ix| *ix < count));
-            // "2 errors", "1 warning", "2 errors, 1 warning" (the mixed form
-            // is an estimate); infos and weak warnings count as problems.
+            // "2 errors", "1 warning"; infos and weak warnings count as
+            // problems. M10: errors and warnings together are two tags, each
+            // in its colours, 4 apart (`f-widget.png`: 1079.5-1133.5 and
+            // 1137.5-1201).
             let plural = |n: usize, word: &str| {
                 if n == 1 {
                     format!("1 {word}")
@@ -1456,255 +1492,172 @@ impl EditorView {
                 }
             };
             let others = count - errors - warnings;
-            let mut parts = Vec::new();
+            let mut parts: Vec<(String, (Hsla, Hsla, Hsla))> = Vec::new();
             if errors > 0 {
-                parts.push(plural(errors, "error"));
+                parts.push((
+                    plural(errors, "error"),
+                    (
+                        theme.problems_error_tag_bg,
+                        theme.problems_error_tag_bg_hovered,
+                        theme.problems_error_tag_text,
+                    ),
+                ));
             }
             if warnings > 0 {
-                parts.push(plural(warnings, "warning"));
+                parts.push((
+                    plural(warnings, "warning"),
+                    (
+                        theme.problems_warning_tag_bg,
+                        theme.problems_warning_tag_bg_hovered,
+                        theme.problems_warning_tag_text,
+                    ),
+                ));
             }
             if others > 0 && parts.is_empty() {
-                parts.push(plural(others, "problem"));
+                parts.push((
+                    plural(others, "problem"),
+                    (tag_bg, tag_bg_hovered, tag_text),
+                ));
             }
-            let label: SharedString = parts.join(", ").into();
-            let header = cutout(ui(div()))
-                .child(
-                    box_20(div().id("problems-tag"))
-                        .mr(px(m.problems_header_gap))
-                        .px(px(m.file_status_tag_pad_x))
-                        .bg(tag_bg)
-                        .hover(move |s| s.bg(tag_bg_hovered))
-                        .text_color(tag_text)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_problems(cx)))
-                        .child(label),
-                )
-                .child(
-                    box_20(div().id("problems-filter"))
-                        .mr(px(m.problems_button_gap))
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .tooltip(Tooltip::text("Filter"))
-                        .child(crate::assets::icon(
-                            "weep/sliders",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                )
-                .child(
-                    box_20(div().id("problems-close"))
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .tooltip(Tooltip::with_shortcut("Close Problems", "Escape"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_problems(cx);
-                        }))
-                        .child(crate::assets::icon(
-                            "expui/general/close",
-                            m.icon_size,
-                            theme.icon_secondary,
-                        )),
-                )
-                .into_any_element();
+            let tags = parts.len();
+            let header =
+                cutout(ui(div()))
+                    .children(parts.into_iter().enumerate().map(
+                        |(i, (label, (bg, hovered, text)))| {
+                            box_20(
+                                div().id(ElementId::NamedInteger("problems-tag".into(), i as u64)),
+                            )
+                            .mr(px(if i + 1 == tags {
+                                m.problems_header_gap
+                            } else {
+                                m.problems_tag_gap
+                            }))
+                            .px(px(m.file_status_tag_pad_x))
+                            .bg(bg)
+                            .hover(move |s| s.bg(hovered))
+                            .text_color(text)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_problems(cx)))
+                            .child(SharedString::from(label))
+                        },
+                    ))
+                    .child(
+                        box_20(div().id("problems-filter"))
+                            .mr(px(m.problems_button_gap))
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            // M10: Fleet's sliders open "Sort by" (no tooltip
+                            // in 1.2 s on Linux).
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The menu's right edge 4 inside the island's,
+                                // 3.5 under the button (`problems-sliders-menu.png`:
+                                // 1128.5-1268 x 105 under a button ending 101.5).
+                                let b = this.last_bounds;
+                                let top = b.origin.y
+                                    + status_top
+                                    + px(m.file_status_top + m.file_status_size + 3.5);
+                                let right = b.origin.x + b.size.width - px(4.);
+                                let left = right - px(m.menu_min_width);
+                                cx.emit(EditorEvent::ProblemsSortMenu {
+                                    at: point(left, top),
+                                });
+                            }))
+                            .child(crate::assets::icon(
+                                "weep/sliders",
+                                m.icon_size,
+                                theme.icon_secondary,
+                            )),
+                    )
+                    .child(
+                        box_20(div().id("problems-close"))
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .tooltip(Tooltip::with_shortcut("Close Problems", "Escape"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_problems(cx);
+                            }))
+                            .child(crate::assets::icon(
+                                "expui/general/close",
+                                m.icon_size,
+                                theme.icon_secondary,
+                            )),
+                    )
+                    .into_any_element();
             out.push(header);
             let card_top = m.file_status_top + m.file_status_size + m.problems_card_gap;
-            let doc = self.document.read(cx);
-            let mut card_height = 2. * m.problems_card_pad + 2.;
-            let rows: Vec<gpui::AnyElement> = problems
-                .iter()
-                .enumerate()
-                .map(|(ix, p)| {
-                    let line: SharedString =
-                        format!(":{}", doc.buffer.offset_to_point(p.range.start).row + 1).into();
-                    let message: SharedString = p.message.clone().into();
-                    let is_expanded = expanded == Some(ix);
-                    let severity = p.severity;
-                    let title_row = |text_color: Hsla| {
-                        div()
-                            .h(px(m.problems_row_height))
-                            .flex()
-                            .items_center()
-                            .pl(px(m.problems_row_pad_left))
-                            .pr(px(m.problems_row_pad_right))
-                            .child(
-                                div()
-                                    .size(px(m.icon_size))
-                                    .flex_shrink_0()
-                                    .relative()
-                                    .mr(px(m.problems_row_text_x
-                                        - m.problems_row_pad_left
-                                        - m.icon_size))
-                                    .map(|d| match severity {
-                                        // The error icon as batch 11 caught it; the
-                                        // rest expui's status icons (estimates).
-                                        Severity::Error => d
-                                            .child(
-                                                crate::assets::icon(
-                                                    "weep/circle",
-                                                    m.icon_size,
-                                                    theme.icon_red,
-                                                )
-                                                .absolute()
-                                                .left_0()
-                                                .top_0(),
-                                            )
-                                            .child(
-                                                crate::assets::icon(
-                                                    "weep/exclamation",
-                                                    m.icon_size,
-                                                    theme.problems_error_tag_text,
-                                                )
-                                                .absolute()
-                                                .left_0()
-                                                .top_0(),
-                                            ),
-                                        Severity::Warning => d.child(
-                                            crate::assets::icon(
-                                                "expui/status/warning",
-                                                m.icon_size,
-                                                theme.icon_yellow,
-                                            )
-                                            .absolute()
-                                            .left_0()
-                                            .top_0(),
-                                        ),
-                                        Severity::Weak => d.child(
-                                            crate::assets::icon(
-                                                "expui/status/warningOutline",
-                                                m.icon_size,
-                                                theme.icon_secondary,
-                                            )
-                                            .absolute()
-                                            .left_0()
-                                            .top_0(),
-                                        ),
-                                        Severity::Info => d.child(
-                                            crate::assets::icon(
-                                                "expui/status/info",
-                                                m.icon_size,
-                                                theme.icon_blue,
-                                            )
-                                            .absolute()
-                                            .left_0()
-                                            .top_0(),
-                                        ),
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(text_color)
-                                    .child(message.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(theme.problems_card_text_secondary)
-                                    .child(line.clone()),
-                            )
-                    };
-                    if is_expanded {
-                        // The server's quick fixes for this problem (M7), one
-                        // row each under the message; "No fixes available"
-                        // while there are none (batch 11's wording).
-                        let fixes: Vec<String> = match &self.smart.fixes {
-                            Some((for_ix, titles)) if *for_ix == ix => titles.clone(),
-                            _ => Vec::new(),
-                        };
-                        let extra = fixes.len().saturating_sub(1) as f32 * m.smart_popup_line;
-                        card_height += m.problems_expanded_height + 2. * m.problems_expanded_border
-                            - 2. * m.problems_card_pad
-                            + extra;
-                        let (card_bg, card_border) = match severity {
-                            Severity::Error => (
-                                theme.problems_card_error_bg,
-                                theme.problems_card_error_border,
-                            ),
-                            Severity::Warning => (
-                                theme.problems_card_warning_bg,
-                                theme.problems_card_warning_border,
-                            ),
-                            Severity::Weak | Severity::Info => {
-                                (theme.problems_card_weak_bg, theme.problems_card_weak_border)
-                            }
-                        };
-                        div()
-                            .id(ElementId::NamedInteger("problem-row".into(), ix as u64))
-                            .h(px(m.problems_expanded_height
-                                + 2. * m.problems_expanded_border
-                                + extra))
-                            // Its border sits on the card's edge, over the card's padding.
-                            .my(px(-m.problems_card_pad))
-                            .border(px(m.problems_expanded_border))
-                            .border_color(card_border)
-                            .bg(card_bg)
-                            .rounded(px(m.popup_radius))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                title_row(theme.problems_card_text)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .map(|d| {
-                                if fixes.is_empty() {
-                                    d.child(
-                                        div()
-                                            .pl(px(m.problems_row_text_x))
-                                            .text_color(theme.problems_card_text_secondary)
-                                            .child("No fixes available"),
-                                    )
-                                } else {
-                                    d.children(fixes.into_iter().enumerate().map(|(fix, title)| {
-                                        div()
-                                            .id(ElementId::NamedInteger(
-                                                "problem-fix".into(),
-                                                (ix * 1000 + fix) as u64,
-                                            ))
-                                            .pl(px(m.problems_row_text_x))
-                                            .pr(px(m.problems_row_pad_right))
-                                            .h(px(m.smart_popup_line))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_color(theme.link)
-                                            .hover(|s| s.bg(theme.list_bg_hovered))
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(EditorEvent::ApplyProblemFix {
-                                                    problem: ix,
-                                                    fix,
-                                                });
-                                            }))
-                                            .child(SharedString::from(title))
-                                    }))
-                                }
-                            })
-                            .into_any_element()
-                    } else {
-                        card_height += m.problems_row_height;
-                        title_row(theme.problems_card_text)
-                            .id(ElementId::NamedInteger("problem-row".into(), ix as u64))
-                            .rounded(px(m.popup_row_radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.list_bg_hovered))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let problems = this.problems(cx);
-                                this.show_problem(ix, &problems, cx);
-                            }))
-                            .into_any_element()
-                    }
-                })
-                .collect();
-            // The card is itself the absolute element (a wrapper would sit
-            // below the editor element in the flow and carry it along).
+            // M10: the sliders menu's order ("Sort by"), the problems keep
+            // their indices.
+            let order = problems::sorted_order(
+                &problems
+                    .iter()
+                    .map(|p| (p.severity, p.range.start))
+                    .collect::<Vec<_>>(),
+                problems::problem_sort(cx),
+            );
+            let lines: Vec<SharedString> = {
+                let doc = self.document.read(cx);
+                problems
+                    .iter()
+                    .map(|p| {
+                        format!(":{}", doc.buffer.offset_to_point(p.range.start).row + 1).into()
+                    })
+                    .collect()
+            };
+            let mut rows: Vec<gpui::AnyElement> = Vec::with_capacity(count);
+            let n = order.len();
+            for (at, ix) in order.into_iter().enumerate() {
+                let p = &problems[ix];
+                let line = lines[ix].clone();
+                if expanded == Some(ix) {
+                    let place = (line, at == 0, at + 1 == n);
+                    rows.push(self.render_expanded_problem(ix, p, place, &theme, &m, cx));
+                    continue;
+                }
+                let message: SharedString = problems::one_line(&p.message).into();
+                rows.push(
+                    div()
+                        .h(px(m.problems_row_height))
+                        .flex()
+                        .items_center()
+                        .pl(px(m.problems_row_pad_left))
+                        .pr(px(m.problems_row_pad_right))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .mr(px(m.problems_row_text_x
+                                    - m.problems_row_pad_left
+                                    - m.icon_size))
+                                // M10: the other rows' icons are outlines
+                                // on Linux (`f-widget.png`).
+                                .child(problems::severity_icon(p.severity, false, &theme, &m)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.problems_card_text)
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .ml(px(m.problems_row_line_gap))
+                                .text_color(theme.problems_card_text_secondary)
+                                .child(line),
+                        )
+                        .id(ElementId::NamedInteger("problem-row".into(), ix as u64))
+                        .rounded(px(m.popup_row_radius))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_bg_hovered))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let problems = this.problems(cx);
+                            this.show_problem(ix, &problems, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
             let card = div()
                 .id("problems-card")
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
-                .text_color(theme.popup_text)
-                .occlude()
-                .absolute()
-                .top(px(card_top))
-                .right(px(m.problems_card_right))
                 .w(px(m.problems_card_width))
+                .occlude()
                 .child(
                     div()
                         .w_full()
@@ -1722,9 +1675,7 @@ impl EditorView {
                         .flex()
                         .flex_col()
                         .children(rows),
-                )
-                .into_any_element();
-            out.push(card);
+                );
             let hint = |label: &'static str, chord: Option<String>| {
                 div()
                     .flex()
@@ -1734,41 +1685,38 @@ impl EditorView {
                     .children(chord.map(|c| div().text_color(theme.text_primary).child(c)))
             };
             let hints = div()
-                .absolute()
-                .top(px(card_top + card_height + m.problems_hint_top))
-                .right(px(m.problems_card_right + m.problems_hint_right))
+                .mt(px(m.problems_hint_top))
+                .mr(px(m.problems_hint_right))
                 .flex()
                 .items_center()
                 .gap(px(m.problems_hint_gap))
-                .font_family(theme.ui_font.clone())
                 .text_size(px(m.problems_hint_font))
                 .whitespace_nowrap()
                 .child(hint("Next Problem", next_chord))
-                .child(hint("Previous Problem", prev_chord))
-                .into_any_element();
-            out.push(hints);
+                .child(hint("Previous Problem", prev_chord));
+            // M10: the card and the hints under it in one column (the
+            // expanded card's height follows its wrapped message).
+            out.push(
+                div()
+                    .absolute()
+                    .top(px(card_top))
+                    .right(px(m.problems_card_right))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(px(m.ui_font_size))
+                    .text_color(theme.popup_text)
+                    .child(card)
+                    .child(hints)
+                    .into_any_element(),
+            );
         }
         if self.problem_tooltip_shown {
-            if let Some(p) = self.problem_hovered.and_then(|ix| problems.get(ix)) {
-                let at = self.hover_position - self.last_bounds.origin;
-                let message: SharedString = p.message.clone().into();
-                out.push(
-                    ui(div())
-                        .absolute()
-                        .left(at.x)
-                        .top(at.y + px(m.tooltip_offset_y))
-                        .px(px(m.tooltip_pad_x))
-                        .py(px(m.tooltip_pad_y))
-                        .rounded(px(m.tooltip_radius))
-                        .bg(theme.tooltip_bg)
-                        .border_1()
-                        .border_color(theme.tooltip_border)
-                        .text_color(theme.tooltip_text)
-                        .line_height(px(m.tooltip_line))
-                        .whitespace_nowrap()
-                        .child(message)
-                        .into_any_element(),
-                );
+            if let Some(ix) = self.problem_hovered.filter(|ix| *ix < problems.len()) {
+                // M10: Fleet's card, not a tooltip.
+                let p = problems[ix].clone();
+                out.push(self.render_problem_hover(ix, &p, &theme, &m, window, cx));
             }
         }
         out
@@ -1785,6 +1733,15 @@ impl EditorView {
         let Some(range) = analysis::identifier_at(&doc.buffer, self.cursor.selection.head) else {
             return Vec::new();
         };
+        // Fleet boxes identifiers in code only: none in a plain-text file, none
+        // on a keyword (M10 editor forms: `col015` in `wide.txt`, `use` in `main.rs`).
+        if doc.language.is_none() || {
+            let byte = doc.buffer.char_to_byte(range.start);
+            doc.attribute_at(byte)
+                .is_some_and(|a| a.starts_with("keyword"))
+        } {
+            return Vec::new();
+        }
         let word = doc.buffer.slice(range);
         let version = doc.buffer.version();
         match &self.occurrences {
@@ -1873,7 +1830,7 @@ impl EditorView {
     /// Runs a command on this view's cursor and the shared buffer; the
     /// document tells every view, this one included, to repaint.
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Cursor, &mut Buffer)) {
-        if self.read_only {
+        if self.read_only || self.refuse_edit(cx) {
             return;
         }
         let cursor = &mut self.cursor;
@@ -1901,10 +1858,10 @@ impl EditorView {
     }
 
     fn rows_per_page(&self) -> usize {
-        let h = self.last_bounds.size.height;
-        ((h / self.line_height()).floor() as usize)
-            .saturating_sub(1)
-            .max(1)
+        page_rows(
+            f32::from(self.last_bounds.size.height),
+            f32::from(self.line_height()),
+        )
     }
 
     // ---- folds and the map ----------------------------------------------------
@@ -1925,6 +1882,10 @@ impl EditorView {
                 vec![(*row, rows)]
             }
             None => Vec::new(),
+        };
+        let blocks = match &self.embed {
+            Some(embed) => embed::with_fillers(blocks, &embed.fillers),
+            None => blocks,
         };
         if self.map.blocks != blocks {
             self.map.blocks = blocks;
@@ -1958,16 +1919,29 @@ impl EditorView {
         // The inlay hints (`editor.showInlayHints`); none in a bare view.
         let shown = self.options.inlay_hints && !self.bare;
         let theme = cx.global::<Theme>();
+        // Fleet's hints are in `editor.interline.text.default`, as its code
+        // vision (M10 pass: `#68696A` on the editor's `#18191B`).
         let color = if Skin::current(cx) == Skin::Tui {
             theme.text_tertiary
         } else {
-            theme.text_secondary
+            theme.interline_text
         };
-        let hints_for = shown.then(|| (doc.inlay_generation(), version, wrap_cols));
+        // Fleet's pixel gaps beside the hints, counted in the editor's cell;
+        // none on the tui grid (`TextMetrics::on_grid`).
+        let pads = inlay::Pads {
+            before: self.tm.inlay_hint_gap_before,
+            after: self.tm.inlay_hint_gap_after,
+            parameter: self.tm.inlay_hint_gap_parameter,
+            cell: f32::from(self.space_width()),
+        };
+        let hints_for = shown.then(|| {
+            let key = [pads.before, pads.after, pads.parameter, pads.cell].map(f32::to_bits);
+            (doc.inlay_generation(), version, wrap_cols, key)
+        });
         let mut rewrap = false;
         if self.map.hints_for != hints_for {
             let hints = if shown { doc.inlay_hints() } else { &[] };
-            let hints = inlay::Hints::new(hints, buffer, wrap_cols, color);
+            let hints = inlay::Hints::new(hints, buffer, wrap_cols, pads, color);
             rewrap = wrap_cols.is_some() && self.map.hints != hints;
             self.map.hints = hints;
             self.map.hints_for = hints_for;
@@ -2067,6 +2041,9 @@ impl EditorView {
 
     /// Folds the block whose head is `row`.
     fn fold_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.embed.is_some() {
+            return;
+        }
         let fold = self.document.update(cx, |doc, _| {
             doc.folds()
                 .iter()
@@ -2153,16 +2130,41 @@ impl EditorView {
                 .unwrap_or(row),
         );
         let bottom = self.map.top(row) + lh;
+        if self.embed.is_some() {
+            // A hosted view never scrolls itself: its host follows the caret
+            // (the conflict card's result did not, M10 walkthrough).
+            let y = self.last_bounds.origin.y;
+            self.embed_reveal.set(Some((y + top, y + bottom)));
+            return;
+        }
         let height = self.last_bounds.size.height;
         if height <= px(0.) {
             return;
         }
-        // Sticky lines cover the top rows; keep the caret below them.
-        let sticky = lh * self.sticky_rows.len() as f32;
-        if top < self.scroll_y + sticky {
-            self.scroll_y = (top - sticky).max(px(0.));
-        } else if bottom > self.scroll_y + height {
-            self.scroll_y = bottom - height;
+        // Sticky lines cover the top rows; keep the caret below them, and Fleet's
+        // margins of whole rows above and below it where the view has room for them.
+        // Only the sticky headers above the caret's line can stick over it (the
+        // last frame's may belong to a scope the caret has left: Page Up from the
+        // end of `main.rs` to line 5 keeps Fleet's one row of margin, M10).
+        let sticky = lh * self.sticky_rows.iter().filter(|r| **r < point.row).count() as f32;
+        let (above, below) = if height
+            >= lh * (EDITOR_SCROLL_MARGIN_TOP_LINES + EDITOR_SCROLL_MARGIN_BOTTOM_LINES + 1.)
+                + sticky
+        {
+            (
+                lh * EDITOR_SCROLL_MARGIN_TOP_LINES,
+                lh * EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
+            )
+        } else {
+            (px(0.), px(0.))
+        };
+        // The find bar's band covers the view's top as sticky lines do.
+        let covered = sticky + self.top_inset;
+        if top < self.scroll_y + covered + above {
+            self.scroll_y = (top - covered - above).max(self.min_scroll_y());
+        } else if bottom + below > self.scroll_y + height {
+            let max = self.max_scroll_y(cx);
+            self.scroll_y = (bottom + below - height).min(max.max(bottom - height));
         }
     }
 
@@ -2179,7 +2181,7 @@ impl EditorView {
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
         let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.map.top(row) - (height - lh) / 2.).clamp(px(0.), max);
+        self.scroll_y = (self.map.top(row) - (height - lh) / 2.).clamp(self.min_scroll_y(), max);
     }
 
     fn center_cursor(&mut self, cx: &App) {
@@ -2189,22 +2191,34 @@ impl EditorView {
         let row = self.map.display_row(point.row, point.column);
         let height = self.last_bounds.size.height;
         if height <= px(0.) {
+            // A view not laid out yet (a file Goto opened at a line, M10
+            // walkthrough): centred at its first frame.
+            self.center_pending = true;
             return;
         }
         let top = self.map.top(row);
-        if top < self.scroll_y || top + lh > self.scroll_y + height {
+        // A row under the find bar's band is out of view (Fleet scrolls a
+        // match there into the band's room, M10 editor forms).
+        if top < self.scroll_y + self.top_inset || top + lh > self.scroll_y + height {
             let max = self.max_scroll_y(cx);
-            self.scroll_y = (top - height / 2.).clamp(px(0.), max);
+            self.scroll_y = (top - height / 2.).clamp(self.min_scroll_y(), max);
         }
     }
 
     /// The scrollable extent: the display rows plus Fleet's overscroll past the end.
     fn content_height(&self) -> Pixels {
+        if self.embed.is_some() {
+            // A hosted view is as tall as its rows (`editor/embed.rs`).
+            return self.map.top(self.map.total);
+        }
         self.map.top(self.map.total) + self.line_height() * EDITOR_OVERSCROLL_LINES
     }
 
     fn max_scroll_y(&mut self, cx: &App) -> Pixels {
         self.sync_map(cx);
+        if self.embed.is_some() {
+            return px(0.);
+        }
         (self.content_height() - self.last_bounds.size.height).max(px(0.))
     }
 
@@ -2218,6 +2232,10 @@ impl EditorView {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        // Fleet hides the hovered row's breakpoint hint once the caret moves,
+        // until the pointer moves again (M10 editor forms, `fold`, `folded-caret`).
+        self.hovered_row = None;
+        self.confine_rename(cx);
         self.reveal_carets(cx);
         self.scroll_to_cursor(cx);
         self.restart_blink(cx);
@@ -2315,17 +2333,17 @@ impl EditorView {
         self.go(cx, |c, b| c.move_line_end(b, true));
         self.after_move(cx);
     }
+    // Fleet's Page Up and Page Down move the caret a page and scroll only as
+    // far as the caret's margins need (M10 editor forms, `scroll`: from line 1
+    // the caret goes to 33 and the view to lines 4-35).
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows_per_page();
         self.move_vertical(-(rows as isize), false, cx);
-        self.scroll_y = (self.scroll_y - self.line_height() * rows as f32).max(px(0.));
         self.after_move(cx);
     }
     fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows_per_page();
         self.move_vertical(rows as isize, false, cx);
-        let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.scroll_y + self.line_height() * rows as f32).min(max);
         self.after_move(cx);
     }
     fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2449,10 +2467,12 @@ impl EditorView {
         self.after_edit(cx);
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.smart_after_history();
         self.edit(cx, |c, b| c.undo(b));
         self.after_edit(cx);
     }
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.smart_after_history();
         self.edit(cx, |c, b| c.redo(b));
         self.after_edit(cx);
     }
@@ -2758,6 +2778,22 @@ impl EditorView {
         }
     }
 
+    /// The find bar's band (`top_inset`): opening it leaves the view where it
+    /// was and adds the band to the scroll range above the text, as Fleet's
+    /// thumb shows (M10 editor forms, `find`); closing it takes the band away.
+    pub fn set_top_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.top_inset != inset {
+            self.top_inset = inset;
+            self.scroll_y = self.scroll_y.max(-inset);
+            cx.notify();
+        }
+    }
+
+    /// The top of the scroll range: the find bar's band above the first line.
+    fn min_scroll_y(&self) -> Pixels {
+        -self.top_inset
+    }
+
     pub fn set_search(&mut self, search: Option<Search>, cx: &mut Context<Self>) {
         if self.search != search {
             self.search = search;
@@ -2864,7 +2900,7 @@ impl EditorView {
                 if height > px(0.) && end > self.scroll_y + height {
                     let max = self.max_scroll_y(cx);
                     let line_top = self.map.top(start.saturating_sub(1));
-                    self.scroll_y = (end - height).min(line_top).clamp(px(0.), max);
+                    self.scroll_y = (end - height).min(line_top).clamp(self.min_scroll_y(), max);
                 }
             }
         }
@@ -3458,7 +3494,11 @@ impl EditorView {
     }
 
     fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(self.line_height());
+        let mut delta = event.delta.pixel_delta(self.line_height());
+        if self.embed.is_some() {
+            // The host scrolls a hosted view up and down.
+            delta.y = px(0.);
+        }
         if let Some(cell) = self.tm.cell {
             // The tui grid: a trackpad's deltas gather until they make a
             // whole row (or column), and the view moves by those.
@@ -3482,7 +3522,7 @@ impl EditorView {
             return;
         }
         let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.scroll_y - delta.y).clamp(px(0.), max);
+        self.scroll_y = (self.scroll_y - delta.y).clamp(self.min_scroll_y(), max);
         if self.options.soft_wrap {
             self.scroll_x = px(0.);
         } else {
@@ -3724,14 +3764,22 @@ impl EditorView {
                 .iter()
                 .position(|p| p.range.start <= head && head <= p.range.end.max(p.range.start + 1));
             let expanded = at_caret.or(self.problem_expanded.filter(|ix| *ix < count));
-            let fixes: Vec<String> = match (&self.smart.fixes, expanded) {
-                (Some((for_ix, titles)), Some(ix)) if *for_ix == ix => titles.clone(),
-                _ => Vec::new(),
-            };
+            let fixes: Vec<String> = expanded
+                .and_then(|ix| self.fix_titles(ix).cloned())
+                .unwrap_or_default();
+            // M10: in the sliders menu's order.
+            let order = problems::sorted_order(
+                &problems
+                    .iter()
+                    .map(|p| (p.severity, p.range.start))
+                    .collect::<Vec<_>>(),
+                problems::problem_sort(cx),
+            );
             let doc = self.document.read(cx);
             let mut widest = 0;
             let mut lines: Vec<gpui::AnyElement> = Vec::new();
-            for (ix, p) in problems.iter().enumerate() {
+            for ix in order {
+                let p = &problems[ix];
                 let at = doc.buffer.offset_to_point(p.range.start);
                 let loc = format!("{}:{}", at.row + 1, at.column + 1);
                 let message = p.message.lines().next().unwrap_or("").to_string();
@@ -3842,11 +3890,27 @@ impl EditorView {
                 .flex_col()
                 .children(lines)
                 .into_any_element();
+            // M10: Fleet's sliders as a ` ≡ ` on the frame, its "Sort by"
+            // menu under it.
+            let sort = div()
+                .id("problems-sort")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .text_color(theme.text_secondary)
+                .hover(|s| s.bg(theme.list_bg_hovered))
+                .child(" ≡ ")
+                .on_click(cx.listener(|_, e: &gpui::ClickEvent, _, cx| {
+                    let at = e.position();
+                    cx.emit(EditorEvent::ProblemsSortMenu {
+                        at: point(at.x, at.y + px(Cell::current(cx).h)),
+                    });
+                }))
+                .into_any_element();
             let mut b = skin::boxed(
                 cell,
                 cols,
                 rows,
-                vec![skin::title(parts.join(", "), theme.popup_text)],
+                vec![skin::title(parts.join(", "), theme.popup_text), sort],
                 Vec::new(),
                 body,
                 theme.popup_bg,
@@ -4495,6 +4559,77 @@ fn paint_breakpoint(
 /// A line's wash on the Fleet skin (the current line, the execution
 /// point): from `current_line_left` in from the island's edge `left` to
 /// `right`, its left corners rounded (batch 13).
+/// How long the caret glides (`editor.caretSmoothAnimation`): Fleet's Outline
+/// caret was 97.6 % of its way 44 ms after its first moved frame and home
+/// 44 ms later (M10 editor forms, frames 44 ms apart); an estimate.
+const CARET_GLIDE_MS: f32 = 60.;
+
+/// A caret's glide: where it left from, where it goes, since when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Glide {
+    from: (f32, f32),
+    to: (f32, f32),
+    start: std::time::Instant,
+}
+
+/// Fleet's ease out: fast at first, settling at the end.
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}
+
+/// Where the caret shows at `now` on its way to `target`, and the glide to
+/// keep: a new target starts a glide from where the caret shows; the first
+/// target (no glide yet) and an arrival show it in place.
+fn glide_step(
+    glide: Option<Glide>,
+    target: (f32, f32),
+    now: std::time::Instant,
+) -> (Option<Glide>, (f32, f32)) {
+    let at = |g: &Glide| {
+        let t = now.saturating_duration_since(g.start).as_secs_f32() * 1000. / CARET_GLIDE_MS;
+        let k = ease_out(t);
+        (
+            g.from.0 + (g.to.0 - g.from.0) * k,
+            g.from.1 + (g.to.1 - g.from.1) * k,
+        )
+    };
+    match glide {
+        None => (
+            Some(Glide {
+                from: target,
+                to: target,
+                start: now,
+            }),
+            target,
+        ),
+        Some(g) if g.to == target => {
+            let shown = at(&g);
+            (Some(g), shown)
+        }
+        Some(g) => {
+            let from = at(&g);
+            (
+                Some(Glide {
+                    from,
+                    to: target,
+                    start: now,
+                }),
+                from,
+            )
+        }
+    }
+}
+
+/// The rows Page Up and Page Down move the caret: the view's rows, a part
+/// row counted (Fleet: 32 in a 696 px view of 22 px rows, M10 editor forms).
+fn page_rows(height: f32, line_height: f32) -> usize {
+    if line_height <= 0. {
+        return 1;
+    }
+    ((height / line_height - 0.01).ceil() as usize).max(1)
+}
+
 fn line_wash(
     left: Pixels,
     right: Pixels,
@@ -4527,13 +4662,16 @@ fn execution_wash(theme: &Theme, top: bool) -> Hsla {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The rename's field is beside the editor, out of reach of its keys
-        // and actions, and after it, for the place it has just drawn.
-        div()
+        // M10: a file too big to read shows Fleet's empty state instead.
+        if let Some(state) = self.render_big_file(window, cx) {
+            return div().relative().size_full().child(state);
+        }
+        // M10: a running rename catches its keys first (`editor/rename.rs`).
+        let editor = div()
             .relative()
             .size_full()
-            .child(self.render_editor(window, cx))
-            .children(self.rename_anchor(cx))
+            .child(self.render_editor(window, cx));
+        self.wrap_for_rename(editor, cx)
     }
 }
 
@@ -4545,7 +4683,10 @@ impl EditorView {
                 self.render_status_popup_tui(cell, cx),
                 self.render_problems_tui(cell, window, cx),
             ),
-            None => (self.render_status_popup(cx), self.render_problems(cx)),
+            None => (
+                self.render_status_popup(cx),
+                self.render_problems(window, cx),
+            ),
         };
         let smart = match self.rename {
             Some(_) => Vec::new(),
@@ -4554,13 +4695,20 @@ impl EditorView {
         let breakpoint_tips = self.render_breakpoint_tips(cx);
         let mark_tips = self.render_mark_tips(cx);
         let expansion = self.render_macro_expansion(window, cx);
+        let read_only_card = self.render_read_only_hint(window, cx);
+        let marker_chips = self.render_marker_chips(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
             .relative()
             .children(status_popup)
-            .key_context("Editor")
+            .key_context(if self.quick_fixes_open() {
+                "Editor QuickFixes"
+            } else {
+                "Editor"
+            })
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::toggle_quick_fixes_preview))
             .on_action(cx.listener(Self::go_to_next_problem))
             .on_action(cx.listener(Self::go_to_previous_problem))
             .on_action(cx.listener(Self::smart_move_up))
@@ -4599,7 +4747,11 @@ impl EditorView {
             .on_action(cx.listener(Self::newline_below))
             .on_action(cx.listener(Self::newline_above))
             .on_action(cx.listener(Self::smart_tab))
-            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::snippet_outdent))
+            .on_action(cx.listener(Self::next_placeholder))
+            .on_action(cx.listener(Self::previous_placeholder))
+            .on_action(cx.listener(Self::drop_placeholder))
+            .on_action(cx.listener(Self::insert_snippet_at_prefix))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::copy))
@@ -4635,6 +4787,8 @@ impl EditorView {
             .children(problems)
             .children(smart)
             .children(expansion)
+            .children(read_only_card)
+            .children(marker_chips)
     }
 }
 
@@ -4773,7 +4927,9 @@ pub fn styled_line(
 }
 
 /// Shapes one display line. `spans` are the highlight spans that overlap
-/// the line, in source bytes relative to the line's start.
+/// the line, in source bytes relative to the line's start. Its hints'
+/// pixel gaps are in the glyphs' places (`inlay::pad_layout`), so every x
+/// read from it has them.
 fn shape_display_line(
     line: &DisplayLine,
     spans: &[(Range<usize>, &'static str)],
@@ -4783,12 +4939,14 @@ fn shape_display_line(
     window: &mut Window,
 ) -> ShapedLine {
     let runs = line_runs(line, spans, theme, options);
-    window.text_system().shape_line(
+    let mut shaped = window.text_system().shape_line(
         SharedString::from(line.text.clone()),
         px(font_size),
         &runs,
         None,
-    )
+    );
+    inlay::pad_layout(&mut shaped, line);
+    shaped
 }
 
 /// The text runs of a display line: the plain editor font, with each
@@ -4937,6 +5095,11 @@ enum BoxKind {
     /// M9: a span related to a problem (`annotations::SpanLabel`): a thin
     /// underline in its severity's colour, dotted on the tui grid.
     Related(Severity),
+    /// M10: a snippet session's tabstop, framed; `true` for the current one.
+    Snippet(bool),
+    /// M10: the name being renamed, framed over the rows
+    /// (`rename::paint_rename`).
+    Rename,
 }
 
 /// The folded mark on a head row: the display byte it sits after, and the
@@ -4958,7 +5121,7 @@ struct LaidOutRow {
     number: Option<ShapedLine>,
     boxes: Vec<(Range<usize>, BoxKind)>,
     /// Indent-guide columns, and whether each is the caret block's.
-    guides: Vec<(usize, bool)>,
+    guides: Vec<(f32, bool)>,
     /// A fold chevron: open, or folded.
     chevron: Option<bool>,
     /// The row carries a run icon (`run_rows`).
@@ -4981,7 +5144,8 @@ struct LaidOutRow {
 }
 
 struct BlameLayout {
-    label: Option<ShapedLine>,
+    date: Option<ShapedLine>,
+    author: Option<ShapedLine>,
     color: Hsla,
 }
 
@@ -5025,6 +5189,8 @@ pub struct Prepaint {
     /// row with whether it is the top frame.
     breakpoints: Vec<(usize, Look)>,
     execution: Option<(usize, bool)>,
+    /// M10: the inline rename's pill.
+    rename_pill: Option<rename::Pill>,
 }
 
 impl Prepaint {
@@ -5098,13 +5264,23 @@ impl Element for EditorElement {
     ) -> Self::PrepaintState {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let theme = cx.global::<Theme>().clone();
-        let mut options = ViewOptions::from(&cx.global::<AppSettings>().settings);
+        // M10: a file's view follows its workspace's settings (its
+        // `.fleet/settings.json` over the user's).
+        let path = self.editor.read(cx).path(cx);
+        let mut options = ViewOptions::from(match &path {
+            Some(path) => crate::settings::for_path(cx, path),
+            None => &cx.global::<AppSettings>().settings,
+        });
         if self.editor.read(cx).bare {
             options.file_status = false;
             options.scrollbar_marks = false;
             options.inline_problems = false;
             options.gutter_marks = false;
             options.coverage = false;
+        }
+        let embed = self.editor.read(cx).embed.clone();
+        if embed.is_some() {
+            embed::embed_options(&mut options);
         }
         let mut tm = TextMetrics::current(cx);
         let lines = self.editor.read(cx).document.read(cx).buffer.line_count();
@@ -5134,9 +5310,55 @@ impl Element for EditorElement {
             // Fleet's gutter holds the line count's digits in the editor font.
             tm = tm.with_number_column(gutter_digits(lines, true), f32::from(space_width));
         }
+        if let Some(embed) = &embed {
+            tm = embed::embed_metrics(tm, embed);
+        }
+        // The blame column follows its text (M10 git pass): laid out before
+        // the view reads its text offset.
+        let blame_now = blame::now();
+        let blame_column = self.editor.read(cx).blame.clone().map(|lines| {
+            let ui = cx.global::<Metrics>();
+            let setting = match tm.cell {
+                Some(cell) => blame::Setting {
+                    font: editor_font(FontWeight(options.font_weight), false, &theme, &options),
+                    size: px(cell.font_size),
+                    color: theme.text_tertiary,
+                    cell_w: Some(cell.w),
+                    text_x: 0.,
+                    author_gap: 0.,
+                    text_end: 0.,
+                },
+                None => blame::Setting {
+                    font: Font {
+                        family: theme.ui_font.clone(),
+                        features: FontFeatures::default(),
+                        fallbacks: None,
+                        weight: FontWeight::NORMAL,
+                        style: FontStyle::Normal,
+                    },
+                    size: px(ui.ui_font_size),
+                    color: theme.text_tertiary,
+                    cell_w: None,
+                    text_x: tm.blame_text_x,
+                    author_gap: tm.blame_author_gap,
+                    text_end: tm.blame_text_end,
+                },
+            };
+            blame::column(&lines, blame_now, &setting, window)
+        });
+        if let Some(column) = &blame_column {
+            tm.blame_width = column.width;
+            tm.blame_date_width = column.date_width;
+            tm.blame_author_x = column.author_x;
+        }
         let settings = cx.global::<AppSettings>().settings.clone();
         let lh = px(tm.line_height);
         let focused = self.editor.read(cx).focus_handle.is_focused(window);
+        if embed.is_some() && !focused {
+            // Fleet's result pane shows the caret's line only while it has
+            // the focus (merge-03 against merge-08).
+            options.active_line = false;
+        }
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -5155,7 +5377,9 @@ impl Element for EditorElement {
             // A zoom or font change keeps the same first line in view.
             if editor.tm != tm {
                 // A new view's map has no rows' height yet (and the gutter
-                // its line count gives can differ from `new`'s).
+                // its line count gives can differ from `new`'s). Scrolled
+                // into the find bar's band, the band's offset stays as it is.
+                let above = editor.scroll_y.min(px(0.));
                 let first = editor.map.row_at(editor.scroll_y);
                 let height = editor.map.height(first);
                 let into = if height > px(0.) {
@@ -5166,7 +5390,11 @@ impl Element for EditorElement {
                 editor.tm = tm;
                 editor.map.lh = tm.line_height;
                 editor.map.lens_h = tm.code_vision_height;
-                editor.scroll_y = editor.map.top(first) + editor.map.height(first) * into;
+                editor.scroll_y = if above < px(0.) {
+                    above
+                } else {
+                    editor.map.top(first) + editor.map.height(first) * into
+                };
             }
             editor.space_px = space_width;
             if editor.options != options {
@@ -5230,6 +5458,20 @@ impl Element for EditorElement {
             )
         });
         let run_rows: Vec<(usize, usize)> = self.editor.update(cx, |e, cx| e.run_rows(cx));
+        // M10: a snippet session's tabstops.
+        let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
+        // M10: the marker lines' chips stand where a line-end note would.
+        let chip_rows: Vec<usize> = self.editor.update(cx, |e, cx| {
+            e.marker_blocks(cx)
+                .iter()
+                .flat_map(|b| [b.start, b.end])
+                .collect()
+        });
+        // M10: the name being renamed, framed, and the pill after its line.
+        let rename_name = self
+            .editor
+            .update(cx, |e, cx| e.rename_boxes(cx).map(|(name, _)| name));
+        let rename_pill = self.editor.read(cx).rename_pill(&tm, window, cx);
         // M9: a coverage run this document has not looked at yet: the
         // store's generation and this file's lines in it.
         let new_coverage = options
@@ -5251,32 +5493,18 @@ impl Element for EditorElement {
         let mut problem_mark_rows = Vec::new();
         let mut sticky = Vec::new();
         let total_rows = map.total;
-        // The blame column (ninth pass): 13 px UI text in the secondary colour.
+        // The blame column (`editor/blame.rs`), its words laid out above.
         let blame_lines = self.editor.read(cx).blame.clone();
-        let today = today_days();
-        let ui_font_size = cx.global::<Metrics>().ui_font_size;
+        let blame_hunks = blame_lines
+            .as_ref()
+            .map(|_| document.read(cx).hunks.clone())
+            .unwrap_or_default();
         let ui_font = Font {
             family: theme.ui_font.clone(),
             features: FontFeatures::default(),
             fallbacks: None,
             weight: FontWeight::NORMAL,
             style: FontStyle::Normal,
-        };
-        let shape_blame = |text: String, window: &mut Window| {
-            let text = SharedString::from(text);
-            window.text_system().shape_line(
-                text.clone(),
-                px(ui_font_size),
-                &[TextRun {
-                    len: text.len(),
-                    font: ui_font.clone(),
-                    color: theme.text_secondary,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
         };
         let number_font = editor_font(FontWeight(options.font_weight), false, &theme, &options);
         let shape_number = |text: String, color: Hsla, window: &mut Window| {
@@ -5354,6 +5582,12 @@ impl Element for EditorElement {
                 .iter()
                 .map(|r| (r.clone(), *occurrence_kind))
                 .collect();
+            boxes.extend(
+                snippet_boxes
+                    .iter()
+                    .map(|(r, current)| (r.clone(), BoxKind::Snippet(*current))),
+            );
+            boxes.extend(rename_name.clone().map(|r| (r, BoxKind::Rename)));
             if selections.len() == 1 && selections[0].0.is_empty() {
                 let byte = doc.buffer.char_to_byte(caret);
                 let pair = doc
@@ -5412,6 +5646,10 @@ impl Element for EditorElement {
             } else {
                 Default::default()
             };
+            let mut notes = notes;
+            for row in &chip_rows {
+                notes.remove(row);
+            }
             if options.gutter_marks {
                 let placed: Vec<(usize, crate::annotations::GutterMark)> = doc
                     .gutter_marks()
@@ -5613,33 +5851,39 @@ impl Element for EditorElement {
                 });
                 let blame = blame_lines.as_ref().and_then(|lines| {
                     let line = lines.get(row)?;
-                    let color = if line.uncommitted {
-                        theme.git_added_bg
-                    } else {
-                        theme.git_blame_bg
+                    let words = blame_column
+                        .as_ref()
+                        .and_then(|c| c.commits.get(&line.short_id))
+                        .filter(|_| !line.uncommitted);
+                    // An uncommitted row's bar is its line status's colour;
+                    // a commit's fades with its age.
+                    let color = match words {
+                        Some(words) => blame::bar_color(
+                            theme.git_blame_bg,
+                            words.age,
+                            crate::theme::metrics::BLAME_FADE_DAYS,
+                            crate::theme::metrics::BLAME_FADE_FLOOR,
+                        ),
+                        None => blame::uncommitted_color(
+                            blame_hunks
+                                .iter()
+                                .find(|h| h.rows > 0 && hunk_covers(h, row))
+                                .map(|h| h.kind),
+                            &theme,
+                        ),
                     };
                     // A chunk is a run of rows from one commit; its first row
-                    // carries the label.
-                    let head = seg == 0
-                        && (row == 0
-                            || lines.get(row - 1).is_none_or(|prev| {
-                                prev.short_id != line.short_id
-                                    || prev.uncommitted != line.uncommitted
-                            }));
-                    let label = match tm.cell {
-                        // The tui column: `author 2d` in its cells, mono.
-                        Some(_) if head && !line.uncommitted => {
-                            let age = blame_days(&line.date)
-                                .map(|d| short_age(today - d))
-                                .unwrap_or_default();
-                            let text = blame_cell_label(&line.author, &age, TUI_BLAME_COLS - 1);
-                            Some(shape_number(text, theme.text_secondary, window))
-                        }
-                        Some(_) => None,
-                        None if head => line.label().map(|text| shape_blame(text, window)),
-                        None => None,
+                    // carries the date and the author.
+                    let head = seg == 0 && blame::chunk_head(lines, row);
+                    let (date, author) = match words.filter(|_| head) {
+                        Some(w) => (Some(w.date.clone()), Some(w.author.clone())),
+                        None => (None, None),
                     };
-                    Some(BlameLayout { label, color })
+                    Some(BlameLayout {
+                        date,
+                        author,
+                        color,
+                    })
                 });
                 let char_end = char_start + seg_cols.end;
                 let seg_char_start = char_start + seg_cols.start;
@@ -5649,7 +5893,11 @@ impl Element for EditorElement {
                     .filter(|(r, kind)| {
                         let at_end =
                             matches!(kind, BoxKind::Problem(_)) && last_seg && r.start == char_end;
-                        (r.start < char_end || at_end) && r.end > seg_char_start
+                        // M10: an empty tabstop shows where it is, ends included.
+                        let empty_stop = matches!(kind, BoxKind::Snippet(_) | BoxKind::Rename)
+                            && r.is_empty()
+                            && (seg_char_start..=char_end).contains(&r.start);
+                        empty_stop || ((r.start < char_end || at_end) && r.end > seg_char_start)
                     })
                     .map(|(r, kind)| {
                         let a = r.start.clamp(seg_char_start, char_end) - seg_char_start;
@@ -5736,21 +5984,22 @@ impl Element for EditorElement {
                     let Some((_, row_lenses)) = vision.iter().find(|(r, _)| *r == row) else {
                         continue;
                     };
-                    let mut column = 0;
+                    let mut indent = 0;
                     for c in doc.buffer.line(row).chars() {
                         match c {
-                            ' ' => column += 1,
-                            '\t' => column += tab_width - column % tab_width.max(1),
+                            ' ' => indent += 1,
+                            '\t' => indent += tab_width - indent % tab_width.max(1),
                             _ => break,
                         }
                     }
+                    let mut column = indent as f32;
                     if !map.hints.row(row).is_empty() {
                         let source = doc.buffer.line(row);
                         let cols = map.shown_cols(&doc.buffer, row, 0);
                         let line = map.display_line(&doc.buffer, row, &source, &cols);
-                        column = line.drawn_column(column, false);
+                        column = line.drawn_column(indent, false);
                     }
-                    let mut x = space_width * column as f32;
+                    let mut x = space_width * column;
                     let mut entries = Vec::new();
                     for (ix, lens) in row_lenses.iter().enumerate() {
                         let color = if lens_hovered == Some((row, ix)) {
@@ -5817,8 +6066,7 @@ impl Element for EditorElement {
             .iter()
             .map(|(_, p)| map.display_row(p.row, p.column))
             .collect();
-        self.editor.update(cx, |editor, cx| {
-            editor.place_rename(&rows, sticky.len(), cx);
+        self.editor.update(cx, |editor, _| {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
             editor.hinted_rows = hinted_rows;
@@ -5880,6 +6128,7 @@ impl Element for EditorElement {
             lenses,
             breakpoints,
             execution,
+            rename_pill,
         }
     }
 
@@ -5909,6 +6158,17 @@ impl Element for EditorElement {
         let text_x = origin_x + px(tm.gutter_width) - prepaint.scroll_x;
         let number_right = origin_x + px(tm.gutter_number_right);
         let right = bounds.origin.x + bounds.size.width;
+        // The current line's wash starts past the blame column's bar while
+        // the column is shown (M10 git pass), at the island's edge else.
+        let wash_left = |laid: &LaidOutRow| {
+            if laid.blame.is_some() && tm.cell.is_none() {
+                origin_x
+                    + px(tm.blame_bar_x + tm.blame_bar_width + tm.blame_wash_gap
+                        - tm.current_line_left)
+            } else {
+                bounds.origin.x
+            }
+        };
         let buffer_rows: Vec<(usize, usize)> = {
             let document = self.editor.read(cx).document.read(cx);
             prepaint
@@ -5921,8 +6181,65 @@ impl Element for EditorElement {
                 .collect()
         };
         let caret_rows: Vec<usize> = prepaint.selections.iter().map(|(_, p)| p.row).collect();
+        // `editor.caretSmoothAnimation`: one caret glides to its new place (the
+        // block caret, which Fleet moves at once, does not).
+        let glide_offset = {
+            let target = (options.smooth_caret
+                && tm.cell.is_none()
+                && options.caret_shape != CaretShape::Block
+                && prepaint.selections.len() == 1)
+                .then(|| {
+                    let (_, p) = &prepaint.selections[0];
+                    prepaint.rows.iter().find_map(|laid| {
+                        let on_row = p.row == laid.row
+                            && (laid.cols.contains(&p.column)
+                                || (p.column == laid.cols.end
+                                    && !next_segment_owns(prepaint, laid, p.column)));
+                        on_row.then(|| {
+                            let x = laid.shaped.x_for_index(
+                                laid.line.display_byte_for_char(p.column - laid.cols.start),
+                            );
+                            let indent = if laid.continuation {
+                                tm.wrap_indent
+                            } else {
+                                0.
+                            };
+                            (
+                                f32::from(x) + indent,
+                                f32::from(prepaint.map.top(laid.display)),
+                            )
+                        })
+                    })
+                })
+                .flatten();
+            let now = std::time::Instant::now();
+            let shown = self.editor.update(cx, |e, _| match target {
+                Some(target) => {
+                    let glide = e.caret_glide.take();
+                    let (glide, shown) = glide_step(glide, target, now);
+                    e.caret_glide = glide;
+                    shown
+                }
+                None => {
+                    e.caret_glide = None;
+                    (0., 0.)
+                }
+            });
+            match target {
+                Some(target) if shown != target => {
+                    window.request_animation_frame();
+                    point(px(shown.0 - target.0), px(shown.1 - target.1))
+                }
+                _ => point(px(0.), px(0.)),
+            }
+        };
         let device_px = px(1. / window.scale_factor());
         let sticky_count = prepaint.sticky.len();
+        // M10: an unmerged file's marker blocks (`editor/markers.rs`).
+        let (marker_rows, marker_block_rows) = self.editor.update(cx, |e, cx| {
+            let blocks = e.marker_blocks(cx);
+            (markers::washed_rows(&blocks), markers::block_rows(&blocks))
+        });
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if let Some(cell) = tm.cell {
                 paint_tui(
@@ -5949,14 +6266,15 @@ impl Element for EditorElement {
             // `editor.guides`: the rulers, behind everything.
             if options.show_guides {
                 window.with_content_mask(Some(text_mask), |window| {
+                    // 1 px on whole device pixels, centred on the column's edge, in
+                    // `editor.indentGuide` at half strength (M10 editor forms, `wrap`:
+                    // Fleet's 1061.5-1062.5, `#262729`, the key's white at 0x21 halved).
+                    let width = crate::theme::device_line(window, 1.);
                     for col in &options.guides {
-                        let x = text_x + prepaint.space_width * *col as f32;
+                        let x = text_x + prepaint.space_width * *col as f32 - width / 2.;
                         window.paint_quad(fill(
-                            Bounds::new(
-                                point(x, bounds.origin.y),
-                                size(device_px, bounds.size.height),
-                            ),
-                            theme.indent_guide,
+                            Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height)),
+                            theme.indent_guide.opacity(0.5),
                         ));
                     }
                 });
@@ -5969,13 +6287,30 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
-            for (laid, (line_start, line_end)) in prepaint.rows.iter().zip(buffer_rows) {
+            for (ix, (laid, (line_start, line_end))) in
+                prepaint.rows.iter().zip(buffer_rows).enumerate()
+            {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
                 let row_text_x = if laid.continuation {
                     text_x + px(tm.wrap_indent)
                 } else {
                     text_x
                 };
+                // M10: a marker block's rows, washed `diff.conflict` past
+                // the bar in `editor.gitDiff.background.conflict` that
+                // stands where the line status does (merge-20).
+                if marker_rows.binary_search(&laid.row).is_ok() {
+                    let bar_x = bounds.origin.x + px(tm.line_status_x);
+                    let bar_w = px(tm.line_status_width);
+                    window.paint_quad(fill(
+                        Bounds::from_corners(point(bar_x + bar_w, y), point(right, y + lh)),
+                        theme.diff_conflict_bg,
+                    ));
+                    window.paint_quad(fill(
+                        Bounds::new(point(bar_x, y), size(bar_w, lh)),
+                        theme.git_conflict_bg,
+                    ));
+                }
                 // The current line's wash, across gutter and text alike, under
                 // everything else on the row (it stays under a selection).
                 if (options.active_line || prepaint.line_wash.is_some())
@@ -5983,19 +6318,39 @@ impl Element for EditorElement {
                 {
                     let color = if let Some(wash) = prepaint.line_wash {
                         wash
-                    } else if prepaint.focused {
+                    // M10: Fleet washes the line of a rename as unfocused
+                    // (`#28292B`, `rename-open-81.png`).
+                    } else if prepaint.focused && prepaint.rename_pill.is_none() {
                         theme.current_line_focused
                     } else {
                         theme.current_line
                     };
-                    let (wash, corners) = line_wash(bounds.origin.x, bounds.right(), y, lh, &tm);
+                    let (mut wash, mut corners) =
+                        line_wash(wash_left(laid), bounds.right(), y, lh, &tm);
+                    // Soft-wrapped, Fleet washes the line as one box over its display
+                    // rows, clear of the scrollbar and rounded at both ends (M10 pass,
+                    // `wrap`: 382-1266 x 98-164 for a line of three rows).
+                    if options.soft_wrap {
+                        let continued = prepaint
+                            .rows
+                            .get(ix + 1)
+                            .is_some_and(|next| next.row == laid.row && next.continuation);
+                        let r = px(tm.current_line_radius);
+                        wash.size.width = (wash.size.width - px(tm.scrollbar_thumb)).max(px(0.));
+                        corners = Corners {
+                            top_left: if laid.continuation { px(0.) } else { r },
+                            top_right: if laid.continuation { px(0.) } else { r },
+                            bottom_right: if continued { px(0.) } else { r },
+                            bottom_left: if continued { px(0.) } else { r },
+                        };
+                    }
                     window.paint_quad(fill(wash, color).corner_radii(corners));
                 }
                 // M8: the execution point's line, over the current line's wash
                 // and in its shape (batch 13: Fleet's row is `debug.currentFrame`
                 // over the current line when the caret is on it).
                 if let Some(top) = prepaint.execution_on(laid) {
-                    let (wash, corners) = line_wash(bounds.origin.x, bounds.right(), y, lh, &tm);
+                    let (wash, corners) = line_wash(wash_left(laid), bounds.right(), y, lh, &tm);
                     window
                         .paint_quad(fill(wash, execution_wash(&theme, top)).corner_radii(corners));
                 }
@@ -6003,7 +6358,10 @@ impl Element for EditorElement {
                 // each changed run, wider under the pointer and with its popup
                 // open; the open hunk's rows wash across the text.
                 for (ix, hunk) in hunks.iter().enumerate() {
-                    if !hunk_covers(hunk, laid.row) {
+                    // A marker block's rows show its own bar instead (merge-20).
+                    if !hunk_covers(hunk, laid.row)
+                        || marker_block_rows.binary_search(&laid.row).is_ok()
+                    {
                         continue;
                     }
                     if status_popup == Some(ix) {
@@ -6013,6 +6371,11 @@ impl Element for EditorElement {
                             Bounds::new(point(left, y), size(right - left, lh)),
                             theme.git_hunk_wash,
                         ));
+                    }
+                    // With the blame column shown the line status is its
+                    // bar's colour on uncommitted rows (M10 git pass).
+                    if laid.blame.is_some() {
+                        continue;
                     }
                     let width = if status_popup == Some(ix) {
                         tm.line_status_active_width
@@ -6094,20 +6457,66 @@ impl Element for EditorElement {
                             ));
                             continue;
                         }
+                        // M10: a tabstop's frame as Fleet draws it (the
+                        // forms probe, `snippets-rust-test-expanded.png`): a
+                        // 1 px line with square corners, the line's full
+                        // height, from 1 px left of the first glyph to the
+                        // end of the last; an empty tabstop or `$0` one cell
+                        // wide. `snippet.selected` for the active one,
+                        // `snippet` for the others.
+                        if *kind == BoxKind::Rename {
+                            continue;
+                        }
+                        if let BoxKind::Snippet(current) = kind {
+                            let zoom = cx.global::<Metrics>().zoom;
+                            let line = crate::theme::device_line(
+                                window,
+                                crate::theme::metrics::SNIPPET_BORDER * zoom,
+                            );
+                            let left = px(crate::theme::metrics::SNIPPET_LEFT_OUTSET * zoom);
+                            let color = if *current {
+                                theme.snippet_selected_border
+                            } else {
+                                theme.snippet_border
+                            };
+                            let (a, b) = if x1 <= x0 {
+                                (x0, x0 + prepaint.space_width)
+                            } else {
+                                (x0 - left, x1)
+                            };
+                            window.paint_quad(gpui::quad(
+                                Bounds::from_corners(
+                                    point(row_text_x + a, y),
+                                    point(row_text_x + b, y + lh),
+                                ),
+                                Corners::all(px(0.)),
+                                gpui::transparent_black(),
+                                line,
+                                color,
+                                gpui::BorderStyle::Solid,
+                            ));
+                            continue;
+                        }
                         let (color, inset, radius) = match kind {
                             BoxKind::Occurrence => (
                                 theme.occurrence_bg,
                                 px(tm.occurrence_inset),
                                 px(tm.occurrence_radius),
                             ),
+                            // Fleet washes the other entries as it does the
+                            // word under the caret (`#363739`, M10 pass), not
+                            // in `editor.rename.entries`.
                             BoxKind::RenameEntry => (
-                                theme.rename_entries_bg,
+                                theme.occurrence_bg,
                                 px(tm.occurrence_inset),
                                 px(tm.occurrence_radius),
                             ),
                             BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
                             BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
-                            BoxKind::Problem(_) | BoxKind::Related(_) => unreachable!(),
+                            BoxKind::Problem(_)
+                            | BoxKind::Related(_)
+                            | BoxKind::Snippet(_)
+                            | BoxKind::Rename => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -6158,7 +6567,7 @@ impl Element for EditorElement {
                     // Indent guides: one device pixel at each tab stop before the
                     // indent; the caret block's guide gets its colour painted over.
                     for (col, current) in &laid.guides {
-                        let x = text_x + prepaint.space_width * *col as f32;
+                        let x = text_x + prepaint.space_width * *col;
                         let guide = Bounds::new(point(x, y), size(device_px, lh));
                         window.paint_quad(fill(guide, theme.indent_guide));
                         if *current {
@@ -6190,26 +6599,25 @@ impl Element for EditorElement {
                         }
                     }
                 });
-                // The blame column (ninth pass): the chunk's bar on every row,
-                // its date and author on the first.
+                // The blame column (M10 git pass): the chunk's bar past the
+                // column on every row, its date (right-aligned) and author
+                // on the first.
                 if let Some(blame) = &laid.blame {
                     let column_x = origin_x - px(tm.blame_width);
                     window.paint_quad(fill(
                         Bounds::new(
-                            point(column_x + px(tm.blame_bar_x), y),
+                            point(origin_x + px(tm.blame_bar_x), y),
                             size(px(tm.blame_bar_width), lh),
                         ),
                         blame.color,
                     ));
-                    if let Some(label) = &blame.label {
-                        let _ = label.paint(
-                            point(column_x + px(tm.blame_text_x), y),
-                            lh,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
+                    if let Some(date) = &blame.date {
+                        let x = column_x + px(tm.blame_date_width) - date.width;
+                        let _ = date.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
+                    }
+                    if let Some(author) = &blame.author {
+                        let x = column_x + px(tm.blame_author_x);
+                        let _ = author.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
                     }
                 }
                 // Line number, right-aligned in the gutter. The hovered row
@@ -6404,7 +6812,8 @@ impl Element for EditorElement {
                             }
                             let x = laid.shaped.x_for_index(
                                 laid.line.display_byte_for_char(p.column - laid.cols.start),
-                            );
+                            ) + glide_offset.x;
+                            let y = y + glide_offset.y;
                             match options.caret_shape {
                                 CaretShape::Line => window.paint_quad(fill(
                                     Bounds::new(
@@ -6420,12 +6829,46 @@ impl Element for EditorElement {
                                     ),
                                     theme.editor_caret,
                                 )),
+                                // 1 px on whole device pixels: 2 at 200 % (M10 pass).
+                                CaretShape::Thin => window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(row_text_x + x, y),
+                                        size(crate::theme::device_line(window, 1.), lh),
+                                    ),
+                                    theme.editor_caret,
+                                )),
+                                // A frame round the cell, the full line tall (M10 pass:
+                                // 461.5-469.5 x 120-142 on line 3, 2 device px strokes).
+                                CaretShape::Outline => {
+                                    let stroke = crate::theme::device_line(window, 1.);
+                                    window.paint_quad(
+                                        gpui::outline(
+                                            Bounds::new(
+                                                point(row_text_x + x, y),
+                                                size(prepaint.space_width, lh),
+                                            ),
+                                            theme.editor_caret,
+                                            gpui::BorderStyle::Solid,
+                                        )
+                                        .border_widths(stroke),
+                                    );
+                                }
                                 CaretShape::Block => {}
                             }
                         }
                     }
                 });
             }
+            // M10: the rename's frame and pill, over the rows.
+            rename::paint_rename(
+                &self.editor,
+                prepaint,
+                bounds,
+                text_x,
+                text_mask,
+                window,
+                cx,
+            );
             // Code vision rows: the titles with their baseline Fleet's distance
             // below the row's top (gpui centres a line's ascent and descent).
             // Scrolled sideways, they stop at the gutter.
@@ -6433,7 +6876,21 @@ impl Element for EditorElement {
                 for lens in &prepaint.lenses {
                     let y = bounds.origin.y + prepaint.map.top(lens.display) - prepaint.scroll_y;
                     let h = prepaint.map.height(lens.display);
-                    for (x, shaped) in &lens.entries {
+                    for (ix, (x, shaped)) in lens.entries.iter().enumerate() {
+                        if ix > 0 {
+                            // The rule between two lenses, in the middle of their gap.
+                            let gap = px(tm.code_vision_gap);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(
+                                        text_x + *x - (gap + px(1.)) / 2.,
+                                        y + px(tm.code_vision_separator_top),
+                                    ),
+                                    size(px(1.), px(tm.code_vision_separator_height)),
+                                ),
+                                theme.interline_separator,
+                            ));
+                        }
                         let centred = (h - shaped.ascent - shaped.descent) / 2. + shaped.ascent;
                         let dy = px(tm.code_vision_baseline) - centred;
                         let _ = shaped.paint(
@@ -6496,28 +6953,18 @@ impl Element for EditorElement {
             // The scrollbar: a thumb proportional to the view, no track. Fleet's thumb
             // starts at the text area's top and sits flush with the island's right edge;
             // the content it measures includes the overscroll past the last line.
-            let total = prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES;
+            // While the find bar is open its band is part of the range (Fleet's thumb
+            // for `main.rs` shrinks from 522.5 to 495 and starts at 113, M10).
+            let inset = self.editor.read(cx).top_inset;
+            let total =
+                prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
             let track_h = bounds.size.height;
-            if total > track_h {
-                let thumb_h = (track_h * (track_h / total)).max(px(tm.scrollbar_thumb_min));
-                let max_scroll = total - track_h;
-                let thumb_y =
-                    bounds.origin.y + (track_h - thumb_h) * (prepaint.scroll_y / max_scroll);
-                let x = right - px(tm.scrollbar_thumb);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(point(x, thumb_y), size(px(tm.scrollbar_thumb), thumb_h)),
-                        theme.scrollbar_thumb,
-                    )
-                    .corner_radii(Corners::all(px(tm.scrollbar_thumb / 2.))),
-                );
-            }
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
             if options.scrollbar_marks {
                 let mark = |window: &mut Window, row: usize, color: Hsla| {
                     let scale = if total > track_h { track_h / total } else { 1. };
-                    let y = bounds.origin.y + prepaint.map.top(row) * scale;
+                    let y = bounds.origin.y + (inset + prepaint.map.top(row)) * scale;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(right - px(tm.scrollbar_mark_width), y),
@@ -6541,6 +6988,22 @@ impl Element for EditorElement {
                     };
                     mark(window, *row, color);
                 }
+            }
+            // The thumb goes over the marks: Fleet's translucent thumb lightens a mark
+            // under it (`#D49550` shows as `#DAA367`, M10 pass, `find`).
+            if total > track_h {
+                let thumb_h = (track_h * (track_h / total)).max(px(tm.scrollbar_thumb_min));
+                let max_scroll = total - track_h;
+                let thumb_y = bounds.origin.y
+                    + (track_h - thumb_h) * ((prepaint.scroll_y + inset) / max_scroll);
+                let x = right - px(tm.scrollbar_thumb);
+                window.paint_quad(
+                    fill(
+                        Bounds::new(point(x, thumb_y), size(px(tm.scrollbar_thumb), thumb_h)),
+                        theme.scrollbar_thumb,
+                    )
+                    .corner_radii(Corners::all(px(tm.scrollbar_thumb / 2.))),
+                );
             }
         });
 
@@ -6650,6 +7113,10 @@ fn paint_tui(
     let tm = prepaint.tm;
     let options = &prepaint.options;
     let lh = px(cell.h);
+    let (marker_rows, marker_block_rows) = editor.update(cx, |e, cx| {
+        let blocks = e.marker_blocks(cx);
+        (markers::washed_rows(&blocks), markers::block_rows(&blocks))
+    });
     let w = px(cell.w);
     let t = px(skin::stroke(window, &m));
     let sn = |window: &Window, v: Pixels| px(skin::snap(window, f32::from(v)));
@@ -6741,6 +7208,17 @@ fn paint_tui(
         } else {
             text_x
         };
+        // M10: a marker block's rows fill their cells `diff.conflict`.
+        if marker_rows.binary_search(&laid.row).is_ok() {
+            fill_cells(
+                window,
+                bounds.origin.x,
+                right,
+                y,
+                lh,
+                theme.diff_conflict_bg,
+            );
+        }
         // The current line: the row's whole cells, gutter included.
         if options.active_line && caret_rows.contains(&laid.row) {
             let color = if prepaint.focused {
@@ -6775,11 +7253,32 @@ fn paint_tui(
                     BoxKind::RenameEntry => theme.rename_entries_bg,
                     BoxKind::Bracket => theme.brace_match_bg,
                     BoxKind::SearchMatch => theme.search_result_bg,
-                    BoxKind::Problem(_) | BoxKind::Related(_) => continue,
+                    BoxKind::Problem(_)
+                    | BoxKind::Related(_)
+                    | BoxKind::Snippet(_)
+                    | BoxKind::Rename => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
                 fill_cells(window, row_text_x + x0, row_text_x + x1, y, lh, color);
+            }
+            // M10: a snippet's tabstops, a stroke along the bottom of their
+            // cells as the inline rename's field has (an empty one a cell
+            // wide), in `snippet`'s or `snippet.selected`'s border colour.
+            for (range, kind) in &laid.boxes {
+                let BoxKind::Snippet(current) = kind else {
+                    continue;
+                };
+                let x0 = laid.shaped.x_for_index(range.start);
+                let x1 = laid.shaped.x_for_index(range.end);
+                let x1 = if x1 <= x0 { x0 + w } else { x1 };
+                let color = if *current {
+                    theme.snippet_selected_border
+                } else {
+                    theme.snippet_border
+                };
+                let line_y = sn(window, y + lh) - t;
+                fill_cells(window, row_text_x + x0, row_text_x + x1, line_y, t, color);
             }
             // The selections: whole cells to the last char, one cell more
             // when the line break is selected (the only cell of an empty row).
@@ -6804,7 +7303,7 @@ fn paint_tui(
             }
             // Indent guides through the centre of each level's first cell.
             for (col, current) in &laid.guides {
-                let x = sn(window, text_x + w * *col as f32 + w / 2.) - t / 2.;
+                let x = sn(window, text_x + w * *col + w / 2.) - t / 2.;
                 let color = if *current {
                     theme.indent_guide_current
                 } else {
@@ -6820,8 +7319,12 @@ fn paint_tui(
             if commit_rows.get(i).copied().unwrap_or(false) {
                 fill_cells(window, column_x, origin_x - w, y, lh, theme.git_blame_bg);
             }
-            if let Some(label) = &blame.label {
-                let _ = label.paint(point(column_x, y), lh, TextAlign::Left, None, window, cx);
+            if let Some(date) = &blame.date {
+                let _ = date.paint(point(column_x, y), lh, TextAlign::Left, None, window, cx);
+            }
+            if let Some(author) = &blame.author {
+                let x = column_x + px(tm.blame_author_x);
+                let _ = author.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
             }
         }
         if let Some(number) = &laid.number {
@@ -6902,7 +7405,21 @@ fn paint_tui(
         // The line-status cell: a third of it for added and modified rows
         // (all of it under the pointer or with its popup open), a wedge on
         // the bottom edge where lines were deleted.
+        // M10: a marker block's rows have the conflict's cell instead.
+        if marker_rows.binary_search(&laid.row).is_ok() {
+            fill_cells(
+                window,
+                status_x,
+                status_x + w / 3.,
+                y,
+                lh,
+                theme.git_conflict_bg,
+            );
+        }
         for (ix, hunk) in hunks.iter().enumerate() {
+            if marker_block_rows.binary_search(&laid.row).is_ok() {
+                break;
+            }
             let color = match hunk.kind {
                 weep_git::HunkKind::Added => theme.git_added_bg,
                 weep_git::HunkKind::Modified => theme.git_modified_bg,
@@ -7035,7 +7552,7 @@ fn paint_tui(
                 let byte = laid.line.display_byte_for_char(p.column - laid.cols.start);
                 let x = row_text_x + laid.shaped.x_for_index(byte);
                 match options.caret_shape {
-                    CaretShape::Line => {
+                    CaretShape::Line | CaretShape::Thin => {
                         let x = sn(window, x);
                         fill_cells(window, x, x + t * 2., y, lh, theme.editor_caret);
                     }
@@ -7043,7 +7560,7 @@ fn paint_tui(
                         let h = sn(window, lh / 5.).max(t);
                         fill_cells(window, x, x + w, y + lh - h, h, theme.editor_caret);
                     }
-                    CaretShape::Block => {
+                    CaretShape::Block | CaretShape::Outline => {
                         fill_cells(window, x, x + w, y, lh, theme.editor_caret);
                         let ch = laid.line.text[byte.min(laid.line.text.len())..]
                             .chars()
@@ -7077,6 +7594,8 @@ fn paint_tui(
     });
     // Sticky lines: the top rows on the editor's background, a rule along
     // the last one's bottom edge, no shadow.
+    // M10: the rename's stroke and pill, over the rows.
+    rename::paint_rename(editor, prepaint, bounds, text_x, text_mask, window, cx);
     let sticky = prepaint.sticky.len();
     if sticky > 0 {
         let height = lh * sticky as f32;
@@ -7212,6 +7731,38 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_glides_and_arrives() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        // The first place: no glide.
+        let (g, shown) = glide_step(None, (10., 0.), t0);
+        assert_eq!(shown, (10., 0.));
+        // A move starts from where the caret shows.
+        let (g, shown) = glide_step(g, (110., 22.), ms(5));
+        assert_eq!(shown, (10., 0.));
+        // Half the time is well over half the way (ease out).
+        let (g, shown) = glide_step(g, (110., 22.), ms(35));
+        assert!(shown.0 > 80. && shown.0 < 110.);
+        // At the end it is home.
+        let (g, shown) = glide_step(g, (110., 22.), ms(70));
+        assert_eq!(shown, (110., 22.));
+        // A new target mid-way starts from the place it shows.
+        let (g, _) = glide_step(g, (0., 0.), ms(80));
+        let (_, shown) = glide_step(g, (0., 0.), ms(80));
+        assert_eq!(shown, (110., 22.));
+        assert_eq!(ease_out(0.), 0.);
+        assert_eq!(ease_out(1.), 1.);
+    }
+
+    #[test]
+    fn a_page_is_the_views_rows_a_part_row_counted() {
+        assert_eq!(page_rows(696., 22.), 32);
+        assert_eq!(page_rows(660., 22.), 30);
+        assert_eq!(page_rows(10., 22.), 1);
+        assert_eq!(page_rows(100., 0.), 1);
+    }
+
+    #[test]
     fn line_wash_and_breakpoint_sit_where_fleet_draws_them() {
         // Batch 13 at 2x: the editor island from 376, the stopped line's and
         // the current line's wash from 382 to the island's right, its left
@@ -7283,39 +7834,6 @@ mod tests {
         assert_eq!((steps, rest), (-2., px(-5.)));
         // A mouse wheel's lines are whole rows already.
         assert_eq!(whole_steps(px(0.), px(-60.), 20.), (-3., px(0.)));
-    }
-
-    #[test]
-    fn blame_labels_fit_their_cells() {
-        assert_eq!(blame_cell_label("ragtux", "2d", 12), "ragtux    2d");
-        assert_eq!(
-            blame_cell_label("Somebody Longname", "3mo", 12),
-            "Somebod… 3mo"
-        );
-        assert_eq!(blame_cell_label("", "1y", 4), "  1y");
-        for label in [
-            blame_cell_label("a", "5w", 17),
-            blame_cell_label("A Very Long Author Name Indeed", "10y", 17),
-        ] {
-            assert_eq!(label.chars().count(), 17);
-        }
-    }
-
-    #[test]
-    fn blame_ages() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-        assert_eq!(
-            blame_days("2025-12-31"),
-            Some(days_from_civil(2025, 12, 31))
-        );
-        assert_eq!(blame_days("86400"), Some(1));
-        assert_eq!(blame_days("soon"), None);
-        assert_eq!(short_age(0), "0d");
-        assert_eq!(short_age(13), "13d");
-        assert_eq!(short_age(21), "3w");
-        assert_eq!(short_age(90), "3mo");
-        assert_eq!(short_age(800), "2y");
     }
 
     #[test]

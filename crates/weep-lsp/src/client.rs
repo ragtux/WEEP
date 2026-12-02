@@ -173,9 +173,10 @@ impl Client {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Client, String> {
         let wake: Wake = Arc::new(wake);
-        let mut cmd = std::process::Command::new(&command.program);
-        cmd.args(&command.args)
-            .current_dir(root)
+        // M10: under the toolchain chosen for the workspace (rust-analyzer
+        // takes cargo and rustc from `CARGO` and `RUSTC`).
+        let mut cmd = weep_toolchain::command(&command.program, &command.args, root);
+        cmd.current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

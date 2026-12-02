@@ -61,8 +61,13 @@ actions!(
         GitToggleBlame,
         GitPush,
         GitPull,
+        GitNewBranch,
+        GitBranches,
         GitRevert,
         GitShowDiff,
+        GitFetch,
+        GitPullAndPush,
+        GitInit,
         NewDiffTab,
         DiffTwoFiles,
         DiffWithClipboard,
@@ -125,6 +130,8 @@ actions!(
         RenameSymbol,
         QuickFixes,
         ApplyPrimaryQuickFix,
+        // M10: the quick fixes popup's preview (Ctrl+P while it is open).
+        ShowQuickFixesPreview,
         ReformatCode,
         OptimizeImports,
         Back,
@@ -289,6 +296,14 @@ actions!(
 actions!(
     rust,
     [
+        // M10, snippets: `insert-snippet` (expand the prefix at the caret),
+        // WEEP's own `weep/insert-live-template` (the workspace's list) and
+        // Fleet's `editor/*-placeholder` ids, which move through a session.
+        InsertSnippet,
+        InsertLiveTemplate,
+        NextPlaceholder,
+        PreviousPlaceholder,
+        DropPlaceholder,
         // The tests lane (`workspace/tests.rs`).
         TestsJumpToTool,
         TestsRerunFailed,
@@ -317,3 +332,26 @@ actions!(
         RunApplyFix,
     ]
 );
+
+// M10: Fleet's `select-toolchain` ("Show a selector for the toolchain in the
+// current context"), answered in `workspace/toolchains.rs`.
+actions!(toolchain, [SelectToolchain]);
+
+// M10, the history lane (`workspace/snapshots.rs`): Fleet's ids for its
+// Snapshots tool (`fleet.plugins.localHistory.frontend`'s
+// documentation.yaml) and its devkit Gallery tool (`fleet.plugins.devkit`),
+// where WEEP shows the `banner.*` bands (`banner.rs`).
+actions!(
+    history,
+    [
+        SnapshotsJumpToTool,
+        NewSnapshotsTool,
+        GalleryJumpToTool,
+        NewGalleryTool,
+    ]
+);
+
+// M10, the search-forms lane: Fleet's `go-to-prev-history-item` and
+// `go-to-next-history-item` (Alt+Up, Alt+Down), the Search tool's query
+// history its placeholder names ("Search (Alt+Up for history)").
+actions!(search, [GoToPrevHistoryItem, GoToNextHistoryItem]);

@@ -6438,6 +6438,7 @@ dependencies = [
  "weep-crates",
  "weep-dap",
  "weep-git",
+ "weep-history",
  "weep-keymap",
  "weep-lsp",
  "weep-run",
@@ -6447,6 +6448,7 @@ dependencies = [
  "weep-terminal",
  "weep-text",
  "weep-theme",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -6456,6 +6458,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -6476,6 +6479,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -6485,6 +6489,20 @@ dependencies = [
  "anyhow",
  "tempfile",
  "trash",
+]
+
+[[package]]
+name = "weep-history"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ignore",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "weep-git",
+ "weep-search",
 ]
 
 [[package]]
@@ -6504,6 +6522,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-text",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -6514,6 +6534,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-toolchain",
 ]
 
 [[package]]
@@ -6574,6 +6595,13 @@ dependencies = [
  "indexmap",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "weep-toolchain"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

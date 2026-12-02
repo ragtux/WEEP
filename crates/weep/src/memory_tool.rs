@@ -72,7 +72,10 @@ pub fn tint_color(tint: Tint, theme: &Theme) -> Hsla {
 }
 
 /// A row's text with its runs coloured; bytes outside every run in
-/// `text.primary`.
+/// `text.primary`. gpui blends a highlight's colour over the text's own, so
+/// a translucent key (`editor.lineNumber.default`, `text.secondary` and
+/// `text.disabled` are, in every bundled theme) is laid over the island
+/// first: blended over the text colour it came out as that colour.
 pub fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> StyledText {
     let highlights: Vec<(Range<usize>, HighlightStyle)> = runs
         .iter()
@@ -81,7 +84,7 @@ pub fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> Sty
             (
                 r.clone(),
                 HighlightStyle {
-                    color: Some(tint_color(*t, theme)),
+                    color: Some(theme.island_background.blend(tint_color(*t, theme))),
                     ..Default::default()
                 },
             )

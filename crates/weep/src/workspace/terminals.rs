@@ -50,6 +50,12 @@ impl Workspace {
                 .run_view(tab.instance)
                 .map(|v| v.read(cx).name().to_string().into())
                 .unwrap_or_else(|| Tool::Run.label().into()),
+            // M10: Fleet's Search tab takes the query for its title.
+            Tool::Search => self
+                .search_tool
+                .read(cx)
+                .tab_title(cx)
+                .unwrap_or_else(|| Tool::Search.label().into()),
             other => other.label().into(),
         }
     }
@@ -67,6 +73,11 @@ impl Workspace {
         };
         match tab.tool {
             Tool::Files => self.file_tree.read(cx).focus_handle(cx).focus(window, cx),
+            // M10: the Search tool's field, as Fleet's on opening.
+            Tool::Search => {
+                let handle = self.search_tool.read(cx).query.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+            }
             Tool::Terminal => {
                 if let Some(view) = self.terminal_view(tab.instance) {
                     let handle = view.read(cx).focus_handle(cx);
@@ -90,6 +101,15 @@ impl Workspace {
             }
             Tool::DebuggerConsole => {
                 let handle = self.debug_views.console.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+            }
+            // M10: the Snapshots and Gallery tools.
+            Tool::Snapshots => {
+                let handle = self.history.snapshots.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+            }
+            Tool::Gallery => {
+                let handle = self.history.gallery.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
             }
             // M9's tools take the keys themselves too; the rest have no

@@ -199,10 +199,13 @@ Fleet has none.
 | `weep.tests.runner` | setting, `"cargo"` or `"nextest"`, default `"cargo"` | What runs a test configuration for the Tests tool |
 | `weep.debugger.skipStdlibInStepping` | setting, bool, default `false` | A step into std, core or alloc carries on out of it. Fleet has no step filter |
 | `weep.debugger.skipDependenciesInStepping` | setting, bool, default `false` | The same for the crates `Cargo.lock` takes from a registry or git |
+| `weep/insert-live-template` | action, no chord (M10) | A list of the file's snippets in the Goto frame, filtered as you type; Enter inserts one at every caret with a session. The IDEs' Insert Live Template; Fleet has no snippet list (its `insert-snippet` expands the prefix at the caret) |
+| `snippets/` in WEEP's config folder | file location (M10) | The user's snippets in Fleet's `snippets.json` format: `<language>.json`, and `*.code-snippets` files with a `scope`. Fleet has no user snippet file at all (the forms probe, `docs/fleet-probe.md` "Snippets") |
 
 Fleet's own ids M9 uses: the action `run/test/show-comparison-failure` (the assert diff), the
 settings `rust-analyzer.check.command` and `rust-analyzer.cargo.features`. `select-toolchain`
-is Fleet's too, but no M9 feature chooses a toolchain, so it stays unbound.
+and the `toolchains` key are Fleet's too; M10 built them for Rust (`weep-toolchain`,
+`docs/fleet-probe.md`, "M10: toolchains"), with no chord, as in Fleet's keymaps.
 
 The seven tool names (Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly, Parallel
 Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
@@ -596,6 +599,11 @@ makes is tested), the stacked form of a narrow panel, the text fallback in the a
 in `weep-run` against real cargo), nextest in the app, a run from a source file's run icon
 (it goes through the same `launch_config`), the light theme, macOS, Windows.
 
+**Light theme** (M10, 2026-12-02, both skins; "Light-theme pass" below): the tree with
+passed, failed and ignored rows, a failed test's panic beside it, Show Comparison Failure as a
+diff tab. Nothing to fix: the marks and counts are `text.positive`/`text.dangerous` and the
+`icon.*` keys, which Fleet's light theme sets.
+
 **Estimates**: the whole form (`docs/fleet-probe.md`, "M9: the Tests tool";
 `docs/tui-skin.md`, "The Rust tools"); that a run does not take the focus; that another
 configuration's run replaces the tree instead of joining it.
@@ -784,6 +792,12 @@ Hierarchy tool with "Callers of fact", the recursive `fact` row without a chevro
 `helper main.rs:30 2 calls`. **Not looked at**: the `checking <crate>` text (the checks on
 the fixture finish within the 70 s wait), opening a node, Show Callees, clicks on marks,
 the macro popup (the editor lane draws it), the light theme.
+
+**Light theme** (M10, 2026-12-02, both skins): the marks, the borrow error's notes and
+labels, the status item and its menu (Run Linter, the check/Clippy rows), Call Hierarchy on a
+recursive function. Fixed: a warning's note at the line's end (the editor lane's
+`annotate::note_color`, see "Light-theme pass"). Not seen: `checking <crate>` (the check
+on the fixture ended before a shot).
 
 **Estimates** (`docs/fleet-probe.md`, "M9: the lsp lane's surfaces"): the tool's layout and
 words, the 400 ms delay, the pacing numbers, the 24-char crate cut, every label.
@@ -988,6 +1002,13 @@ lane's: F5 and F10 sent by `xdotool` did nothing in either skin (Ctrl+' stepped)
 function keys' bindings on Linux may want a look; the step filter's effect was not checked
 on screen (the lldb tests cover it).
 
+**Light theme** (M10, 2026-12-02, both skins, nixpkgs' lldb-dap in real stops): Show in
+Memory, a write data breakpoint in the Breakpoints tool and its stop ("Data breakpoint:
+counter (Write)", the changed bytes in `editor.gitDiff.text.modified`), Disassembly at the
+stop, Parallel Stacks with four threads, the step filter's two Settings rows. Fixed, in both
+themes: the secondary tints of the three tools' rows never showed (addresses, the bytes, source
+rows, library frames and places all came out in `text.primary`); see "Light-theme pass".
+
 Requests:
 - **Settings (skeleton or editor lane, `weep-settings` and `settings_schema.rs`)**: two
   WEEP keys, bool, default `false`: `weep.debugger.skipStdlibInStepping` ("Don't step into
@@ -1142,6 +1163,17 @@ Done in `cargo_tool.rs`, `coverage.rs`, `workspace/cargo.rs`, `run_tool.rs`, wit
   writes them when its packages are read. WEEP's settings are not per workspace, so the last
   workspace to change them or to open with its own choice sets them for every window: an
   honest limit until there is a workspace settings file. The caveats show under the list.
+  **Settled in M10 (leftovers lane):** a change now writes the two keys into the workspace's
+  `.fleet/settings.json` (`settings::set_workspace_value`; `workspace_writes`, tested: only
+  keys that differ from what the user's settings give, and a key taken out again when the
+  choice comes back to the user's value). The server's configuration, at start and on a
+  change, comes from `settings::for_root`, so the user's own values are the fallback. On open
+  the choice comes from the workspace's keys; `layout.json`'s `cargoFeatures` stays only for
+  the per-package detail the two keys cannot hold (one package without its defaults) and is
+  used while it agrees with them. Seen with two WEEP processes on one config folder: ticking
+  `extra` in `feat-a` wrote `"rust-analyzer.cargo.features": "all"` to `feat-a/.fleet/settings.json`
+  and nothing to WEEP's file; `feat-a`'s rust-analyzer then ran `cargo check ... --all-features`
+  on save, `feat-b`'s ran it without.
 - **Coverage.** `weep/coverage/run` covers the run icon's configuration at the caret when it
   tests, else the last run icon run when it tested, else `cargo test --workspace`; `detect`
   and `run_blocking` on the background executor (no live output: the tool says it runs, then
@@ -1169,6 +1201,15 @@ lane); `crates/weep/Cargo.toml`, the `weep-cargo` dependency line. The list keys
 are bound once from the tools themselves (`cargo_tool::bind_keys_once`) to leave `main.rs` alone.
 
 **Looked at** on display `:94` in both skins (see `docs/fleet-probe.md` for the list).
+
+**Light theme** (M10, 2026-12-02, both skins): the Cargo tool unfolded with its feature check
+boxes (the locked ones at half opacity) and a target's Run on hover, a bin run's output with
+its "Apply fix" row, a coverage run's table with the stripes. Nothing to fix. Seen on the way,
+not the light theme's: with cargo-llvm-cov on `PATH` a run whose tests fail ends in "Coverage
+cannot run" (cargo llvm-cov stops at the failing test and writes no report), where the bare
+route gives the table with "Tests failed; the table covers what ran."; and a workspace opened
+through a path with `..` in it gets no stripes and absolute folders in the table (the report's
+paths are cargo's resolved ones, the workspace root is kept as typed).
 
 **Left.** Live output of a coverage run (it would need a run tab of its own: `add_run_tab` is
 private to `runs.rs`); a per-workspace settings file for the feature keys; "defaults but one"
@@ -1299,6 +1340,10 @@ tokio's features after `features = ["`; `version = ""` after `log = { ver` + Ctr
 `[bu` offering `build-dependencies`. Not looked at on a screen: lookups on (the network path
 is tested against a local server only), the light theme, macOS and Windows.
 
+**Light theme** (M10, 2026-12-02, both skins, lookups off): the version hints, the outdated
+warnings and their card with "Update version to …", name completion (`reg`) and version
+completion. The outdated warning's note took the warning note's fix ("Light-theme pass").
+
 **Requests**
 
 - *lsp lane*, `workspace/smart.rs`: (1) in `apply_primary_quick_fix`, first thing after
@@ -1380,6 +1425,14 @@ documented calls. The mark's tooltip and click, the popup's wheel and Page Down,
 folded block were exercised. Then once in the real tree's build (Fleet skin), with the lsp
 lane's own feed: its implementation marks and a related span's label ("expected due to
 this", underlined, after "mismatched types") drew as above.
+
+**Light theme** (M10, 2026-12-02, both skins, the real lanes' feeds): marks, recursion mark,
+stripes from a real coverage run, error notes and related labels, the expansion of `vec!`.
+Fixed: a warning's note was `problem.warning`'s underline colour, `#CD984D` in Fleet's light
+theme, 2.6:1 on the white island; it is now the terminal's yellow text
+(`terminal.ansiColors.foreground.ansiYellow`, `#81712F`, 4.8:1; in the dark themes `#FAD075`
+for `#FACB66`). The expansion popup's title separator (`popup.separator`) is as faint in light
+as in dark: Fleet's own values, left.
 
 **State** (real tree, 2026-12-01): `cargo check -p weep` passes, clippy has no warning in
 this lane's files, `cargo test -p weep` 321 passed, `cargo fmt -p weep --check` differs
@@ -1470,3 +1523,59 @@ recursive function.
 - The Tests tool shows `0 ms` for every test of a run whose total it reports.
 - In the tui skin a panel's tab row does not scroll (seen in the skeleton pass).
 
+
+### Light-theme pass (M10, 2026-12-02)
+
+Every M9 surface in `--theme light`, in both skins, on a virtual display (a debug build,
+scratch config, a two-package workspace with a trait, a recursive function, failing tests, a
+borrow error in an example and a cargo bin with threads; nixpkgs' lldb-dap for the debugger;
+the crates lane's `Cargo.toml` fixture with lookups off). Then the shared paths again in dark,
+and a sample in `dark_purple`, the third bundled theme.
+
+**Seen in light, both skins**: line-end notes (error, warning) and related-span labels;
+implemented, implementing and recursion marks; coverage stripes; the macro expansion popup;
+Tests (tree, a failed test's output, the comparison diff tab); Call Hierarchy; Cargo
+(packages, targets, feature check boxes); Coverage (the table); Memory, Disassembly,
+Parallel Stacks; a data breakpoint in the Breakpoints tool and its stop; the linter's status
+item and menu; "Apply fix" in a cargo run's output; `Cargo.toml` hints, outdated warnings and
+completion; the step filter's Settings rows. **Not seen**: the linter's `checking <crate>`
+text (the check ends first), the partial-coverage stripe (the fixture had no partly run
+line), the step filter's effect (tested against lldb-dap, as before).
+
+Every colour these surfaces paint comes from a theme key; there is no hard-coded colour, no
+dark-only icon (the icons are one-colour masks), and no key the light theme lacks that dark
+has. (19 keys `theme.rs` reads are in none of the bundled themes although Fleet's own files
+have them: `make-weep-themes.py` keeps colours by prefix and attributes by list, and
+`button.dangerous.*`, `button.warning.*`, `dragAndDrop.*`, `editor.rename.*`,
+`parameterInfo.match.text`, `problem.warning.weak`, `scrollToBottom.*`,
+`settings.modified.indicator` and `toast.*` fall outside both, so their fallbacks show in
+every theme. None is an M9 surface's; left for whoever owns those surfaces, since adding them
+changes the dark look too.) Two defects, both fixed at the cause:
+
+- **A warning's note at a line's end** (`editor/annotate.rs`, `note_color`) was drawn in
+  `problem.warning`'s underline colour. Fleet's light theme sets it to `#CD984D`, a colour
+  for a 2 px line: 2.6:1 as text on the white island. It is now
+  `terminal.ansiColors.foreground.ansiYellow`, Fleet's yellow for text on each theme's
+  background: `#81712F` in light (4.8:1); `#FAD075` in dark and dark purple, beside the
+  `#FACB66` it replaces. It reaches `Cargo.toml`'s outdated warnings too. Errors, weak
+  warnings and infos keep their underline colours (4.7:1, 4.0:1, 4.0:1 on white).
+- **The secondary tints of Memory, Disassembly and Parallel Stacks never showed, in any
+  theme** (`memory_tool.rs`, `styled`). gpui blends a highlight's colour over the text's own,
+  and the keys used (`editor.lineNumber.default`, `text.secondary`, `text.disabled`) are
+  translucent in every bundled theme, so each came out as `text.primary`. Each tint is now
+  laid over `island.background` first, as `find.rs` and `search_tool.rs` already lay
+  `inputField.background`. Seen after in light and dark, both skins: addresses, the bytes,
+  source rows, library frames and places in their tints; the changed bytes'
+  `editor.gitDiff.text.modified` (opaque) were never affected.
+
+**Dark purple** (both skins, a sample: the editor's marks and notes, Cargo, Tests' empty
+tool): nothing wrong. Its file has no `icon.primary` or `icon.secondary`, so icons take the
+fallbacks (`text.primary`, `#7A7F86`); they read well on its background.
+
+**Seen and not the light theme's** (left): cargo-llvm-cov's route ends in "Coverage cannot
+run" when a test fails (see the cargo lane); a workspace opened through a path with `..` gets
+no coverage stripes; the tui Call Hierarchy leaves out "2 calls"; the Debug tool still shows
+the legacy `::h<hash>` that Parallel Stacks strips; of the keys above,
+`problem.warning.weak` touches the notes: weak warnings take the fallback `#7A7F86`, where
+Fleet has `Neutral_130` (`#C3C5C9`, 1.7:1 on white, too pale for a note) in light and
+`Neutral_80` in dark, so adding it wants the note on another key, as the warning's is.

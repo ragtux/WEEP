@@ -23,7 +23,9 @@ pub mod memory;
 pub mod protocol;
 pub mod transport;
 
-pub use adapters::{find_on_path, rust_init_commands, rust_init_commands_for};
+pub use adapters::{
+    find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in,
+};
 pub use client::Client;
 pub use eval::{clean_error, rust_path};
 pub use protocol::exception_filters;

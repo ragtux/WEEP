@@ -1,0 +1,41 @@
+{
+  "name": "terminal-scroll",
+  "about": "M10 leftovers: the terminal's pixel scrolling. `seq 1 200` in the Terminal tool, then the wheel over it: one notch, two, five, back to four (30 px a notch on Linux, a part row at the top and the bottom), a typed key (back to the bottom), a click and a drag over the part rows (the selection on the right cells), and a full-screen program's screen (`less`: its rows from the top, the wheel sends it nothing). The scans run down the column of the numbers' first digit; read the rows with `rle.py`.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 1000],
+      ["key", "ctrl+graveaccent"], ["wait", 4000],
+      ["type", "clear; seq 1 200"], ["key", "enter"], ["wait", 2000], ["shot", "long"],
+      ["move", 800, 650], ["wait", 300], ["wheel", 1], ["wait", 1200], ["shot", "notch1"],
+      ["wheel", 1], ["wait", 1200], ["shot", "notch2"],
+      ["wheel", 3], ["wait", 1500], ["shot", "notch5"],
+      ["wheel", -1], ["wait", 1200], ["shot", "notch4"],
+      ["drag", 386, 516, 398, 560], ["wait", 800], ["shot", "drag"],
+      ["type", "x"], ["wait", 1200], ["shot", "typed"],
+      ["key", "BackSpace"], ["wait", 300],
+      ["type", "clear; seq 1 200 | less"], ["key", "enter"], ["wait", 2000], ["shot", "less"],
+      ["move", 800, 650], ["wheel", -2], ["wait", 1200], ["shot", "less-wheel"],
+      ["type", "q"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 2000],
+      ["key", "ctrl+graveaccent"], ["wait", 2500],
+      ["type", "clear; seq 1 200"], ["key", "enter"], ["wait", 2000], ["shot", "long"],
+      ["move", 800, 650], ["wait", 300], ["wheel", 1], ["wait", 1200], ["shot", "notch1"],
+      ["wheel", 1], ["wait", 1200], ["shot", "notch2"],
+      ["wheel", 3], ["wait", 1500], ["shot", "notch5"],
+      ["wheel", -1], ["wait", 1200], ["shot", "notch4"],
+      ["drag", 386, 516, 398, 560], ["wait", 800], ["shot", "drag"],
+      ["type", "x"], ["wait", 1200], ["shot", "typed"],
+      ["key", "BackSpace"], ["wait", 300],
+      ["type", "clear; seq 1 200 | less"], ["key", "enter"], ["wait", 2000], ["shot", "less"],
+      ["move", 800, 650], ["wheel", -2], ["wait", 1200], ["shot", "less-wheel"],
+      ["type", "q"], ["wait", 500]
+    ]
+  },
+  "scans": [],
+  "samples": []
+}

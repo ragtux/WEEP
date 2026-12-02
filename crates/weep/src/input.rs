@@ -101,6 +101,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-c", InputCopy, ctx),
             KeyBinding::new("cmd-x", InputCut, ctx),
             KeyBinding::new("cmd-v", InputPaste, ctx),
+            // The commit field's placeholder: "press ⌘Enter to commit".
+            KeyBinding::new("cmd-enter", InputSubmit, ctx),
         ]);
     } else {
         cx.bind_keys([
@@ -113,6 +115,9 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("ctrl-c", InputCopy, ctx),
             KeyBinding::new("ctrl-x", InputCut, ctx),
             KeyBinding::new("ctrl-v", InputPaste, ctx),
+            // The commit field's placeholder: "press Ctrl+Enter to commit"
+            // (the chord reached no field and committed nothing; M10 walkthrough).
+            KeyBinding::new("ctrl-enter", InputSubmit, ctx),
         ]);
     }
 }
@@ -801,7 +806,8 @@ impl Element for InputElement {
             let shape = cx
                 .global::<crate::settings::AppSettings>()
                 .settings
-                .editor_caret_shape();
+                .editor_caret_shape()
+                .plain();
             let shape_one = |text: String, color: gpui::Hsla, window: &mut Window| {
                 let run = TextRun {
                     len: text.len(),
@@ -974,7 +980,7 @@ impl InputElement {
         if let (Some(x), true) = (prepaint.caret, tui.focused) {
             let at = point(x0 + x, y);
             match tui.shape {
-                CaretShape::Line => {
+                CaretShape::Line | CaretShape::Thin => {
                     let w = 2. * crate::skin::stroke(window, &m);
                     // Before the hint, the bar ends on the text's first cell
                     // edge (in the prompt's cell), so the hint stays whole.
@@ -985,7 +991,7 @@ impl InputElement {
                     };
                     window.paint_quad(fill(Bounds::new(at, size(px(w), h)), theme.input_caret));
                 }
-                CaretShape::Block => {
+                CaretShape::Block | CaretShape::Outline => {
                     window.paint_quad(fill(
                         Bounds::new(at, size(px(cell.w), h)),
                         theme.input_caret,

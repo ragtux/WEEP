@@ -77,7 +77,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Centre: `▣ src  ⎇ tui-skin`, the workspace name and the branch tag (the branch tag is text with
   `⎇`, and its menu is a box).
 - Right: the Smart Mode mark (`ϟ`, or a painted bolt if the font lacks it, in `smart_mode_*`
-  colours), `▷` run (Fleet's outlined triangle, the same while debugging), `⌕` search, the notification mark (`●` with a count when unread) and `≡`
+  colours), `▷` run (Fleet's outlined triangle, the same while debugging), `⌕` search, the notification mark (`●` with a count when unread, `⊘` when muted) and `≡`
   settings. Each is one cell with a cell of gap, and a hover fills the cell.
 
 ### Tabs (the island's top edge)
@@ -130,7 +130,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   says it.
 - **Problems badge:** set into the frame's top edge at the right: ` ✓ ` on success, ` ✗ 3  ▲ 1 `
   with error and warning colours, a filled cell when hovered. The problems widget opens under it as
-  a box with one row per problem: `✗ 12:5  message`.
+  a box with one row per problem: `✗ 12:5  message`. M10: a ` ≡ ` after the box's title opens the
+  "Sort by" menu (Line Number, Severity, the current one checked) under the pointer.
+- **Quick fixes (M10):** a box under the caret's row (over it when there is no room), the problem
+  as its title (`✗ message`), a row per fix (the selected filled, a disabled one dim), "Preview fix
+  Ctrl+P" set into the bottom edge; the preview a second box under it, a row per changed line: its
+  number in `line_number`, then the text with the changed words filled in the diff word colours.
 - **Scrollbar:** the frame's right edge is the rail: the thumb (half a cell wide, whole rows) sits
   on the right frame line, from the body's first row to its last. Scrollbar marks (search,
   problems, changes) are one-cell ticks on the same line in their mark colours.
@@ -138,19 +143,29 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   painted along the bottom edge of the last sticky row (no shadow).
 - **Soft wrap:** continuation rows show `↪` in the fold cell's column, and the wrap indent is
   whole cells.
-- **Blame:** a column of cells left of the gutter: `author 2d` (truncated with `…`, a fixed width
-  in cells), in `text_secondary`, the hovered commit's rows filled with `git_blame_bg`.
+- **Blame:** a column of cells left of the gutter, as wide as its words: each chunk's date in
+  Fleet's forms (`16:21` today, `Jan 1` this year, `Dec 31, 2025` before) right-aligned in the
+  widest date's cells, two blank cells, the author (cut with `…` at 16 cells), one blank cell;
+  in `text_tertiary`, the hovered commit's rows filled with `git_blame_bg`. No bar (its fade by
+  age is the Fleet skin's); an uncommitted row carries no words and does not split a chunk.
 - **Run icons and status popups, the line-status popup:** boxes.
 - **Inlay hints:** in their own whole cells, in `text_tertiary`, with no pill background; a
   server's padding is a cell. Italic as in the Fleet skin (JetBrains Mono's italic has the
   regular's advance), which also keeps a hint and the text beside it from joining in a
   ligature. The caret, the selection and every box are on the cells of the text as drawn, and
   indent guides move right past a hint inside the indent.
-- **Inline rename:** a field of whole cells over the name, on the editor's background, as wide
-  as the old name or the new one, with a cell more while the caret is at its end. No frame: a
-  stroke along the bottom of its cells in `rename_current_border`. Its caret is drawn as the
-  editor's and its selection in `selection_focused`. A name too long for the view scrolls by
-  cells. The symbol's other occurrences are whole cells filled with `rename_entries_bg`.
+- **Inline rename (M10):** the name is edited in the text, as in the Fleet skin. No frame: a
+  stroke along the bottom of the name's cells in `rename_current_border`; the editor's own caret
+  and selection. The pill is a run of cells one cell after the line's end in
+  `rename_postline_bg`: a cell, "Renaming 'index'" in `rename_postline_description`, a cell,
+  "3 usages" in `rename_postline_usages`, a cell, the settings mark in one cell, a cell. The
+  symbol's other occurrences are whole cells filled with `rename_entries_bg`.
+- **Snippet tabstops (M10):** no frame: a stroke along the bottom of each tabstop's cells, as the
+  inline rename's field has, in `snippet_selected_border` for the active tabstop (its first
+  occurrence in each copy) and `snippet_border` for the others and `$0`; an empty tabstop's
+  stroke is one cell wide. A tabstop's choices open in the completion popup's form, as the
+  file's snippets do (rows `key  description`). Several carets show `N carets` in the status
+  bar.
 - **Code vision:** a whole row of cells above the declaration, the lens titles (`4 implementations`)
   in the line's columns from its first non-blank one, a cell between two, in
   `editor.interline.text.default` (`.hovered` under the pointer); the row scrolls like a line.
@@ -177,9 +192,11 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   run.json's caret first; the selected row ends in `[ Run ↩ ] [ Debug ⌥↩ ] ⋯` (Debug on `cargo`
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
+- `weep/insert-live-template` (M10, WEEP's own; Fleet has no snippet list): no tabs,
+  `Insert Live Template` in the top edge as `Recent Workspaces` has; rows `prefix  description`; the bottom edge's hints ` ↵ insert  esc close `.
 
 ### Jump to (`goto/line`)
-- A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. A bad value adds a rule and a
+- A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. After Enter on a bad value the box adds a rule and a
   row under it: `● doesn't match the (+/-)line:(+/-)column pattern` in `text_dangerous` (the
   dot and the text share the row, cut with `…` in a narrow window). The bottom edge:
   ` ↵ jump  esc close `.
@@ -210,11 +227,24 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   right-aligned in `text_tertiary`; disabled rows in `text_disabled`; separators are rules that
   join the frame; a submenu row ends in `▸`; a checked row starts with `✓`. The hovered or
   selected row is filled.
+- The branch tag's menu (M10 branch-menu lane): a branch row is ` ● main ↑0 ↓0 ` with `●` in
+  `icon_blue` on the current branch and a blank cell pair on the others ("Remote Branches ▸"
+  starts there too), the counts one cell after the name in `text_tertiary`; the hovered or
+  selected row ends in `⋮`, a click on it (or Right) opens the branch's rows as a submenu box
+  beside the row; Delete is in `button_dangerous_bg`. "Remote Branches ▸" opens a filter box:
+  the `›` input row, a rule, the rows, its first row level with the parent's row; typing
+  filters, Escape clears the text, then closes every box. A row's tooltip ("Checkout
+  'feature'") shows over the menu.
 
 ### Dialogs
 - A box centred in the window, the title set into the top edge, the message as wrapped lines,
   then a blank row and the buttons right-aligned: `[ Cancel ] [ Don't Save ] [ Save ]`, the
-  primary one filled; a dangerous one filled with `button_dangerous_bg`.
+  primary one filled; a dangerous one filled with `button_dangerous_bg`. Git Revert's and Git
+  Push's "Do not ask again" is a row `[ ] Do not ask again` (`[x]` ticked) with a blank row
+  under it, between the message and the buttons; a click on the row ticks it. "Push to a New
+  Remote Branch" has its label row ("Branch name", `text_secondary`), the `›` input row and a
+  blank row there instead. A toast with a link ("Restore") has it on a row of its own under
+  the text, in `link`.
 
 ### Notifications
 - A toast is a box at the window's bottom right above the status bar, with a coloured `▌` cell at
@@ -235,27 +265,43 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - One row of cells, tmux-like (as built): segments of text separated by `│`, the workspace
   segment filled, the language, encoding, line ending and position on the right; a segment
   hovered is filled.
+- M10: the toolchain in use (`workspace/toolchains.rs`, "Rust 1.95.0") is the last ` text `
+  segment, after the language's, a `│` before it, only while a file of its language is in
+  the workspace; a click opens the selector (`toolchain_popup.rs`): a box titled
+  `Toolchains`, the `›` input row, a rule, then the add row with `Edit in settings.json` in
+  the link colour at its end and a row per toolchain, a `✓` cell on the current one, the
+  path dim after the name.
 
 ### Files tool
 - As built: rows of whole cells, `├─ └─` guides, `▸ ▾` folders, a glyph per file type, git letters
   in the last column. Drag targets fill their row in `drag_bg`; a drop line is a rule.
 
 ### Search tool (find in files)
-- The query, replace and file mask as input rows, each with its label in a fixed column
-  (`find`, `repl`, `mask`), and the option toggles `[Aa] [W] [.*]` filled when on. A rule.
-- Results as a tree with the Files tool's guides: a file row `◆ name  dim/dir  (3)`, a match row
-  `  12│ text with the match filled`. The summary (`17 matches in 4 files`) is set into the
-  panel frame's bottom edge or as the last row.
+- The query and, while open, the replace row as input rows, each with its label in a fixed
+  column (`find`, `repl`), the option toggles `[Aa] [W] [.*]` filled when on; the folder and
+  mask rows (`dir`, `mask`) only while Filter: Scope and File Mask are checked. A rule with
+  Fleet's count set in (`8 results in 1 file`) and `[≡]` at its right end: the sliders menu,
+  shown while open as two rows under the rule, `Filter    [x] Scope [ ] File Mask` and
+  `Group By  [ ] Folder`.
+- Results as a tree with the Files tool's guides, two cells deeper per level: a folder row
+  (Group By: Folder) `▾ ▪ name  8`, a file row `▾ ◆ name  dim/dir  8`, then a row per match
+  `├─12│ text with the match filled`. Nothing typed, or nothing found, says Fleet's words
+  centred in the space below.
 
 ### Git tool
 - The commit message as a multi-row input region on `input_bg` (whole rows), then a row:
   `[x] Amend      [ Commit ] [ Push ↑2 ]`.
 - Sections are rules with a title set in: `── Changes 3 ─────` and `── Unversioned 1 ───`. A
   file row: `[x] M ◆ name  dim/dir`, the letter in the git colours. Unsynced commits as
-  history rows.
+  history rows. With an upstream the button row adds `[ Pull ↓n ]` after Push; the options
+  chip `[ ≡ ▾ ]` opens Fleet's options menu ("Group by / Directory", "Amend Commit"), whose
+  button then reads `[ Amend Commit ]`. Grouping by directory is not drawn in cells yet (the
+  tui list stays flat).
 - History tool: a graph column painted as geometry (`│` rails, `●` commits, merges as diagonals
-  through cell centres), then `3aa57f3  subject…  author  2h` columns. Chips (branch, author
-  filters) are `[ label ▾ ]` segments.
+  through cell centres), then `3aa57f3  subject…  author  2h` columns. Chips (branch, path,
+  author filters) are `[ label ▾ ]` segments, filled while their menu is open. A chip's menu is
+  a box whose first row is its field (`›Branch`), a rule joining the frame under it, then the
+  rows; a section label ("Recent") is a dim row and its rows sit one cell further in.
 
 ### Changed Files (diff view)
 - One box per changed file: the file's name and stats set into its top edge (` ◆ name +12 -3 `),
@@ -265,6 +311,25 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   separated by a `⋯ 12 lines ⋯` row. Each change's first row shows `[x]`, `[-]` or `[ ]` (all,
   part or none of it staged) right-aligned in the new side's number cells instead of the number;
   a click stages or unstages that change alone, while `[ Stage ]` takes the whole file.
+  The old side's number cells of a change's first row hold `»` instead (a tracked file): a
+  click reverts that change in the file's document, as Fleet's "»" does. A whole change takes
+  one fill (a line replaced by three is `diff_modified_bg` on all three rows), and the changed
+  words inside it are the cells' background in `diff_*_word`.
+- A conflicted file: three columns, ours, the result and theirs, split by two rules joining
+  the box, under a row of `[ Accept 'main' ▾ ]`, `[ Merge Simple Changes ]` and
+  `[ Accept 'feature' ▾ ]`. Ours' numbers stand at its column's right edge. A conflict fills its
+  rows with `diff_conflict_bg`, a change one side made alone with `diff_modified_bg` on that side
+  and the result; `»` and `«` in the number cells of its first row take that side into the
+  result, which then shows that side's lines unfilled (no inset, rounding, top line or bar
+  in cells). The result column is the rows of the result's document (the Fleet skin hosts an
+  editor there; the tui skin does not yet, so nothing is typed into it here). The top edge has
+  `[ Open ] [ Mark Resolved ]`. While a conflict is left no `[x]` mark shows in the tab or the
+  Git tool, whose buttons are `[ Continue ] [ Abort ]` (`[ Skip ]` between them in a rebase)
+  over a "Resolve conflicts" section.
+- The conflicted file in an editor: a marker block's rows fill their cells `diff_conflict_bg`
+  (not the `=======` line), and `[ Accept Yours ]` `[ Accept Both ]` on the opening line,
+  `[ Accept Theirs ]` on the closing one, a cell after the text, in
+  `editor.gitDiff.background.conflict`; a click takes that side.
 
 ### Terminal tool
 - Already a cell grid: its cell becomes `skin::Cell` (the terminal's own font size and spacing
@@ -291,9 +356,19 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   the leader dots in `text_tertiary`, the value right-aligned: check boxes `[x]`, dropdowns
   `[ dark          ▾ ]` (opening a menu box), numbers and text as inputs; a modified setting
   has `●` in `settings_modified` before its label. Group headings are rules with a title set in.
+- The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
+  shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
+  `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
+
+### Startup page (M10, `start_page.rs`)
+- The window with no workspace: an empty bar row, then a box of whole cells titled `Workspaces`
+  centred in the window: `[ Open... ]  [ New File ]` a cell in, a rule, the recent workspaces as
+  rows (name, then the path in `text_tertiary` cut with `…`), the selected one filled. Open...
+  and the search add a field row under the buttons. The editor's empty pane keeps its welcome
+  (the banner and the chords): it is the tui form of Fleet's tiles.
 
 ### Drag and drop
 - The dragged tab or file is a one-row box following the pointer, snapped to cells; the drop
@@ -423,6 +498,33 @@ Each lane adds its tool's own form here as it builds it.
 - The macro expansion: a box under the call's row (above without room), ` Expansion of
   vec!  1-13 of 44 ` set into its top edge, a row a line, long lines cut by the frame;
   it scrolls by rows.
+
+### Snapshots, banners and the Gallery tool (M10)
+
+- **Snapshots tool** (`snapshots_tool.rs`): one row per snapshot, newest first: ` ● ` in
+  `text_tertiary`, the changed files (`main.rs, lib.rs +3`, or `Before restore: …`) in
+  `list_text`, the time (`10:01 Dec 2, 2026`) in `list_text_secondary` at the right; the
+  selected row filled, with `[ Restore ]` after the time. A right click opens the row menu
+  (Show Changes, Restore..., Delete...). Empty: the empty tool's rows (`◷`, "No snapshots",
+  `[ Make Snapshot ]`).
+- **Banners** (`banner.rs`): a floating banner is a box framed in its style's
+  `banner.border.*` on `banner.background.*`, the text wrapped in its rows after the icon's
+  glyph, the actions right-aligned on the first row: `[ Cancel ]` plain, `[ Reload ]` filled
+  with the style's button colours, links in `link`, `×` for the cross. An inline banner is the
+  same rows on `banner.inline.background` with no frame.
+- **Gallery tool** (`gallery_tool.rs`): ` Banners`, then each example as a section rule with
+  its name set in, the banners stacked with a blank row between, a variation's label in the
+  first 14 cells; scrolled by whole rows.
+
+### File states (M10, `file_states.rs`)
+
+- A file gone from disk: its tab's title struck through, as in the Fleet skin.
+- The read-only card: a box of three rows on `popup_bg`, framed in `popup_border`, its top
+  row the one under the caret's, its left on the text column, the words one cell in (no
+  lock: the mono font has none).
+- The big-file empty state: centred rows, `(!)` in `icon_red`, a blank row, the sentence in
+  `text_primary`, a blank row, the two links in `link`, the first filled with
+  `list_bg_focused` while the editor has the focus.
 
 ## Checking it
 

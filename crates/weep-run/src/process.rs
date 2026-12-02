@@ -111,9 +111,10 @@ impl Run {
     ) -> Result<Run, String> {
         restore_sigchld();
         let wake: Wake = Arc::new(wake);
-        let mut cmd = std::process::Command::new(&command.program);
-        cmd.args(&command.args)
-            .current_dir(&command.cwd)
+        // M10: under the workspace's chosen toolchain (`cargo` becomes its
+        // cargo, its variables set); the row's own variables win.
+        let mut cmd = weep_toolchain::command(&command.program, &command.args, &command.cwd);
+        cmd.current_dir(&command.cwd)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -410,6 +411,43 @@ mod tests {
             ]
         );
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// M10: a run under a root with a chosen toolchain starts that
+    /// toolchain's `cargo`, with its variables.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_takes_the_chosen_toolchain() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let toolchain = tmp.path().join("stand-in");
+        std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+        let cargo = toolchain.join("bin/cargo");
+        std::fs::write(&cargo, "#!/bin/sh\necho \"stand-in $1 RUSTC=$RUSTC\"\n").unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(toolchain.join("bin/rustc"), "").unwrap();
+        let root = tmp.path().join("ws");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let chosen = weep_toolchain::rust::from_folder(&toolchain).unwrap();
+        weep_toolchain::activate(&root, "rust", Some(chosen));
+        let command = Command {
+            program: "cargo".into(),
+            args: vec!["build".into()],
+            cwd: root.join("sub"),
+            env: Vec::new(),
+            display: String::new(),
+        };
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        let events = drain(&mut run);
+        weep_toolchain::deactivate(&root);
+        let rustc = toolchain.join("bin/rustc");
+        assert_eq!(
+            events.first(),
+            Some(&Event::Line(format!(
+                "stand-in build RUSTC={}",
+                rustc.display()
+            )))
+        );
     }
 
     #[test]

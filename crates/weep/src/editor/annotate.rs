@@ -112,12 +112,19 @@ pub fn clip_notes(notes: &[Note], cols: usize) -> Vec<(String, Severity)> {
     out
 }
 
-/// A severity's colour for a note (the problem's underline colour).
+/// A severity's colour for a note (the problem's underline colour). A
+/// warning's is the terminal's yellow text
+/// (`terminal.ansiColors.foreground.ansiYellow`): Fleet's light
+/// `problem.warning` underline (`#CD984D`) is a line's colour, 2.6:1 as text
+/// on the white island; the dark theme's two yellows are nearly one. A
+/// weak warning's is `text.secondary`: Fleet's light `problem.warning.weak`
+/// underline (`#C3C5C9`) is 1.7:1 as text on white (dark `#646B71` 3.3:1),
+/// where `text.secondary` is 4.7:1 in light and 5.6:1 in dark.
 pub fn note_color(severity: Severity, theme: &Theme) -> Hsla {
     match severity {
         Severity::Error => theme.problem_error_underline,
-        Severity::Warning => theme.problem_warning_underline,
-        Severity::Weak => theme.problem_weak_underline,
+        Severity::Warning => theme.terminal_fg[3],
+        Severity::Weak => theme.text_secondary,
         Severity::Info => theme.problem_info_underline,
     }
 }

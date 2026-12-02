@@ -34,6 +34,8 @@
 //!   outline and goto requests.
 //! - `editing`: rust-analyzer's join lines, move item, matching brace,
 //!   on-enter and external documentation.
+//! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
+//!   preview lays it out (M10).
 
 pub mod client;
 pub mod editing;
@@ -46,6 +48,7 @@ pub mod inlay;
 pub mod lens;
 pub mod markup;
 pub mod position;
+pub mod preview;
 pub mod related;
 pub mod runnables;
 pub mod semantic;

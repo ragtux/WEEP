@@ -143,6 +143,25 @@ impl Lookup {
     }
 }
 
+impl Lookup {
+    /// This process's environment as a process in `dir` gets it under the
+    /// toolchain chosen for the folder (M10): its `rustc`, its `PATH`.
+    pub fn for_dir(dir: &Path) -> Lookup {
+        let mut lookup = Lookup::from_env();
+        let resolved = weep_toolchain::resolve(Path::new("rustc"), &[] as &[&str], dir);
+        if !resolved.applied.is_empty() {
+            lookup.rustc = resolved.program;
+            if let Some((_, path)) = resolved.env.iter().find(|(k, _)| k == "PATH") {
+                lookup.path = Some(path.clone());
+            }
+            if let Some((_, rustc)) = resolved.env.iter().find(|(k, _)| k == "RUSTC") {
+                lookup.rustc = PathBuf::from(rustc);
+            }
+        }
+        lookup
+    }
+}
+
 fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }

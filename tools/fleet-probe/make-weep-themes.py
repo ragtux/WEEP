@@ -13,10 +13,12 @@ src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 dst.mkdir(parents=True, exist_ok=True)
 COLOR_PREFIXES = ("text.", "background.", "border", "focusOutline", "island.", "separator.", "icon.",
   "tab.", "listItem.", "tree.", "editor.", "scrollbar.", "statusBar.", "popup.", "tooltip.",
-  "button.primary.", "button.secondary.", "ghostButton.", "toggleButton.", "inputField.",
+  "button.primary.", "button.secondary.", "button.dangerous.", "button.warning.", "button.positive.", "button.ai.", "ghostButton.", "toggleButton.", "inputField.",
   "search.", "shortcut.", "gitBranchTag.", "smartMode.", "shadow.", "completion.", "link.",
   "dropdown.", "notification.", "banner.", "terminal.", "highlight.", "checkbox.", "progressBar.",
-  "problemsWidget.")
+  "problemsWidget.", "button.dangerous.", "toast.", "tileButton.",
+  # M10 leftovers: keys theme.rs reads that no prefix above kept.
+  "dragAndDrop.", "parameterInfo.match.", "scrollToBottom.", "settings.modified.")
 ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","editor.brace.match",
   "editor.indentGuide","editor.indentGuide.current","editor.search.results","identifier.underCaret",
   "comment","comment.doc","comment.doc.tag","comment.todo","keyword","keyword.typeModifier","string",
@@ -30,7 +32,12 @@ ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","edi
   "markup.code.block","markup.href","link","link.hovered","problem.error","problem.warning",
   "problem.info","problem.unused","problem.deprecated","diff.added","diff.deleted","diff.modified",
   "diff.added.word","diff.deleted.word","diff.modified.word","target.match","target.match.word",
-  "snippet","snippet.selected","ai.generated","debug.currentFrame"]
+  "snippet","snippet.selected","ai.generated","debug.currentFrame",
+  # M10 leftovers: read by theme.rs (the merge editor's diff, the inline
+  # rename, the weak warning) and the semantic tokens (weep-lsp).
+  "diff.added.resolved","diff.deleted.resolved","diff.modified.resolved","diff.conflict",
+  "diff.conflict.resolved","editor.rename.current","editor.rename.entries","problem.warning.weak",
+  "identifier.method.static","string.formatItem"]
 for f in sorted(src.glob("*.resolved.json")):
     name = f.name.replace(".resolved.json", "")
     r = json.load(open(f))
@@ -41,7 +48,7 @@ for f in sorted(src.glob("*.resolved.json")):
         if a is None: continue
         strip = lambda v: v[1:] if isinstance(v, str) and v.startswith("?") else v
         attrs[k] = {ak: ({dk: strip(dv) for dk, dv in av.items()} if isinstance(av, dict) else strip(av)) for ak, av in a.items()}
-    out = {"meta": {**r["meta"], "theme.source": f"values read from JetBrains Fleet's {name} theme; see docs/fleet-probe.md"},
+    out = {"meta": {**r["meta"], "theme.source": f"values read from JetBrains Fleet 1.48.261's {name} theme on 2026-11-01; see docs/fleet-probe.md"},
            "colors": colors, "textAttributes": attrs}
     json.dump(out, open(dst / f"{name}.json", "w"), indent=2)
     print(name, len(colors), "colours", len(attrs), "attributes")

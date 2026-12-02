@@ -34,6 +34,42 @@
     "banner.inline.background": "#E0E1E41A",
     "banner.inline.border": "#FFFFFF00",
     "banner.inline.text": "#E0E1E4",
+    "button.dangerous.background.default": "#D73251",
+    "button.dangerous.background.disabled": "#FFFFFF00",
+    "button.dangerous.background.hovered": "#C72C49",
+    "button.dangerous.background.pressed": "#B82D46",
+    "button.dangerous.border.default": "#D73251",
+    "button.dangerous.border.disabled": "#E0E1E41F",
+    "button.dangerous.border.hovered": "#C72C49",
+    "button.dangerous.border.pressed": "#B82D46",
+    "button.dangerous.focusBorder": "#1C1827",
+    "button.dangerous.focusOutline": "#D73251",
+    "button.dangerous.separator.default": "#E0E1E44D",
+    "button.dangerous.separator.disabled": "#E0E1E426",
+    "button.dangerous.split.focusOutline": "#F87C88",
+    "button.dangerous.text.default": "#FFFFFF",
+    "button.dangerous.text.disabled": "#E0E1E44D",
+    "button.dangerous.text.hovered": "#FFFFFF",
+    "button.dangerous.text.pressed": "#FFFFFF",
+    "button.dangerous.text.hint": "#E0E1E4CC",
+    "button.positive.background.default": "#14835E",
+    "button.positive.background.disabled": "#FFFFFF00",
+    "button.positive.background.hovered": "#1E7857",
+    "button.positive.background.pressed": "#216F52",
+    "button.positive.border.default": "#14835E",
+    "button.positive.border.disabled": "#E0E1E41F",
+    "button.positive.border.hovered": "#1E7857",
+    "button.positive.border.pressed": "#216F52",
+    "button.positive.focusBorder": "#1C1827",
+    "button.positive.focusOutline": "#14835E",
+    "button.positive.separator.default": "#E0E1E44D",
+    "button.positive.separator.disabled": "#E0E1E426",
+    "button.positive.split.focusOutline": "#69B090",
+    "button.positive.text.default": "#FFFFFF",
+    "button.positive.text.disabled": "#E0E1E44D",
+    "button.positive.text.hovered": "#FFFFFF",
+    "button.positive.text.pressed": "#FFFFFF",
+    "button.positive.text.hint": "#E0E1E4CC",
     "button.primary.background.default": "#9D4FCF",
     "button.primary.background.disabled": "#FFFFFF00",
     "button.primary.background.hovered": "#9049BE",
@@ -70,6 +106,42 @@
     "button.secondary.text.hovered": "#E0E1E4",
     "button.secondary.text.pressed": "#E0E1E4",
     "button.secondary.text.hint": "#E0E1E480",
+    "button.warning.background.default": "#9F680C",
+    "button.warning.background.disabled": "#FFFFFF00",
+    "button.warning.background.hovered": "#916012",
+    "button.warning.background.pressed": "#865A15",
+    "button.warning.border.default": "#9F680C",
+    "button.warning.border.disabled": "#E0E1E41F",
+    "button.warning.border.hovered": "#916012",
+    "button.warning.border.pressed": "#865A15",
+    "button.warning.focusBorder": "#1C1827",
+    "button.warning.focusOutline": "#9F680C",
+    "button.warning.separator.default": "#E0E1E44D",
+    "button.warning.separator.disabled": "#E0E1E426",
+    "button.warning.split.focusOutline": "#CD984D",
+    "button.warning.text.default": "#FFFFFF",
+    "button.warning.text.disabled": "#E0E1E44D",
+    "button.warning.text.hovered": "#FFFFFF",
+    "button.warning.text.pressed": "#FFFFFF",
+    "button.warning.text.hint": "#E0E1E4CC",
+    "button.ai.background.default": "#685AFB",
+    "button.ai.background.disabled": "#FFFFFF00",
+    "button.ai.background.hovered": "#604EF3",
+    "button.ai.background.pressed": "#594CDD",
+    "button.ai.border.default": "#685AFB",
+    "button.ai.border.disabled": "#E0E1E41F",
+    "button.ai.border.hovered": "#604EF3",
+    "button.ai.border.pressed": "#594CDD",
+    "button.ai.focusBorder": "#1C1827",
+    "button.ai.focusOutline": "#685AFB",
+    "button.ai.separator.default": "#E0E1E44D",
+    "button.ai.separator.disabled": "#E0E1E426",
+    "button.ai.split.focusOutline": "#9599F9",
+    "button.ai.text.default": "#FFFFFF",
+    "button.ai.text.disabled": "#E0E1E44D",
+    "button.ai.text.hovered": "#FFFFFF",
+    "button.ai.text.pressed": "#FFFFFF",
+    "button.ai.text.hint": "#E0E1E4CC",
     "checkbox.icon.default": "#FFFFFF",
     "checkbox.icon.disabled": "#7A7F86",
     "checkbox.text.default": "#E0E1E4",
@@ -92,6 +164,9 @@
     "checkbox.on.focusOutline": "#9D4FCF",
     "completion.match.background": "#FFFFFF00",
     "completion.match.text": "#C08FE0",
+    "dragAndDrop.background": "#9D4FCF26",
+    "dragAndDrop.border.default": "#9D4FCF40",
+    "dragAndDrop.border.highlight": "#9D4FCF",
     "dropdown.background.default": "#E0E1E41A",
     "dropdown.background.disabled": "#FFFFFF00",
     "dropdown.background.hovered": "#E0E1E41A",
@@ -260,6 +335,7 @@
     "notification.moreButton.text.default": "#E0E1E4",
     "notification.moreButton.text.hovered": "#E0E1E4",
     "notification.moreButton.text.pressed": "#E0E1E4",
+    "parameterInfo.match.text": "#C08FE0",
     "popup.background": "#262136",
     "popup.border": "#3E3852",
     "popup.text": "#E0E1E4",
@@ -326,6 +402,7 @@
     "highlight.resize.border.edge.hovered": "#FFFFFF00",
     "highlight.resize.border.center.pressed": "#9D4FCF",
     "highlight.resize.border.edge.pressed": "#9D4FCF0D",
+    "settings.modified.indicator": "#BD8128",
     "shadow.background.large": "#000000D9",
     "shadow.background.medium": "#000000D9",
     "shadow.background.small": "#00000040",
@@ -386,6 +463,41 @@
     "terminal.ansiColors.foreground.ansiRed": "#EB4056",
     "terminal.ansiColors.foreground.ansiWhite": "#C3C5C9",
     "terminal.ansiColors.foreground.ansiYellow": "#FAD075",
+    "tileButton.off.background.default": "#E0E1E41F",
+    "tileButton.off.background.disabled": "#FFFFFF00",
+    "tileButton.off.background.hovered": "#E0E1E41A",
+    "tileButton.off.background.pressed": "#E0E1E414",
+    "tileButton.off.border.default": "#FFFFFF00",
+    "tileButton.off.border.disabled": "#E0E1E41F",
+    "tileButton.off.border.hovered": "#FFFFFF00",
+    "tileButton.off.border.pressed": "#FFFFFF00",
+    "tileButton.off.focusBorder": "#A660D4",
+    "tileButton.off.focusOutline": "#55346A",
+    "tileButton.off.text.default": "#E0E1E4",
+    "tileButton.off.text.disabled": "#E0E1E44D",
+    "tileButton.off.text.hovered": "#E0E1E4",
+    "tileButton.off.text.pressed": "#E0E1E4",
+    "tileButton.off.text.hint.default": "#E0E1E480",
+    "tileButton.off.text.hint.disabled": "#E0E1E44D",
+    "tileButton.on.background.default": "#9D4FCF4D",
+    "tileButton.on.background.disabled": "#FFFFFF00",
+    "tileButton.on.background.hovered": "#9D4FCF40",
+    "tileButton.on.background.pressed": "#9D4FCF33",
+    "tileButton.on.border.default": "#A660D4",
+    "tileButton.on.border.disabled": "#E0E1E41F",
+    "tileButton.on.border.hovered": "#A660D4",
+    "tileButton.on.border.pressed": "#A660D4",
+    "tileButton.on.focusBorder": "#1C1827",
+    "tileButton.on.focusOutline": "#9D4FCF",
+    "tileButton.on.text.default": "#E0E1E4",
+    "tileButton.on.text.disabled": "#E0E1E44D",
+    "tileButton.on.text.hovered": "#E0E1E4",
+    "tileButton.on.text.pressed": "#E0E1E4",
+    "tileButton.on.text.shortcut.default": "#E0E1E480",
+    "tileButton.on.text.shortcut.disabled": "#E0E1E44D",
+    "toast.background": "#E0E1E4CC",
+    "toast.border": "#FFFFFF00",
+    "toast.text": "#090909",
     "toggleButton.off.background.default": "#FFFFFF00",
     "toggleButton.off.background.disabled": "#FFFFFF00",
     "toggleButton.off.background.hovered": "#E0E1E414",
@@ -683,6 +795,57 @@
     },
     "debug.currentFrame": {
       "backgroundColor": "#D7325133"
+    },
+    "diff.added.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#14835E80"
+      }
+    },
+    "diff.deleted.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#D7325180"
+      }
+    },
+    "diff.modified.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#0870E480"
+      }
+    },
+    "diff.conflict": {
+      "backgroundColor": "#9F680C80"
+    },
+    "diff.conflict.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#9F680C80"
+      }
+    },
+    "editor.rename.current": {
+      "border": {
+        "color": "#93A6F5"
+      }
+    },
+    "editor.rename.entries": {
+      "backgroundColor": "#234939"
+    },
+    "problem.warning.weak": {
+      "scrollbarMarkColor": "#3E3852",
+      "textDecoration": {
+        "color": "#4C4662",
+        "style": "SOLID",
+        "type": "UNDERLINE",
+        "thickness": 2.0
+      }
+    },
+    "identifier.method.static": {
+      "foregroundColor": "#FFC66D",
+      "fontStyle": "ITALIC"
+    },
+    "string.formatItem": {
+      "foregroundColor": "#E09B70"
     }
   }
 }

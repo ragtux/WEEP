@@ -18,8 +18,14 @@ use std::time::SystemTime;
 
 mod editorconfig;
 mod git;
+mod snippets;
+pub mod toolchains; // M10: Fleet's `toolchains` key
 mod workbench;
+pub mod workspace; // M10: the workspace scope, `.fleet/settings.json`
 pub use editorconfig::{EditorConfig, EndOfLine};
+pub use snippets::{
+    language_id, parse_snippets, read_user_snippets, user_snippets_dir, SnippetDef,
+};
 pub use workbench::KeyboardNavigation;
 
 /// Where the two files live on this machine.
@@ -130,6 +136,10 @@ pub enum CaretShape {
     Line,
     Block,
     Underline,
+    /// `Outline`: a 1 px frame round the character cell (M10 pass, `caret-outline`).
+    Outline,
+    /// `VerticalThin`: the bar 1 px wide where `Vertical`'s is 2 (M10 pass, `caret-thin`).
+    Thin,
 }
 
 impl CaretShape {
@@ -139,7 +149,19 @@ impl CaretShape {
             "line" | "bar" | "vertical" => Some(CaretShape::Line),
             "block" => Some(CaretShape::Block),
             "underline" | "underscore" => Some(CaretShape::Underline),
+            "outline" => Some(CaretShape::Outline),
+            "verticalthin" => Some(CaretShape::Thin),
             _ => None,
+        }
+    }
+
+    /// The nearest of the three shapes every caret draws: the fields, the
+    /// inline rename and the tui skin draw Outline as Block and Thin as Line.
+    pub fn plain(self) -> CaretShape {
+        match self {
+            CaretShape::Outline => CaretShape::Block,
+            CaretShape::Thin => CaretShape::Line,
+            shape => shape,
         }
     }
 }
@@ -703,8 +725,7 @@ impl Settings {
 
     /// `editor.caretShape`: "Caret shape". Fleet writes `Vertical` (its
     /// default), `VerticalThin`, `Block`, `Outline` or `Underline`; WEEP draws
-    /// the vertical bar for `Vertical` (also `line`, `bar`), a block and an
-    /// underline.
+    /// each (`Vertical` also as `line` or `bar`).
     pub fn editor_caret_shape(&self) -> CaretShape {
         self.str("editor.caretShape")
             .and_then(CaretShape::parse)
@@ -975,6 +996,23 @@ impl Settings {
     pub fn editor_hover_tooltip_delay_ms(&self) -> u64 {
         self.usize("editor.hoverTooltipDelayMs").unwrap_or(500) as u64
     }
+
+    /// `quickFixes.preview.contextLines`: "Number of lines to show around
+    /// changed lines in the Quick Fixes preview". 0: Fleet's preview showed
+    /// the changed lines alone (M10, problems-forms pass; not on its
+    /// Settings pages).
+    pub fn quick_fixes_preview_context_lines(&self) -> usize {
+        self.usize("quickFixes.preview.contextLines").unwrap_or(0)
+    }
+
+    /// `quickFixes.preview.mergeDeletesInserts`: "Merge consecutive
+    /// insertions and deletions in the Quick Fixes preview". True: Fleet's
+    /// preview showed a replaced word as the new one alone until the key
+    /// was set false (M10, problems-forms pass).
+    pub fn quick_fixes_preview_merge_deletes_inserts(&self) -> bool {
+        self.bool("quickFixes.preview.mergeDeletesInserts")
+            .unwrap_or(true)
+    }
 }
 
 /// Fleet's documented range for `zoomLevel`.
@@ -1014,6 +1052,11 @@ fn parse_object(text: &str) -> Result<Map<String, Value>> {
         Value::Object(map) => Ok(map),
         _ => anyhow::bail!("settings must be a JSON object"),
     }
+}
+
+/// Any JSON value in Fleet's lenient form (the snippet files).
+fn parse_value(text: &str) -> Result<Value> {
+    serde_json::from_str::<Value>(&strip_json5(text)).context("JSON")
 }
 
 /// Removes `//` line comments (outside strings) and trailing commas, which
@@ -1308,6 +1351,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.editor_caret_shape(), CaretShape::Underline);
+        for (written, shape) in [
+            ("Outline", CaretShape::Outline),
+            ("VerticalThin", CaretShape::Thin),
+        ] {
+            let s = Settings::parse(&format!(r#"{{"editor.caretShape": "{written}"}}"#)).unwrap();
+            assert_eq!(s.editor_caret_shape(), shape);
+        }
+        assert_eq!(CaretShape::Outline.plain(), CaretShape::Block);
+        assert_eq!(CaretShape::Thin.plain(), CaretShape::Line);
         assert!(s.editor_render_whitespace());
         assert_eq!(s.editor_font_features(), vec!["ss02"]);
         assert_eq!(

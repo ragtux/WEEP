@@ -170,7 +170,8 @@ impl Workspace {
     /// for whoever writes a `rust-analyzer.*` key (the Cargo tool's feature
     /// check boxes); a call that changes nothing sends nothing.
     pub(in crate::workspace) fn rust_analyzer_config_changed(&mut self, cx: &mut Context<Self>) {
-        let settings = Self::settings(cx).values().clone();
+        // The workspace's settings: its own file's keys over the user's.
+        let settings = crate::settings::for_root(cx, &self.root).values().clone();
         let mut changed = false;
         for server in &mut self.smart.servers {
             let name = server.client.name().to_string();

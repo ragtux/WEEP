@@ -80,9 +80,9 @@ impl CargoCommand {
     }
 
     pub fn to_std(&self) -> std::process::Command {
-        let mut cmd = std::process::Command::new(&self.program);
-        cmd.args(&self.args)
-            .current_dir(&self.cwd)
+        // M10: under the toolchain chosen for the folder.
+        let mut cmd = weep_toolchain::command(&self.program, &self.args, &self.cwd);
+        cmd.current_dir(&self.cwd)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null());
         cmd
@@ -174,6 +174,27 @@ mod tests {
         assert_eq!(c.display(), r#"cargo run -- "a b" """#);
         assert_eq!(c.env, vec![("A".to_string(), "2".to_string())]);
         assert_eq!(c.env_value("A"), Some("2"));
+    }
+
+    /// M10: `cargo` under a root with a chosen toolchain is that
+    /// toolchain's (the Cargo tool's metadata, coverage's steps).
+    #[cfg(unix)]
+    #[test]
+    fn cargo_is_the_chosen_toolchains() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let toolchain = tmp.path().join("stand-in");
+        std::fs::create_dir_all(toolchain.join("bin")).unwrap();
+        let cargo = toolchain.join("bin/cargo");
+        std::fs::write(&cargo, "#!/bin/sh\necho \"stand-in $1\"\n").unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = tmp.path().join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        let chosen = weep_toolchain::rust::from_folder(&toolchain).unwrap();
+        weep_toolchain::activate(&root, "rust", Some(chosen));
+        let out = CargoCommand::cargo(&root, &["metadata"]).output();
+        weep_toolchain::deactivate(&root);
+        assert_eq!(out.unwrap().stdout.trim(), "stand-in metadata");
     }
 
     #[test]

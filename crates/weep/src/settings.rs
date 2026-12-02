@@ -7,7 +7,9 @@
 use crate::skin::Skin;
 use crate::theme::{Metrics, Theme, ThemeSource};
 use gpui::{App, Global};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
 
 /// What the command line fixed for this run, overriding the files.
@@ -26,6 +28,30 @@ pub struct AppSettings {
     theme_name: String,
     /// The last save's error, until a save works: the same one is shown once.
     save_error: Option<String>,
+    /// M10: each open workspace's `.fleet/settings.json` over the user's
+    /// settings (the Settings tool's workspace scope).
+    workspaces: HashMap<PathBuf, WorkspaceLayer>,
+}
+
+/// A workspace's own keys and the settings they make with the user's.
+pub struct WorkspaceLayer {
+    pub keys: serde_json::Map<String, serde_json::Value>,
+    stamp: Option<SystemTime>,
+    pub effective: Settings,
+}
+
+impl WorkspaceLayer {
+    fn read(root: &Path, user: &Settings) -> WorkspaceLayer {
+        let keys = weep_settings::workspace::read(root).unwrap_or_else(|e| {
+            eprintln!("weep: {e:#}; ignored");
+            Default::default()
+        });
+        WorkspaceLayer {
+            effective: user.with_workspace(&keys),
+            stamp: weep_settings::workspace::stamp(root),
+            keys,
+        }
+    }
 }
 
 impl Global for AppSettings {}
@@ -63,6 +89,7 @@ pub fn init(overrides: Overrides, cx: &mut App) {
         watcher,
         theme_name: String::new(),
         save_error: None,
+        workspaces: HashMap::new(),
     };
     let theme = load_theme(&app.theme_source());
     let theme_name = app.theme_source_name();
@@ -100,8 +127,80 @@ pub fn reload(cx: &mut App) {
     apply(cx);
 }
 
+/// Each workspace's settings again over the user's; `reread` reads the
+/// workspace files that changed on disk too. True when a workspace file had.
+fn relayer(app: &mut AppSettings, reread: bool) -> bool {
+    let mut changed = false;
+    let user = app.settings.clone();
+    for (root, layer) in app.workspaces.iter_mut() {
+        if reread && weep_settings::workspace::stamp(root) != layer.stamp {
+            *layer = WorkspaceLayer::read(root, &user);
+            changed = true;
+        } else {
+            layer.effective = user.with_workspace(&layer.keys);
+        }
+    }
+    changed
+}
+
+/// M10: a workspace window opened on `root`: its `.fleet/settings.json` is
+/// read, and followed while the app runs.
+pub fn register_workspace(root: &Path, cx: &mut App) {
+    let app = cx.global_mut::<AppSettings>();
+    if !app.workspaces.contains_key(root) {
+        let layer = WorkspaceLayer::read(root, &app.settings);
+        app.workspaces.insert(root.to_path_buf(), layer);
+    }
+}
+
+/// The settings that apply in the workspace on `root`: its own file's keys
+/// over the user's (the user's alone for a workspace not registered).
+pub fn for_root<'a>(cx: &'a App, root: &Path) -> &'a Settings {
+    let app = cx.global::<AppSettings>();
+    app.workspaces
+        .get(root)
+        .map(|l| &l.effective)
+        .unwrap_or(&app.settings)
+}
+
+/// The settings for a file: those of the workspace that holds it (the
+/// deepest root), else the user's.
+pub fn for_path<'a>(cx: &'a App, path: &Path) -> &'a Settings {
+    let app = cx.global::<AppSettings>();
+    app.workspaces
+        .iter()
+        .filter(|(root, _)| path.starts_with(root))
+        .max_by_key(|(root, _)| root.components().count())
+        .map(|(_, l)| &l.effective)
+        .unwrap_or(&app.settings)
+}
+
+/// The workspace file's own value of `key`, if it sets one.
+pub fn workspace_value<'a>(cx: &'a App, root: &Path, key: &str) -> Option<&'a serde_json::Value> {
+    cx.global::<AppSettings>()
+        .workspaces
+        .get(root)
+        .and_then(|l| l.keys.get(key))
+}
+
+/// The Settings tool's workspace scope wrote a value (`None` takes the key
+/// out): into the workspace's `.fleet/settings.json`, then applied.
+pub fn set_workspace_value(root: &Path, key: &str, value: Option<serde_json::Value>, cx: &mut App) {
+    if let Err(e) = weep_settings::workspace::set_key(root, key, value) {
+        let error = format!("{e:#}");
+        eprintln!("weep: cannot save settings: {error}");
+        crate::workspace::notify_settings_error(error, cx);
+    }
+    let app = cx.global_mut::<AppSettings>();
+    let layer = WorkspaceLayer::read(root, &app.settings);
+    app.workspaces.insert(root.to_path_buf(), layer);
+    apply(cx);
+}
+
 /// Derives the globals from the current settings and redraws.
 pub fn apply(cx: &mut App) {
+    // M10: the workspaces' settings follow the user's.
+    relayer(cx.global_mut::<AppSettings>(), false);
     let (source, name, zoom, font) = {
         let app = cx.global::<AppSettings>();
         (
@@ -145,6 +244,9 @@ pub fn watch(cx: &mut App) {
         });
         if changed {
             cx.update(reload);
+        } else if cx.update(|cx| relayer(cx.global_mut::<AppSettings>(), true)) {
+            // M10: a workspace's own file changed.
+            cx.update(apply);
         }
     })
     .detach();

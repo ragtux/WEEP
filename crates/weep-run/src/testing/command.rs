@@ -692,9 +692,9 @@ impl TestPlan {
 /// The host's target triple, from `rustc -vV` run as `command` would run
 /// cargo (its directory and environment). Starts a process: ask once.
 pub fn host_triple(command: &Command) -> Option<String> {
-    let mut rustc = std::process::Command::new("rustc");
+    // M10: the rustc of the toolchain chosen for the folder.
+    let mut rustc = weep_toolchain::command("rustc", &["-vV"], &command.cwd);
     rustc
-        .arg("-vV")
         .current_dir(&command.cwd)
         .envs(command.env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::null())

@@ -1,6 +1,6 @@
 # Roadmap: a Fleet base, then the JetBrains IDEs' tools
 
-Revised 2026-12-02. WEEP has one goal in two phases.
+Revised 2026-12-02 (M10 recorded). WEEP has one goal in two phases.
 
 **The goal.** One native program a developer can stay in for many languages:
 Fleet's editor and frame, with the tools the other JetBrains IDEs give each
@@ -8,7 +8,7 @@ language added to it, so that the work RustRover, CLion, GoLand, PyCharm,
 WebStorm, IntelliJ IDEA, Rider and DataGrip are each opened for can be done
 in one window.
 
-**Phase 1, the Fleet base (M0 to M8, built).** A faithful clone of JetBrains
+**Phase 1, the Fleet base (M0 to M8, built; closed by M10, which measured it against Fleet once more).** A faithful clone of JetBrains
 Fleet 1.48: the shell, the editor, Files, Search, Goto, Git, Terminal, Run,
 Settings, themes and keymaps, then Smart Mode and the debugger fed by LSP and
 DAP servers instead of Fleet's IntelliJ backend. Fleet stays the reference
@@ -912,28 +912,28 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Project view | Files | Have |
 | Search Everywhere (files, symbols, actions, text) | Goto with its four tabs | Have; run configurations and Git's commits and branches, in every IDE's, are missing |
 | Find in Files | Text Search, the Search tool | Have |
-| Commit, the Git log, annotate, diff | Git, History, blame, Changed Files | Have; stash, branches and a three-way merge left |
+| Commit, the Git log, annotate, diff | Git, History, blame, Changed Files | Have, with branches and the three-way merge (M10); stash left (Fleet has no form for it) |
 | Run configurations, the run widget, gutter run icons | `.fleet/run.json`, Run & Debug, the gutter | Have; types beyond `command` and `cargo` come with their packs |
 | The debugger's tool window | Debug, Breakpoints, Debugger Console over DAP | Have |
 | Inspections and Alt+Enter | Diagnostics in the problems widget, quick fixes | Have |
 | Completion, parameter info, quick documentation, inlay hints, code vision | Smart Mode over LSP | Have |
 | Navigation bar | The status bar's symbol crumbs | Have |
 | Status bar: position, line ending, encoding, branch, read-only, indent | The status bar | Have but the read-only mark; the indent to check |
-| Status bar, per language: the toolchain, the checker | The linter's item | Rust (the checker); the toolchain's missing |
+| Status bar, per language: the toolchain, the checker | The linter's item, the toolchain's item | Rust |
 | Code vision: the author from VCS | A code vision row from blame | Missing |
 | The test runner's tree | The Tests tool | Rust |
 | Coverage | The Coverage tool, gutter stripes | Rust |
 | The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Rust |
 | Help in the dependency manifest | `Cargo.toml` help | Rust |
 | Hierarchy | Call Hierarchy; type hierarchy missing | Rust |
-| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Missing |
+| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Missing |
 | Structure | A Structure tool (`show-file-symbols` is the popup) | Missing |
 | Bookmarks | A Bookmarks tool, gutter marks | Missing |
 | TODO | A TODO tool on Text Search's engine | Missing |
 | Recent locations | Beside `goto/recent-file` | Missing |
-| Local history | `local-history/make-snapshot` writes; no tool lists | Half |
-| Live and postfix templates | Fleet's `insert-snippet` | Missing |
+| Local history | The Snapshots tool (WEEP's own design: Fleet's is unreachable) | Have |
+| Live and postfix templates | Fleet's `insert-snippet`, snippets in completion, `weep/insert-live-template` | Have; postfix templates as far as the server sends them |
 | Refactor This | The editor menu's Refactor rows, from the server's code actions | Have, as far as each server goes |
 | Database tools and the data grid | None | Missing (its own milestone) |
 | Services (running things, Docker, databases, servers in one tree) | Fleet's `docker/*` ids; nothing built | Missing |
@@ -981,23 +981,133 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 
 ### Milestones
 
-Sizes as above. M10 comes first, then M11 and M12 in this order. The
+Sizes as above. M10 is done; M11 and M12 follow in this order. The
 database tools need neither and can run beside them; the other packs follow
 M12, in the order below.
 
-#### M10 Close the Fleet base (M)
+#### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
 JetBrains stopped Fleet in December 2025, so 1.48 is the last version and a
 running copy is the one thing that cannot be had again later. Before the
-weight moves to phase 2: a Fleet pass over the standing estimates (M2's
-carets and sticky lines; M3's dialogs and toasts; M4's tenth-pass list and
-the hunk checkbox; M7's declaration, usages, diagnostics, inlay hints, inline
-rename and run icons at tests; M5's search bar), and the Fleet features left
-for later that phase 2 leans on: `toolchains` and `select-toolchain`,
-`insert-snippet`, the `banner.*` bands, the snapshots tool, "Create New
-Branch...", the three-way diff. Also M9's surfaces in the light theme and on
-macOS and Windows. Ends with every Fleet scene passing and a Fleet shot on
-file for every surface that will be reused.
+weight moved to phase 2, M10 measured the standing estimates against Fleet
+and built the Fleet features phase 2 leans on. `docs/fleet-probe.md` holds
+the record, one section per lane ("M10 pass: ..." for what was measured,
+"M10 forms: ..." for what was rebuilt, "M10: every scene on the merged tree"
+and "M10: a walk through the merged tree" for the two checks at the end).
+
+**The method.** Fleet 1.48.261 runs headless on this Linux machine
+(`tools/fleet-probe/xprobe.py`, `docs/probe-plan.md`, "Linux, headless"): on
+an Xvfb display at 2 device px per logical px, offline, in a sandbox with a
+scratch home, its Smart Mode for Rust working from the rust-analyzer in the
+user's Fleet cache. The same driver plays the same scene on WEEP. So every
+surface was seen in Fleet first, by the lane that then built or corrected it.
+Not reachable this way: Fleet's Rust debugger (its archive is not in the
+cache, so the Mac passes stay M8's only Fleet source), Fleet's IntelliJ
+backend (gone from JetBrains' servers), the AI surfaces (a login).
+
+**What the passes settled.** Several features were first built from Fleet's
+data files alone and then found in another form once Fleet was seen; each was
+rebuilt to what was measured.
+
+- The frame: Linux Fleet's right margin is 8 (Windows 6), its panel tabs keep
+  their places whatever is selected, the popup shadow and the badge's place
+  are measured. A zero-blur box shadow paints nothing under gpui's wgpu and
+  Direct3D shaders, so no focus ring had ever shown on Linux or Windows:
+  every ring is now a border element (`dialog::focus_ring`) on Fleet's pixels.
+- The editor (M2): the Outline and VerticalThin carets, the smooth caret, the
+  caret's scroll margins, Page Up and Down moving the caret, the wrapped
+  line's wash and the badge's cut-out, the find bar's scroll inset and its
+  reopening rule, no "in selection" toggle (a multi-line selection seeds the
+  query with its first line), occurrence boxes on code identifiers only.
+- The workbench (M3, M6): Fleet's confirm dialog with "Do not ask again", a
+  folder's Delete asking, toasts and the Notifications popup with its cards'
+  time, unread dot and fade, the bell's badge; Goto taking `:line`; the panel
+  Search tool rebuilt (one field, the Replace row, Scope and File Mask, Group
+  By, the query as the tab's title, its history); the empty pane's tiles; the
+  startup page with `showEmptyStateOnLastClosedWindow` and
+  `restoreWorkspacesOnStartup`; the Settings tool's workspace scope, a
+  workspace's `.fleet/settings.json` overriding the user's for every key; the
+  problem hover card, the problems widget's sort menu and expanded card, the
+  quick-fix popup with its preview (`show-quick-fixes-preview`).
+- Git (M4): a conflicted file as Fleet's three panes whatever
+  `git.enable3WayDiffView` says, the result an editor on a document of the
+  merge, "Mark Resolved", the Accept menus, the tag reading "Merging" or
+  "Rebasing <branch>", Continue, Skip and Abort in the Git tool, the Accept
+  chips on marker lines in an ordinary editor; "Create branch and checkout";
+  a change's "»" reverting it in the document; rounded washes with word
+  highlights; the options menu (group by directory, Amend Commit); Unsynced
+  commits with an upstream; the per-change checkbox, the fold's wave and the
+  push and revert dialogs' words confirmed; History's chips as filter menus, blame
+  as a column as wide as its text with short dates and a bar fading with
+  age, the main menu's Git rows (Sync, Fetch and Create Git Repository...
+  built; Compare and Clone greyed).
+- The terminal (M5): its search bar's size and first-match rule, the caret's
+  blink, the tab's tooltip, pixel scrolling at 30 px a notch.
+- Smart Mode (M7): the Jump to card, declaration on a declaration, the code
+  vision rule, inlay hints in Fleet's pixels with the caret before each, the
+  inline rename edited in the text with its pill (`weep_text::Rename`), run
+  icons at tests confirmed as they were.
+- The file states Fleet draws in place of banners: a struck-through tab for a
+  file gone from disk, the read-only card, the big-file empty state.
+
+**The features built.**
+
+- `insert-snippet`: Fleet has no list and no user file. The action and Tab
+  expand the prefix at the caret, snippets are rows of the completion popup,
+  and a session frames its tabstops (`weep_text::Session`); rust-analyzer's
+  snippet completions run one too. WEEP's own list is
+  `weep/insert-live-template`, and it reads a user's `snippets/` folder.
+- `toolchains` and `select-toolchain`: Fleet 1.48 lists toolchains for
+  Node.js and TypeScript only, so the Rust row is WEEP's own in that form
+  (the status item, the "Toolchains" selector, the Settings section).
+  `weep-toolchain` holds the kinds and one resolver through which
+  rust-analyzer, runs, tests, the Cargo tool, coverage and the debugger's
+  build start. The choice is written to the workspace's settings file; Fleet
+  keeps it in a store WEEP does not have.
+- The Snapshots tool: Fleet's cannot be reached in 1.48, so WEEP's is its own
+  design on the History tool's rows (`weep-history`: the whole workspace,
+  restore through the editor as one undo step, delete).
+- The `banner.*` bands as Fleet's component, shown on the devkit Gallery
+  tool's page: no Fleet surface WEEP has uses one.
+- M9's surfaces in the light theme, both skins: a warning's line-end note and
+  the debugger tools' tints fixed. The cargo feature keys are now per
+  workspace. The 19 theme keys WEEP read and the bundled themes lacked are
+  generated from Fleet's.
+
+**How it ended.** All 43 scenes were run on the merged tree: the M10 and M2
+editor scenes pass `compare.py`; the older Windows and Mac scenes that still
+fail do so on recorded form differences or on steps written for another
+platform. A walk through the merged program fixed nine defects where lanes
+met (a menu that swallowed every key after Escape, a per-change checkbox that
+staged a whole file) and listed the rest. A fixes lane then closed that list
+(Settings in a narrow pane, the Notifications popup's closing, a document
+dirty only while its text differs from the saved one), and "Mark Resolved"
+was brought to Fleet's one rule, read off the git index for every kind of
+conflict: the result is written only when it is no longer the base's text,
+else the file is staged as it stands. The branch tag's menu has Fleet's form
+(branches by last checkout, a "⋮" per row, "Remote Branches" with a search
+field). `coverage.py`: 166 of 203 bound
+actions, 239 of 684 colour keys, 54 of 157 text attributes, 111 of 430
+settings keys.
+
+**Departures kept, each recorded where it is made.** Ctrl+N with no snippet
+prefix is New File (Fleet does nothing); closing a tab with unsaved changes
+asks (Fleet closes and lets autosave write); the toolchain choice is written
+to settings; "Open..." and "Add Rust Toolchain..." are path fields (no file
+chooser); the Plugins tab is left out (Fleet's is a marketplace); Goto's
+`file:line:column` goes to that line and column (Fleet takes the last number
+as the line).
+
+**Left.** macOS and Windows: nothing of M10 has been seen there, and the
+values measured on Linux alone are marked as such. A client-side caption on
+Linux (Fleet draws three round buttons and a border; what it takes is
+written up in `docs/fleet-probe.md`, "M10 forms: editor-probe"). The usages
+panel's "open in tool" mark, the problems badge's stacked form,
+`rename.autoRenameOnTyping`, Fleet's frozen wrap during a rename, the conflict
+result as an editor in the tui skin, a Compare tool (the Compare rows and
+Clone... are greyed), the scroll-to-bottom button Fleet does not show, the soft wrap's break
+and indent, the Search tool's match fill (`#6C4B18`, no key gives it), and
+the open list of the walk. M8's estimates wait for a Fleet debugger.
 
 #### M11 The language seam (L)
 

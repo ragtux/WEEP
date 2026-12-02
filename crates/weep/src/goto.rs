@@ -62,6 +62,8 @@ pub enum GotoMode {
     TextSearch,
     /// `show-recent-workspaces`: a popup of its own shape, titled.
     Workspaces,
+    /// M10, WEEP's own `weep/insert-live-template`: the file's snippets, titled.
+    Snippets,
 }
 
 /// What a `goto/*` chord does to the open panel. Batch 13: Go to Action's
@@ -140,7 +142,8 @@ impl GotoMode {
             | GotoMode::Files
             | GotoMode::Symbols
             | GotoMode::SymbolsInFile
-            | GotoMode::Workspaces => Tab::Goto,
+            | GotoMode::Workspaces
+            | GotoMode::Snippets => Tab::Goto,
             GotoMode::Actions => Tab::Actions,
             GotoMode::Tools => Tab::Tools,
             GotoMode::TextSearch => Tab::TextSearch,
@@ -167,6 +170,19 @@ impl GotoMode {
             GotoMode::Tools => "Search tools",
             GotoMode::TextSearch => "Search in files",
             GotoMode::Workspaces => "Search workspaces",
+            // Estimate: Fleet's snippet list was never shot.
+            GotoMode::Snippets => "Search snippets",
+        }
+    }
+
+    /// A list of its own shape: a title in place of the tab chips, no
+    /// filter buttons, Tab does not switch lists.
+    fn title(self) -> Option<&'static str> {
+        match self {
+            GotoMode::Workspaces => Some("Recent Workspaces"),
+            // WEEP's own list (Fleet has none): its action's title.
+            GotoMode::Snippets => Some("Insert Live Template"),
+            _ => None,
         }
     }
 
@@ -211,6 +227,8 @@ pub enum GotoTarget {
     Action(String),
     Tool(Tool),
     Workspace(PathBuf),
+    /// M10: a snippet to insert at the active editor's carets.
+    Snippet(Box<weep_settings::SnippetDef>),
     /// A text match: the file, its 0-based row, the byte range in the line.
     TextMatch {
         path: PathBuf,
@@ -257,6 +275,8 @@ pub struct GotoSources {
     /// The tools in a panel right now, in panel order (the Tools tab's "Active").
     pub active_tools: Vec<Tool>,
     pub workspaces: Vec<PathBuf>,
+    /// M10: the active file's snippets (`weep/insert-live-template`).
+    pub snippets: Vec<weep_settings::SnippetDef>,
     pub preview_hidden: bool,
     /// `goto_panel.showShortcuts`: the Actions tab's shortcut column.
     pub show_shortcuts: bool,
@@ -493,7 +513,7 @@ impl GotoPanel {
             }
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
             InputEvent::Tab { shift } => {
-                if self.mode == GotoMode::Workspaces {
+                if self.mode.title().is_some() {
                     return;
                 }
                 let tabs = Tab::ALL;
@@ -543,10 +563,20 @@ impl GotoPanel {
 
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
         if let Some(Row::Item(item)) = self.rows.get(self.selected) {
-            cx.emit(GotoEvent::Open {
-                target: item.target.clone(),
-                split,
-            });
+            let line = match self.mode {
+                GotoMode::Everything | GotoMode::Files => line_suffix(&self.query(cx)).1,
+                _ => None,
+            };
+            let target = match (&item.target, line) {
+                (GotoTarget::File(path), Some((line, column))) => GotoTarget::TextMatch {
+                    path: path.clone(),
+                    row: line.saturating_sub(1),
+                    // The column's byte in the line (clamped to the line).
+                    range: column - 1..column - 1,
+                },
+                (target, _) => target.clone(),
+            };
+            cx.emit(GotoEvent::Open { target, split });
         }
     }
 
@@ -761,6 +791,33 @@ impl GotoPanel {
             .collect()
     }
 
+    /// M10: the snippets by their name (the first prefix), else by their
+    /// description, the description shown after the name. With no query
+    /// they keep their order (the bundled ones, then the user's).
+    fn snippet_items(&self, query: &str) -> Vec<GotoItem> {
+        self.sources
+            .snippets
+            .iter()
+            .filter_map(|s| {
+                let target = GotoTarget::Snippet(Box::new(s.clone()));
+                let mut item = match fuzzy_match(query, s.name()) {
+                    Some(m) => Self::item(s.name().to_string(), &m, target),
+                    None => {
+                        let m = fuzzy_match(query, &s.description)?;
+                        let mut item = Self::item(s.name().to_string(), &m, target);
+                        item.highlights.clear();
+                        item.score -= 1000;
+                        item
+                    }
+                };
+                if !s.description.is_empty() {
+                    item.detail = Some(s.description.clone().into());
+                }
+                Some(item)
+            })
+            .collect()
+    }
+
     fn sorted(mut items: Vec<GotoItem>) -> Vec<GotoItem> {
         items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
         items.truncate(MAX_ROWS);
@@ -769,7 +826,10 @@ impl GotoPanel {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        let q = query.trim();
+        let q = match self.mode {
+            GotoMode::Everything | GotoMode::Files => line_suffix(query.trim()).0,
+            _ => query.trim(),
+        };
         let mut rows: Vec<Row> = Vec::new();
         let push_items = |rows: &mut Vec<Row>, items: Vec<GotoItem>| {
             rows.extend(items.into_iter().map(Row::Item));
@@ -857,6 +917,14 @@ impl GotoPanel {
                 }
             }
             GotoMode::Workspaces => push_items(&mut rows, Self::sorted(self.workspace_items(q))),
+            GotoMode::Snippets => {
+                let mut items = self.snippet_items(q);
+                if !q.is_empty() {
+                    // Best first, the file's order among equals.
+                    items.sort_by_key(|i| std::cmp::Reverse(i.score));
+                }
+                push_items(&mut rows, items);
+            }
             GotoMode::TextSearch => {
                 self.rows.clear();
                 self.selected = 0;
@@ -1602,7 +1670,12 @@ impl GotoPanel {
                 }
                 y += m.goto_field_height + if idle { 0. } else { m.search_count_row };
             }
-            GotoMode::Actions | GotoMode::Tools | GotoMode::Workspaces => {
+            // A list led by a header ("Active" in Tools) starts 6 under the
+            // ring, as the filter buttons do; a bare list 10 (M10 pass).
+            GotoMode::Tools => {
+                y += m.goto_chip_top_gap + m.focus_outline;
+            }
+            GotoMode::Actions | GotoMode::Workspaces | GotoMode::Snippets => {
                 y += m.goto_list_field_gap + m.focus_outline;
             }
         }
@@ -1627,7 +1700,9 @@ impl Render for GotoPanel {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let mut m = *cx.global::<Metrics>();
+        // The chips' border on whole device pixels, as the tabs' (theme.rs, EDITOR_TAB_BORDER).
+        m.editor_tab_border = f32::from(crate::theme::device_line(window, m.editor_tab_border));
         let viewport = window.viewport_size();
         let margin = px(m.island_margin);
         let width = px(m.goto_width).min(viewport.width - margin * 2.);
@@ -1720,7 +1795,7 @@ impl Render for GotoPanel {
                     spread_radius: px(0.),
                 }])
                 .map(|d| {
-                    if self.mode == GotoMode::Workspaces {
+                    if let Some(title) = self.mode.title() {
                         d.child(
                             div()
                                 .pt(px(m.goto_tab_top - 1.))
@@ -1731,7 +1806,7 @@ impl Render for GotoPanel {
                                 .items_center()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_bright)
-                                .child("Recent Workspaces"),
+                                .child(title),
                         )
                     } else {
                         d.child(self.render_tabs(&theme, &m, cx))
@@ -1739,7 +1814,7 @@ impl Render for GotoPanel {
                 })
                 .child(self.render_field(field_focused, window, &theme, &m, cx))
                 .when(
-                    self.mode.tab() == Tab::Goto && self.mode != GotoMode::Workspaces,
+                    self.mode.tab() == Tab::Goto && self.mode.title().is_none(),
                     |d| d.child(self.render_filters(&theme, &m, cx)),
                 )
                 .when(self.mode == GotoMode::TextSearch, |d| {
@@ -1749,7 +1824,8 @@ impl Render for GotoPanel {
                     div()
                         .mt(px(match self.mode {
                             GotoMode::TextSearch => 0.,
-                            GotoMode::Actions | GotoMode::Tools | GotoMode::Workspaces => {
+                            GotoMode::Tools => m.goto_chip_top_gap + m.focus_outline,
+                            GotoMode::Actions | GotoMode::Workspaces | GotoMode::Snippets => {
                                 m.goto_list_field_gap + m.focus_outline
                             }
                             _ => m.goto_block_gap,
@@ -1903,8 +1979,8 @@ impl GotoPanel {
         cx: &Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let bg = theme.popup_goto_bg;
-        if self.mode == GotoMode::Workspaces {
-            return vec![skin::title("Recent Workspaces", theme.text_primary)];
+        if let Some(title) = self.mode.title() {
+            return vec![skin::title(title, theme.text_primary)];
         }
         let current = self.mode.tab();
         let mut out = Vec::new();
@@ -2047,7 +2123,7 @@ impl GotoPanel {
             )
             .into_any_element(),
         );
-        if self.mode.tab() == Tab::Goto && self.mode != GotoMode::Workspaces {
+        if self.mode.tab() == Tab::Goto && self.mode.title().is_none() {
             out.push(self.render_tui_filters(theme, cell, cx).into_any_element());
         }
         if self.mode == GotoMode::TextSearch {
@@ -2318,6 +2394,7 @@ impl GotoPanel {
         let hints: &[(&str, &str)] = match self.mode {
             GotoMode::TextSearch if idle => &[("↵", "search"), ("⇥", "next tab"), ("esc", "close")],
             GotoMode::Workspaces => &[("↵", "open"), ("esc", "close")],
+            GotoMode::Snippets => &[("↵", "insert"), ("esc", "close")],
             _ => &[("↵", "open"), ("⇥", "next tab"), ("esc", "close")],
         };
         let tabs = self.render_tui_tabs(&theme, cell, cx);
@@ -2421,9 +2498,52 @@ impl GotoPanel {
     }
 }
 
+/// A Goto query's `:line` ending (M10 pass: in Fleet, `:12` lists the recent
+/// files as an empty query does and Enter opens the first at line 12, the
+/// active file's line when it leads): the query without it, and the 1-based
+/// line and column. M10: a `:line:column` ending too (the column 1 without
+/// one). Fleet 1.48 on Linux listed `main.rs` for `main.rs:25:15` and opened
+/// it at 15:1, the last number taken as the line (`fixes/f31-goto-enter.png`);
+/// WEEP takes both numbers.
+fn line_suffix(query: &str) -> (&str, Option<(usize, usize)>) {
+    fn number(text: &str) -> Option<usize> {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    }
+    let Some((head, tail)) = query.rsplit_once(':') else {
+        return (query, None);
+    };
+    let Some(last) = number(tail) else {
+        return (query, None);
+    };
+    if let Some((name, line)) = head.rsplit_once(':') {
+        if let Some(line) = number(line) {
+            return (name.trim_end(), Some((line, last.max(1))));
+        }
+    }
+    (head.trim_end(), Some((last, 1)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_ending_is_taken_off_the_query() {
+        assert_eq!(line_suffix(":12"), ("", Some((12, 1))));
+        assert_eq!(line_suffix("main.rs:7"), ("main.rs", Some((7, 1))));
+        assert_eq!(line_suffix("main.rs"), ("main.rs", None));
+        assert_eq!(line_suffix(":"), (":", None));
+        assert_eq!(line_suffix("a:b"), ("a:b", None));
+        // M10: a column after the line.
+        assert_eq!(line_suffix("main.rs:25:15"), ("main.rs", Some((25, 15))));
+        assert_eq!(line_suffix(":3:4"), ("", Some((3, 4))));
+        assert_eq!(line_suffix("main.rs:25:0"), ("main.rs", Some((25, 1))));
+        assert_eq!(line_suffix("a:b:7"), ("a:b", Some((7, 1))));
+        assert_eq!(line_suffix("main.rs:25:"), ("main.rs:25:", None));
+    }
 
     #[test]
     fn a_chord_closes_its_own_list_and_switches_to_another() {

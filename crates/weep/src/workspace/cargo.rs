@@ -12,14 +12,17 @@
 //!   row runs through the same in-memory `RunConfig` path as a source file's
 //!   run icons (`run_generated`, `debug_generated`), so the tests lane's
 //!   `run_as_tests` sees it too.
-//! - **Feature choices** are kept per workspace in `layout.json`
-//!   (`cargoFeatures`). A change writes Fleet's `rust-analyzer.cargo.features`
-//!   and `rust-analyzer.cargo.noDefaultFeatures` (WEEP's settings file, which
-//!   is not per workspace: the workspace that changed them last, or opened
-//!   with choices that differ, sets them) and calls
-//!   `rust_analyzer_config_changed`, the lsp lane's, so the running server
-//!   reads them. A workspace with no saved choices shows what the settings
-//!   say and writes nothing.
+//! - **Feature choices** are the workspace's: a change writes Fleet's
+//!   `rust-analyzer.cargo.features` and `rust-analyzer.cargo.noDefaultFeatures`
+//!   into the workspace's `.fleet/settings.json` (M10; a key that comes back
+//!   to what the user's settings say is taken out of it again) and calls
+//!   `rust_analyzer_config_changed`, the lsp lane's, so the workspace's
+//!   running server reads them (its configuration comes from
+//!   `settings::for_root`). The user's own values of the two keys are the
+//!   fallback. `layout.json` (`cargoFeatures`) keeps the per-package detail
+//!   the two keys cannot say (one package without its defaults, where
+//!   rust-analyzer's `noDefaultFeatures` is for all); it is used only while
+//!   it agrees with the workspace's keys, which win otherwise.
 //! - **Coverage**: `weep/coverage/run` covers the test configuration at
 //!   the caret's run icon, else the last run when it tested, else
 //!   `cargo test --workspace`; the route `weep_cargo::coverage::detect`
@@ -76,25 +79,53 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::run_apply_fix))
 }
 
-/// The settings keys to write so that rust-analyzer reads `ra`, given what
-/// the settings hold now (a key that is absent reads as rust-analyzer's
-/// default: `[]` and `false`).
-pub(super) fn settings_writes(
-    features: Option<&serde_json::Value>,
-    no_default: Option<bool>,
+const FEATURES_KEY: &str = "rust-analyzer.cargo.features";
+const NO_DEFAULT_KEY: &str = "rust-analyzer.cargo.noDefaultFeatures";
+
+/// The two keys' values in one settings layer, `None` where it sets none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct FeatureKeys {
+    pub features: Option<serde_json::Value>,
+    pub no_default: Option<serde_json::Value>,
+}
+
+/// What to write into the workspace's settings file so that rust-analyzer
+/// reads `ra`, given the user's layer (`user`, the fallback) and the
+/// workspace file's own (`workspace`): a value that differs from what the
+/// user's layer gives is set (`Some`), a key the workspace file sets though
+/// the user's layer already gives the value is taken out (`None`). An
+/// absent key reads as rust-analyzer's default: `[]` and `false`.
+pub(super) fn workspace_writes(
+    user: &FeatureKeys,
+    workspace: &FeatureKeys,
     ra: &RustAnalyzerFeatures,
-) -> Vec<(&'static str, serde_json::Value)> {
+) -> Vec<(&'static str, Option<serde_json::Value>)> {
     let mut writes = Vec::new();
-    let current = features.cloned().unwrap_or(serde_json::json!([]));
-    let wanted = ra.features_json();
-    if current != wanted {
-        writes.push(("rust-analyzer.cargo.features", wanted));
-    }
-    if no_default.unwrap_or(false) != ra.no_default_features {
-        writes.push((
-            "rust-analyzer.cargo.noDefaultFeatures",
+    let pairs = [
+        (
+            FEATURES_KEY,
+            &user.features,
+            &workspace.features,
+            ra.features_json(),
+            serde_json::json!([]),
+        ),
+        (
+            NO_DEFAULT_KEY,
+            &user.no_default,
+            &workspace.no_default,
             serde_json::Value::Bool(ra.no_default_features),
-        ));
+            serde_json::Value::Bool(false),
+        ),
+    ];
+    for (key, user, own, wanted, default) in pairs {
+        let inherited = user.clone().unwrap_or(default);
+        if wanted == inherited {
+            if own.is_some() {
+                writes.push((key, None));
+            }
+        } else if own.as_ref() != Some(&wanted) {
+            writes.push((key, Some(wanted)));
+        }
     }
     writes
 }
@@ -235,26 +266,27 @@ impl Workspace {
                 self.cargo.model.status = CargoStatus::Ready;
                 if !self.cargo.features_known {
                     self.cargo.features_known = true;
-                    self.cargo.model.features = match Layout::load_cargo_features(&self.root) {
-                        Some(saved) => FeatureState::from_json(&saved),
-                        None => {
-                            let s = Self::settings(cx);
-                            let features = s
-                                .get("rust-analyzer.cargo.features")
-                                .cloned()
-                                .unwrap_or(serde_json::json!([]));
-                            let no_default = s
-                                .bool("rust-analyzer.cargo.noDefaultFeatures")
-                                .unwrap_or(false);
-                            FeatureState::from_rust_analyzer(&ws, &features, no_default)
-                        }
-                    };
+                    // The workspace's keys (its file's over the user's) say
+                    // the choice; layout.json's copy adds the per-package
+                    // detail while it agrees with them.
+                    let s = settings::for_root(cx, &self.root);
+                    let features = s
+                        .get(FEATURES_KEY)
+                        .cloned()
+                        .unwrap_or(serde_json::json!([]));
+                    let no_default = s.bool(NO_DEFAULT_KEY).unwrap_or(false);
+                    let said = FeatureState::from_rust_analyzer(&ws, &features, no_default);
+                    let says = said.to_rust_analyzer(&ws);
+                    self.cargo.model.features = Layout::load_cargo_features(&self.root)
+                        .map(|saved| FeatureState::from_json(&saved))
+                        .filter(|saved| {
+                            let ra = saved.to_rust_analyzer(&ws);
+                            ra.features_json() == says.features_json()
+                                && ra.no_default_features == says.no_default_features
+                        })
+                        .unwrap_or(said);
                     self.cargo.model.features.retain_known(&ws);
                     self.cargo.model.workspace = Some(Arc::new(ws));
-                    // Saved choices that the settings do not say yet.
-                    if Layout::load_cargo_features(&self.root).is_some() {
-                        self.write_rust_analyzer_features(cx);
-                    }
                 } else {
                     self.cargo.model.features.retain_known(&ws);
                     self.cargo.model.workspace = Some(Arc::new(ws));
@@ -282,32 +314,37 @@ impl Workspace {
             .update(cx, |tool, cx| tool.set_model(model, cx));
     }
 
-    /// Writes the settings rust-analyzer reads for the choices, when they
-    /// differ, and tells the server.
+    /// Writes the keys rust-analyzer reads for the choices into the
+    /// workspace's settings file, when they differ, and tells the server.
     fn write_rust_analyzer_features(&mut self, cx: &mut Context<Self>) {
         let Some(ws) = self.cargo.model.workspace.clone() else {
             return;
         };
         let ra = self.cargo.model.features.to_rust_analyzer(&ws);
         let writes = {
-            let s = Self::settings(cx);
-            settings_writes(
-                s.get("rust-analyzer.cargo.features"),
-                s.bool("rust-analyzer.cargo.noDefaultFeatures"),
-                &ra,
-            )
+            let user = Self::settings(cx);
+            let user = FeatureKeys {
+                features: user.get(FEATURES_KEY).cloned(),
+                no_default: user.get(NO_DEFAULT_KEY).cloned(),
+            };
+            let own = FeatureKeys {
+                features: settings::workspace_value(cx, &self.root, FEATURES_KEY).cloned(),
+                no_default: settings::workspace_value(cx, &self.root, NO_DEFAULT_KEY).cloned(),
+            };
+            workspace_writes(&user, &own, &ra)
         };
         if writes.is_empty() {
             return;
         }
         for (key, value) in writes {
-            settings::set_value(key, value, cx);
+            settings::set_workspace_value(&self.root, key, value, cx);
         }
         // The lsp lane's: the running server reads its keys again.
         self.rust_analyzer_config_changed(cx);
     }
 
-    /// New choices: kept in layout.json, written for rust-analyzer, shown.
+    /// New choices: written for rust-analyzer into the workspace's
+    /// settings, their per-package detail kept in layout.json, shown.
     fn set_feature_state(&mut self, state: FeatureState, cx: &mut Context<Self>) {
         self.cargo.model.features = state;
         Layout::save_cargo_features(&self.root, self.cargo.model.features.to_json());
@@ -440,7 +477,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let tools = cov::detect(&cov::Lookup::from_env());
+                    // M10: the toolchain chosen for the workspace's rustc and PATH.
+                    let tools = cov::detect(&cov::Lookup::for_dir(&root));
                     cov::run_blocking(&tools, &root, &target_dir, &args)
                 })
                 .await;
@@ -616,27 +654,52 @@ mod tests {
         }
     }
 
+    fn keys(features: Option<serde_json::Value>, no_default: Option<bool>) -> FeatureKeys {
+        FeatureKeys {
+            features,
+            no_default: no_default.map(serde_json::Value::Bool),
+        }
+    }
+
     #[test]
-    fn only_keys_that_differ_are_written() {
+    fn only_keys_that_differ_are_written_into_the_workspace() {
         let none = ra(CargoFeatures::Selected(Vec::new()), false);
+        let unset = keys(None, None);
         // Absent keys read as rust-analyzer's defaults.
-        assert!(settings_writes(None, None, &none).is_empty());
-        assert!(settings_writes(Some(&json!([])), Some(false), &none).is_empty());
+        assert!(workspace_writes(&unset, &unset, &none).is_empty());
         let extra = ra(CargoFeatures::Selected(vec!["extra".into()]), true);
         assert_eq!(
-            settings_writes(None, None, &extra),
+            workspace_writes(&unset, &unset, &extra),
             vec![
-                ("rust-analyzer.cargo.features", json!(["extra"])),
-                ("rust-analyzer.cargo.noDefaultFeatures", json!(true)),
+                ("rust-analyzer.cargo.features", Some(json!(["extra"]))),
+                ("rust-analyzer.cargo.noDefaultFeatures", Some(json!(true))),
             ]
         );
-        // Back to the defaults: written as such.
+        // Already in the workspace's file: nothing.
+        let own = keys(Some(json!(["extra"])), Some(true));
+        assert!(workspace_writes(&unset, &own, &extra).is_empty());
+        // Back to the defaults: the workspace's keys go, the user's apply.
         assert_eq!(
-            settings_writes(Some(&json!("all")), Some(true), &none),
+            workspace_writes(&unset, &own, &none),
             vec![
-                ("rust-analyzer.cargo.features", json!([])),
-                ("rust-analyzer.cargo.noDefaultFeatures", json!(false)),
+                ("rust-analyzer.cargo.features", None),
+                ("rust-analyzer.cargo.noDefaultFeatures", None),
             ]
+        );
+    }
+
+    #[test]
+    fn the_user_s_keys_are_the_fallback() {
+        // A global value from before M10 keeps working: no write while the
+        // choice is what it says.
+        let user = keys(Some(json!("all")), Some(false));
+        let all = ra(CargoFeatures::All, false);
+        assert!(workspace_writes(&user, &keys(None, None), &all).is_empty());
+        // A workspace that wants the defaults says so over the user's "all".
+        let none = ra(CargoFeatures::Selected(Vec::new()), false);
+        assert_eq!(
+            workspace_writes(&user, &keys(None, None), &none),
+            vec![("rust-analyzer.cargo.features", Some(json!([])))]
         );
     }
 

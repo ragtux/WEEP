@@ -57,6 +57,9 @@ pub struct TerminalView {
     /// The grid's origin and cell size at the last paint, for the mouse.
     origin: Point<Pixels>,
     cell: (Pixels, Pixels),
+    /// The pixels a line of the wheel scrolls (`TERMINAL_WHEEL_LINE_PX`);
+    /// 0 in the tui skin, which scrolls whole rows.
+    wheel_px: f32,
     dragging: bool,
     /// The display is scrolled back.
     scrolled_back: bool,
@@ -70,6 +73,12 @@ pub struct TerminalView {
     exit_reported: bool,
     /// The find bar (`find` while the terminal has the focus).
     find: Entity<FindBar>,
+    /// The caret's blink: Fleet's terminal caret shows and hides every
+    /// `CARET_BLINK_MS` with the shell idle (M10 editor forms, frames of
+    /// `terminal-linux`: 3 to 4 frames 125 ms apart on, as many off).
+    caret_on: bool,
+    blink_epoch: u64,
+    blink_task: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -89,6 +98,8 @@ fn caret_shape(settings: &weep_settings::Settings) -> CursorShape {
         CaretShape::Line => CursorShape::Beam,
         CaretShape::Block => CursorShape::Block,
         CaretShape::Underline => CursorShape::Underline,
+        CaretShape::Outline => CursorShape::HollowBlock,
+        CaretShape::Thin => CursorShape::Beam,
     }
 }
 
@@ -143,6 +154,7 @@ impl TerminalView {
             focus_handle: cx.focus_handle(),
             origin: point(px(0.), px(0.)),
             cell: (px(8.), px(22.)),
+            wheel_px: 0.,
             dragging: false,
             scrolled_back: false,
             fresh_output: false,
@@ -150,9 +162,48 @@ impl TerminalView {
             options,
             exit_reported: false,
             find,
+            caret_on: true,
+            blink_epoch: 0,
+            blink_task: None,
         };
         view.listen(rx, cx);
+        let mut view = view;
+        view.restart_blink(cx);
         view
+    }
+
+    /// Shows the caret and blinks it from now (a key restarts it), as the
+    /// editor's does with `editor.caretBlinkingEnabled`.
+    fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.caret_on = true;
+        self.blink_epoch += 1;
+        if !cx
+            .global::<AppSettings>()
+            .settings
+            .editor_caret_blinking_enabled()
+        {
+            self.blink_task = None;
+            return;
+        }
+        let epoch = self.blink_epoch;
+        self.blink_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(
+                    crate::theme::metrics::CARET_BLINK_MS,
+                ))
+                .await;
+            let go_on = this.update(cx, |this, cx| {
+                if this.blink_epoch != epoch {
+                    return false;
+                }
+                this.caret_on = !this.caret_on;
+                cx.notify();
+                true
+            });
+            if !matches!(go_on, Ok(true)) {
+                break;
+            }
+        }));
     }
 
     /// Redraws whenever Alacritty's thread has something new.
@@ -218,7 +269,9 @@ impl TerminalView {
         self.terminal.as_ref().map(Terminal::snapshot)
     }
 
-    /// The element laid the grid out: the shell follows the island's size.
+    /// The element laid the grid out: the shell follows the island's size,
+    /// and the rows' room (`view` px, 0 for whole rows) places them.
+    #[allow(clippy::too_many_arguments)]
     fn laid_out(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -226,6 +279,7 @@ impl TerminalView {
         cell: (Pixels, Pixels),
         cols: usize,
         rows: usize,
+        view: f32,
         cx: &mut Context<Self>,
     ) {
         self.origin = origin;
@@ -246,6 +300,10 @@ impl TerminalView {
                 terminal.set_options(options.0, options.1);
             }
             terminal.set_search_cover(cover);
+            // Fleet's skin scrolls by pixels in the view's height; the tui
+            // skin stays on whole rows (`view` 0).
+            let line = if view > 0. { f32::from(cell.1) } else { 0. };
+            terminal.set_view(line, view);
             terminal.resize(Size {
                 cols: cols.max(2),
                 rows: rows.max(1),
@@ -288,11 +346,22 @@ impl TerminalView {
         true
     }
 
-    /// The cell under a window position, and whether the point is in its right half.
-    fn cell_at(&self, position: Point<Pixels>) -> (usize, usize, bool) {
-        let x = (f32::from(position.x - self.origin.x) / f32::from(self.cell.0)).max(0.);
-        let y = (f32::from(position.y - self.origin.y) / f32::from(self.cell.1)).max(0.);
-        (y as usize, x as usize, x.fract() > 0.5)
+    /// The cell under a window position (its row the screen's, negative
+    /// for a scrollback row shown above it), and whether the point is in its
+    /// right half.
+    fn cell_at(&self, position: Point<Pixels>) -> (i32, usize, bool) {
+        let Some(terminal) = &self.terminal else {
+            return (0, 0, false);
+        };
+        let x = f32::from(position.x - self.origin.x);
+        let y = f32::from(position.y - self.origin.y);
+        if self.wheel_px == 0. {
+            // The tui skin: whole rows from the grid's top.
+            let row = (y / f32::from(self.cell.1)).max(0.) as i32;
+            let (_, col, right) = terminal.cell_at(x, 0., f32::from(self.cell.0));
+            return (row, col, right);
+        }
+        terminal.cell_at(x, y, f32::from(self.cell.0))
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,6 +425,10 @@ impl TerminalView {
         let Some(terminal) = &self.terminal else {
             return;
         };
+        if self.wheel_px > 0. {
+            self.scroll_wheel_pixels(event, cx);
+            return;
+        }
         let lines = match event.delta {
             ScrollDelta::Lines(l) => l.y,
             ScrollDelta::Pixels(p) => f32::from(p.y) / f32::from(self.cell.1),
@@ -385,7 +458,55 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Fleet's wheel: `TERMINAL_WHEEL_LINE_PX` a line gpui reports (30 px a
+    /// notch on Linux), the view stopping between rows. A full-screen
+    /// program gets a report a notch when it asked for the mouse, else
+    /// nothing (Fleet sends `less` no arrows; M10 leftovers).
+    fn scroll_wheel_pixels(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
+        let modes = terminal.modes();
+        if modes.alt_screen || modes.mouse {
+            if !modes.mouse {
+                return;
+            }
+            let notches = match event.delta {
+                ScrollDelta::Lines(l) => l.y / gpui_wheel_lines(),
+                ScrollDelta::Pixels(p) => f32::from(p.y) / f32::from(self.cell.1),
+            };
+            let n = if notches.abs() < 1. {
+                notches.signum()
+            } else {
+                notches.round()
+            } as i32;
+            let (row, col, _) = self.cell_at(event.position);
+            let row = (row.max(0) as usize).min(terminal.size().rows.saturating_sub(1));
+            if let Some(report) = keys::wheel_report(n > 0, row, col, modes.sgr_mouse) {
+                let bytes: Vec<u8> = report
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .take(report.len() * n.unsigned_abs() as usize)
+                    .collect();
+                if !bytes.is_empty() {
+                    terminal.write(bytes);
+                }
+            }
+            return;
+        }
+        let delta = match event.delta {
+            ScrollDelta::Lines(l) => l.y * self.wheel_px,
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+        };
+        if delta != 0. {
+            terminal.scroll_pixels(delta);
+            cx.notify();
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.restart_blink(cx);
         let Some(terminal) = &self.terminal else {
             return;
         };
@@ -531,8 +652,9 @@ impl TerminalView {
                 self.report_search(None, cx);
             }
             FindBarEvent::Closed => {
+                // Fleet leaves the current match selected.
                 if let Some(terminal) = self.terminal.as_mut() {
-                    terminal.clear_search();
+                    terminal.close_search_selecting();
                 }
                 // Escape or the close box: the shell takes the keys again.
                 let handle = self.focus_handle.clone();
@@ -642,11 +764,12 @@ impl gpui::EntityInputHandler for TerminalView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let cursor = self.snapshot()?.cursor?;
+        let snapshot = self.snapshot()?;
+        let cursor = snapshot.cursor?;
         Some(Bounds::new(
             point(
                 self.origin.x + self.cell.0 * cursor.col as f32,
-                self.origin.y + self.cell.1 * cursor.row as f32,
+                self.origin.y + px(snapshot.first_y) + self.cell.1 * cursor.row as f32,
             ),
             size(self.cell.0, self.cell.1),
         ))
@@ -825,6 +948,8 @@ pub struct Prepaint {
     matches: Vec<(usize, Range<usize>, Hsla)>,
     origin: Point<Pixels>,
     cell: (Pixels, Pixels),
+    /// The top of the rows' room: a part row above it is cut there.
+    clip_top: Pixels,
     focused: bool,
     /// The tui skin: the terminal sits on the window's grid.
     tui: bool,
@@ -839,6 +964,17 @@ impl IntoElement for TerminalElement {
     type Element = Self;
     fn into_element(self) -> Self::Element {
         self
+    }
+}
+
+/// The lines gpui reports for one wheel notch: `SCROLL_LINES` (3) on
+/// Linux and, from the system's default, on Windows; macOS reports a notch
+/// as one line (estimate: not seen on the Mac).
+fn gpui_wheel_lines() -> f32 {
+    if cfg!(target_os = "macos") {
+        1.
+    } else {
+        3.
     }
 }
 
@@ -985,11 +1121,23 @@ impl Element for TerminalElement {
         let origin = point(bounds.origin.x + px(pad_x), bounds.origin.y + px(pad_top));
         let inner_w = f32::from(bounds.size.width) - 2. * pad_x;
         let inner_h = f32::from(bounds.size.height) - pad_top - pad_bottom;
+        // Fleet's skin: the rows' room runs to the view's bottom, where the
+        // last row ends at the bottom of the scrollback (pixel scrolling).
+        let view_h = if tui { 0. } else { inner_h };
         let cols = (inner_w / f32::from(cell_width)).floor().max(2.) as usize;
         let rows = (inner_h / f32::from(line_height)).floor().max(1.) as usize;
         let focused = self.view.read(cx).focus_handle.is_focused(window);
         self.view.update(cx, |view, cx| {
-            view.laid_out(bounds, origin, (cell_width, line_height), cols, rows, cx);
+            view.wheel_px = if tui { 0. } else { m.terminal_wheel_line_px };
+            view.laid_out(
+                bounds,
+                origin,
+                (cell_width, line_height),
+                cols,
+                rows,
+                view_h,
+                cx,
+            );
         });
         let Some(snapshot) = self.view.read(cx).snapshot() else {
             return Prepaint {
@@ -999,6 +1147,7 @@ impl Element for TerminalElement {
                 matches: Vec::new(),
                 origin,
                 cell: (cell_width, line_height),
+                clip_top: origin.y,
                 focused,
                 tui,
             };
@@ -1006,6 +1155,11 @@ impl Element for TerminalElement {
         self.view.update(cx, |view, cx| {
             view.set_scrolled_back(snapshot.display_offset > 0, cx);
         });
+        // The rows from the first painted, a part row cut at the top; the
+        // mouse keeps the unshifted origin (`Terminal::cell_at` places it).
+        let clip_top = origin.y;
+        let origin = point(origin.x, origin.y + px(snapshot.first_y));
+        let rows = snapshot.rows;
 
         let selection = if focused {
             theme.selection_focused
@@ -1105,9 +1259,11 @@ impl Element for TerminalElement {
             rows_out.push(RowLayout { runs, backgrounds });
         }
 
+        let caret_on = self.view.read(cx).caret_on;
         let cursor = snapshot
             .cursor
             .filter(|c| c.shape != CursorShape::Hidden && c.row < rows && c.col < cols)
+            .filter(|_| caret_on)
             .map(|c| {
                 let width = if c.wide { cell_width * 2. } else { cell_width };
                 let cell_bounds = Bounds::new(
@@ -1171,6 +1327,7 @@ impl Element for TerminalElement {
             matches,
             origin,
             cell: (cell_width, line_height),
+            clip_top,
             focused,
             tui,
         }
@@ -1197,7 +1354,13 @@ impl Element for TerminalElement {
         window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         let (cell_width, line_height) = prepaint.cell;
         let origin = prepaint.origin;
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // Fleet cuts a part row at the rows' top, not the island's (M10
+        // leftovers: `notch2`, a digit cut at 512).
+        let clip = Bounds::from_corners(
+            point(bounds.left(), prepaint.clip_top.max(bounds.top())),
+            bounds.bottom_right(),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             for (row, layout) in prepaint.rows.iter().enumerate() {
                 let y = origin.y + line_height * row as f32;
                 for (cols, colour) in &layout.backgrounds {
@@ -1399,8 +1562,10 @@ fn find_bar_cover(
     cell: (Pixels, Pixels),
     m: &Metrics,
 ) -> Cover {
-    let bar_left =
-        f32::from(bounds.right()) - m.find_bar_right - m.find_bar_width - m.find_bar_cover_left;
+    let bar_left = f32::from(bounds.right())
+        - m.find_bar_detached_right
+        - m.find_bar_detached_width
+        - m.find_bar_cover_left;
     let bar_bottom =
         f32::from(bounds.top()) + m.find_bar_top + m.find_bar_height + m.find_bar_cover_bottom;
     cells_under(

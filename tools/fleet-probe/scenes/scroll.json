@@ -1,0 +1,42 @@
+{
+  "name": "scroll",
+  "about": "M10 (editor forms): Page Down and Page Up and the caret's scroll margins. On long/thousand.txt: Page Down from line 1, five Downs, Page Up, three Ups, Ctrl+End; on src/main.rs (the second file): Page Down from line 1, Ctrl+End, Page Up, Ctrl+Home. The current line's wash (x=1200) gives the caret's row.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "thousand.txt"], ["wait", 2000], ["key", "enter"], ["wait", 2000], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "pagedown"], ["wait", 600], ["shot", "pgdn"],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["wait", 600], ["shot", "down5"],
+      ["key", "pageup"], ["wait", 600], ["shot", "pgup"],
+      ["key", "up"], ["key", "up"], ["key", "up"], ["wait", 600], ["shot", "up3"],
+      ["key", "ctrl+end"], ["wait", 1500], ["shot", "end"],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 2000], ["key", "enter"], ["wait", 2000], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "pagedown"], ["wait", 600], ["shot", "main-pgdn"],
+      ["key", "ctrl+end"], ["wait", 1500], ["shot", "main-end"],
+      ["key", "pageup"], ["wait", 600], ["shot", "main-pgup"],
+      ["key", "up"], ["key", "up"], ["wait", 600], ["shot", "main-up2"]
+    ],
+    "weep": [
+      ["wait", 1000],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "thousand.txt"], ["wait", 2000], ["key", "enter"], ["wait", 2000], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "pagedown"], ["wait", 600], ["shot", "pgdn"],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["wait", 600], ["shot", "down5"],
+      ["key", "pageup"], ["wait", 600], ["shot", "pgup"],
+      ["key", "up"], ["key", "up"], ["key", "up"], ["wait", 600], ["shot", "up3"],
+      ["key", "ctrl+end"], ["wait", 1500], ["shot", "end"],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 2000], ["key", "enter"], ["wait", 2000], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "pagedown"], ["wait", 600], ["shot", "main-pgdn"],
+      ["key", "ctrl+end"], ["wait", 1500], ["shot", "main-end"],
+      ["key", "pageup"], ["wait", 600], ["shot", "main-pgup"],
+      ["key", "up"], ["key", "up"], ["wait", 600], ["shot", "main-up2"]
+    ]
+  },
+  "scans": [
+    {"name": "caret row (x=1200, the current line's wash)", "axis": "y", "at": 1200, "from": 70, "to": 780}
+  ],
+  "samples": []
+}

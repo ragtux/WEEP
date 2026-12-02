@@ -17,6 +17,12 @@ pub struct Tooltip {
     /// The pointer when the tooltip was asked for: gpui places the view
     /// there, and the tui skin moves its cells onto the window's grid.
     pointer: Point<Pixels>,
+    /// One line cut with an ellipsis at `TOOLTIP_LINE_MAX_WIDTH` (the
+    /// terminal tab's).
+    one_line: bool,
+    /// A row's tooltip inside a menu ("Checkout 'feature'", the branch
+    /// menu): it shows while the menu does.
+    in_menu: bool,
 }
 
 impl Tooltip {
@@ -31,6 +37,8 @@ impl Tooltip {
                 detail: None,
                 shortcut: None,
                 pointer,
+                one_line: false,
+                in_menu: false,
             })
             .into()
         }
@@ -52,6 +60,27 @@ impl Tooltip {
                 detail: None,
                 shortcut: Some(shortcut),
                 pointer,
+                one_line: false,
+                in_menu: false,
+            })
+            .into()
+        }
+    }
+
+    /// One line over a menu's row (M10 branch-menu lane, more-01: the
+    /// branch row's "Checkout 'feature'").
+    pub fn in_menu(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        let title = title.into();
+        move |window, cx| {
+            let title = title.clone();
+            let pointer = window.mouse_position();
+            cx.new(|_| Tooltip {
+                title,
+                detail: None,
+                shortcut: None,
+                pointer,
+                one_line: false,
+                in_menu: true,
             })
             .into()
         }
@@ -72,6 +101,32 @@ impl Tooltip {
                 detail: Some(detail),
                 shortcut: None,
                 pointer,
+                one_line: false,
+                in_menu: false,
+            })
+            .into()
+        }
+    }
+
+    /// One line: the name, then the detail dimmed, cut with an ellipsis
+    /// (Fleet's terminal tab: "Terminal zsh /tmp/claude-1000/-home-…", a box
+    /// 403.5 wide, M10 editor forms, `terminal-linux`).
+    pub fn one_line(
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        let title = title.into();
+        let detail = detail.into();
+        move |window, cx| {
+            let (title, detail) = (title.clone(), detail.clone());
+            let pointer = window.mouse_position();
+            cx.new(|_| Tooltip {
+                title,
+                detail: None,
+                shortcut: Some(detail),
+                pointer,
+                one_line: true,
+                in_menu: false,
             })
             .into()
         }
@@ -233,7 +288,7 @@ impl gpui::Global for MenuShown {}
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if cx.try_global::<MenuShown>().is_some_and(|m| m.0) {
+        if !self.in_menu && cx.try_global::<MenuShown>().is_some_and(|m| m.0) {
             return div().into_any_element();
         }
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
@@ -249,7 +304,11 @@ impl Render for Tooltip {
             .child(div().h(px(m.tooltip_offset_y)))
             .child(
                 div()
-                    .max_w(px(m.tooltip_max_width))
+                    .max_w(px(if self.one_line {
+                        m.tooltip_line_max_width
+                    } else {
+                        m.tooltip_max_width
+                    }))
                     .px(px(m.tooltip_pad_x))
                     .py(px(m.tooltip_pad_y))
                     .rounded(px(m.tooltip_radius))
@@ -273,12 +332,16 @@ impl Render for Tooltip {
                             .items_center()
                             .gap(px(m.tooltip_shortcut_gap))
                             .whitespace_nowrap()
-                            .child(self.title.clone())
-                            .children(
-                                self.shortcut.clone().map(|s| {
-                                    div().text_color(theme.tooltip_text_secondary).child(s)
-                                }),
-                            ),
+                            .min_w_0()
+                            .child(div().flex_shrink_0().child(self.title.clone()))
+                            .children(self.shortcut.clone().map(|s| {
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(theme.tooltip_text_secondary)
+                                    .child(s)
+                            })),
                     )
                     .children(self.detail.clone().map(|d| {
                         div()

@@ -1,0 +1,58 @@
+{
+  "name": "problems-forms",
+  "about": "M10, the problems-forms lane: src/main.rs with Smart Mode and an error added after the `None` warning (`fn extra() -> u32 { let value: u32 = \"a string that is certainly not a number of any kind\"; value }` appended to the fixture, line 39): the problems widget with an error and a warning (two tags, outline icons), its sliders menu (\"Sort by\"), the severity order, the expanded error card with its split button, the chevron's fixes popup, the quick fixes popup (Alt+Enter) on the error with its preview, Down twice (the extract fixes' previews), Ctrl+P (the preview hidden), and the hover card over the error (WEEP scrolls the error to 607 where Fleet has it at 591). Fleet needs `xprobe.py --trust` and is quiet only 40 s after its window. WEEP's server sends no `None` warning, so its Ctrl+E goes straight to the error and its rows differ.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 8000],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "main.rs"], ["wait", 3000], ["key", "enter"],
+      ["wait", 50000],
+      ["move", 1235, 91], ["click"], ["wait", 1500], ["move", 640, 792], ["wait", 600],
+      ["shot", "widget"],
+      ["move", 1218, 91], ["click"], ["wait", 1200], ["shot", "sliders-menu"],
+      ["move", 1187, 183], ["click"], ["wait", 1200], ["move", 640, 792], ["wait", 400], ["shot", "sorted"],
+      ["move", 1218, 91], ["click"], ["wait", 1200], ["move", 1187, 155], ["click"], ["wait", 800],
+      ["move", 640, 792],
+      ["key", "ctrl+e"], ["wait", 1500], ["key", "ctrl+e"], ["wait", 1500],
+      ["shot", "expanded"],
+      ["move", 1096, 169], ["click"], ["wait", 1200], ["shot", "chevron-menu"],
+      ["key", "escape"], ["wait", 500],
+      ["hover", 640, 700, 300],
+      ["key", "alt+enter"], ["wait", 2500], ["shot", "quick-fixes"],
+      ["key", "down"], ["wait", 1500], ["key", "down"], ["wait", 1500], ["shot", "quick-fixes-3"],
+      ["key", "ctrl+p"], ["wait", 1000], ["shot", "quick-fixes-hidden"],
+      ["key", "ctrl+p"], ["wait", 500],
+      ["key", "escape"], ["wait", 500],
+      ["hover", 640, 700, 800], ["hover", 772, 591, 4000], ["shot", "hover"]
+    ],
+    "weep": [
+      ["wait", 2000],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "main.rs"], ["wait", 1500], ["key", "enter"],
+      ["wait", 45000],
+      ["move", 1235, 91], ["click"], ["wait", 1500], ["move", 640, 792], ["wait", 600],
+      ["shot", "widget"],
+      ["move", 1218, 91], ["click"], ["wait", 1200], ["shot", "sliders-menu"],
+      ["move", 1187, 183], ["click"], ["wait", 1200], ["move", 640, 792], ["wait", 400], ["shot", "sorted"],
+      ["move", 1218, 91], ["click"], ["wait", 1200], ["move", 1187, 155], ["click"], ["wait", 800],
+      ["move", 640, 792],
+      ["key", "ctrl+e"], ["wait", 2500],
+      ["shot", "expanded"],
+      ["move", 1096, 169], ["click"], ["wait", 1200], ["shot", "chevron-menu"],
+      ["key", "escape"], ["wait", 500],
+      ["hover", 640, 700, 300],
+      ["key", "alt+enter"], ["wait", 2500], ["shot", "quick-fixes"],
+      ["key", "down"], ["wait", 1500], ["key", "down"], ["wait", 1500], ["shot", "quick-fixes-3"],
+      ["key", "ctrl+p"], ["wait", 1000], ["shot", "quick-fixes-hidden"],
+      ["key", "ctrl+p"], ["wait", 500],
+      ["key", "escape"], ["wait", 500],
+      ["hover", 640, 700, 800], ["hover", 772, 607, 4000], ["shot", "hover"]
+    ]
+  },
+  "weep_args": ["{workspace}/src/main.rs"],
+  "scans": [
+    {"name": "sliders menu, a column through its rows (x=1150)", "axis": "y", "at": 1150, "from": 100, "to": 215, "edges": ["menu top", "wash top", "wash bottom", "menu bottom"]},
+    {"name": "sliders menu, the Severity row (y=183)", "axis": "x", "at": 183, "from": 1100, "to": 1280, "edges": ["menu left", "wash left", "label", "wash right", "menu right"]}
+  ]
+}
