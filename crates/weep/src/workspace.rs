@@ -1747,6 +1747,18 @@ impl Workspace {
                             return;
                         }
                     }
+                    // `open`: a path that is not there keeps the prompt,
+                    // with Fleet's words under the field.
+                    if let PromptKind::OpenPath { base } = &kind {
+                        if !this.open_entered_path(&base.clone(), text, cx) {
+                            prompt.update(cx, |p, cx| p.set_error(crate::open_path::NOT_FOUND, cx));
+                            return;
+                        }
+                        this.prompt = None;
+                        this.focus_active_editor(cx);
+                        cx.notify();
+                        return;
+                    }
                     this.prompt = None;
                     this.confirm_prompt(kind, text.clone(), *index, cx);
                 }
@@ -1838,6 +1850,8 @@ impl Workspace {
             }
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
+            // Handled as it is entered (`open_entered_path`).
+            PromptKind::OpenPath { .. } => {}
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),
@@ -5030,6 +5044,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_file_symbols))
             .on_action(cx.listener(Self::toggle_goto_preview))
             .on_action(cx.listener(Self::show_recent_workspaces))
+            .on_action(cx.listener(Self::open_path_prompt))
             .on_action(cx.listener(Self::insert_live_template))
             .on_action(cx.listener(Self::find_in_path))
             .on_action(cx.listener(Self::replace_in_path))

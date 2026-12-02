@@ -2248,6 +2248,50 @@ impl Workspace {
             }
         }
     }
+    /// `open` (Ctrl+O): the path prompt, on the workspace's folder.
+    pub(super) fn open_path_prompt(
+        &mut self,
+        _: &OpenPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base = self.root.clone();
+        let initial = crate::open_path::initial_text(&base);
+        self.open_prompt(
+            PromptKind::OpenPath { base },
+            &initial,
+            Vec::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// The path entered: a folder opens as a workspace in a new window (this
+    /// one stays, as Fleet's), a file as a tab here; None when nothing is
+    /// there (the prompt stays open and says so).
+    pub(super) fn open_entered_path(
+        &mut self,
+        base: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let home = crate::open_path::home();
+        match crate::open_path::target(text, base, home.as_deref()) {
+            crate::open_path::Target::Folder(root) => {
+                // The size `show-recent-workspaces` opens one at.
+                cx.defer(move |cx| {
+                    crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx)
+                });
+                true
+            }
+            crate::open_path::Target::File(path) => {
+                self.open_path(path, false, cx);
+                true
+            }
+            crate::open_path::Target::Missing => false,
+        }
+    }
+
     pub(super) fn show_recent_workspaces(
         &mut self,
         _: &ShowRecentWorkspaces,

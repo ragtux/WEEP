@@ -7,12 +7,12 @@
 use crate::skin::{Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    actions, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, Context,
-    CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign,
-    TextRun, UTF16Selection, Window,
+    actions, div, fill, point, prelude::*, px, size, App, Bounds, ClipboardItem, ContentMask,
+    Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, UTF16Selection, Window,
 };
 use std::ops::Range;
 use weep_settings::CaretShape;
@@ -132,6 +132,9 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is shifted left to keep the caret in the field
+    /// (a path longer than the prompt's field shows its end, as Fleet's).
+    scroll_x: f32,
     is_selecting: bool,
     /// Paint with the editor's monospace face (the search tool's fields) or the UI face.
     pub mono: bool,
@@ -163,6 +166,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll_x: 0.,
             is_selecting: false,
             mono: false,
             tui_prompt: true,
@@ -683,8 +687,28 @@ struct InputElement {
     input: Entity<TextInput>,
 }
 
+/// The shift that keeps the caret (at `caret` px into the text) in a
+/// field `field` wide: none while the text fits; else the previous shift,
+/// moved only as far as the caret needs, and never past the text's end.
+/// `margin` keeps room for the caret at the right edge.
+pub fn scroll_to_show(prev: f32, caret: f32, text: f32, field: f32, margin: f32) -> f32 {
+    if text + margin <= field {
+        return 0.;
+    }
+    let mut shift = prev;
+    if caret - shift > field - margin {
+        shift = caret - field + margin;
+    }
+    if caret < shift {
+        shift = caret;
+    }
+    shift.clamp(0., (text + margin - field).max(0.))
+}
+
 struct InputPrepaint {
     line: ShapedLine,
+    /// `scroll_to_show`'s shift for this frame.
+    scroll: Pixels,
     caret: Option<Pixels>,
     selection: Option<Range<Pixels>>,
     hitbox: Hitbox,
@@ -798,6 +822,32 @@ impl Element for InputElement {
                 .then(|| line.x_for_index(range.start)..line.x_for_index(range.end));
             (focused.then(|| line.x_for_index(head)), sel)
         };
+        // Keep the caret in view: the text shifts left once it is longer
+        // than the field (whole cells in the tui skin).
+        let lead = match tui {
+            Some(cell) if input.tui_prompt => cell.w,
+            _ => 0.,
+        };
+        let field_w = f32::from(bounds.size.width) - lead;
+        let head_x = if placeholder {
+            0.
+        } else {
+            f32::from(line.x_for_index(input.cursor_offset()))
+        };
+        let margin = tui.map(|c| c.w).unwrap_or(m.caret_width.max(2.));
+        let mut shift = scroll_to_show(
+            input.scroll_x,
+            head_x,
+            f32::from(line.width),
+            field_w,
+            margin,
+        );
+        if let Some(cell) = tui {
+            shift = (shift / cell.w).ceil() * cell.w;
+        }
+        let scroll = px(shift);
+        caret = caret.map(|x| x - scroll);
+        selection = selection.map(|r| r.start - scroll..r.end - scroll);
         let tui = tui.map(|cell| {
             // Whole cells: the caret on a cell's edge, the selection in cells.
             let on_grid = |x: Pixels| px((f32::from(x) / cell.w).round() * cell.w);
@@ -858,6 +908,7 @@ impl Element for InputElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         InputPrepaint {
             line,
+            scroll,
             caret,
             selection,
             hitbox,
@@ -891,37 +942,45 @@ impl Element for InputElement {
         window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
         let line_height = px(m.ui_font_size * 18. / 13.).round();
         let y = bounds.origin.y + (bounds.size.height - line_height) / 2.;
-        if let Some(sel) = &prepaint.selection {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.origin.x + sel.start, y),
-                    size(sel.end - sel.start, line_height),
-                ),
-                theme.input_selection,
-            ));
-        }
-        let _ = prepaint.line.paint(
-            point(bounds.origin.x, y),
-            line_height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
-        if let Some(x) = prepaint.caret {
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(bounds.origin.x + x, y),
-                    size(px(m.caret_width / 2.).max(px(1.)), line_height),
-                ),
-                theme.input_caret,
-            ));
-        }
+        let scroll = prepaint.scroll;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(sel) = &prepaint.selection {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + sel.start, y),
+                        size(sel.end - sel.start, line_height),
+                    ),
+                    theme.input_selection,
+                ));
+            }
+            let _ = prepaint.line.paint(
+                point(bounds.origin.x - scroll, y),
+                line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            if let Some(x) = prepaint.caret {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + x, y),
+                        size(px(m.caret_width / 2.).max(px(1.)), line_height),
+                    ),
+                    theme.input_caret,
+                ));
+            }
+        });
         let line = prepaint.line.clone();
         let placeholder = prepaint.placeholder;
         self.input.update(cx, |input, _| {
             input.last_layout = (!placeholder).then_some(line);
-            input.last_bounds = Some(bounds);
+            // The text's own origin, so a click maps to its char.
+            input.last_bounds = Some(Bounds::new(
+                point(bounds.origin.x - scroll, bounds.origin.y),
+                bounds.size,
+            ));
+            input.scroll_x = f32::from(scroll);
         });
     }
 }
@@ -968,15 +1027,28 @@ impl InputElement {
                 cx,
             );
         }
+        let scroll = prepaint.scroll;
         if let Some(sel) = &prepaint.selection {
             window.paint_quad(fill(
                 Bounds::new(point(x0 + sel.start, y), size(sel.end - sel.start, h)),
                 theme.input_selection,
             ));
         }
-        let _ = prepaint
-            .line
-            .paint(point(x0, y), h, TextAlign::Left, None, window, cx);
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: text_bounds,
+            }),
+            |window| {
+                let _ = prepaint.line.paint(
+                    point(x0 - scroll, y),
+                    h,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            },
+        );
         if let (Some(x), true) = (prepaint.caret, tui.focused) {
             let at = point(x0 + x, y);
             match tui.shape {
@@ -1013,7 +1085,31 @@ impl InputElement {
         let placeholder = prepaint.placeholder;
         self.input.update(cx, |input, _| {
             input.last_layout = (!placeholder).then_some(line);
-            input.last_bounds = Some(text_bounds);
+            input.last_bounds = Some(Bounds::new(
+                point(text_bounds.origin.x - scroll, text_bounds.origin.y),
+                text_bounds.size,
+            ));
+            input.scroll_x = f32::from(scroll);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scroll_to_show;
+
+    #[test]
+    fn the_caret_stays_in_the_field() {
+        // Text that fits never shifts.
+        assert_eq!(scroll_to_show(30., 50., 90., 100., 2.), 0.);
+        // The caret at the end of a long text: its end shows.
+        assert_eq!(scroll_to_show(0., 300., 300., 100., 2.), 202.);
+        // The caret moving left inside the view leaves the shift.
+        assert_eq!(scroll_to_show(202., 250., 300., 100., 2.), 202.);
+        // Past the view's left edge: the view follows it.
+        assert_eq!(scroll_to_show(202., 120., 300., 100., 2.), 120.);
+        assert_eq!(scroll_to_show(120., 0., 300., 100., 2.), 0.);
+        // Never past the text's end (the text got shorter).
+        assert_eq!(scroll_to_show(202., 150., 150., 100., 2.), 52.);
     }
 }

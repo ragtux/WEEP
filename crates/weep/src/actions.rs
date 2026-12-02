@@ -111,6 +111,8 @@ actions!(
         ShowMainMenu,
         OpenSettings,
         ShowRecentWorkspaces,
+        // `open` (Ctrl+O): a path in the prompt (`open_path.rs`).
+        OpenPath,
         ToggleNotifications,
         ClearNotifications,
         MakeSnapshot,

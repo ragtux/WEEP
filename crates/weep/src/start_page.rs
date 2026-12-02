@@ -10,17 +10,19 @@
 //! WEEP cannot clone), then the recent workspaces as rows of name and path
 //! with a "⋮" menu (Copy Path, Remove from Recents), and the version.
 //!
-//! WEEP has no file chooser, so "Open..." asks for the path in a field
-//! where Fleet opens its own chooser; the search button's field filters the
-//! rows. Closing the last window quits on Linux and Windows (gpui's
+//! WEEP has no file chooser, so "Open..." (and `open`, Ctrl+O) asks for the
+//! path in the prompt a workspace window's `open` shows (`open_path.rs`),
+//! where Fleet opens its own file dialog; the search button's field filters
+//! the rows. Closing the last window quits on Linux and Windows (gpui's
 //! default, which Fleet keeps there too when the page is off); on macOS
 //! the app stays without a window, as there.
 
-use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupUp, Quit};
+use crate::actions::{OpenPath, PopupCancel, PopupConfirm, PopupDown, PopupUp, Quit};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::layout::Layout;
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent};
+use crate::popup::{Prompt, PromptEvent, PromptKind};
 use crate::skin::{Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::workspace::empty_pane::{middle_truncated, tile};
@@ -29,7 +31,7 @@ use gpui::{
     ElementId, Entity, FocusHandle, Focusable, FontWeight, Global, Pixels, Point, SharedString,
     Subscription, Window, WindowBounds, WindowId, WindowOptions,
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Whether closing the last window quits the app when nothing takes its
 /// place (gpui's default: not on macOS).
@@ -132,27 +134,6 @@ pub fn filter_rows(rows: &[PathBuf], query: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A typed path for "Open...": `~` is the home folder; a relative one is
-/// taken from the home folder too (the page has no folder of its own).
-pub fn typed_path(text: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let path = if text == "~" {
-        home?.to_path_buf()
-    } else if let Some(rest) = text.strip_prefix("~/") {
-        home?.join(rest)
-    } else {
-        PathBuf::from(text)
-    };
-    Some(if path.is_absolute() {
-        path
-    } else {
-        home?.join(path)
-    })
-}
-
 /// The startup windows open, and whether the app is quitting.
 #[derive(Default)]
 struct StartPages {
@@ -232,8 +213,6 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldMode {
-    /// "Open...": a path.
-    Open,
     /// The search button: a filter over the rows.
     Filter,
 }
@@ -244,6 +223,8 @@ pub struct StartPage {
     workspaces: Vec<PathBuf>,
     selected: usize,
     field: Option<(FieldMode, Entity<TextInput>, Subscription)>,
+    /// "Open...": the path prompt under the bar.
+    prompt: Option<Entity<Prompt>>,
     menu: Option<Entity<ContextMenu>>,
 }
 
@@ -261,6 +242,7 @@ impl StartPage {
             workspaces: Layout::recent_workspaces(),
             selected: 0,
             field: None,
+            prompt: None,
             menu: None,
         }
     }
@@ -319,7 +301,6 @@ impl StartPage {
             }
         }
         let placeholder = match mode {
-            FieldMode::Open => "Path to a folder or a file",
             FieldMode::Filter => "Search",
         };
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
@@ -339,36 +320,75 @@ impl StartPage {
 
     fn on_field(
         &mut self,
-        input: &Entity<TextInput>,
+        _: &Entity<TextInput>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((mode, _, _)) = &self.field else {
+        if self.field.is_none() {
             return;
-        };
-        let mode = *mode;
+        }
         match event {
             InputEvent::Changed => {
                 self.selected = 0;
                 cx.notify();
             }
             InputEvent::Cancel => self.hide_field(window, cx),
-            InputEvent::Submit { .. } if mode == FieldMode::Filter => self.open_selected(cx),
-            InputEvent::Submit { .. } => {
-                let home = std::env::var_os("HOME").map(PathBuf::from);
-                let Some(path) = typed_path(input.read(cx).text(), home.as_deref()) else {
-                    return;
-                };
-                if path.is_dir() {
-                    self.open_root(path, Vec::new(), false, cx);
-                } else if path.is_file() {
-                    let (root, files) = crate::workspace::resolve_args(&[path]);
-                    self.open_root(root, files, false, cx);
-                }
-            }
+            // The search field's Enter opens the row it leaves selected.
+            InputEvent::Submit { .. } => self.open_selected(cx),
             InputEvent::Tab { .. } => {}
         }
+    }
+
+    /// "Open..." and `open`: the path prompt, on the home folder (the page
+    /// has no folder of its own). A folder opens as a workspace in this
+    /// window's place, a file in its folder's; a path that is not there
+    /// keeps the prompt open and says so.
+    fn show_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let base = crate::open_path::home().unwrap_or_else(|| PathBuf::from("/"));
+        let initial = crate::open_path::initial_text(&base);
+        let prompt =
+            cx.new(|cx| Prompt::new(PromptKind::OpenPath { base }, &initial, Vec::new(), cx));
+        cx.subscribe_in(
+            &prompt,
+            window,
+            |this, prompt, event: &PromptEvent, window, cx| {
+                if this.prompt.as_ref() != Some(prompt) {
+                    return;
+                }
+                match event {
+                    PromptEvent::Confirm { text, .. } => {
+                        let PromptKind::OpenPath { base } = prompt.read(cx).kind.clone() else {
+                            return;
+                        };
+                        let home = crate::open_path::home();
+                        match crate::open_path::target(text, &base, home.as_deref()) {
+                            crate::open_path::Target::Folder(root) => {
+                                this.prompt = None;
+                                this.open_root(root, Vec::new(), false, cx);
+                            }
+                            crate::open_path::Target::File(path) => {
+                                this.prompt = None;
+                                let (root, files) = crate::workspace::resolve_args(&[path]);
+                                this.open_root(root, files, false, cx);
+                            }
+                            crate::open_path::Target::Missing => prompt
+                                .update(cx, |p, cx| p.set_error(crate::open_path::NOT_FOUND, cx)),
+                        }
+                    }
+                    PromptEvent::Cancel => {
+                        this.prompt = None;
+                        this.focus.focus(window, cx);
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        prompt.read(cx).focus_handle(cx).focus(window, cx);
+        self.field = None;
+        self.prompt = Some(prompt);
+        cx.notify();
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -522,7 +542,7 @@ impl StartPage {
                 .flex_1()
                 .min_w_0()
                 .on_click(move |_, window, cx| {
-                    open.update(cx, |this, cx| this.show_field(FieldMode::Open, window, cx))
+                    open.update(cx, |this, cx| this.show_open(window, cx))
                 }),
             )
             .child(
@@ -687,9 +707,7 @@ impl StartPage {
             .gap(cell.cols(2))
             .child(
                 crate::skin::button("start-open", "Open...", false, theme, cell).on_click(
-                    move |_, window, cx| {
-                        open.update(cx, |this, cx| this.show_field(FieldMode::Open, window, cx))
-                    },
+                    move |_, window, cx| open.update(cx, |this, cx| this.show_open(window, cx)),
                 ),
             )
             .child(
@@ -790,6 +808,8 @@ impl Render for StartPage {
             .on_action(cx.listener(|this, _: &PopupDown, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PopupConfirm, _, cx| this.open_selected(cx)))
             .on_action(cx.listener(|this, _: &PopupCancel, window, cx| this.hide_field(window, cx)))
+            // `open` (Ctrl+O): "Open..."'s prompt.
+            .on_action(cx.listener(|this, _: &OpenPath, window, cx| this.show_open(window, cx)))
             // `quit` (Ctrl+Q): the workspace windows' question, if any.
             .on_action(|_: &Quit, window, cx| {
                 crate::workspace::closing::quit(Some(window.window_handle().window_id()), cx)
@@ -818,6 +838,7 @@ impl Render for StartPage {
             .when(!tui, |d| {
                 d.child(div().h(px(m.status_bar_height)).flex_shrink_0())
             })
+            .children(self.prompt.clone())
             .children(self.menu.clone())
     }
 }
@@ -904,25 +925,5 @@ mod tests {
         assert_eq!(filter_rows(&rows, "SRV"), vec![PathBuf::from("/srv/fleet")]);
         assert_eq!(filter_rows(&rows, "  ").len(), 2);
         assert!(filter_rows(&rows, "nothing").is_empty());
-    }
-
-    #[test]
-    fn a_typed_path_starts_at_home() {
-        let home = Path::new("/home/u");
-        assert_eq!(typed_path("~", Some(home)), Some(PathBuf::from("/home/u")));
-        assert_eq!(
-            typed_path("~/p", Some(home)),
-            Some(PathBuf::from("/home/u/p"))
-        );
-        assert_eq!(
-            typed_path("p/q", Some(home)),
-            Some(PathBuf::from("/home/u/p/q"))
-        );
-        assert_eq!(
-            typed_path(" /abs ", Some(home)),
-            Some(PathBuf::from("/abs"))
-        );
-        assert_eq!(typed_path("", Some(home)), None);
-        assert_eq!(typed_path("rel", None), None);
     }
 }

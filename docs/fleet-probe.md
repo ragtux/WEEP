@@ -2914,7 +2914,7 @@ WEEP: the same, less what it cannot do (Connections and Join Session; Clone from
 place stays empty; Open in Dolphin, Rename...); every measured edge within 1 (the list and the
 row at their places, the tile icon and label within 1, the "⋮" dots within 1; the title's ink 8
 wider at the same height). WEEP's own: Open... asks for a path in a field under the tiles (no
-file chooser), the search button's field filters the rows, New File opens the scratch folder with
+file chooser; since the start-gaps lane in `open`'s path prompt, Ctrl+O there too), the search button's field filters the rows, New File opens the scratch folder with
 a scratch file, "Version 0.2.0" for Fleet's "Public Preview Version …", "Remove from Recents" in
 the menu's plain colour (WEEP's menu has no dangerous row), the bar has the logo only. Estimates:
 the page's top (152 under the island's, one window height measured), the window it opens in (the
@@ -3642,7 +3642,7 @@ again in Fleet's form; what it had not:
   height and says "No results" (settled: "Leftover gaps: start-gaps"). Fleet's `open` (Ctrl+O in its keymap) and
   `empty-workspace/initiate-opening-file-or-folder` stay unbound: Fleet answers them with its own
   file picker, and WEEP's departure (a path field, the startup page's "Open...") has no place in
-  a workspace window yet.
+  a workspace window yet (settled: both bound to a path prompt, "Leftover gaps: start-gaps").
 
 ## Ported leftovers: smart-port (2026-12-02, Linux, `xprobe.py` displays 112 and 212, scale 2)
 
@@ -4224,3 +4224,34 @@ Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP)
   equal; blank while the next search runs, so typing does not make the popup jump. The tui skin:
   the box shrinks to the fields over the rule and the two rows, `Nothing found` in
   `text_tertiary` and the link in `link`, each centred, a click on the link as above.
+- **`open` (Ctrl+O) and `empty-workspace/initiate-opening-file-or-folder`.** Fleet (`f-open1` to
+  `f-open15`): a full file dialog in the window, not a list: back and forward buttons, the path
+  field (opening on the workspace's folder with a trailing `/`, later on the last folder used),
+  an up button and a filter button over a tree of the folder (chevrons to expand, hidden entries
+  listed in a dim colour), Cancel, New Folder and Open (blue, disabled while the path is not
+  there). Typing completes in a dropdown under the field (folder and file rows with icons), a
+  missing path shows "File not found" in a red band under the field at once. A file opened as a
+  tab in this window; a folder (selected, Open) opened in a new window, the first one kept; from
+  the startup page a workspace opens in the page's place. Not seen: Tab in the field, a file
+  outside the workspace, `~` (the sandbox's home is a scratch one). A tree of modal parts with
+  its own navigation is the dialog the roadmap's rules keep out, so the departure stays and both
+  ids are bound (`open` | `empty-workspace/initiate-opening-file-or-folder`, in a workspace and
+  on the startup page) to WEEP's prompt under the toolbar, `PromptKind::OpenPath`
+  (`open_path.rs`, tested): "Open" over a field that starts on the workspace's folder and a
+  slash (the home folder on the startup page), the folder's entries as rows (folders first with
+  `/`, then files, by name, narrowed by the name typed in any case, hidden ones once a `.` is
+  typed: estimates), Tab or a click puts the selected row in place of the name (a file's click
+  opens it), Enter opens the typed path: a folder as a workspace in a new window (this one
+  stays; from the startup page in its place), a file as a tab (from the startup page, in its
+  folder's workspace), `~` the home folder, a relative path from the workspace's folder, and a
+  path that is not there keeps the prompt with Fleet's words "File not found" under the field
+  (the branch prompt's red circle). Every text field now keeps its caret in view: a text longer
+  than the field shifts left (`input::scroll_to_show`, tested), as Fleet's path field showed
+  its end. The startup page's "Open..." tile and button show the same prompt in place of its
+  field. Seen on display 221 in both skins (`w-fleet-open.png`, `w-tui-open.png`,
+  `w-fleet-sp.png`): the rows, `sr` Tab `ma` Tab, Enter opened `main.rs`; `~/definitely-…` said
+  "File not found"; `../second` opened a second window (X names `main.rs — probe-fixture-…` and
+  `second`); on the startup page a missing path, then `…/second/` Tab Enter opened `lib.rs` in a
+  `second` window in the page's place. "Add Rust Toolchain..." (`workspace/toolchains.rs`)
+  should use the same prompt (a folder with completion is what it asks for); it is left as it
+  is.

@@ -29,6 +29,8 @@ const SEARCH_TOOL: Option<&str> = Some("SearchTool");
 /// M10: the open quick fixes popup in an editor (`editor/problems.rs`); its
 /// Ctrl+P is `goto/file` everywhere else.
 const QUICK_FIXES: Option<&str> = Some("QuickFixes");
+/// The startup page (`start_page.rs`): `open` there too.
+const START_PAGE: Option<&str> = Some("StartPage");
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -167,6 +169,8 @@ action_table! {
     "show-context-menu" => ShowContextMenu, WORKSPACE;
     "show-main-menu" => ShowMainMenu, WORKSPACE;
     "show-recent-workspaces" => ShowRecentWorkspaces, WORKSPACE;
+    // Fleet answers both with its file dialog; WEEP with a path prompt.
+    "open" | "empty-workspace/initiate-opening-file-or-folder" => OpenPath, WORKSPACE + START_PAGE;
     "notifications/toggle" => ToggleNotifications, WORKSPACE;
     "notifications/clear-all" => ClearNotifications, WORKSPACE;
     "run-and-debug" => RunAndDebug, WORKSPACE;
@@ -400,6 +404,8 @@ pub fn action_title(id: &str) -> String {
         "copy-relative-path" => Some("Copy Relative Path"),
         "tabs/close-all-tabs" => Some("Close All Tabs"),
         "about" => Some("About WEEP"),
+        // Fleet's File menu row.
+        "open" => Some("Open..."),
         "open-in-associated-application" => Some("Open in Associated Application"),
         "edit-settings-file" => Some("Edit Settings File"),
         "edit-keymap-file" => Some("Edit Keymap File"),

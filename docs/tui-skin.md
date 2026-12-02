@@ -396,12 +396,15 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
+- `open` (Ctrl+O): ` Open ` in the top edge, the path as the `›` row (a long one shifted to show
+  the caret), a rule, the folder's entries as rows, `! File not found` under the field for a
+  path not there, the bottom edge's hints ` ↵ open  ⇥ complete  esc cancel `.
 
 ### Startup page (M10, `start_page.rs`)
 - The window with no workspace: an empty bar row, then a box of whole cells titled `Workspaces`
   centred in the window: `[ Open... ]  [ New File ]` a cell in, a rule, the recent workspaces as
-  rows (name, then the path in `text_tertiary` cut with `…`), the selected one filled. Open...
-  and the search add a field row under the buttons. The editor's empty pane keeps its welcome
+  rows (name, then the path in `text_tertiary` cut with `…`), the selected one filled. The
+  search adds a field row under the buttons; Open... shows `open`'s prompt (below). The editor's empty pane keeps its welcome
   (the banner and the chords): it is the tui form of Fleet's tiles, with the recent files under
   it as the Fleet skin's pane has them.
 

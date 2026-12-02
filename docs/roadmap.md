@@ -1134,8 +1134,9 @@ settings keys.
 **Departures kept, each recorded where it is made.** Ctrl+N with no snippet
 prefix is New File (Fleet does nothing); closing a tab with unsaved changes
 asks (Fleet closes and lets autosave write); the toolchain choice is written
-to settings; "Open..." and "Add Rust Toolchain..." are path fields (no file
-chooser); the Plugins tab is left out (Fleet's is a marketplace); Goto's
+to settings; "Open..." (and `open`, Ctrl+O, in a workspace too) and "Add Rust
+Toolchain..." are path prompts (no file chooser; `open`'s completes the path);
+the Plugins tab is left out (Fleet's is a marketplace); Goto's
 `file:line:column` goes to that line and column (Fleet takes the last number
 as the line); a `dependsOn` chain ends at a step that exits non-zero,
 cannot start or is ended by a signal, and the run tab says which step, how,

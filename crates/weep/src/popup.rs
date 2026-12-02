@@ -44,6 +44,10 @@ pub enum PromptKind {
     /// M10: the folder of a toolchain of `kind` to add ("Add Rust
     /// Toolchain..."; Fleet opens its file chooser, WEEP has none).
     ToolchainFolder { kind: &'static str },
+    /// `open` (Ctrl+O): a folder to open as a workspace or a file as a tab
+    /// (`open_path.rs`); a relative path starts at `base`. Fleet opens its
+    /// own file dialog, WEEP has none.
+    OpenPath { base: PathBuf },
 }
 
 /// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
@@ -71,6 +75,7 @@ impl PromptKind {
             PromptKind::PasteHistory => "Paste from History",
             PromptKind::NewBranch { .. } => "Create branch and checkout",
             PromptKind::ToolchainFolder { .. } => "Add Toolchain",
+            PromptKind::OpenPath { .. } => "Open",
         }
     }
 
@@ -81,6 +86,7 @@ impl PromptKind {
             PromptKind::NewFolder { .. } => "Folder name",
             PromptKind::NewBranch { .. } => "Enter branch name",
             PromptKind::ToolchainFolder { .. } => "The toolchain's folder",
+            PromptKind::OpenPath { .. } => "Path to a folder or a file",
             _ => "",
         }
     }
@@ -93,6 +99,7 @@ impl PromptKind {
                 | PromptKind::NewFolder { .. }
                 | PromptKind::NewBranch { .. }
                 | PromptKind::ToolchainFolder { .. }
+                | PromptKind::OpenPath { .. }
         )
     }
 }
@@ -147,13 +154,16 @@ impl Prompt {
                 input.tui_prompt = false;
                 input
             });
-            if !initial.is_empty() {
+            if matches!(kind, PromptKind::OpenPath { .. }) {
+                // The caret after the folder, its entries as the rows.
+                input.update(cx, |i, cx| i.set_text_at_end(initial, cx));
+            } else if !initial.is_empty() {
                 input.update(cx, |i, cx| i.set_text(initial, cx));
             }
             cx.subscribe(&input, Self::on_input).detach();
             input
         });
-        Prompt {
+        let mut prompt = Prompt {
             kind,
             input,
             items,
@@ -162,7 +172,49 @@ impl Prompt {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
+        };
+        prompt.refresh_completions(cx);
+        prompt
+    }
+
+    /// `open`'s rows: the typed folder's entries that the name typed starts
+    /// (`open_path::completions`).
+    fn refresh_completions(&mut self, cx: &App) {
+        let PromptKind::OpenPath { base } = &self.kind else {
+            return;
+        };
+        let home = crate::open_path::home();
+        self.items = crate::open_path::completions(
+            &self.text(cx),
+            base,
+            home.as_deref(),
+            crate::open_path::read_folder,
+        )
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+        self.selected = 0;
+        self.scroll.scroll_to_item(0);
+        self.tui_scroll.reset();
+    }
+
+    /// Tab, or a click on a row of `open`: the row in place of the name
+    /// typed; a file's row is then opened, a folder's lists its entries.
+    fn take_row(&mut self, ix: usize, open: bool, cx: &mut Context<Self>) {
+        let Some(row) = self.items.get(ix).cloned() else {
+            return;
+        };
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        let text = crate::open_path::complete(&self.text(cx), &row);
+        input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+        self.error = None;
+        self.refresh_completions(cx);
+        if open && !row.ends_with('/') {
+            self.confirm(cx);
         }
+        cx.notify();
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -176,6 +228,14 @@ impl Prompt {
         match event {
             InputEvent::Submit { .. } => self.confirm(cx),
             InputEvent::Cancel => cx.emit(PromptEvent::Cancel),
+            InputEvent::Changed if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+                self.error = None;
+                self.refresh_completions(cx);
+                cx.notify();
+            }
+            InputEvent::Tab { .. } if matches!(self.kind, PromptKind::OpenPath { .. }) => {
+                self.take_row(self.selected, false, cx)
+            }
             InputEvent::Changed | InputEvent::Tab { .. } => {}
         }
     }
@@ -193,6 +253,15 @@ impl Prompt {
                 Some(format!("Branch will be created from '{from}'").into())
             }
             _ => None,
+        }
+    }
+
+    fn click_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selected = ix;
+        if matches!(self.kind, PromptKind::OpenPath { .. }) {
+            self.take_row(ix, true, cx);
+        } else {
+            self.confirm(cx);
         }
     }
 
@@ -260,12 +329,7 @@ impl Render for Prompt {
                         .text_color(theme.list_text_focused)
                 })
                 .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.selected = ix;
-                        this.confirm(cx);
-                    })
-                })
+                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.click_row(ix, cx)))
                 .child(item.clone())
         });
         let close = entity.clone();
@@ -372,8 +436,10 @@ impl Render for Prompt {
                         .text_color(theme.text_secondary)
                         .child(hint)
                 }))
-                .when(branch, |d| match error {
+                .when(branch || error.is_some(), |d| match error {
                     None => d.child(div().h(px(BRANCH_FOOT * z)).flex_shrink_0()),
+                    // What is wrong with what was entered (the branch's
+                    // name, `open`'s path), Fleet's red circle before it.
                     Some(error) => d.child(
                         div()
                             .h(px(BRANCH_ERROR_ROW * z))
@@ -481,12 +547,7 @@ impl Prompt {
                     cell,
                     &theme,
                 )
-                .on_click(move |_, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.selected = ix;
-                        this.confirm(cx);
-                    })
-                })
+                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.click_row(ix, cx)))
                 .into_any_element()
             })
             .collect();
@@ -515,7 +576,9 @@ impl Prompt {
                     .children(items),
             )
             .into_any_element();
-        let hints: &[(&str, &str)] = if self.kind.has_field() {
+        let hints: &[(&str, &str)] = if matches!(self.kind, PromptKind::OpenPath { .. }) {
+            &[("↵", "open"), ("⇥", "complete"), ("esc", "cancel")]
+        } else if self.kind.has_field() {
             &[("↵", "ok"), ("esc", "cancel")]
         } else {
             &[("↵", "choose"), ("esc", "cancel")]
