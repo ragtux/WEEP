@@ -246,6 +246,36 @@ impl Workspace {
             TerminalEvent::ContextMenu(position) => {
                 self.terminal_context_menu(view.clone(), *position, cx)
             }
+            TerminalEvent::OpenLink(target) => self.open_link(target.clone(), cx),
+        }
+    }
+
+    /// A link clicked in the terminal or the run tool: a URL goes to the
+    /// desktop's handler, a file opens in a preview tab with the caret at the
+    /// printed line and column (1-based), centred as Goto centres it; Fleet
+    /// opened `lib/mod.rs:1:4` so (terminal-port lane).
+    pub(super) fn open_link(
+        &mut self,
+        target: weep_terminal::links::Target,
+        cx: &mut Context<Self>,
+    ) {
+        use weep_terminal::links::Target;
+        match target {
+            Target::Url(url) => cx.open_url(&url),
+            Target::File { path, position } => {
+                self.open_path(path.clone(), true, cx);
+                // A big file asks first: no editor of it yet, no caret to move.
+                let editor = self
+                    .active_editor()
+                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
+                    .cloned();
+                if let (Some(editor), Some((line, column))) = (editor, position) {
+                    editor.update(cx, |e, cx| {
+                        e.goto(line.saturating_sub(1), column.saturating_sub(1), cx)
+                    });
+                }
+                self.focus_active_editor(cx);
+            }
         }
     }
 

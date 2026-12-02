@@ -5,6 +5,12 @@
 //! `find` on a focused terminal opens the editor's find bar over it
 //! (`FindBar::detached`): the query searches the screen and the scrollback
 //! through `weep_terminal`, the matches are painted as the editor's are.
+//! URLs and file paths on the grid are links (`weep_terminal::links`), shown
+//! and opened as Fleet's terminal shows them: a URL or a relative path with
+//! a line underlined in the text's colour, opened by a click; an absolute
+//! path in `link`'s colour, opened by Ctrl+click; the link under the pointer
+//! with Ctrl held in `link.hovered`'s form. The bell rings through the
+//! platform's own (`terminal.bell`).
 //! Batch 9 (`docs/probe-plan.md`) has not run against Fleet: the grid's
 //! inset, the caret, the selection colour and the scroll-to-bottom button are
 //! estimates, marked in `theme.rs::metrics`.
@@ -25,15 +31,18 @@ use gpui::{
     ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures,
     FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString, StrikethroughStyle,
-    Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    KeyDownEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString,
+    StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use weep_settings::CaretShape;
 use weep_terminal::keys::{self, KeyModes};
+use weep_terminal::links::{self, GridLink, Kind, Resolver, Target};
 use weep_terminal::mouse::{self, Button, MouseAction};
 use weep_terminal::{
     Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
@@ -47,6 +56,8 @@ pub enum TerminalEvent {
     FocusEditor,
     /// A right click, at this window position: the workspace opens the menu.
     ContextMenu(Point<Pixels>),
+    /// A link clicked: a URL for the desktop, a file for the editor.
+    OpenLink(Target),
 }
 
 pub struct TerminalView {
@@ -80,6 +91,24 @@ pub struct TerminalView {
     caret_on: bool,
     blink_epoch: u64,
     blink_task: Option<gpui::Task<()>>,
+    /// The folder the shell started in: relative paths resolve against the
+    /// shell's current folder where the platform tells it, then this.
+    cwd: PathBuf,
+    /// The links on the grid last painted, and the text they were read from
+    /// (read again only when it changes).
+    links: Rc<Vec<GridLink>>,
+    links_key: String,
+    /// The snapshot cell under the pointer while Ctrl (Cmd) is held: the
+    /// link there takes `link.hovered`'s form.
+    hover_cell: Option<(usize, usize)>,
+    /// The pointer is on an underlined link, which a plain click opens.
+    on_underlined: bool,
+    /// The underlined link a plain press went down on: a release without a
+    /// drag opens it.
+    pressed_link: Option<Target>,
+    /// The window it was last drawn in, for the bell.
+    window: Option<gpui::AnyWindowHandle>,
+    last_bell: Option<Instant>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -149,6 +178,14 @@ impl TerminalView {
         let find = cx.new(FindBar::detached);
         cx.subscribe(&find, Self::on_find_event).detach();
         let view = TerminalView {
+            cwd: cwd.clone(),
+            links: Rc::default(),
+            links_key: String::new(),
+            hover_cell: None,
+            on_underlined: false,
+            pressed_link: None,
+            window: None,
+            last_bell: None,
             terminal,
             error,
             profile,
@@ -230,9 +267,12 @@ impl TerminalView {
         if let Some(text) = terminal.take_clipboard() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        terminal.take_bells();
+        let bells = terminal.take_bells();
         let searching = terminal.search_status().is_some();
         let exited = terminal.exited.is_some();
+        if bells > 0 {
+            self.ring(cx);
+        }
         if changed {
             // The grid moved under the search: the counter follows.
             if searching {
@@ -244,6 +284,144 @@ impl TerminalView {
             self.exit_reported = true;
             cx.emit(TerminalEvent::Exited);
         }
+    }
+
+    /// `terminal.bell`: the platform's bell (gpui's `play_system_bell`:
+    /// NSBeep on macOS, MessageBeep on Windows, the X server's bell or the
+    /// Wayland compositor's `xdg_system_bell`), at most one in
+    /// [`BELL_INTERVAL`] however many the program rings. Fleet drew nothing
+    /// for a bell on Linux (terminal-port lane); its sound was not heard.
+    fn ring(&mut self, cx: &mut Context<Self>) {
+        if !cx.global::<AppSettings>().settings.terminal_bell() {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_bell
+            .is_some_and(|at| now.duration_since(at) < BELL_INTERVAL)
+        {
+            return;
+        }
+        self.last_bell = Some(now);
+        let Some(handle) = self.window.or_else(|| cx.active_window()) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.play_system_bell());
+        });
+    }
+
+    /// Reads the grid's links again when its text changed. Relative paths
+    /// try the shell's current folder, then the one it started in.
+    fn refresh_links(&mut self, snapshot: &Snapshot) {
+        let mut key = String::with_capacity(snapshot.cells.len() + snapshot.rows);
+        for (row, cells) in snapshot.cells.chunks(snapshot.cols.max(1)).enumerate() {
+            key.extend(cells.iter().map(|c| c.c));
+            key.push(if snapshot.wrapped.get(row) == Some(&true) {
+                '\u{1}'
+            } else {
+                '\n'
+            });
+        }
+        key.extend(snapshot.hyperlinks.iter().flat_map(|h| h.chars()));
+        if key == self.links_key {
+            return;
+        }
+        self.links_key = key;
+        let Some(terminal) = self.terminal.as_ref() else {
+            return;
+        };
+        let mut bases = Vec::new();
+        bases.extend(terminal.current_dir().map(|dir| self.spelled(dir)));
+        if !bases.contains(&self.cwd) {
+            bases.push(self.cwd.clone());
+        }
+        let home = links::home_dir();
+        let resolver = Resolver {
+            bases: &bases,
+            home: home.as_deref(),
+            is_file: &Resolver::disk,
+        };
+        self.links = Rc::new(links::grid_links(snapshot, &resolver));
+    }
+
+    /// The shell's folder as the workspace spells it: the platform tells
+    /// the canonical path, which under the starting folder is rewritten
+    /// onto its spelling, so a file opens in its tab, not in a second one.
+    fn spelled(&self, dir: PathBuf) -> PathBuf {
+        match self.cwd.canonicalize() {
+            Ok(root) => match dir.strip_prefix(&root) {
+                Ok(rest) => self.cwd.join(rest),
+                Err(_) => dir,
+            },
+            Err(_) => dir,
+        }
+    }
+
+    /// The snapshot's cell under a window position (its rows count the
+    /// scrollback rows shown above the screen), when it is on the grid.
+    fn snapshot_cell(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
+        let terminal = self.terminal.as_ref()?;
+        let (row, col, _) = self.cell_at(position);
+        let above = if self.wheel_px == 0. {
+            0
+        } else {
+            terminal.placement().above as i32
+        };
+        let row = usize::try_from(row + above).ok()?;
+        Some((row, col))
+    }
+
+    /// The link on a snapshot cell.
+    fn link_at(&self, cell: Option<(usize, usize)>) -> Option<&GridLink> {
+        let (row, col) = cell?;
+        self.links.iter().find(|link| link.contains(row, col))
+    }
+
+    /// Ctrl (Cmd on macOS) while the mouse is WEEP's: a program that asked
+    /// for the mouse reads Ctrl+click itself (Fleet reported it).
+    fn link_gesture(&self, modifiers: &gpui::Modifiers) -> bool {
+        modifiers.secondary() && !self.reporting(modifiers)
+    }
+
+    /// Follows the pointer (`None` off the grid) and the modifiers: the cell
+    /// under it while Ctrl is held, for `link.hovered`.
+    fn hover(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        modifiers: &gpui::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let under = position
+            .filter(|_| !self.dragging && !self.reporting(modifiers))
+            .and_then(|p| self.snapshot_cell(p));
+        let on_underlined = self
+            .link_at(under)
+            .is_some_and(|l| l.kind == Kind::Underlined);
+        if on_underlined != self.on_underlined {
+            self.on_underlined = on_underlined;
+            cx.notify();
+        }
+        let cell = under.filter(|_| self.link_gesture(modifiers));
+        if cell == self.hover_cell {
+            return;
+        }
+        let before = self.link_at(self.hover_cell).cloned();
+        self.hover_cell = cell;
+        if before.as_ref() != self.link_at(cell) {
+            cx.notify();
+        }
+    }
+
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = hovered.then(|| window.mouse_position());
+        self.hover(position, &event.modifiers, cx);
     }
 
     /// The tab's title: "Terminal", every tab alike (batch 9); the profile
@@ -427,6 +605,22 @@ impl TerminalView {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
         }
+        self.pressed_link = None;
+        if event.button == MouseButton::Left && !self.reporting(&event.modifiers) {
+            let cell = self.snapshot_cell(event.position);
+            if let Some(link) = self.link_at(cell) {
+                // Ctrl+click opens any link; a plain click an underlined one,
+                // on its release if the press did not become a drag.
+                if self.link_gesture(&event.modifiers) {
+                    cx.emit(TerminalEvent::OpenLink(link.target.clone()));
+                    return;
+                }
+                if link.kind == Kind::Underlined && event.click_count == 1 && !event.modifiers.shift
+                {
+                    self.pressed_link = Some(link.target.clone());
+                }
+            }
+        }
         if self.reporting(&event.modifiers) {
             // The program takes the left and middle presses; the right
             // button stays WEEP's menu, as Fleet's does with a mode on.
@@ -458,6 +652,7 @@ impl TerminalView {
     /// `hovered`: the pointer is over the grid; motion with no reported
     /// button down is reported only there.
     fn mouse_move(&mut self, event: &MouseMoveEvent, hovered: bool, cx: &mut Context<Self>) {
+        self.hover(hovered.then_some(event.position), &event.modifiers, cx);
         if !self.dragging {
             let held = self.terminal.as_ref().is_some_and(Terminal::mouse_held);
             // A reported press's drag goes to the program wherever the
@@ -493,6 +688,18 @@ impl TerminalView {
             return;
         }
         self.dragging = false;
+        // A click on an underlined link, not a drag: it opens.
+        if let Some(target) = self.pressed_link.take() {
+            let moved = self.terminal.as_ref().is_some_and(Terminal::has_selection);
+            if !moved {
+                if let Some(terminal) = &self.terminal {
+                    terminal.clear_selection();
+                }
+                cx.emit(TerminalEvent::OpenLink(target));
+                cx.notify();
+                return;
+            }
+        }
         let copy = cx
             .global::<AppSettings>()
             .settings
@@ -852,6 +1059,7 @@ impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        self.window = Some(window.window_handle());
         let focused = self.focus_handle.is_focused(window);
         if focused != self.was_focused {
             self.was_focused = focused;
@@ -1016,6 +1224,8 @@ pub struct Prepaint {
     focused: bool,
     /// The tui skin: the terminal sits on the window's grid.
     tui: bool,
+    /// The pointer is on a link a click would open: the pointing hand.
+    on_link: bool,
 }
 
 /// Paints the grid: backgrounds, the selection, the text and the caret.
@@ -1068,6 +1278,7 @@ struct RunStyle {
     bold: bool,
     italic: bool,
     underline: bool,
+    underline_color: Hsla,
     strikeout: bool,
 }
 
@@ -1213,6 +1424,7 @@ impl Element for TerminalElement {
                 clip_top: origin.y,
                 focused,
                 tui,
+                on_link: false,
             };
         };
         self.view.update(cx, |view, cx| {
@@ -1229,6 +1441,22 @@ impl Element for TerminalElement {
         } else {
             theme.selection
         };
+        // The links, each cell's kind and whether it is the hovered link's.
+        let (links, hovered) = self.view.update(cx, |view, _| {
+            view.refresh_links(&snapshot);
+            let hovered = view.link_at(view.hover_cell).cloned();
+            (view.links.clone(), hovered)
+        });
+        let mut link_cells: Vec<Option<Kind>> = vec![None; snapshot.cells.len()];
+        for link in links.iter() {
+            for (row, cols) in &link.spans {
+                for col in cols.clone() {
+                    if let Some(c) = link_cells.get_mut(row * snapshot.cols + col) {
+                        *c = Some(link.kind);
+                    }
+                }
+            }
+        }
         let mut rows_out = Vec::with_capacity(snapshot.rows);
         for row in 0..snapshot.rows.min(rows) {
             let text_end = (0..snapshot.cols)
@@ -1274,11 +1502,22 @@ impl Element for TerminalElement {
                 if cell.flags.dim {
                     colour.a *= 0.6;
                 }
+                // Fleet's links: underlined in the text's colour, a path in
+                // `link`'s; the hovered one with Ctrl as `link.hovered`.
+                let kind = link_cells.get(row * snapshot.cols + col).copied().flatten();
+                let on_hovered = hovered.as_ref().is_some_and(|l| l.contains(row, col));
+                let (color, underline, underline_color) = match kind {
+                    _ if on_hovered => (theme.link, true, theme.link_underline),
+                    Some(Kind::Underlined) => (colour, true, colour),
+                    Some(Kind::Path) => (theme.link, cell.flags.underline, theme.link),
+                    None => (colour, cell.flags.underline, colour),
+                };
                 let cell_style = RunStyle {
-                    color: colour,
+                    color,
                     bold: cell.flags.bold,
                     italic: cell.flags.italic,
-                    underline: cell.flags.underline,
+                    underline,
+                    underline_color,
                     strikeout: cell.flags.strikeout,
                 };
                 let glyph = if cell.flags.spacer || cell.flags.hidden {
@@ -1393,6 +1632,7 @@ impl Element for TerminalElement {
             clip_top,
             focused,
             tui,
+            on_link: hovered.is_some() || self.view.read(cx).on_underlined,
         }
     }
 
@@ -1414,7 +1654,14 @@ impl Element for TerminalElement {
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
-        window.set_cursor_style(CursorStyle::IBeam, &prepaint.hitbox);
+        window.set_cursor_style(
+            if prepaint.on_link {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            },
+            &prepaint.hitbox,
+        );
         let (cell_width, line_height) = prepaint.cell;
         let origin = prepaint.origin;
         // Fleet cuts a part row at the rows' top, not the island's (M10
@@ -1540,6 +1787,13 @@ impl Element for TerminalElement {
                 view.update(cx, |v, cx| v.mouse_up(event, window, cx));
             }
         });
+        // Ctrl pressed or let go over a still pointer.
+        let hitbox = prepaint.hitbox.clone();
+        let view = self.view.clone();
+        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
+            let hovered = hitbox.is_hovered(window);
+            view.update(cx, |v, cx| v.modifiers_changed(event, hovered, window, cx));
+        });
         let hitbox = prepaint.hitbox.clone();
         let view = self.view.clone();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
@@ -1550,6 +1804,11 @@ impl Element for TerminalElement {
         });
     }
 }
+
+/// The bells a program rings closer together than this sound once
+/// (estimate: a program ringing in a loop would otherwise ring on every
+/// frame).
+const BELL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// The buttons a program is told about. Not the right one: Fleet opens
 /// its terminal menu on a right click with a mouse mode on and reports
@@ -1595,7 +1854,7 @@ fn shape_run(
             background_color: None,
             underline: s.underline.then(|| UnderlineStyle {
                 thickness: px(1.),
-                color: Some(s.color),
+                color: Some(s.underline_color),
                 wavy: false,
             }),
             strikethrough: s.strikeout.then(|| StrikethroughStyle {

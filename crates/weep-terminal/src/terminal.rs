@@ -128,6 +128,9 @@ pub struct Cell {
     pub bg: Color,
     pub flags: CellFlags,
     pub selected: bool,
+    /// The OSC 8 hyperlink the program wrote round it: an index into
+    /// [`Snapshot::hyperlinks`].
+    pub hyperlink: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +166,10 @@ pub struct Snapshot {
     pub modes: Modes,
     /// The find bar's matches on the visible rows.
     pub matches: Vec<MatchSpan>,
+    /// Per row: the line goes on in the next row (it wrapped at the edge).
+    pub wrapped: Vec<bool>,
+    /// The OSC 8 hyperlinks' URIs on screen, which cells point into.
+    pub hyperlinks: Vec<String>,
 }
 
 impl Snapshot {
@@ -361,6 +368,17 @@ impl Terminal {
     /// The program's process id (`None` where the platform does not say).
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// The shell's current folder, where the platform tells it without
+    /// asking the shell: Linux's `/proc/<pid>/cwd`; `None` elsewhere (links
+    /// then resolve against the folder the shell started in).
+    pub fn current_dir(&self) -> Option<std::path::PathBuf> {
+        if cfg!(target_os = "linux") {
+            std::fs::read_link(format!("/proc/{}/cwd", self.pid?)).ok()
+        } else {
+            None
+        }
     }
 
     /// Drains Alacritty's events; true when the grid may have changed.
@@ -797,9 +815,13 @@ impl Terminal {
                 bg: Color::Background,
                 flags: CellFlags::default(),
                 selected: false,
+                hyperlink: None,
             };
             cols * rows
         ];
+        let mut wrapped = vec![false; rows];
+        // Each hyperlink (by its id and URI) once.
+        let mut hyperlinks: Vec<(String, String)> = Vec::new();
         // The grid's lines from the topmost shown: the rows above the
         // screen, then the screen's own as `display_iter` would give them.
         let grid = term.grid();
@@ -809,6 +831,19 @@ impl Terminal {
                 let point = Point::new(Line(top + row as i32), Column(col));
                 let cell = &grid[point];
                 let flags = cell.flags;
+                if flags.contains(Flags::WRAPLINE) {
+                    wrapped[row] = true;
+                }
+                let hyperlink = cell.hyperlink().map(|link| {
+                    let key = (link.id().to_string(), link.uri().to_string());
+                    match hyperlinks.iter().position(|k| *k == key) {
+                        Some(ix) => ix as u16,
+                        None => {
+                            hyperlinks.push(key);
+                            (hyperlinks.len() - 1) as u16
+                        }
+                    }
+                });
                 let mut fg = resolve(cell.fg, colors, true);
                 let mut bg = resolve(cell.bg, colors, false);
                 if flags.contains(Flags::INVERSE) {
@@ -831,6 +866,7 @@ impl Terminal {
                             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
                     },
                     selected: selection.is_some_and(|s| s.contains(point)),
+                    hyperlink,
                 };
             }
         }
@@ -857,6 +893,8 @@ impl Terminal {
                 .as_ref()
                 .map(|s| s.spans(&*term, above))
                 .unwrap_or_default(),
+            wrapped,
+            hyperlinks: hyperlinks.into_iter().map(|(_, uri)| uri).collect(),
         }
     }
 }
@@ -1063,6 +1101,70 @@ mod tests {
             text.iter().any(|t| t == "^[[M #\"^[[M##\"^[[Ma#\""),
             "{text:?}"
         );
+    }
+
+    /// A shell's output read for links: a path relative to the folder it
+    /// moved to (read back from the platform), wrapped over two rows, and
+    /// an OSC 8 hyperlink round a word.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn links_in_a_shells_output() {
+        use crate::links::{grid_links, Kind, Resolver, Target};
+        let dir = tempfile::tempdir().expect("a folder");
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sub/src")).unwrap();
+        std::fs::write(root.join("sub/src/main.rs"), "fn main() {}\n").unwrap();
+        let profile = Profile::new(
+            "probe",
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                "cd sub; printf 'error: x\\r\\n   --> src/main.rs:1:4\\r\\n'; \
+                 printf '\\033]8;;https://example.org/\\033\\\\docs\\033]8;;\\033\\\\ end\\r\\n'; \
+                 sleep 5"
+                    .into(),
+            ],
+        );
+        let size = Size {
+            cols: 16,
+            rows: 6,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &profile,
+            Some(&root),
+            size,
+            100,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let snap = wait_for(&mut terminal, |s| {
+            (0..s.rows).any(|r| s.row_text(r) == "docs end")
+        });
+        assert_eq!(terminal.current_dir(), Some(root.join("sub")));
+        let bases = vec![terminal.current_dir().unwrap(), root.clone()];
+        let resolver = Resolver {
+            bases: &bases,
+            home: None,
+            is_file: &Resolver::disk,
+        };
+        let links = grid_links(&snap, &resolver);
+        let text: Vec<String> = (0..snap.rows).map(|r| snap.row_text(r)).collect();
+        assert_eq!(links.len(), 2, "{text:?} {links:?}");
+        // "   --> src/main." | "rs:1:4" on 16 columns.
+        assert_eq!(links[0].spans, vec![(1, 7..16), (2, 0..6)], "{text:?}");
+        assert_eq!(
+            links[0].target,
+            Target::File {
+                path: root.join("sub/src/main.rs"),
+                position: Some((1, 4)),
+            }
+        );
+        assert_eq!(links[0].kind, Kind::Underlined);
+        assert_eq!(links[1].spans, vec![(3, 0..4)]);
+        assert_eq!(links[1].target, Target::Url("https://example.org/".into()));
     }
 
     /// A debug adapter's `runInTerminal`: a program with its own

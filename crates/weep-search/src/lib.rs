@@ -11,10 +11,13 @@
 //! - [`tool`]: what the Search tool shows of the results: Fleet's counter
 //!   words, a row per match (grouped by folder on request), the part of a
 //!   long line a row shows, and the query history behind Alt+Up.
+//! - [`position`]: a path's `:line:column` ending (Goto's query, the
+//!   terminal's links).
 
 pub mod files;
 pub mod fuzzy;
 pub mod grep;
+pub mod position;
 pub mod tool;
 
 pub use files::FileIndex;

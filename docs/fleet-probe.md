@@ -3879,3 +3879,30 @@ the light theme, zoom, macOS and Windows. New constants: `MD_SPLIT_LINE` (2, mea
 `MD_LAYOUT_BUTTON`, `MD_LAYOUT_CELL`, `MD_LAYOUT_PAD`, `MD_LAYOUT_RIGHT`, `MD_LAYOUT_TOP` (measured),
 `MD_LAYOUT_RADIUS` (4, read off an anti-aliased corner: an estimate); the `MD_*` page sizes and the
 tables' column width (now 0.72 of the font size per char, no wrapping in a cell) are estimates.
+
+**Links and the bell** (ported from `roadmap-leftovers` 6b59bef, whose rule, Ctrl+hover to
+underline and Ctrl+click to open every link, Fleet does not follow). Fleet's terminal with zsh
+in `src`, lines printed with `printf`, the pointer moved by `xdotool`; then the same on WEEP
+(bash), side by side in the lane's scratch shots:
+
+| what | Fleet 1.48 (Linux) | WEEP |
+|---|---|---|
+| `https://example.org/a`, `http://localhost:8080/x?y=1.`, `(https://example.org/b)` | underlined in the text's own colour, no modifier; the `.` and the brackets left out | the same (`Kind::Underlined`) |
+| `   --> lib/mod.rs:1:4` (relative to the shell's folder) | underlined in the text's colour | the same; the folder from `/proc/<pid>/cwd` on Linux, else the one the shell started in |
+| `main.rs:3:5`, `lib/mod.rs`, `./main.rs:2`, `../notes.txt:1`, `../Cargo.toml`, `Cargo.toml:1` (root's, not the shell's folder), `nope/x.rs:1:2` (no such file) | nothing | nothing |
+| `/abs/src/main.rs`, `/abs/src/main.rs:2:1`, `/etc/hostname:1`, `file:///etc/hostname` | `link.text.default` (#4B8DEC in dark), not underlined; a wrapped path read whole | the same (`Kind::Path`) |
+| Ctrl held over a link | `link.hovered`: #4B8DEC, underlined in it, every row of a wrapped one | the same (`link.underline` for the line) |
+| a plain click on an underlined link | a URL went to `xdg-open` (the stand-in's log); `lib/mod.rs:1:4` opened in a preview tab, caret at 1:4, the tree following | the same (`xdg-open.log`, `w-07-path-click`) |
+| a plain click on an absolute path | nothing | nothing |
+| Ctrl+click on an absolute path | opened at its line (2:1) | the same |
+| `printf 'bell\a'` | nothing drawn (frames 0 to 1.8 s identical but the caret) | nothing drawn; `Window::play_system_bell`, at most once in 150 ms (estimate), not heard on Xvfb |
+
+The run tool's rows take the terminal's form and rules, in every step of a `dependsOn` chain
+(relative paths against the folder of the step that printed them, then cargo's workspace
+roots, then the workspace's root; command lines and "Apply fix" rows have none), seen in both
+skins with a chain of two `command` rows, one with its own `workingDir`, each printing a
+`dir/file:line` of its own folder, and a URL; Fleet's run tool was not
+shot for links (estimate). The tui skin's terminal shows and opens them the same way. Not
+seen in Fleet: the pointer's shape (WEEP's pointing hand over a link a click opens: estimate),
+OSC 8 hyperlinks (WEEP: underlined, opened by a click), `~/` paths, a link under a program's
+mouse mode (WEEP: Ctrl+click is the program's, as Fleet reported it).

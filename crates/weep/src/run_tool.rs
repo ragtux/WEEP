@@ -30,6 +30,11 @@
 //! configuration's dependencies, then itself) one after another whatever
 //! each exit code ([`next_step`]), its title the step running, each step's
 //! command line opening a block; a stop ends the chain.
+//!
+//! Links: the URLs and the paths of existing files in every step's rows
+//! (`weep_terminal::links`; relative paths against the folder of the step
+//! that printed them, cargo's workspace roots, then the workspace's root)
+//! show and open as the terminal's do, in both skins.
 
 use crate::assets::icon;
 use crate::debugger::{DebugSession, RunLineKind};
@@ -41,13 +46,17 @@ use crate::tooltip::Tooltip;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
-    div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    Hsla, Render, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    div, prelude::*, px, App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, ModifiersChangedEvent, MouseMoveEvent, Render, ScrollHandle, SharedString,
+    Subscription, Task, WeakEntity, Window,
 };
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use weep_cargo::messages::{self as cargo_messages, Fix, Message as CargoMessage};
 use weep_run::{Command, Event, Run, RunConfig};
+use weep_terminal::links::{self, Kind, Link, Resolver, Target};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunViewEvent {
@@ -65,6 +74,8 @@ pub enum RunViewEvent {
     /// The dependencies of a configuration being debugged have run: the
     /// workspace starts its session.
     DependenciesDone(RunConfig),
+    /// A link clicked: a URL for the desktop, a file for the editor.
+    OpenLink(Target),
 }
 
 /// One configuration a run tab runs: its name (the tab's title while it
@@ -138,6 +149,8 @@ struct Row {
     text: SharedString,
     /// M9: the row offers fix `n` (or says how it went).
     fix: Option<usize>,
+    /// The step whose output it is (its working directory for the links).
+    step: usize,
 }
 
 pub struct RunView {
@@ -182,6 +195,16 @@ pub struct RunView {
     /// The tool's width as last laid out (less the padding, the Fleet
     /// skin's wrap width); 0 before the first frame.
     width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The links of each row shown, read when the row first showed (or
+    /// changed): its text, its step and its links.
+    links: Vec<(SharedString, usize, Rc<Vec<Link>>)>,
+    /// The workspace's root: where relative paths are looked for after the
+    /// step's working directory and cargo's workspace roots.
+    link_root: Option<PathBuf>,
+    /// The link under the pointer (its row and its index there), and
+    /// whether Ctrl (Cmd) is held.
+    hover_link: Option<(usize, usize)>,
+    link_mods: bool,
 }
 
 impl EventEmitter<RunViewEvent> for RunView {}
@@ -233,6 +256,10 @@ impl RunView {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             width: Default::default(),
+            links: Vec::new(),
+            link_root: None,
+            hover_link: None,
+            link_mods: false,
         }
     }
 
@@ -273,6 +300,163 @@ impl RunView {
     /// read `lint`, then `build`, then `deploy`), else the last one run.
     pub fn name(&self) -> &str {
         &self.steps[self.at].name
+    }
+
+    /// The workspace's root, for the links' relative paths.
+    pub fn set_link_root(&mut self, root: PathBuf) {
+        self.link_root = Some(root);
+    }
+
+    /// Where relative paths in step `step`'s output are looked for: that
+    /// step's working directory (a dependency may have its own), cargo's
+    /// workspace roots (rustc's paths are relative to them), then the
+    /// workspace's root.
+    fn link_bases(&self, step: usize) -> Vec<PathBuf> {
+        let mut bases = Vec::new();
+        if self.debug.is_none() {
+            bases.extend(self.steps.get(step).map(|s| s.command.cwd.clone()));
+        }
+        let mut roots: Vec<&PathBuf> = self.roots.values().collect();
+        roots.sort();
+        for root in roots.into_iter().chain(self.link_root.as_ref()) {
+            if !bases.contains(root) {
+                bases.push(root.clone());
+            }
+        }
+        bases
+    }
+
+    /// Reads the links of the rows not read yet or changed since (a fix's
+    /// row, a rerun, the next step). Command lines and fixes' rows have none.
+    fn refresh_links(&mut self, rows: &[Row]) {
+        self.links.truncate(rows.len());
+        let same = |links: &[(SharedString, usize, Rc<Vec<Link>>)], i: usize| {
+            links
+                .get(i)
+                .is_some_and(|(t, step, _)| *t == rows[i].text && *step == rows[i].step)
+        };
+        let Some(from) = (0..rows.len()).find(|&i| !same(&self.links, i)) else {
+            return;
+        };
+        self.hover_link = None;
+        let home = links::home_dir();
+        let mut bases: Option<(usize, Vec<PathBuf>)> = None;
+        for (i, row) in rows.iter().enumerate().skip(from) {
+            if same(&self.links, i) {
+                continue;
+            }
+            let found = if row.kind == RunLineKind::Command || row.fix.is_some() {
+                Vec::new()
+            } else {
+                if bases.as_ref().is_none_or(|(step, _)| *step != row.step) {
+                    bases = Some((row.step, self.link_bases(row.step)));
+                }
+                let resolver = Resolver {
+                    bases: bases.as_ref().map_or(&[][..], |(_, b)| b.as_slice()),
+                    home: home.as_deref(),
+                    is_file: &Resolver::disk,
+                };
+                links::find_links(&row.text, &resolver)
+            };
+            let entry = (row.text.clone(), row.step, Rc::new(found));
+            if i < self.links.len() {
+                self.links[i] = entry;
+            } else {
+                self.links.push(entry);
+            }
+        }
+    }
+
+    fn set_link_mods(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.link_mods != held {
+            self.link_mods = held;
+            if self.hover_link.is_some() {
+                cx.notify();
+            }
+        }
+    }
+
+    /// A shown row: `piece.text`, its links' parts as their own spans, as
+    /// the terminal shows links (Fleet's terminal form: an underlined link
+    /// in the row's colour opened by a click, a path in `link`'s opened by
+    /// Ctrl+click, the hovered one with Ctrl as `link.hovered`).
+    fn line_element(&self, piece: &Piece, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let links = self
+            .links
+            .get(piece.source)
+            .map(|(_, _, l)| l.clone())
+            .unwrap_or_default();
+        let parts = link_parts(&links, piece.pad, &piece.span);
+        if parts.is_empty() {
+            return div().child(piece.text.clone());
+        }
+        let chars: Vec<char> = piece.text.chars().collect();
+        let text = |r: Range<usize>| -> SharedString {
+            chars[r.start.min(chars.len())..r.end.min(chars.len())]
+                .iter()
+                .collect::<String>()
+                .into()
+        };
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        let mut at = 0;
+        for (k, (local, ix)) in parts.into_iter().enumerate() {
+            if local.start > at {
+                children.push(
+                    div()
+                        .flex_shrink_0()
+                        .child(text(at..local.start))
+                        .into_any_element(),
+                );
+            }
+            at = local.end;
+            let key = (piece.source, ix);
+            let kind = links[ix].kind;
+            let hovered = self.link_mods && self.hover_link == Some(key);
+            let target = links[ix].target.clone();
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .id(ElementId::NamedInteger(
+                        SharedString::from(format!("run-link-{}-{}", piece.source, ix)),
+                        k as u64,
+                    ))
+                    .when(hovered, |d| {
+                        d.text_color(theme.link)
+                            .underline()
+                            .text_decoration_color(theme.link_underline)
+                    })
+                    .when(!hovered && kind == Kind::Underlined, |d| d.underline())
+                    .when(!hovered && kind == Kind::Path, |d| d.text_color(theme.link))
+                    .when(hovered || kind == Kind::Underlined, |d| d.cursor_pointer())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let before = this.hover_link;
+                        if *hovered {
+                            this.hover_link = Some(key);
+                        } else if this.hover_link == Some(key) {
+                            this.hover_link = None;
+                        }
+                        if before != this.hover_link && this.link_mods {
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        if kind == Kind::Underlined || event.modifiers().secondary() {
+                            cx.emit(RunViewEvent::OpenLink(target.clone()));
+                        }
+                    }))
+                    .child(text(local))
+                    .into_any_element(),
+            );
+        }
+        if at < chars.len() {
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .child(text(at..chars.len()))
+                    .into_any_element(),
+            );
+        }
+        div().flex().children(children)
     }
 
     pub fn kind(&self) -> &str {
@@ -392,6 +576,7 @@ impl RunView {
                     kind: l.kind,
                     text: l.text.clone(),
                     fix: None,
+                    step: 0,
                 })
                 .collect();
         }
@@ -399,13 +584,21 @@ impl RunView {
             kind: RunLineKind::Command,
             text: self.steps[0].command.display.clone().into(),
             fix: None,
+            step: 0,
         }];
+        // Each step's command line opens its block: the rows under it are
+        // that step's.
+        let mut step = 0;
         rows.extend(self.lines.iter().map(|line| match line {
-            OutLine::Command(text) => Row {
-                kind: RunLineKind::Command,
-                text: text.clone(),
-                fix: None,
-            },
+            OutLine::Command(text) => {
+                step += 1;
+                Row {
+                    kind: RunLineKind::Command,
+                    text: text.clone(),
+                    fix: None,
+                    step,
+                }
+            }
             OutLine::Text(text, err) => Row {
                 kind: if *err {
                     RunLineKind::Stderr
@@ -414,6 +607,7 @@ impl RunView {
                 },
                 text: text.clone(),
                 fix: None,
+                step,
             },
             OutLine::Fix(ix) => {
                 let f = &self.fixes[*ix];
@@ -421,6 +615,7 @@ impl RunView {
                     kind: RunLineKind::Stdout,
                     text: fix_row_text(&f.fix.message, &f.state).into(),
                     fix: Some(*ix),
+                    step,
                 }
             }
         }));
@@ -652,11 +847,26 @@ impl RunView {
 /// indent of 5 would read the same in that one line: an estimate). An
 /// indent past half the row is dropped (estimate) so a row keeps room.
 /// One column per char, a tab included (estimate: the output seen had none).
+/// The tool lays out [`wrap_spans`], the same rows as parts of the line.
 pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    wrap_spans(text, cols)
+        .into_iter()
+        .map(|(pad, span)| {
+            std::iter::repeat_n(' ', pad)
+                .chain(chars[span].iter().copied())
+                .collect()
+        })
+        .collect()
+}
+
+/// [`wrap_hanging`]'s rows as the blanks each starts with and the chars of
+/// the line it shows after them.
+fn wrap_spans(text: &str, cols: usize) -> Vec<(usize, Range<usize>)> {
     let cols = cols.max(1);
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= cols {
-        return vec![text.to_string()];
+        return vec![(0, 0..chars.len())];
     }
     let blank = |c: char| c == ' ' || c == '\t';
     let lead = chars.iter().take_while(|c| blank(**c)).count();
@@ -665,12 +875,7 @@ pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
     let mut start = 0;
     let mut width = cols;
     loop {
-        let row = |end: usize| -> String {
-            let pad = if start == 0 { 0 } else { indent };
-            std::iter::repeat_n(' ', pad)
-                .chain(chars[start..end].iter().copied())
-                .collect()
-        };
+        let row = |end: usize| (if start == 0 { 0 } else { indent }, start..end);
         if chars.len() - start <= width {
             rows.push(row(chars.len()));
             return rows;
@@ -692,6 +897,62 @@ pub fn wrap_hanging(text: &str, cols: usize) -> Vec<String> {
     }
 }
 
+/// A shown row of the tool: a row of the output or a part of it when
+/// wrapped, with the row's index among the tool's rows (`source`), and the
+/// chars of the row it shows (`span`) after `pad` blanks.
+struct Piece {
+    kind: RunLineKind,
+    text: SharedString,
+    source: usize,
+    pad: usize,
+    span: Range<usize>,
+    fix: Option<usize>,
+}
+
+/// A row's shown pieces: wrapped at `cols` when given, else whole.
+fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
+    let Some(cols) = cols else {
+        return vec![Piece {
+            kind: row.kind,
+            text: row.text.clone(),
+            source,
+            pad: 0,
+            span: 0..row.text.chars().count(),
+            fix: row.fix,
+        }];
+    };
+    let chars: Vec<char> = row.text.chars().collect();
+    wrap_spans(&row.text, cols)
+        .into_iter()
+        .map(|(pad, span)| Piece {
+            kind: row.kind,
+            text: std::iter::repeat_n(' ', pad)
+                .chain(chars[span.clone()].iter().copied())
+                .collect::<String>()
+                .into(),
+            source,
+            pad,
+            span,
+            fix: None,
+        })
+        .collect()
+}
+
+/// The parts of `links` (chars of a whole row) on a piece showing the
+/// row's chars `span` after `pad` blanks: each as the piece's own chars
+/// and the link's index, in order.
+fn link_parts(links: &[Link], pad: usize, span: &Range<usize>) -> Vec<(Range<usize>, usize)> {
+    links
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, link)| {
+            let start = link.range.start.max(span.start);
+            let end = link.range.end.min(span.end);
+            (start < end).then(|| (pad + start - span.start..pad + end - span.start, ix))
+        })
+        .collect()
+}
+
 /// The columns of `width` px at `advance` px a column, half a pixel of
 /// slack for layout's snapping to device pixels; `None` before the first
 /// layout.
@@ -709,6 +970,7 @@ impl Render for RunView {
         let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
         let running = self.running(cx);
         let rows = self.rows(cx);
+        self.refresh_links(&rows);
         let cell = |id: &'static str| {
             div()
                 .id(id)
@@ -810,23 +1072,16 @@ impl Render for RunView {
             }
             let color = Self::row_color(row.kind, &theme);
             // Each row cut at the body's right padding.
-            let line = |text: SharedString| {
-                div()
+            for piece in pieces(ix, &row, cols.filter(|_| !command)) {
+                let line = self
+                    .line_element(&piece, &theme, cx)
                     .flex_shrink_0()
                     .w_full()
                     .overflow_hidden()
                     .text_color(color)
                     .whitespace_nowrap()
-                    .child(text)
-                    .into_any_element()
-            };
-            match cols.filter(|_| !command) {
-                Some(cols) => body.extend(
-                    wrap_hanging(&row.text, cols)
-                        .into_iter()
-                        .map(|r| line(r.into())),
-                ),
-                None => body.push(line(row.text)),
+                    .into_any_element();
+                body.push(line);
             }
         }
         div()
@@ -839,6 +1094,12 @@ impl Render for RunView {
             .font_family(theme.mono_font.clone())
             .text_size(px(font_size))
             .line_height(px(line_height))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.set_link_mods(event.modifiers.secondary(), cx)
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.set_link_mods(event.modifiers.secondary(), cx)
+            }))
             .child(measure)
             .child(
                 div()
@@ -936,6 +1197,13 @@ impl RunView {
         // The first command line heads the tool; the rest of the rows (a
         // debug session's further command lines among them) run under the rule.
         let mut rows_all = self.rows(cx);
+        self.refresh_links(&rows_all);
+        // The rows' indices below count the first command line taken off.
+        let skipped = usize::from(
+            rows_all
+                .first()
+                .is_some_and(|r| r.kind == RunLineKind::Command),
+        );
         let command_text = if rows_all
             .first()
             .is_some_and(|r| r.kind == RunLineKind::Command)
@@ -964,20 +1232,14 @@ impl RunView {
         // The output in whole rows under the command line and the rule.
         // Output wrapped on the grid's columns with the hanging indent, as
         // the Fleet skin wraps it; command lines cut at the frame.
-        let rows_all: Vec<Row> = rows_all
-            .into_iter()
-            .flat_map(|row| {
-                if row.kind == RunLineKind::Command || cols == 0 || row.fix.is_some() {
-                    return vec![row];
-                }
-                wrap_hanging(&row.text, cols)
-                    .into_iter()
-                    .map(|text| Row {
-                        kind: row.kind,
-                        text: text.into(),
-                        fix: None,
-                    })
-                    .collect()
+        // Each piece keeps its row's index among all the rows, for the links.
+        let rows_all: Vec<Piece> = rows_all
+            .iter()
+            .enumerate()
+            .flat_map(|(ix, row)| {
+                let wrap = (row.kind != RunLineKind::Command && cols > 0 && row.fix.is_none())
+                    .then_some(cols);
+                pieces(ix + skipped, row, wrap)
             })
             .collect();
         let visible = self.tui_grid.get().1.saturating_sub(2);
@@ -985,25 +1247,24 @@ impl RunView {
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
         let rows: Vec<gpui::AnyElement> = rows_all
-            .into_iter()
-            .map(|row| {
-                if let Some(fix) = row.fix {
+            .iter()
+            .skip(top)
+            .take(visible)
+            .map(|piece| {
+                if let Some(fix) = piece.fix {
                     return self
-                        .fix_row(fix, row.text, &theme, cx)
+                        .fix_row(fix, piece.text.clone(), &theme, cx)
                         .h(px(cell.h))
                         .into_any_element();
                 }
-                div()
+                self.line_element(piece, &theme, cx)
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .text_color(Self::row_color(row.kind, &theme))
+                    .text_color(Self::row_color(piece.kind, &theme))
                     .whitespace_nowrap()
-                    .child(row.text)
                     .into_any_element()
             })
-            .skip(top)
-            .take(visible)
             .collect();
         let output = tui_list(
             "run-output",
@@ -1029,6 +1290,12 @@ impl RunView {
             .font_family(theme.mono_font.clone())
             .text_size(px(cell.font_size))
             .line_height(px(cell.h))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.set_link_mods(event.modifiers.secondary(), cx)
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.set_link_mods(event.modifiers.secondary(), cx)
+            }))
             .child(skin::measure(cell, &self.tui_grid))
             .child(command)
             .child(skin::section(
@@ -1117,6 +1384,39 @@ mod tests {
         // One column: one char a row, never an empty one.
         assert_eq!(wrap_hanging("ab c", 1), vec!["a", "b", " ", "c"]);
         assert_eq!(wrap_hanging("", 10), vec![String::new()]);
+    }
+
+    #[test]
+    fn a_link_wrapped_over_two_rows_is_a_part_on_each() {
+        let link = |range: Range<usize>| Link {
+            range,
+            target: Target::Url(String::new()),
+            kind: Kind::Underlined,
+        };
+        // "  --> src/main.rs:3:1 x" at 12 columns.
+        let line = "  --> src/main.rs:3:1 x";
+        let spans = wrap_spans(line, 12);
+        assert_eq!(spans, vec![(0, 0..6), (2, 6..16), (2, 16..23)]);
+        let links = [link(6..21)];
+        assert_eq!(link_parts(&links, spans[0].0, &spans[0].1), vec![]);
+        assert_eq!(
+            link_parts(&links, spans[1].0, &spans[1].1),
+            vec![(2..12, 0)]
+        );
+        assert_eq!(link_parts(&links, spans[2].0, &spans[2].1), vec![(2..7, 0)]);
+        // Unwrapped: the link's own chars.
+        assert_eq!(link_parts(&links, 0, &(0..23)), vec![(6..21, 0)]);
+        let row = Row {
+            kind: RunLineKind::Stdout,
+            text: line.into(),
+            fix: None,
+            step: 0,
+        };
+        let shown: Vec<String> = pieces(4, &row, Some(12))
+            .iter()
+            .map(|p| p.text.to_string())
+            .collect();
+        assert_eq!(shown, wrap_hanging(line, 12));
     }
 
     #[test]

@@ -2797,6 +2797,9 @@ pub struct Theme {
     pub search_match_text: Hsla,
     pub smart_mode_enabled: Hsla,
     pub link: Hsla,
+    /// `link.underline`: a hovered link's underline (Fleet's `link.hovered`
+    /// text attribute draws it in the link's colour).
+    pub link_underline: Hsla,
     // shortcut.*: the key-cap hints in the Goto panel and menus
     pub shortcut_text: Hsla,
     pub shortcut_bg: Hsla,
@@ -3456,6 +3459,10 @@ impl Theme {
             smart_mode_enabled: c("smartMode.background.enabled", Color::rgb(0x2A, 0x7D, 0xEB)),
             search_match_text: c("search.match.text", text_primary),
             link: first(&["link.text.default"], Color::rgb(0x4B, 0x8D, 0xEC)),
+            link_underline: first(
+                &["link.underline", "link.text.default"],
+                Color::rgb(0x4B, 0x8D, 0xEC),
+            ),
             shortcut_text: c("shortcut.text", text_primary),
             shortcut_bg: c("shortcut.background", text_primary.with_alpha(0x21)),
             notification_bg: c("notification.background.default", bg_secondary),

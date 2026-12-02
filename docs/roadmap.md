@@ -429,7 +429,8 @@ program that ignores its terminal closing can run on, past a quit too.
   `terminal.lineCapacity` (the scrollback), `terminal.copyOnSelection`,
   `terminal.enableFocusEditorOnEsc` and `enableFocusPanelsInApps`,
   `terminal.clearTerminalOnCmdK` (the Goto chord clears instead),
-  `terminal.useMacOptionAsMeta`, `terminal.bell` (counted, not sounded).
+  `terminal.useMacOptionAsMeta`, `terminal.bell` (sounded since the
+  terminal-port lane).
 - Done: the tab as batch 9 shows it: the tool icon, "Terminal", a close
   cross, the `selectedFocused` colours while the shell has the focus (every
   panel tab now takes them while its panel is focused), a tooltip with the
@@ -462,11 +463,17 @@ program that ignores its terminal closing can run on, past a quit too.
   placement; Shift keeps the mouse WEEP's, the right button opens WEEP's
   menu as Fleet's does (`docs/fleet-probe.md`, "Ported leftovers:
   terminal-port").
+- Done later (2026-12-02, ported from `roadmap-leftovers`): paths and URLs
+  as links, in Fleet's form (a URL or a relative path with a line
+  underlined and opened by a click, an absolute path in `link`'s colour and
+  opened by Ctrl+click, a file at its `:line:column` through Goto's parser),
+  and `terminal.bell` sounded through the platform's bell
+  (`weep_terminal::links`; `docs/fleet-probe.md`, "Ported leftovers:
+  terminal-port").
 
-Left for later: paths and URLs
-painted as links, pixel scrolling (Fleet shows a part row at the bottom
+Left for later: pixel scrolling (Fleet shows a part row at the bottom
 after a wheel notch; the amount per notch was not pinned down), the caret's
-blink (no shot caught Fleet's caret), an audible bell, the tooltip on one line with an ellipsis, the
+blink (no shot caught Fleet's caret), the tooltip on one line with an ellipsis, the
 cross's hover colour, Fleet's profile chooser popup (WEEP shows a menu), the
 keys without an effect in WEEP (`terminal.fontHinting`, `fontSmoothing`,
 `TypeAheadLatency`, `enableTypeAheadInTerminal`, `shellIntegration`,
@@ -532,8 +539,9 @@ and `misc/broken.json`, `misc/broken.rs`.
 Left for later: Fleet's Build Output tool (the project-import log, nothing
 without a backend), the sliders
 button's menu (unknown), the hovered error's tooltip against Fleet, a click
-on the gutter icon against Fleet, the "..." icon's size, paths in the
-output as links, and LSP diagnostics (M7).
+on the gutter icon against Fleet, the "..." icon's size, and LSP
+diagnostics (M7). Paths in the output are links since the terminal-port
+lane (2026-12-02), as the terminal shows them.
 
 ### M7 Smart Mode via LSP (XL; first pass built 2026-11-03, batch 12 half run)
 

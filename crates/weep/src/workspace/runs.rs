@@ -465,9 +465,12 @@ impl Workspace {
                         this.launch_debug(config, cx);
                     }
                 }
+                RunViewEvent::OpenLink(target) => this.open_link(target.clone(), cx),
             },
         )
         .detach();
+        let root = self.root.clone();
+        view.update(cx, |v, _| v.set_link_root(root));
         self.runs.push((id, view));
         let panel = self.panel_mut(Side::Bottom);
         panel.tools.push(ToolTab {
