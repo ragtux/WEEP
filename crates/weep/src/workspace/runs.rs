@@ -11,9 +11,11 @@
 //! `dependsOn` and `allowParallelRun`, as Fleet 1.48 does them (the
 //! run-port probe, `docs/fleet-probe.md`): a start runs the row's
 //! dependencies first ([`weep_run::run_order`]) in one run tab, one after
-//! another whatever their exit codes, the row last; Stop (`run/stop`, the
-//! tab's button, `stop-run-configurations`, closing the tab, the window or
-//! the app) starts nothing more; Rerun orders the row again from run.json.
+//! another, the row last; a step that fails ends the chain there (WEEP's
+//! departure: Fleet goes on; `run_tool`), so a failed dependency of a
+//! debugged row starts no session; Stop (`run/stop`, the tab's button,
+//! `stop-run-configurations`, closing the tab, the window or the app)
+//! starts nothing more; Rerun orders the row again from run.json.
 //! A row whose order has a cycle or an unknown name starts nothing and
 //! says why (the popup greys it). Starting a row that may not run in
 //! parallel while it runs (itself or as anything's dependency) asks "Stop

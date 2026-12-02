@@ -27,9 +27,13 @@
 //! says how that went. The header keeps the command line as configured.
 //!
 //! `dependsOn` (the run-port probe, Fleet 1.48): a tab runs its steps (a
-//! configuration's dependencies, then itself) one after another whatever
-//! each exit code ([`next_step`]), its title the step running, each step's
-//! command line opening a block; a stop ends the chain.
+//! configuration's dependencies, then itself) one after another, its title
+//! the step running, each step's command line opening a block. A step that
+//! exits non-zero, cannot start or is ended by a signal ends the chain
+//! there, and so does a stop ([`weep_run::next_step`]; the run-gaps lane:
+//! the user's departure from Fleet, which goes on past a failure); a row
+//! where the next block would be says which step, how, and what did not
+//! run ([`weep_run::halt_note`]), the title and badge staying on that step.
 //!
 //! Links: the URLs and the paths of existing files in every step's rows
 //! (`weep_terminal::links`; relative paths against the folder of the step
@@ -55,7 +59,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use weep_cargo::messages::{self as cargo_messages, Fix, Message as CargoMessage};
-use weep_run::{Command, Event, Run, RunConfig};
+use weep_run::{halt_note, next_step, Command, Event, Run, RunConfig, StepEnd};
 use weep_terminal::links::{self, Kind, Link, Resolver, Target};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,14 +89,6 @@ pub struct RunStep {
     pub name: String,
     pub kind: String,
     pub command: Command,
-}
-
-/// After step `at` of `len` ended, the one to start next (`dependsOn`):
-/// the following step whatever the exit code (Fleet 1.48 ran `after fail`
-/// after `failing` exited 3), none once stopped (Fleet's Stop on `lint`
-/// started neither `build` nor `deploy`).
-pub fn next_step(at: usize, len: usize, stopped: bool) -> Option<usize> {
-    (!stopped && at + 1 < len).then_some(at + 1)
 }
 
 /// A fix the tool asks the workspace to apply.
@@ -130,6 +126,9 @@ enum OutLine {
     Text(SharedString, bool),
     Fix(usize),
     Command(SharedString),
+    /// The chain ended early ([`halt_note`]): whether by a failure (else
+    /// the user's stop).
+    Note(SharedString, bool),
 }
 
 /// The text of a fix's row.
@@ -151,6 +150,8 @@ struct Row {
     fix: Option<usize>,
     /// The step whose output it is (its working directory for the links).
     step: usize,
+    /// The chain's end row ([`OutLine::Note`]): whether by a failure.
+    note: Option<bool>,
 }
 
 pub struct RunView {
@@ -159,8 +160,11 @@ pub struct RunView {
     steps: Vec<RunStep>,
     /// The step running (or the last one run).
     at: usize,
-    /// Stopped: no further step starts (Stop, closing, quitting).
+    /// Stopped: no further step starts (Stop, closing, quitting, or the
+    /// chain ended at a failed step).
     stopped: std::cell::Cell<bool>,
+    /// A step ended well and the next one starts once this update is over.
+    pending: bool,
     /// The configuration a `dependsOn` start was for, and whether it is
     /// debugged, for Rerun.
     replan: Option<(RunConfig, bool)>,
@@ -237,6 +241,7 @@ impl RunView {
             steps,
             at: 0,
             stopped: Default::default(),
+            pending: false,
             replan: None,
             then_debug: None,
             run: None,
@@ -291,6 +296,7 @@ impl RunView {
         self.error = None;
         self.replan = None;
         self.then_debug = None;
+        self.pending = false;
         self._debug_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
         self.debug = Some(session);
         cx.notify();
@@ -345,19 +351,20 @@ impl RunView {
             if same(&self.links, i) {
                 continue;
             }
-            let found = if row.kind == RunLineKind::Command || row.fix.is_some() {
-                Vec::new()
-            } else {
-                if bases.as_ref().is_none_or(|(step, _)| *step != row.step) {
-                    bases = Some((row.step, self.link_bases(row.step)));
-                }
-                let resolver = Resolver {
-                    bases: bases.as_ref().map_or(&[][..], |(_, b)| b.as_slice()),
-                    home: home.as_deref(),
-                    is_file: &Resolver::disk,
+            let found =
+                if row.kind == RunLineKind::Command || row.fix.is_some() || row.note.is_some() {
+                    Vec::new()
+                } else {
+                    if bases.as_ref().is_none_or(|(step, _)| *step != row.step) {
+                        bases = Some((row.step, self.link_bases(row.step)));
+                    }
+                    let resolver = Resolver {
+                        bases: bases.as_ref().map_or(&[][..], |(_, b)| b.as_slice()),
+                        home: home.as_deref(),
+                        is_file: &Resolver::disk,
+                    };
+                    links::find_links(&row.text, &resolver)
                 };
-                links::find_links(&row.text, &resolver)
-            };
             let entry = (row.text.clone(), row.step, Rc::new(found));
             if i < self.links.len() {
                 self.links[i] = entry;
@@ -478,17 +485,20 @@ impl RunView {
             Some(session) => !session.read(cx).state.is_over(),
             None => {
                 self.run.as_ref().is_some_and(|r| !r.exited())
-                    || next_step(self.at, self.steps.len(), self.stopped.get()).is_some()
+                    || (self.pending && !self.stopped.get())
             }
         }
     }
 
-    /// More is to start after the step running now: a step, or the
-    /// session of the configuration whose dependencies these are.
+    /// More may start after the step running now: a step, or the session
+    /// of the configuration whose dependencies these are.
     pub fn chain_pending(&self) -> bool {
-        self.debug.is_none()
-            && !self.stopped.get()
-            && (self.at + 1 < self.steps.len() || self.then_debug.is_some())
+        self.debug.is_none() && !self.stopped.get() && self.at + 1 < self.chain_len()
+    }
+
+    /// The chain's steps, the session it debugs after them counted as one.
+    fn chain_len(&self) -> usize {
+        self.steps.len() + usize::from(self.then_debug.is_some())
     }
 
     /// The process ended with a non-zero code or could not start (a debug
@@ -532,6 +542,7 @@ impl RunView {
         self.steps = steps;
         self.at = 0;
         self.stopped.set(false);
+        self.pending = false;
         self.replan = replan;
         self.then_debug = then_debug;
         self.clear_output();
@@ -577,6 +588,7 @@ impl RunView {
                     text: l.text.clone(),
                     fix: None,
                     step: 0,
+                    note: None,
                 })
                 .collect();
         }
@@ -585,6 +597,7 @@ impl RunView {
             text: self.steps[0].command.display.clone().into(),
             fix: None,
             step: 0,
+            note: None,
         }];
         // Each step's command line opens its block: the rows under it are
         // that step's.
@@ -597,6 +610,7 @@ impl RunView {
                     text: text.clone(),
                     fix: None,
                     step,
+                    note: None,
                 }
             }
             OutLine::Text(text, err) => Row {
@@ -608,6 +622,7 @@ impl RunView {
                 text: text.clone(),
                 fix: None,
                 step,
+                note: None,
             },
             OutLine::Fix(ix) => {
                 let f = &self.fixes[*ix];
@@ -616,8 +631,16 @@ impl RunView {
                     text: fix_row_text(&f.fix.message, &f.state).into(),
                     fix: Some(*ix),
                     step,
+                    note: None,
                 }
             }
+            OutLine::Note(text, failed) => Row {
+                kind: RunLineKind::Stdout,
+                text: text.clone(),
+                fix: None,
+                step,
+                note: Some(*failed),
+            },
         }));
         rows
     }
@@ -717,12 +740,16 @@ impl RunView {
     /// A row's colour: command lines in `text.secondary`, stderr in the
     /// terminal's ANSI red (batch 13: cargo's "Finished" measured (209, 73,
     /// 79), `terminal.ansiColors.foreground.ansiRed` as WEEP's own shots
-    /// render it), the rest in `text.primary`.
-    fn row_color(kind: RunLineKind, theme: &Theme) -> Hsla {
-        match kind {
-            RunLineKind::Command => theme.text_secondary,
-            RunLineKind::Stdout => theme.text_primary,
-            RunLineKind::Stderr => theme.terminal_fg[1],
+    /// render it), the rest in `text.primary`. The chain's end row (WEEP's,
+    /// an estimate): a failure's in `text.dangerous`, a stop's in
+    /// `text.secondary`.
+    fn row_color(kind: RunLineKind, note: Option<bool>, theme: &Theme) -> Hsla {
+        match (note, kind) {
+            (Some(true), _) => theme.text_dangerous,
+            (Some(false), _) => theme.text_secondary,
+            (None, RunLineKind::Command) => theme.text_secondary,
+            (None, RunLineKind::Stdout) => theme.text_primary,
+            (None, RunLineKind::Stderr) => theme.terminal_fg[1],
         }
     }
 
@@ -759,41 +786,72 @@ impl RunView {
         cx.notify();
     }
 
-    /// The step's process ended (or could not start): the next step starts
-    /// once this update is over, unless the tab is stopped by then.
+    /// The step's process ended (or could not start): after an exit 0 the
+    /// next step starts once this update is over, unless the tab is
+    /// stopped by then; any other end ends the chain here.
     fn ended(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
         self.exit = Some(code);
         cx.emit(RunViewEvent::Exited(code));
-        if !self.chain_pending() {
+        if self.debug.is_some() {
             return;
         }
+        let end = StepEnd::of(self.stopped.get(), self.error.is_none(), code);
+        if next_step(self.at, self.chain_len(), end).is_none() {
+            self.halt(end);
+            return;
+        }
+        self.pending = true;
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {
             let _ = this.update(cx, |view, cx| view.advance(cx));
         });
     }
 
+    /// The chain ended at its step `at` as `end`: when anything was left to
+    /// start, a row says which step ended it, how, and what did not run;
+    /// the tab's title and badge stay on that step.
+    fn halt(&mut self, end: StepEnd) {
+        self.pending = false;
+        let not_run: Vec<&str> = self
+            .steps
+            .get(self.at + 1..)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        let not_debugged = self.then_debug.as_ref().map(|c| c.name.as_str());
+        if let Some(text) = halt_note(&self.steps[self.at].name, end, &not_run, not_debugged) {
+            let failed = end != StepEnd::Stopped;
+            self.lines.push(OutLine::Note(text.into(), failed));
+        }
+        self.then_debug = None;
+        self.stopped.set(true);
+    }
+
     /// Starts the chain's next step in this tab (its command line opening
     /// a block under the last one's output, as Fleet's tab showed it), or,
-    /// past the last, asks for the session the dependencies were for.
+    /// past the last, asks for the session the dependencies were for; a
+    /// stop meanwhile ends the chain.
     fn advance(&mut self, cx: &mut Context<Self>) {
-        if !self.chain_pending() || self.run.as_ref().is_some_and(|r| !r.exited()) {
+        if !self.pending || self.run.as_ref().is_some_and(|r| !r.exited()) {
             return;
         }
-        match next_step(self.at, self.steps.len(), self.stopped.get()) {
-            Some(next) => {
-                self.at = next;
-                self.exit = None;
-                self.error = None;
-                let line = self.steps[next].command.display.clone();
-                self.lines.push(OutLine::Command(line.into()));
-                self.start(cx);
-            }
-            None => {
-                if let Some(config) = self.then_debug.take() {
-                    cx.emit(RunViewEvent::DependenciesDone(config));
-                }
-            }
+        self.pending = false;
+        if self.stopped.get() {
+            self.halt(StepEnd::Stopped);
+            cx.notify();
+            return;
+        }
+        let next = self.at + 1;
+        if next < self.steps.len() {
+            self.at = next;
+            self.exit = None;
+            self.error = None;
+            let line = self.steps[next].command.display.clone();
+            self.lines.push(OutLine::Command(line.into()));
+            self.start(cx);
+        } else if let Some(config) = self.then_debug.take() {
+            cx.emit(RunViewEvent::DependenciesDone(config));
         }
         cx.notify();
     }
@@ -907,6 +965,7 @@ struct Piece {
     pad: usize,
     span: Range<usize>,
     fix: Option<usize>,
+    note: Option<bool>,
 }
 
 /// A row's shown pieces: wrapped at `cols` when given, else whole.
@@ -919,6 +978,7 @@ fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
             pad: 0,
             span: 0..row.text.chars().count(),
             fix: row.fix,
+            note: row.note,
         }];
     };
     let chars: Vec<char> = row.text.chars().collect();
@@ -934,6 +994,7 @@ fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
             pad,
             span,
             fix: None,
+            note: row.note,
         })
         .collect()
 }
@@ -1042,7 +1103,9 @@ impl Render for RunView {
         let mut after_command = false;
         for (ix, row) in rows.into_iter().enumerate() {
             let command = row.kind == RunLineKind::Command;
-            if command && ix > 0 {
+            // The chain's end row stands where the next block would have:
+            // the same gap above it (an estimate).
+            if (command || row.note.is_some()) && ix > 0 {
                 // A new block (batch 13: the adapter's command line 54 under
                 // the build's last row; a `dependsOn` chain's next
                 // configuration closer, as Fleet's chain tab).
@@ -1070,7 +1133,7 @@ impl Render for RunView {
                 );
                 continue;
             }
-            let color = Self::row_color(row.kind, &theme);
+            let color = Self::row_color(row.kind, row.note, &theme);
             // Each row cut at the body's right padding.
             for piece in pieces(ix, &row, cols.filter(|_| !command)) {
                 let line = self
@@ -1261,7 +1324,7 @@ impl RunView {
                     .h(px(cell.h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .text_color(Self::row_color(piece.kind, &theme))
+                    .text_color(Self::row_color(piece.kind, piece.note, &theme))
                     .whitespace_nowrap()
                     .into_any_element()
             })
@@ -1318,18 +1381,6 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Fleet 1.48's chain tab (`deploy` on `build` and `lint`): each step
-    /// after the last one's end, a failed one included; nothing once
-    /// stopped, nothing past the last.
-    #[test]
-    fn a_chain_goes_on_past_a_failure_and_ends_at_a_stop() {
-        assert_eq!(next_step(0, 3, false), Some(1));
-        assert_eq!(next_step(1, 3, false), Some(2));
-        assert_eq!(next_step(2, 3, false), None);
-        assert_eq!(next_step(0, 3, true), None);
-        assert_eq!(next_step(0, 1, false), None);
-    }
 
     /// Batch 13's line on Fleet's 65-column body: the row ends at `in`, the
     /// blank that crossed the limit starts the next row after cargo's
@@ -1411,6 +1462,7 @@ mod tests {
             text: line.into(),
             fix: None,
             step: 0,
+            note: None,
         };
         let shown: Vec<String> = pieces(4, &row, Some(12))
             .iter()

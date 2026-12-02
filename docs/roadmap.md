@@ -529,7 +529,7 @@ and `misc/broken.json`, `misc/broken.rs`.
   `allowParallelRun` as Fleet 1.48 does them, probed on both editors: the
   dependencies run first, depth first and each once (`weep_run::run_order`),
   in the one run tab whose title follows the configuration running, the
-  next one after each end whatever its exit code, nothing more after a Stop,
+  next one after each end (after an exit 0 only: run-gaps, below), nothing more after a Stop,
   a window's close or a quit; Rerun orders the row again; a row with a
   cycle or an unknown name is greyed in the popup; a running row without
   `allowParallelRun` asks "Stop and Rerun" and its tab takes the start, one
@@ -1134,7 +1134,10 @@ asks (Fleet closes and lets autosave write); the toolchain choice is written
 to settings; "Open..." and "Add Rust Toolchain..." are path fields (no file
 chooser); the Plugins tab is left out (Fleet's is a marketplace); Goto's
 `file:line:column` goes to that line and column (Fleet takes the last number
-as the line).
+as the line); a `dependsOn` chain ends at a step that exits non-zero,
+cannot start or is ended by a signal, and the run tab says which step, how,
+and what did not run (Fleet runs the next step whatever the exit code; the
+user's decision, `docs/fleet-probe.md`, "Leftover gaps: run-gaps").
 
 **Left.** macOS and Windows: nothing of M10 has been seen there, and the
 values measured on Linux alone are marked as such. A client-side caption on

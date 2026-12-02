@@ -6,10 +6,15 @@
 //! leftovers: run-port"): the dependencies run first, each to its end, in
 //! the order listed and depth first, so a dependency's own come before it;
 //! each configuration runs once per start even when reached twice (a
-//! diamond); the next starts whatever the last one's exit code was. A name
+//! diamond); in Fleet the next starts whatever the last one's exit code
+//! was. A name
 //! reaches the first configuration of that name (the file allows two of one
 //! name). A configuration whose dependencies hold a cycle or a name no
 //! configuration has cannot be started: Fleet's Run & Debug popup greys it.
+//!
+//! One departure, the user's decision: a step that fails ends the chain
+//! ([`next_step`]; Fleet goes on), and the run tool says which step, how,
+//! and what did not run ([`halt_note`]).
 
 use crate::RunConfig;
 use std::fmt;
@@ -115,6 +120,92 @@ impl crate::RunFile {
     pub fn run_order(&self, name: &str) -> Option<Result<Vec<usize>, OrderError>> {
         let ix = self.configurations.iter().position(|c| c.name == name)?;
         Some(run_order(&self.configurations, ix))
+    }
+}
+
+/// How a step of a chain ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepEnd {
+    /// The process exited with this code.
+    Exited(i32),
+    /// A signal ended it (not the user's Stop).
+    Signal,
+    /// It could not start.
+    NotStarted,
+    /// The user stopped it (Stop, closing the tab).
+    Stopped,
+}
+
+impl StepEnd {
+    /// The end of a step from what the run tool knows of it: whether the
+    /// user stopped the tab, whether the process started, and its exit
+    /// code (`None`: a signal).
+    pub fn of(stopped: bool, started: bool, code: Option<i32>) -> StepEnd {
+        match (stopped, started, code) {
+            (true, _, _) => StepEnd::Stopped,
+            (_, false, _) => StepEnd::NotStarted,
+            (_, _, Some(code)) => StepEnd::Exited(code),
+            (_, _, None) => StepEnd::Signal,
+        }
+    }
+}
+
+/// After step `at` of `len` ended as `end`, the one to start next: the
+/// following step only when this one exited 0. A step that exits non-zero,
+/// cannot start or is ended by a signal ends the chain there, and so does
+/// the user's Stop.
+///
+/// A deliberate departure from Fleet 1.48, the user's decision: Fleet ran
+/// `after fail` after its dependency `failing` exited 3 and said nothing
+/// (`docs/fleet-probe.md`, "Leftover gaps: run-gaps"). Callers that debug
+/// the configuration after its dependencies count the session as one more
+/// step, so a failed dependency starts no session either.
+pub fn next_step(at: usize, len: usize, end: StepEnd) -> Option<usize> {
+    (end == StepEnd::Exited(0) && at + 1 < len).then_some(at + 1)
+}
+
+/// The row the run tool adds when a chain ends early: which step ended it
+/// and how, and what did not run (`not_run`, in order) or was not debugged
+/// (`not_debugged`, the configuration whose dependencies these were).
+/// `None` when nothing was left to start. A stop reads differently from a
+/// failure: the user chose it. WEEP's words (Fleet has none: it does not
+/// stop on a failure, and says nothing after a Stop).
+pub fn halt_note(
+    name: &str,
+    end: StepEnd,
+    not_run: &[&str],
+    not_debugged: Option<&str>,
+) -> Option<String> {
+    if end == StepEnd::Exited(0) || (not_run.is_empty() && not_debugged.is_none()) {
+        return None;
+    }
+    let mut rest = Vec::new();
+    if !not_run.is_empty() {
+        rest.push(format!("{} did not run", quoted_list(not_run)));
+    }
+    if let Some(target) = not_debugged {
+        rest.push(format!("\u{2018}{target}\u{2019} was not debugged"));
+    }
+    let rest = rest.join(" and ");
+    let name = format!("\u{2018}{name}\u{2019}");
+    Some(match end {
+        StepEnd::Stopped => format!("Stopped during {name}: {rest}"),
+        StepEnd::Exited(code) => format!("{name} exited with code {code}, so {rest}"),
+        StepEnd::Signal => format!("{name} was ended by a signal, so {rest}"),
+        StepEnd::NotStarted => format!("{name} could not start, so {rest}"),
+    })
+}
+
+/// `‘a’`, `‘a’ and ‘b’`, `‘a’, ‘b’ and ‘c’`.
+fn quoted_list(names: &[&str]) -> String {
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|n| format!("\u{2018}{n}\u{2019}"))
+        .collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, init)) => format!("{} and {last}", init.join(", ")),
+        None => String::new(),
     }
 }
 
@@ -275,13 +366,93 @@ mod tests {
         assert_eq!(file.run_order("missing"), None);
     }
 
+    #[test]
+    fn only_an_exit_0_starts_the_next_step() {
+        assert_eq!(next_step(0, 3, StepEnd::Exited(0)), Some(1));
+        assert_eq!(next_step(1, 3, StepEnd::Exited(0)), Some(2));
+        // The last step: nothing after it.
+        assert_eq!(next_step(2, 3, StepEnd::Exited(0)), None);
+        assert_eq!(next_step(0, 1, StepEnd::Exited(0)), None);
+        // A failure ends the chain there (Fleet goes on: WEEP's departure).
+        assert_eq!(next_step(0, 3, StepEnd::Exited(3)), None);
+        assert_eq!(next_step(0, 3, StepEnd::Exited(-1)), None);
+        assert_eq!(next_step(0, 3, StepEnd::Signal), None);
+        assert_eq!(next_step(0, 3, StepEnd::NotStarted), None);
+        // The user's Stop (Fleet's Stop on `lint` started neither `build`
+        // nor `deploy`).
+        assert_eq!(next_step(0, 3, StepEnd::Stopped), None);
+    }
+
+    #[test]
+    fn a_steps_end_from_what_the_tool_knows() {
+        assert_eq!(StepEnd::of(false, true, Some(0)), StepEnd::Exited(0));
+        assert_eq!(StepEnd::of(false, true, Some(3)), StepEnd::Exited(3));
+        assert_eq!(StepEnd::of(false, true, None), StepEnd::Signal);
+        assert_eq!(StepEnd::of(false, false, None), StepEnd::NotStarted);
+        // A stop kills the process: the signal reads as the user's stop.
+        assert_eq!(StepEnd::of(true, true, None), StepEnd::Stopped);
+        assert_eq!(StepEnd::of(true, true, Some(0)), StepEnd::Stopped);
+    }
+
+    #[test]
+    fn the_note_names_the_step_how_it_ended_and_what_did_not_run() {
+        assert_eq!(
+            halt_note("failing", StepEnd::Exited(3), &["after fail"], None).as_deref(),
+            Some(
+                "\u{2018}failing\u{2019} exited with code 3, so \u{2018}after fail\u{2019} \
+                 did not run"
+            )
+        );
+        assert_eq!(
+            halt_note("lint", StepEnd::Signal, &["build", "deploy"], None).as_deref(),
+            Some(
+                "\u{2018}lint\u{2019} was ended by a signal, so \u{2018}build\u{2019} \
+                 and \u{2018}deploy\u{2019} did not run"
+            )
+        );
+        assert_eq!(
+            halt_note("a", StepEnd::NotStarted, &["b", "c", "d"], None).as_deref(),
+            Some(
+                "\u{2018}a\u{2019} could not start, so \u{2018}b\u{2019}, \
+                 \u{2018}c\u{2019} and \u{2018}d\u{2019} did not run"
+            )
+        );
+        // The debug path: the session is the last thing not started.
+        assert_eq!(
+            halt_note("lint", StepEnd::Exited(1), &["build"], Some("dbg")).as_deref(),
+            Some(
+                "\u{2018}lint\u{2019} exited with code 1, so \u{2018}build\u{2019} \
+                 did not run and \u{2018}dbg\u{2019} was not debugged"
+            )
+        );
+        assert_eq!(
+            halt_note("lint", StepEnd::Exited(1), &[], Some("dbg")).as_deref(),
+            Some(
+                "\u{2018}lint\u{2019} exited with code 1, so \u{2018}dbg\u{2019} was not debugged"
+            )
+        );
+        // A stop reads as the user's.
+        assert_eq!(
+            halt_note("lint", StepEnd::Stopped, &["build", "deploy"], None).as_deref(),
+            Some(
+                "Stopped during \u{2018}lint\u{2019}: \u{2018}build\u{2019} and \
+                 \u{2018}deploy\u{2019} did not run"
+            )
+        );
+        // Nothing left to start (the last step, a single run): no row, the
+        // badge says it, as in Fleet.
+        assert_eq!(halt_note("t", StepEnd::Exited(5), &[], None), None);
+        assert_eq!(halt_note("t", StepEnd::Stopped, &[], None), None);
+        assert_eq!(halt_note("t", StepEnd::Exited(0), &["u"], None), None);
+    }
+
     /// A real chain through `Run::spawn` (the toolchain's path), each step
-    /// started as the last one ends, as the run tool does: a failing
-    /// dependency does not stop the rest (Fleet ran `after fail` after
-    /// `failing` exited 3).
+    /// started as the last one ends through [`next_step`], as the run tool
+    /// does: the middle step exits 3, so the last never runs (the file it
+    /// would have written is absent).
     #[cfg(unix)]
     #[test]
-    fn a_real_chain_runs_in_order_past_a_failure() {
+    fn a_real_chain_stops_at_a_failure() {
         use crate::{Event, Run};
         use std::time::{Duration, Instant};
         fn shell(name: &str, deps: &[&str], line: &str) -> RunConfig {
@@ -293,21 +464,28 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let configs = vec![
-            shell("t", &["a", "b"], "echo t >> log"),
-            shell("a", &[], "echo a >> log; exit 3"),
-            shell("b", &["a"], "echo b >> log"),
+            shell("t", &["a", "b"], "echo t >> log; touch t-ran"),
+            shell("a", &[], "echo a >> log"),
+            shell("b", &["a"], "echo b >> log; exit 3"),
         ];
+        let order = run_order(&configs, 0).unwrap();
+        assert_eq!(names(&configs, &order), ["a", "b", "t"]);
         let mut codes = Vec::new();
-        for ix in run_order(&configs, 0).unwrap() {
-            let command = configs[ix].command(dir.path(), None).unwrap();
+        let mut at = Some(0);
+        let mut last = None;
+        while let Some(step) = at {
+            let command = configs[order[step]].command(dir.path(), None).unwrap();
             let mut run = Run::spawn(&command, || {}).unwrap();
             let deadline = Instant::now() + Duration::from_secs(20);
             let mut code = None;
-            while Instant::now() < deadline && !run.exited() {
+            loop {
                 for event in run.poll() {
                     if let Event::Exited(c) = event {
                         code = c;
                     }
+                }
+                if run.exited() || Instant::now() > deadline {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -317,9 +495,23 @@ mod tests {
                 }
             }
             codes.push(code);
+            let end = StepEnd::of(false, true, code);
+            last = Some((step, end));
+            at = next_step(step, order.len(), end);
         }
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
-        assert_eq!(log, "a\nb\nt\n");
-        assert_eq!(codes, [Some(3), Some(0), Some(0)]);
+        assert_eq!(log, "a\nb\n");
+        assert!(!dir.path().join("t-ran").exists());
+        assert_eq!(codes, [Some(0), Some(3)]);
+        let (step, end) = last.unwrap();
+        assert_eq!((step, end), (1, StepEnd::Exited(3)));
+        let not_run: Vec<&str> = order[step + 1..]
+            .iter()
+            .map(|&i| configs[i].name.as_str())
+            .collect();
+        assert_eq!(
+            halt_note("b", end, &not_run, None).as_deref(),
+            Some("\u{2018}b\u{2019} exited with code 3, so \u{2018}t\u{2019} did not run")
+        );
     }
 }

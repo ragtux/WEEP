@@ -3756,7 +3756,7 @@ session's scratch. Values in logical px.
 |---|---|---|
 | order | `lint`, `build`, `deploy`: depth first, in the listed order, `lint` once although reached twice; each starts after the last one's end (timestamps) | the same (`weep_run::run_order`; the log the same) |
 | tab | **one** run tab for the whole start, its title the configuration running (`lint`, `build`, then `deploy`) with its type icon; each configuration's command line in `text.secondary` opens a block under the last one's output, the next block's command line 55 under the last output row's top (ink tops 561.5 and 616.5); the Stop and Rerun buttons stay beside the first command line | the same (`RunView` steps); `RUN_TOOL_STEP_GAP` 33 (measured: 562.5 and 617.5 in WEEP), not the debug block's 55 |
-| a failed dependency | **does not stop the chain**: `failing` exited 3 and `after fail` ran; no notification; the tab's badge follows the last command's exit (none when `after fail` exits 0, red when it exits 5) | the same (`run_tool::next_step`). The old commit stopped the chain and notified; dropped for Fleet's behaviour |
+| a failed dependency | **does not stop the chain**: `failing` exited 3 and `after fail` ran; no notification; the tab's badge follows the last command's exit (none when `after fail` exits 0, red when it exits 5) | the same when ported; **settled later as a departure** (the user's decision): WEEP's chain ends at the failed step and says so ("Leftover gaps: run-gaps") |
 | Stop mid-chain | Stop during `lint`: neither `build` nor `deploy` started; the tab keeps `lint`'s name with the error badge | the same; also closing the tab, `run/stop`, `stop-run-configurations` |
 | Rerun on a chain tab | the whole chain again from a cleared tab, run.json read anew (an edited `after fail` ran its new command) | the same (`RunViewEvent::Rerun`, ordered again in the same tab) |
 | cycle, unknown name | the rows are greyed in the Run & Debug popup (`cycle a`, `cycle b`, `unknown dep`; behind "More..." for the last) and cannot be selected; no tooltip on hover | greyed in `text.disabled` (icon too) and skipped by the keys and the pointer (`weep_run::unrunnable`); started another way (run-in-context, a gutter icon) a "Cannot run" notification names the cycle or the name (WEEP's words) |
@@ -3779,6 +3779,44 @@ Also ported in this lane, from `6f2d98f`: a breakpoint whose line an undo delete
 the redo (`breakpoints::Removed`, tested in the store's plain style). No Fleet pass: Fleet's
 debugger cannot run here, and the behaviour has no form of its own (the gutter's breakpoint as
 M10 drew it).
+
+## Leftover gaps: run-gaps (Linux, `xprobe.py` displays 120 and 220, scale 2, 2026-12-02)
+
+**A failing dependency stops the chain: a departure, the user's decision.** Fleet 1.48 runs the
+next configuration of a `dependsOn` chain whatever the last one's exit code and says nothing (the
+run-port probe: `failing` exited 3 and `after fail` ran). The user chose otherwise, knowing that;
+so WEEP's chain ends at a step that exits non-zero, cannot start or is ended by a signal, as it
+already ended at the user's Stop. The gate is one plain function, `weep_run::next_step` (the next
+step only after an exit 0), with `weep_run::StepEnd` (exit code, signal, not started, stopped)
+and `weep_run::halt_note` (the words), tested on each end, the last step and a real `sh` chain
+through `Run::spawn` whose middle step exits 3 and whose last step's file is never written. Every
+way a chain starts goes through the run tab's one gate (`RunView::ended`): the Run & Debug popup,
+the gutter icon, `run/run-in-context`, `run/rerun` and the button (the whole chain again from
+the first step, run.json read anew), "Stop and Rerun". The debug path counts the session as one
+more step: a failed dependency starts no session and says so.
+
+The form (WEEP's own; Fleet has none): the tab's title and its error badge stay on the failed
+step (they already followed the step running), and a row where the next block's command line
+would have been, the same `RUN_TOOL_STEP_GAP` above it, names the step, how it ended, and what
+did not run, in WEEP's words with Fleet's curly quotes (as its "Stop and Rerun" dialog has them):
+
+| end | the row | colour |
+|---|---|---|
+| exit code | ‘build’ exited with code 3, so ‘deploy’ did not run | `text.dangerous` |
+| signal | ‘killed’ was ended by a signal, so ‘after killed’ did not run | `text.dangerous` |
+| not started | ‘missing’ could not start, so ‘after missing’ did not run (under the "Could not start: ..." row) | `text.dangerous` |
+| debugging | ‘build’ exited with code 3, so ‘dbg’ was not debugged | `text.dangerous` |
+| the user's Stop | Stopped during ‘slow’: ‘after slow’ did not run | `text.secondary` |
+
+A row in the tab rather than a notification: the tab is where the chain's output is, it is shown
+as the chain starts, and the badge on its title already marks the failure when another tab is in
+front; a toast would say the same once more and go. A step with nothing after it (a single run,
+the last step) adds no row: the badge says it, as in Fleet. The row is not read for links. Seen
+on display 220 in both skins against the fixture's `log` and files: `deploy` on `build` (exit 3)
+and `lint` ran `lint`, `build` and not `deploy` (no `deploy-ran`), `run/rerun` on the tab the same
+again; Stop during `slow` killed its `sleep 30` (`pgrep`) and started nothing; debugging `dbg` on
+`build` started no `lldb-dap`, debugging `dbgok` on `lint` started it (nixpkgs' lldb-dap 21.1.8).
+Estimates: the row's words, its colours, the gap above it.
 
 ## Ported leftovers: terminal-port (2026-12-02, Linux, `xprobe.py` displays 110 and 210, scale 2)
 

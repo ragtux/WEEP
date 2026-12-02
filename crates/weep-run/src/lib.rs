@@ -15,6 +15,6 @@ pub mod config;
 pub mod process;
 pub mod testing;
 
-pub use chain::{run_order, unrunnable, OrderError};
+pub use chain::{halt_note, next_step, run_order, unrunnable, OrderError, StepEnd};
 pub use config::{Command, RunConfig, RunFile};
 pub use process::{restore_sigchld, Event, LeftRuns, Run};
