@@ -93,6 +93,7 @@ const ZOOMS: &[(&str, &str)] = &[
     ("0.9", "90%"),
     ("1.0", "100%"),
     ("1.1", "110%"),
+    ("1.2", "120%"),
     ("1.25", "125%"),
     ("1.5", "150%"),
     ("1.75", "175%"),
@@ -425,7 +426,9 @@ pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value::*;
     match (a, b) {
         (Number(x), Number(y)) => {
-            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs() < 1e-9
+            // Zoom shortcuts historically persisted the scale as an f32.
+            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs()
+                <= f64::from(f32::EPSILON)
         }
         (String(x), String(y)) => x.eq_ignore_ascii_case(y),
         _ => a == b,
@@ -460,5 +463,6 @@ mod tests {
             }
         }
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
+        assert_eq!(option_label(ZOOMS, &serde_json::json!(1.2_f32)), "120%");
     }
 }

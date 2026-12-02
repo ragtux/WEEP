@@ -12,7 +12,7 @@
 use crate::actions::{PopupDown, PopupUp};
 use crate::assets::{file_icon, icon};
 use crate::input::{InputEvent, TextInput};
-use crate::settings::AppSettings;
+use crate::settings::{self, Scope};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
@@ -176,7 +176,7 @@ impl SearchTool {
     }
 
     fn options(&self, cx: &App) -> GrepOptions {
-        let settings = &cx.global::<AppSettings>().settings;
+        let settings = settings::scoped(&self.root, Scope::Project, cx);
         GrepOptions {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,

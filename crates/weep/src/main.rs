@@ -47,6 +47,7 @@ mod settings_view;
 mod skin;
 mod terminal;
 mod theme;
+mod tool_tab;
 mod toolbar;
 mod tooltip;
 mod usages;

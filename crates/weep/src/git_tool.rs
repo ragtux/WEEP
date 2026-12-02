@@ -330,41 +330,40 @@ pub(crate) fn status_text_color(status: Status, theme: &Theme) -> gpui::Hsla {
     }
 }
 
-/// Fleet's 14.67 px checkbox in the Git tool's rows.
 pub(crate) fn checkbox(
     id: impl Into<ElementId>,
     state: CheckState,
     theme: &Theme,
     m: &Metrics,
 ) -> gpui::Stateful<gpui::Div> {
-    let on = state != CheckState::Off;
+    checkbox_mark(state, theme, m).id(id).cursor_pointer()
+}
+
+/// The same square is used for a setting, a staged file and a breakpoint.
+pub(crate) fn checkbox_mark(state: CheckState, theme: &Theme, m: &Metrics) -> gpui::Div {
     div()
-        .id(id)
-        .size(px(m.git_checkbox))
+        .size(px(m.checkbox_size))
         .flex_shrink_0()
-        .rounded(px(3. * m.zoom))
+        .rounded(px(2. * m.zoom))
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .map(|d| {
-            if on {
-                d.bg(theme.checkbox_on_bg)
-            } else {
-                d.bg(theme.checkbox_off_bg)
-                    .border_1()
-                    .border_color(theme.checkbox_off_border)
-            }
-        })
-        .when(on, |d| {
-            d.text_color(theme.checkbox_icon)
-                .text_size(px(10. * m.zoom))
-                .font_weight(FontWeight::BOLD)
-                .child(if state == CheckState::Some {
-                    "–"
-                } else {
-                    "✓"
-                })
+        .map(|d| match state {
+            CheckState::Off => d
+                .bg(theme.checkbox_off_bg)
+                .border(px(m.control_border))
+                .border_color(theme.checkbox_off_border),
+            CheckState::All => d.bg(theme.checkbox_on_bg).child(icon(
+                "weep/check",
+                m.checkbox_size,
+                theme.checkbox_icon,
+            )),
+            CheckState::Some => d.bg(theme.checkbox_on_bg).child(
+                div()
+                    .w(px(8. * m.zoom))
+                    .h(px(m.control_border))
+                    .bg(theme.checkbox_icon),
+            ),
         })
 }
 
@@ -456,7 +455,7 @@ impl Render for GitTool {
             return self.render_tui(window, cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = cx.global::<Metrics>().for_controls(window.scale_factor());
         let entity = cx.entity();
         let focused = self.message.read(cx).is_focused(window);
         let can_commit = !self.message.read(cx).text().trim().is_empty()

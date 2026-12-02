@@ -168,20 +168,8 @@ impl Settings {
     /// Reads WEEP's file over Fleet's; a missing file is simply empty, an
     /// unreadable one is reported and skipped so the app still starts.
     pub fn load(paths: &Paths) -> Settings {
-        let read = |path: &Path| -> Map<String, Value> {
-            match std::fs::read_to_string(path) {
-                Ok(text) => match parse_object(&text) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("weep: {}: {e:#}; ignored", path.display());
-                        Map::new()
-                    }
-                },
-                Err(_) => Map::new(),
-            }
-        };
-        let mut values = read(&paths.fleet);
-        let own = read(&paths.weep);
+        let mut values = read_file(&paths.fleet);
+        let own = read_file(&paths.weep);
         for (k, v) in &own {
             values.insert(k.clone(), v.clone());
         }
@@ -910,6 +898,84 @@ fn as_usize(v: &Value) -> Option<usize> {
     }
 }
 
+/// Settings that WEEP can apply independently to each project window.
+pub fn in_project_scope(key: &str) -> bool {
+    matches!(
+        key,
+        "files.compactDirectories"
+            | "files.selectOpenedFile"
+            | "files.openFileMode"
+            | "files.toggleFolderMode"
+            | "files.exclude"
+            | "files.keyboardNavigation"
+            | "autoSave"
+            | "editor.showTabs"
+            | "createScratchOnNewFile"
+    )
+}
+
+pub fn project_file(root: &Path) -> PathBuf {
+    root.join(".fleet").join("settings.json")
+}
+
+/// One open project's overrides and the resulting values seen by its window.
+pub struct ProjectSettings {
+    file: PathBuf,
+    modified: Option<SystemTime>,
+    settings: Settings,
+}
+
+impl ProjectSettings {
+    pub fn open(root: &Path, global: &Settings) -> Self {
+        let mut project = Self {
+            file: project_file(root),
+            modified: None,
+            settings: Settings::default(),
+        };
+        project.reload(global);
+        project
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn reload(&mut self, global: &Settings) {
+        self.modified = stamp(&self.file);
+        self.settings.own = read_file(&self.file);
+        self.settings.own.retain(|key, _| in_project_scope(key));
+        self.settings.values.clone_from(&global.values);
+        self.settings.values.extend(self.settings.own.clone());
+        self.settings.values.extend(self.settings.unsaved.clone());
+    }
+
+    pub fn reload_if_changed(&mut self, global: &Settings) -> bool {
+        if self.modified == stamp(&self.file) {
+            return false;
+        }
+        self.reload(global);
+        true
+    }
+
+    pub fn set(&mut self, key: &str, value: Value, global: &Settings) -> Result<()> {
+        anyhow::ensure!(in_project_scope(key), "{key} is a global setting");
+        self.settings.set(key, value);
+        self.settings.save(&self.file)?;
+        self.reload(global);
+        Ok(())
+    }
+}
+
+fn read_file(path: &Path) -> Map<String, Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_object(&text).unwrap_or_else(|error| {
+            eprintln!("weep: {}: {error:#}; ignored", path.display());
+            Map::new()
+        }),
+        Err(_) => Map::new(),
+    }
+}
+
 fn parse_object(text: &str) -> Result<Map<String, Value>> {
     let text = strip_json5(text);
     if text.trim().is_empty() {
@@ -1232,6 +1298,55 @@ mod tests {
         assert!(!w.changed());
         w.settle();
         assert!(!w.changed());
+    }
+
+    #[test]
+    fn project_values_inherit_global_changes_and_stay_in_their_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        let file = project_file(&first_root);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"autoSave":"Off","theme":"light","unrelated":17}"#,
+        )
+        .unwrap();
+        let mut global =
+            Settings::parse(r#"{"autoSave":"AfterDelay","editor.showTabs":true}"#).unwrap();
+        let mut first = ProjectSettings::open(&first_root, &global);
+        let mut second = ProjectSettings::open(&second_root, &global);
+        assert_eq!(first.settings().auto_save(), AutoSave::Off);
+        assert_eq!(second.settings().auto_save(), AutoSave::AfterDelay);
+        assert!(first.settings().is_own("autoSave"));
+        assert!(!second.settings().is_own("autoSave"));
+        assert!(!first.settings().is_own("editor.showTabs"));
+        assert_eq!(first.settings().theme(), global.theme());
+        assert!(!first.settings().is_own("theme"));
+        assert!(first.set("theme", Value::Null, &global).is_err());
+
+        first
+            .set("files.exclude", serde_json::json!(["*.log"]), &global)
+            .unwrap();
+        let written = parse_object(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written["unrelated"], 17);
+        assert_eq!(written["theme"], "light");
+        assert!(!written.contains_key("editor.showTabs"));
+        assert!(!project_file(&second_root).exists());
+        assert!(!second.settings().is_own("files.exclude"));
+        assert!(global.get("files.exclude").is_none());
+
+        global.set("editor.showTabs", Value::Bool(false));
+        first.reload(&global);
+        second.reload(&global);
+        assert!(!first.settings().editor_show_tabs());
+        assert!(!second.settings().editor_show_tabs());
+        assert_eq!(first.settings().auto_save(), AutoSave::Off);
+        std::fs::remove_file(&file).unwrap();
+        assert!(first.reload_if_changed(&global));
+        assert_eq!(first.settings().auto_save(), AutoSave::AfterDelay);
+        assert!(!first.settings().is_own("autoSave"));
+        assert!(!first.reload_if_changed(&global));
     }
 
     #[test]

@@ -19,9 +19,12 @@ default. WEEP never writes Fleet's file, and picks up changes to either while ru
 
 ## The Settings tab
 
-`open-settings` shows Fleet's Settings pages as an editor tab. Each control is bound to its
-key, shows Fleet's default, marks a change and writes it to WEEP's `settings.json`. The
-Plugins and AI pages and the workspace scope are not built.
+`open-settings` shows Fleet's Settings pages as an editor tab. Choose **Global** to
+edit your WEEP settings or the project name to edit `.fleet/settings.json` in that
+workspace. A project can override auto save, editor tab visibility, scratch-file
+creation and Files tool settings. It inherits other values from Global. A mark beside
+a control means the selected file sets its value. **Edit in settings.json** opens
+that scope's file.
 
 ## Zoom
 

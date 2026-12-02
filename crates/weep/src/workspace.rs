@@ -522,6 +522,7 @@ impl Render for TabGhost {
             .border(px(m.editor_tab_drag_ring))
             .border_color(theme.tab_drag_outline)
             .font_family(theme.ui_font.clone())
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(m.ui_font_size))
             .child(tab_body(
                 self.title.clone(),
@@ -767,6 +768,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        settings::register_project(&root, cx);
+        cx.on_release(|workspace, cx| settings::unregister_project(&workspace.root, cx))
+            .detach();
         let file_tree = cx.new(|cx| FileTree::new(root.clone(), cx));
         cx.subscribe(
             &file_tree,
@@ -885,7 +889,9 @@ impl Workspace {
         // `autoSave: "OnFocus"`: every dirty document is written when the
         // window loses the focus.
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && Self::settings(cx).auto_save() == AutoSave::OnFocus {
+            if !window.is_window_active()
+                && this.project_settings(cx).auto_save() == AutoSave::OnFocus
+            {
                 this.autosave(cx);
             }
         })
@@ -907,6 +913,10 @@ impl Workspace {
 
     fn settings(cx: &App) -> &weep_settings::Settings {
         &cx.global::<AppSettings>().settings
+    }
+
+    fn project_settings<'a>(&self, cx: &'a App) -> &'a weep_settings::Settings {
+        settings::scoped(&self.root, settings::Scope::Project, cx)
     }
 
     fn layout(&self) -> Layout {
@@ -1061,7 +1071,7 @@ impl Workspace {
     /// `autoSave`: `autoSave.delay` ms after the last edit, every dirty
     /// document is written.
     fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        let settings = Self::settings(cx);
+        let settings = self.project_settings(cx);
         if settings.auto_save() != AutoSave::AfterDelay {
             return;
         }
@@ -1514,7 +1524,7 @@ impl Workspace {
     /// prompt for the name of a file in the Files tree's selected folder (the
     /// active file's folder, or the root).
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::settings(cx).create_scratch_on_new_file() {
+        if self.project_settings(cx).create_scratch_on_new_file() {
             self.open_scratch(cx);
             self.focus_editor_now(window, cx);
             return;
@@ -2090,7 +2100,17 @@ impl Workspace {
         window.minimize_window();
     }
     fn edit_settings_file(&mut self, _: &EditSettingsFile, _: &mut Window, cx: &mut Context<Self>) {
-        let path = settings::settings_file(cx);
+        let scope = self.panes[self.active_pane]
+            .active_tab()
+            .and_then(|tab| match &tab.view {
+                TabView::Settings(view) => Some(view.read(cx).scope()),
+                _ => None,
+            });
+        let path = if scope == Some(settings::Scope::Project) {
+            Some(settings::project_file(&self.root))
+        } else {
+            settings::settings_file(cx)
+        };
         self.open_own_file(path, "{\n}\n", cx);
     }
     fn edit_keymap_file(&mut self, _: &EditKeymapFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -2835,7 +2855,7 @@ impl Workspace {
                     },
                 )),
         };
-        let show_tabs = Self::settings(cx).editor_show_tabs()
+        let show_tabs = self.project_settings(cx).editor_show_tabs()
             && !Self::settings(cx).editor_distraction_free_mode();
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
@@ -2923,10 +2943,7 @@ impl Workspace {
     }
 
     /// A panel's tab row: its tools, then the `+` that opens the chooser.
-    /// The selected tab takes the `selectedFocused` colours while its panel
-    /// has the focus, as the editor tabs do (batch 9: the terminal's tab is
-    /// blue while the shell is focused, grey once the editor is). A
-    /// terminal's tab carries the tool icon and a close cross.
+    /// A terminal's tab carries the tool icon and a close cross.
     fn render_panel_tabs(
         &self,
         side: Side,
@@ -2937,16 +2954,8 @@ impl Workspace {
     ) -> impl IntoElement {
         let panel = self.panel(side);
         let entity = cx.entity();
-        let panel_focused = panel.focus_handle.contains_focused(window, cx);
         let tabs = panel.tools.iter().enumerate().map(|(ix, tab)| {
             let selected = ix == panel.active;
-            // `contains_focused` reads the last rendered frame; a terminal
-            // focused as its panel opens is asked directly.
-            let own_focus = tab.tool == Tool::Terminal
-                && self
-                    .terminal_view(tab.instance)
-                    .is_some_and(|v| v.read(cx).focus_handle(cx).is_focused(window));
-            let focused = selected && (panel_focused || own_focus);
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
@@ -2982,58 +2991,12 @@ impl Workspace {
             } else {
                 None
             };
-            // The border is always laid out (transparent until focused), so
-            // a text tab's measured padding is taken less its width.
-            let border = m.editor_tab_border;
-            let (pad_left, pad_right) = if is_terminal {
-                (m.panel_tab_icon_pad - border, 0.)
-            } else if selected {
-                (
-                    m.panel_tab_selected_pad_x - border,
-                    m.panel_tab_selected_pad_x - border,
-                )
-            } else {
-                (m.panel_tab_pad_x - border, m.panel_tab_pad_x - border)
-            };
-            let (bg, border_color, text) = if focused {
-                (
-                    theme.tab_bg_selected_focused,
-                    theme.tab_border_selected_focused,
-                    theme.tab_text_selected,
-                )
-            } else if selected {
-                (
-                    theme.tab_bg_selected,
-                    theme.island_background,
-                    theme.tab_text_selected,
-                )
-            } else {
-                (
-                    gpui::transparent_black(),
-                    gpui::transparent_black(),
-                    theme.tab_text,
-                )
-            };
             let close_hovered = theme.tab_close_icon_hovered;
-            div()
+            crate::tool_tab::surface(selected, theme, m, window)
                 .id(ElementId::NamedInteger(
                     format!("panel-tab-{}", side.index()).into(),
                     ix as u64,
                 ))
-                .h(px(m.panel_tab_height))
-                .pl(px(pad_left))
-                .pr(px(pad_right))
-                .when(is_terminal, |d| d.mr(px(m.panel_tab_close_margin)))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .rounded(px(m.panel_tab_radius))
-                .border(px(border))
-                .border_color(border_color)
-                .bg(bg)
-                .text_color(text)
-                .cursor_pointer()
-                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
                 .when_some(tooltip, |d, (title, detail)| {
                     d.tooltip(Tooltip::with_detail(title, detail))
@@ -3057,7 +3020,6 @@ impl Workspace {
                             .size(px(m.icon_size))
                             .flex_shrink_0()
                             .relative()
-                            .mr(px(m.panel_tab_icon_gap))
                             .child(icon(path, m.icon_size, theme.icon_secondary))
                             // M8 (batch 13): a green dot while it runs.
                             .when(running, |d| {
@@ -3098,7 +3060,7 @@ impl Workspace {
                             }),
                     )
                 })
-                .child(div().whitespace_nowrap().child(label))
+                .child(crate::tool_tab::label(label, selected))
                 .when(is_terminal, |d| {
                     d.child(
                         div()
@@ -3149,7 +3111,6 @@ impl Workspace {
                         "panel-plus".into(),
                         side.index() as u64,
                     ))
-                    .ml(px(m.panel_tab_plus_gap - m.panel_tab_gap))
                     .size(px(m.panel_tab_height))
                     .flex_shrink_0()
                     .relative()
@@ -4678,6 +4639,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme.background_primary)
             .font_family(theme.ui_font.clone())
+            .when(!tui, |d| d.font_weight(FontWeight::MEDIUM))
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
             .child(toolbar)

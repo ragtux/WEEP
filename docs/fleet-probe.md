@@ -1476,6 +1476,28 @@ Not looked at: a rename, CRLF, a binary file, the History tool's diff.
 - The status bar: the file's path as `a / b / c` breadcrumbs on the left,
   then `line:col`, encoding and language on the right.
 
+## Windows UI comparison at 110%
+
+The side-by-side Fleet and WEEP screenshot supplied on 2 December 2026 shows
+the Files label at 11 device pixels tall in both applications. Fleet's regular
+labels have denser strokes. WEEP uses bundled Inter Medium (500) for UI labels
+and SemiBold (600) for the selected tool and settings scope. Both states reserve
+the width of the semibold label.
+
+In Fleet Dark the selected Git and Global tabs have a two-pixel outline
+(#37383A) over a #28292B fill. The outline follows a roughly four-pixel
+corner radius. The unchecked boxes in both Settings and Git measure 15 × 15
+pixels, with an 11 × 11 interior. Both applications' original dropdowns
+measure 26 pixels high including their borders. WEEP targets the requested
+24-pixel outer height at this zoom.
+
+In a 1280 × 800 Windows capture at 100% display scaling, switching Files to
+Git moved the neighbouring Search label 5 pixels in the old build and 0 in
+the new build at 100%, 110% and 120% application zoom. At 110%, the gap
+between the scope buttons is 4 pixels. With the requested 5-unit horizontal
+padding, Git and Global measure 34 and 59 pixels across. Fleet's corresponding
+buttons in the supplied image measure 40 and 64.
+
 ## What this does not settle
 
 Interaction details (hover timings, drag thresholds, what double-click does

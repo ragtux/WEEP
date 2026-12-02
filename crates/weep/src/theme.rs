@@ -74,16 +74,10 @@ pub mod metrics {
     pub const PANEL_MIN_HEIGHT: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
-    pub const PANEL_TAB_RADIUS: f32 = 6.;
-    /// An unselected panel tab's padding; the selected one is tighter around its
-    /// semibold label (Files 13.3-55.3 around text 20-48.7; Search's text starts
-    /// 10.7 after it, Git's 20.7 after Search's). Estimate until a probe selects
-    /// another tab (`docs/fleet-probe.md`, batch 3 follow-up).
-    pub const PANEL_TAB_PAD_X: f32 = 9.;
-    pub const PANEL_TAB_SELECTED_PAD_X: f32 = 6.;
-    pub const PANEL_TAB_GAP: f32 = 2.;
-    /// The `+` box sits 4 after the last tab (its glyph is 21.3 past History's text).
-    pub const PANEL_TAB_PLUS_GAP: f32 = 4.;
+    pub const PANEL_TAB_RADIUS: f32 = 4.;
+    pub const PANEL_TAB_BORDER: f32 = 2.;
+    pub const PANEL_TAB_PAD_X: f32 = 5.;
+    pub const PANEL_TAB_GAP: f32 = 4.;
     pub const PANEL_HEADER_PAD_TOP: f32 = 6.;
     pub const PANEL_HEADER_PAD_BOTTOM: f32 = 5.;
     pub const PANEL_PAD_X: f32 = 6.;
@@ -102,14 +96,6 @@ pub mod metrics {
     /// arrives behind the scrolled view (estimate, as are its size and inset).
     pub const SCROLL_TO_BOTTOM_SIZE: f32 = 28.;
     pub const SCROLL_TO_BOTTOM_MARGIN: f32 = 12.;
-    /// A terminal's panel tab (batch 9): the tool icon 6 in (16 px, its
-    /// ink at 389.33 in a tab whose border starts at 381.33), the label 4
-    /// after it, then a 16 px close box flush with the tab's right border
-    /// (the cross's ink at 468-476, the border at 480-481.33). The next tab's
-    /// border and the `+` both sit 2.67 further than after a text tab.
-    pub const PANEL_TAB_ICON_PAD: f32 = 6.;
-    pub const PANEL_TAB_ICON_GAP: f32 = 4.;
-    pub const PANEL_TAB_CLOSE_MARGIN: f32 = 8. / 3.;
     /// An empty panel: a 24 px icon, 20, the 16 px title on a 20 line, 6, the
     /// 13 px description on a 16 line, 10, a 24 px button; left-aligned in a box
     /// inset 15 % of the island's width, vertically centred (batch 2).
@@ -402,7 +388,7 @@ pub mod metrics {
     /// two equal blocks; the lower one's texts and buttons start 22 in.
     /// Then 8.67 to the 24 px Commit button, 12 to the 24 px "Changed files"
     /// header, 2 to the first 26 px row; in a row the glyph ends 16.67 in,
-    /// the icon is centred 34 in, the name starts 46.67 in, the 14.67 px
+    /// the icon is centred 34 in, the name starts 46.67 in, the
     /// checkbox ends 12.67 before the island's edge. A 2 px gap splits the
     /// island; under it "Unsynced commits" on a 24 line 8 down, the 24.67 px
     /// Push button 13.33 lower, the branch chip (21.33 tall, 40–81) 24 lower,
@@ -423,7 +409,10 @@ pub mod metrics {
     pub const GIT_ICON_X: f32 = 34.;
     pub const GIT_NAME_X: f32 = 46.67;
     pub const GIT_OLD_NAME_GAP: f32 = 6.67;
-    pub const GIT_CHECKBOX: f32 = 14.67;
+    /// At 110% on a 1x display the square is 15 device pixels with an
+    /// 11-pixel centre. At 120% it is 17 with a 13-pixel centre.
+    pub const CHECKBOX_SIZE: f32 = 14.;
+    pub const CONTROL_BORDER: f32 = 2.;
     pub const GIT_CHECKBOX_RIGHT: f32 = 6.67;
     pub const GIT_SPLIT_GAP: f32 = 2.;
     pub const GIT_UNSYNCED_TOP: f32 = 8.;
@@ -781,20 +770,20 @@ pub mod metrics {
     /// the editor island holding a 720 px column centred in it. The search field
     /// (28, with the 2 px ring) has its top at y 116 in the 1280×800 window, 40
     /// under the top of WEEP's pane body (Fleet's tab row ends 8 lower than
-    /// WEEP's strip, so this is 32 under Fleet's); 18 under it the scope row (a
-    /// 28 px "Global" chip in the `tab.*.selectedFocused` colours, the workspace
-    /// name 16 after it, "Plugins" at the right); 8.67 under that a 1 px
+    /// WEEP's strip, so this is 32 under Fleet's); 18 under it the scope row
+    /// (Global and the workspace use the panel tab metrics, with Plugins at
+    /// the right); 8.67 under that a 1 px
     /// separator. Below: a 200 px section tree of 34 px rows (32 px wash, labels
     /// 35.33 in, children 16.67 further) starting 30 under the separator, and
     /// 26 to its right the content: a 20 px section title 24 under the separator
     /// on a 32 line, 12 to a card (`background.secondary`, 494.67 wide, 9.33 px
     /// top and bottom padding) of 40 px rows whose labels start 26.67 in; the
-    /// 24 px controls end 40 before the card's right edge and start 108 after
+    /// controls end 40 before the card's right edge and start 108 after
     /// the label column or 10 after a longer label; a 15 px group title on a
     /// 32 line, 8.67 under the card's padding or a 16 px spacer after the
     /// previous group, 1.33 above its first row (the three read off page 3:
     /// card top to first control centre 71.33, row centre to title centre
-    /// 60.67, title centre to row centre 37.33); 16 px checkboxes with the
+    /// 60.67, title centre to row centre 37.33); checkboxes with the
     /// label 8 after, a description line of 17 under it; cards 20.67 apart
     /// before the next title; the content scrolls under the fixed tree with a
     /// 6 px scrollbar at the card's right edge.
@@ -802,8 +791,6 @@ pub mod metrics {
     pub const SETTINGS_FIELD_TOP: f32 = 40.;
     pub const SETTINGS_FIELD_HEIGHT: f32 = 28.;
     pub const SETTINGS_SCOPE_GAP: f32 = 18.;
-    pub const SETTINGS_SCOPE_HEIGHT: f32 = 28.;
-    pub const SETTINGS_SCOPE_NAME_GAP: f32 = 16.;
     pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
     pub const SETTINGS_TREE_TOP: f32 = 30.;
@@ -814,7 +801,7 @@ pub mod metrics {
     pub const SETTINGS_TREE_INDENT: f32 = 16.67;
     pub const SETTINGS_CONTENT_GAP: f32 = 26.;
     pub const SETTINGS_TITLE_TOP: f32 = 24.;
-    pub const SETTINGS_TITLE_SIZE: f32 = 20.;
+    pub const SETTINGS_TITLE_SIZE: f32 = 19.;
     pub const SETTINGS_TITLE_LINE: f32 = 32.;
     pub const SETTINGS_TITLE_GAP: f32 = 12.;
     pub const SETTINGS_TITLE_PAD_X: f32 = 4.;
@@ -826,7 +813,8 @@ pub mod metrics {
     pub const SETTINGS_LABEL_WIDTH: f32 = 108.;
     pub const SETTINGS_LABEL_GAP: f32 = 10.;
     pub const SETTINGS_CONTROL_WIDTH: f32 = 320.;
-    pub const SETTINGS_CONTROL_HEIGHT: f32 = 24.;
+    /// Requested 24-device-pixel height at 110% zoom on a 1x display.
+    pub const SETTINGS_CONTROL_HEIGHT: f32 = 22.;
     pub const SETTINGS_CONTROL_PAD_X: f32 = 6.;
     pub const SETTINGS_GROUP_TITLE_SIZE: f32 = 15.;
     pub const SETTINGS_GROUP_TITLE_LINE: f32 = 32.;
@@ -834,8 +822,6 @@ pub mod metrics {
     pub const SETTINGS_GROUP_TOP: f32 = 8.67;
     pub const SETTINGS_GROUP_SPACER: f32 = 16.;
     pub const SETTINGS_SCROLLBAR: f32 = 6.;
-    pub const SETTINGS_SCOPE_PAD_X: f32 = 8.67;
-    pub const SETTINGS_CHECKBOX: f32 = 16.;
     pub const SETTINGS_CHECKBOX_GAP: f32 = 8.;
     pub const SETTINGS_DESCRIPTION_LINE: f32 = 17.;
     pub const SETTINGS_CARD_GAP: f32 = 20.67;
@@ -1036,9 +1022,8 @@ scaled_metrics!(
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
-    panel_tab_selected_pad_x = PANEL_TAB_SELECTED_PAD_X,
+    panel_tab_border = PANEL_TAB_BORDER,
     panel_tab_gap = PANEL_TAB_GAP,
-    panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
     panel_header_pad_bottom = PANEL_HEADER_PAD_BOTTOM,
     panel_pad_x = PANEL_PAD_X,
@@ -1047,9 +1032,6 @@ scaled_metrics!(
     terminal_pad_bottom = TERMINAL_PAD_BOTTOM,
     scroll_to_bottom_size = SCROLL_TO_BOTTOM_SIZE,
     scroll_to_bottom_margin = SCROLL_TO_BOTTOM_MARGIN,
-    panel_tab_icon_pad = PANEL_TAB_ICON_PAD,
-    panel_tab_icon_gap = PANEL_TAB_ICON_GAP,
-    panel_tab_close_margin = PANEL_TAB_CLOSE_MARGIN,
     empty_panel_icon = EMPTY_PANEL_ICON,
     empty_panel_gap_icon = EMPTY_PANEL_GAP_ICON,
     empty_panel_title_size = EMPTY_PANEL_TITLE_SIZE,
@@ -1209,7 +1191,8 @@ scaled_metrics!(
     git_icon_x = GIT_ICON_X,
     git_name_x = GIT_NAME_X,
     git_old_name_gap = GIT_OLD_NAME_GAP,
-    git_checkbox = GIT_CHECKBOX,
+    checkbox_size = CHECKBOX_SIZE,
+    control_border = CONTROL_BORDER,
     git_checkbox_right = GIT_CHECKBOX_RIGHT,
     git_split_gap = GIT_SPLIT_GAP,
     git_unsynced_top = GIT_UNSYNCED_TOP,
@@ -1414,8 +1397,6 @@ scaled_metrics!(
     settings_field_top = SETTINGS_FIELD_TOP,
     settings_field_height = SETTINGS_FIELD_HEIGHT,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
-    settings_scope_height = SETTINGS_SCOPE_HEIGHT,
-    settings_scope_name_gap = SETTINGS_SCOPE_NAME_GAP,
     settings_separator_gap = SETTINGS_SEPARATOR_GAP,
     settings_tree_width = SETTINGS_TREE_WIDTH,
     settings_tree_top = SETTINGS_TREE_TOP,
@@ -1446,8 +1427,6 @@ scaled_metrics!(
     settings_group_top = SETTINGS_GROUP_TOP,
     settings_group_spacer = SETTINGS_GROUP_SPACER,
     settings_scrollbar = SETTINGS_SCROLLBAR,
-    settings_scope_pad_x = SETTINGS_SCOPE_PAD_X,
-    settings_checkbox = SETTINGS_CHECKBOX,
     settings_checkbox_gap = SETTINGS_CHECKBOX_GAP,
     settings_description_line = SETTINGS_DESCRIPTION_LINE,
     settings_card_gap = SETTINGS_CARD_GAP,
@@ -1526,6 +1505,16 @@ scaled_metrics!(
 impl Global for Metrics {}
 
 impl Metrics {
+    /// Snap the visible fields and checkbox outlines after both zoom and
+    /// monitor scaling. Flex positions and padding keep their subpixel sizes.
+    pub fn for_controls(mut self, scale: f32) -> Self {
+        let snap = |size: f32| (size * scale).round().max(1.) / scale;
+        self.control_border = snap(self.control_border);
+        self.checkbox_size = snap(self.checkbox_size);
+        self.settings_control_height = snap(self.settings_control_height);
+        self
+    }
+
     /// The editor's text metrics for the settings: `editor.fontSize` times the
     /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
@@ -2540,6 +2529,23 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_dimensions_follow_zoom_and_monitor_scale() {
+        for (zoom, scale, field, checkbox, border, inner) in [
+            (1.0, 1.0, 22, 14, 2, 10),
+            (1.1, 1.0, 24, 15, 2, 11),
+            (1.2, 1.0, 26, 17, 2, 13),
+            (1.1, 1.5, 36, 23, 3, 17),
+        ] {
+            let m = Metrics::at(zoom).for_controls(scale);
+            let device = |n: f32| (n * scale).round() as i32;
+            assert_eq!(device(m.settings_control_height), field);
+            assert_eq!(device(m.checkbox_size), checkbox);
+            assert_eq!(device(m.control_border), border);
+            assert_eq!(device(m.checkbox_size - 2. * m.control_border), inner);
+        }
+    }
 
     #[test]
     fn every_bundled_theme_loads() {

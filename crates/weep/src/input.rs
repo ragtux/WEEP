@@ -760,7 +760,11 @@ impl Element for InputElement {
             },
             features: FontFeatures::default(),
             fallbacks: None,
-            weight: FontWeight::NORMAL,
+            weight: if input.mono || tui.is_some() {
+                FontWeight::NORMAL
+            } else {
+                FontWeight::MEDIUM
+            },
             style: FontStyle::Normal,
         };
         let color = if placeholder {

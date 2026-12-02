@@ -393,7 +393,7 @@ impl ContextMenu {
         let font = Font {
             family: theme.ui_font.clone(),
             features: FontFeatures::default(),
-            weight: FontWeight::NORMAL,
+            weight: FontWeight::MEDIUM,
             style: FontStyle::Normal,
             fallbacks: None,
         };
@@ -613,6 +613,7 @@ impl Render for ContextMenu {
             .border_color(theme.popup_border)
             .bg(theme.popup_bg)
             .font_family(theme.ui_font.clone())
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(m.ui_font_size))
             .text_color(theme.popup_text)
             .shadow(vec![BoxShadow {

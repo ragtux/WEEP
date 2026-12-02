@@ -127,7 +127,7 @@ impl Workspace {
     /// Rebuilds the file list for `goto/file` on the background executor.
     pub(super) fn reindex(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let exclude = Self::settings(cx).files_exclude();
+        let exclude = self.project_settings(cx).files_exclude();
         cx.spawn(async move |this, cx| {
             let index = cx
                 .background_spawn(async move { FileIndex::build(&root, &exclude) })
@@ -1610,7 +1610,7 @@ impl Workspace {
 
     fn goto_sources(&mut self, cx: &mut Context<Self>) -> GotoSources {
         let (show_shortcuts, symbols_first, exclude, search_big_files) = {
-            let s = Self::settings(cx);
+            let s = self.project_settings(cx);
             (
                 s.goto_panel_show_shortcuts(),
                 s.ff_preview_file_symbols_in_goto(),
@@ -2126,7 +2126,7 @@ impl Workspace {
             }
         }
         let root_name = self.file_tree.read(cx).root_name();
-        let view = cx.new(|cx| SettingsView::new(root_name, cx));
+        let view = cx.new(|cx| SettingsView::new(root_name, self.root.clone(), cx));
         let p = self.active_pane;
         let pane = &mut self.panes[p];
         pane.tabs.push(Tab {

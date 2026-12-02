@@ -706,12 +706,12 @@ fn build_rows(
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = cx.global::<Metrics>().for_controls(window.scale_factor());
         let font_size = TextMetrics::current(cx).font_size;
         let entity = cx.entity();
         let entries: Vec<&StatusEntry> = self

@@ -269,8 +269,8 @@ which no source shows.
   be caught).
 - Done: the Settings tool (`open-settings`): `settings_schema.rs` holds
   Fleet's pages (sections, groups, labels, keys, control kinds, defaults);
-  `settings_view.rs` draws them at the measured values and writes each
-  change to WEEP's `settings.json` through `settings::set_value`.
+  `settings_view.rs` writes global changes to WEEP's `settings.json`
+  and project overrides to the workspace's `.fleet/settings.json`.
 
 - Goto panel: `goto/everything`, `goto/file`, `goto/symbol` (file symbols
   via tree-sitter, `show-file-symbols`), `goto/action`, `goto/tool`, recent
@@ -291,7 +291,7 @@ which no source shows.
   `restoreWorkspacesOnStartup`, `showEmptyStateOnLastClosedWindow`),
   `toggle-full-screen`, `minimize-window`, multiple windows.
 - Settings tool, the rest: the Plugins and AI pages, the modified-value
-  mark (`settings.modified.indicator`), the workspace scope, `tileButton`
+  mark (`settings.modified.indicator`), remaining workspace-scope keys, `tileButton`
   and `pillButton` states, the rows whose keys the documentation does not
   name.
 - Keymap presets: load any of Fleet's eight preset files from the user's

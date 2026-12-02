@@ -7,8 +7,18 @@
 use crate::skin::Skin;
 use crate::theme::{Metrics, Theme, ThemeSource};
 use gpui::{App, Global};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
+pub use weep_settings::{in_project_scope, project_file};
+use weep_settings::{Paths, ProjectSettings, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Project,
+}
 
 /// What the command line fixed for this run, overriding the files.
 #[derive(Clone, Debug, Default)]
@@ -23,12 +33,18 @@ pub struct AppSettings {
     pub paths: Option<Paths>,
     pub overrides: Overrides,
     watcher: Option<Watcher>,
+    projects: HashMap<PathBuf, OpenProject>,
     theme_name: String,
     /// The last save's error, until a save works: the same one is shown once.
     save_error: Option<String>,
 }
 
 impl Global for AppSettings {}
+
+struct OpenProject {
+    settings: ProjectSettings,
+    windows: usize,
+}
 
 impl AppSettings {
     pub fn zoom(&self) -> f32 {
@@ -49,6 +65,12 @@ impl AppSettings {
             .clone()
             .unwrap_or_else(|| ThemeSource::parse(self.settings.theme()))
     }
+
+    fn reload_projects(&mut self) {
+        for project in self.projects.values_mut() {
+            project.settings.reload(&self.settings);
+        }
+    }
 }
 
 /// Loads the files, sets the `AppSettings`, `Metrics` and `Theme` globals.
@@ -61,6 +83,7 @@ pub fn init(overrides: Overrides, cx: &mut App) {
         paths,
         overrides,
         watcher,
+        projects: HashMap::new(),
         theme_name: String::new(),
         save_error: None,
     };
@@ -93,10 +116,11 @@ fn load_theme(source: &ThemeSource) -> Theme {
 /// Re-reads the files and applies what changed: the theme, the zoom, the
 /// editor font. Every window is redrawn.
 pub fn reload(cx: &mut App) {
-    let paths = cx.global::<AppSettings>().paths.clone();
-    if let Some(paths) = paths {
-        cx.global_mut::<AppSettings>().settings.reload(&paths);
+    let app = cx.global_mut::<AppSettings>();
+    if let Some(paths) = &app.paths {
+        app.settings.reload(paths);
     }
+    app.reload_projects();
     apply(cx);
 }
 
@@ -133,19 +157,24 @@ pub fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Polls both settings files once a second; a change reloads them.
+/// Polls the global and open projects' settings files once a second.
 pub fn watch(cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(Duration::from_secs(1)).await;
-        let changed = cx.update(|cx| {
-            cx.global_mut::<AppSettings>()
-                .watcher
-                .as_mut()
-                .is_some_and(Watcher::changed)
+        cx.update(|cx| {
+            let app = cx.global_mut::<AppSettings>();
+            if app.watcher.as_mut().is_some_and(Watcher::changed) {
+                reload(cx);
+                return;
+            }
+            let mut changed = false;
+            for project in app.projects.values_mut() {
+                changed |= project.settings.reload_if_changed(&app.settings);
+            }
+            if changed {
+                cx.refresh_windows();
+            }
         });
-        if changed {
-            cx.update(reload);
-        }
     })
     .detach();
 }
@@ -155,20 +184,25 @@ pub fn watch(cx: &mut App) {
 /// is told on stderr, and in a window unless it is the one told last.
 fn save(cx: &mut App) {
     let app = cx.global_mut::<AppSettings>();
-    let Some(paths) = app.paths.clone() else {
+    let Some(paths) = &app.paths else {
+        app.reload_projects();
         return;
     };
-    match app.settings.save(&paths.weep) {
-        Ok(()) => {
-            app.save_error = None;
-            // What else the files hold now counts too, so settling the
-            // watcher hides no change made outside. It settles first: one
-            // made while the files are read is then still reported.
-            if let Some(w) = app.watcher.as_mut() {
-                w.settle();
-            }
-            app.settings.reload(&paths);
+    let result = app.settings.save(&paths.weep);
+    if result.is_ok() {
+        if let Some(watcher) = &mut app.watcher {
+            watcher.settle();
         }
+        app.settings.reload(paths);
+    }
+    app.reload_projects();
+    report_save(result, cx);
+}
+
+fn report_save(result: anyhow::Result<()>, cx: &mut App) {
+    let app = cx.global_mut::<AppSettings>();
+    match result {
+        Ok(()) => app.save_error = None,
         Err(e) => {
             let error = format!("{e:#}");
             eprintln!("weep: cannot save settings: {error}");
@@ -178,6 +212,52 @@ fn save(cx: &mut App) {
             }
         }
     }
+}
+
+pub fn register_project(root: &Path, cx: &mut App) {
+    let app = cx.global_mut::<AppSettings>();
+    let project = app
+        .projects
+        .entry(root.to_owned())
+        .or_insert_with(|| OpenProject {
+            settings: ProjectSettings::open(root, &app.settings),
+            windows: 0,
+        });
+    project.windows += 1;
+}
+
+pub fn unregister_project(root: &Path, cx: &mut App) {
+    let projects = &mut cx.global_mut::<AppSettings>().projects;
+    if let Some(project) = projects.get_mut(root) {
+        project.windows -= 1;
+        if project.windows == 0 {
+            projects.remove(root);
+        }
+    }
+}
+
+pub fn scoped<'a>(root: &Path, scope: Scope, cx: &'a App) -> &'a Settings {
+    let app = cx.global::<AppSettings>();
+    if scope == Scope::Project {
+        if let Some(project) = app.projects.get(root) {
+            return project.settings.settings();
+        }
+    }
+    &app.settings
+}
+
+pub fn set_scoped(root: &Path, scope: Scope, key: &str, value: Value, cx: &mut App) {
+    if scope == Scope::Global {
+        set_value(key, value, cx);
+        return;
+    }
+    let app = cx.global_mut::<AppSettings>();
+    let result = match app.projects.get_mut(root) {
+        Some(project) => project.settings.set(key, value, &app.settings),
+        None => ProjectSettings::open(root, &app.settings).set(key, value, &app.settings),
+    };
+    report_save(result, cx);
+    cx.refresh_windows();
 }
 
 /// The Settings tool wrote a value: into WEEP's file, then applied.
