@@ -838,6 +838,46 @@ fn creates_and_checks_out_branches() {
     assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "start");
 }
 
+/// A checkout git refuses keeps the branch and the work tree's change; a
+/// remote branch's row checks out its local name, which git makes as a
+/// branch tracking it, slashes in the name included.
+#[test]
+fn refused_and_remote_checkouts() {
+    let Some(t) = T::new() else {
+        return;
+    };
+    t.commit("base", &[("f.txt", Some("a\n"))]);
+    t.git(&["checkout", "-q", "-b", "feature/one"]);
+    t.commit("one", &[("f.txt", Some("b\n"))]);
+    t.git(&["checkout", "-q", "trunk"]);
+    t.write("f.txt", "c\n");
+    let e = t.repo.checkout_report("feature/one").unwrap_err();
+    assert!(format!("{e:#}").contains("would be overwritten"), "{e:#}");
+    assert_eq!(t.repo.branch().as_deref(), Some("trunk"));
+    assert_eq!(t.read("f.txt"), "c\n");
+    t.git(&["checkout", "--", "f.txt"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clone");
+    t.git(&[
+        "clone",
+        "-q",
+        &t.repo.root.to_string_lossy(),
+        &path.to_string_lossy(),
+    ]);
+    let clone = Repo { root: path };
+    let remote = clone
+        .remote_branch_rows()
+        .into_iter()
+        .find(|r| r.name == "origin/feature/one")
+        .expect("origin/feature/one");
+    assert_eq!(remote.local_name(), "feature/one");
+    let report = clone.checkout_report(remote.local_name()).unwrap();
+    assert!(report.contains("feature/one"), "{report}");
+    assert_eq!(clone.branch().as_deref(), Some("feature/one"));
+    assert_eq!(clone.upstream().as_deref(), Some("origin/feature/one"));
+}
+
 #[test]
 fn draws_only_a_side_taken_as_resolved() {
     let base = "a\nb\nc\n";
@@ -904,6 +944,28 @@ fn finds_the_marker_blocks_and_takes_their_sides() {
     assert_eq!(blocks[1].ours_rows(), 8..10);
     // A marker needs its space: `<<<<<<<<` is text.
     assert!(marker_blocks(&["<<<<<<<<", "=======", ">>>>>>> x"]).is_empty());
+    // No separator: not a block.
+    assert!(marker_blocks(&["<<<<<<< a", "x", ">>>>>>> b"]).is_empty());
+    // A second start inside a block starts it over.
+    let again = ["<<<<<<< a", "<<<<<<< a", "o", "=======", "t", ">>>>>>> b"];
+    assert_eq!(marker_blocks(&again)[0].start, 1);
+    // diff3 with CRLF endings left on the lines, an empty ours side and no
+    // final newline.
+    let crlf: Vec<&str> = "<<<<<<< HEAD\r\n||||||| base\r\nb\r\n=======\r\nt\r\n>>>>>>> x"
+        .split('\n')
+        .collect();
+    let blocks = marker_blocks(&crlf);
+    assert_eq!(
+        blocks,
+        vec![MarkerBlock {
+            start: 0,
+            base: Some(1),
+            middle: 3,
+            end: 5
+        }]
+    );
+    assert!(blocks[0].take(&crlf, MarkerChoice::Yours).is_empty());
+    assert_eq!(blocks[0].take(&crlf, MarkerChoice::Theirs), vec!["t\r"]);
     assert_eq!(MarkerChoice::Both.label(), "Accept Both");
 }
 

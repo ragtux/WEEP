@@ -369,9 +369,8 @@ showed a half-staged file as checked and unstaged it all on a click, and
 a new or deleted file's extra empty row. The checkbox's form is the ninth
 pass's; one per change rather than per row is an estimate.
 
-Left for later: "Create New Branch...", `git.enable3WayDiffView`
-(conflicts show as a plain diff), a control for reverting one hunk in the
-Changed Files tab, and a Fleet pass over the estimates the tenth pass lists
+"Create New Branch...", the three panes for a conflict and a change's "»"
+reverting it came with M10, in Fleet's measured forms. Left for later: a Fleet pass over the estimates the tenth pass lists
 (the filter and chip menus, the dialogs' wording, the fold's wave) and over
 the hunk checkbox.
 
