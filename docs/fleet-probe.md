@@ -3644,6 +3644,59 @@ again in Fleet's form; what it had not:
 
 ## Ported leftovers: smart-port (2026-12-02, Linux, `xprobe.py` displays 112 and 212, scale 2)
 
+### Home and End where lines wrap
+
+Ported from `roadmap-leftovers` (`aa2d78d`, its wrapped-row half), after a look at Fleet 1.48
+with `editor.softWrapEnabled` on, `wrap.txt` of the fixture (a short line, two lines of 60
+words, `end`), both editors wrapping the long lines at the same places (rows 1 to 5: `word00`
+to `word14`, ` word15` to `word28 `, `word29` to `word43`, ` word44` to `word57 `, `word58
+word59`). Positions are the status bar's, 1-based.
+
+| step | Fleet | WEEP before → now |
+|---|---|---|
+| End from the middle of row 2 | 2:203, before row 2's last char (its trailing blank) | the line's end, 2:420 → 2:203 |
+| End again | 2:420, the line's end | → the same |
+| Home from the last row | 2:407, the row's start | the line's Home, 2:1 → 2:407 |
+| Home again | 2:1 (the line's Home: first non-blank, then column 1) | → the same |
+| End on row 1 (its last char a letter, `4` of `word14`) | 2:104, before that letter | → the same |
+| a click past row 2's end | 2:204: the wrap point, the caret drawn at row 3's start | the same, before and now |
+| Down from 2:104 (row 1), aiming past row 2's end | 2:204, row 3's start; a second Down then skips row 3 to row 5's start (2:407), and Up from there stays at 2:407 | before row 2's last char, and on row by row (unchanged: Fleet's caret goes by its offset alone, so it skips and sticks; WEEP keeps its own) |
+| Ctrl+Alt+Down from row 1, twice | a caret on line 3 and one on line 4, at the same column: by the line, not the wrapped row | the same (unchanged) |
+
+So Fleet has no caret at a wrapped row's end: a wrap point is one place, the next row's
+start, as in WEEP. The old commit's affinity (`RowEnds`, a caret drawn after a row's last
+char) and its adding of carets by the wrapped row are not taken; what is taken is Home and
+End by the row, then the line (`DisplayMap::home_end` in `editor/inlay.rs`, tested), Shift
+too, every caret, both skins (seen on WEEP's screen: the six positions above match Fleet's;
+Shift+End washes to the row's end; in the tui skin End and Home go by its own rows). A click
+on an inlay hint that ends a wrapped row still puts the caret before the row's last char,
+to stay on it (the inlay-forms lane's choice): Fleet was not seen with a hint at a wrap
+point. Estimates: Home and End on a folded line (the line's), on a wrapped row that starts
+with a hint.
+
+### Inlay hints: tooltips, links and edits (not ported)
+
+`aa2d78d` and `949299a` resolved hints (`inlayHint/resolve`) to show a hint's tooltip, or
+its part's place's hover, after the hover delay, to underline a part with a place under Ctrl
+and go there on Ctrl+click, and to write the hint into the text on a double click. Fleet
+1.48 with Smart Mode on (`--trust`), on `let rec = Record::new(1, "x");` showing
+`: Record`, `id:` and `name:`:
+
+| gesture | Fleet |
+|---|---|
+| the pointer on `: Record`, 4.5 s | nothing (the hover card does come over `Record` in the code) |
+| the pointer on `id:`, 4.5 s | nothing |
+| Ctrl down with the pointer on `Record` of the hint, 3 s | no underline, no change |
+| Ctrl+click on it | the caret before the hint (25:12), as a plain click; no jump to the struct |
+| a double click on the hint | the word before it (`rec`) selected; nothing written |
+
+Fleet does none of the three, and two of the gestures already do something else in Fleet
+(Ctrl+click is a click, a double click selects the word), which WEEP has. Rule 1 of the
+roadmap's "Rules of admission" keeps Fleet's form there, and a tooltip on a hint would be an
+IDE's behaviour without a probe of that IDE (rule 6), so neither half is ported, the library
+half (`weep-lsp`'s resolve support) neither: without its app half it would be unused. The
+hints stay as M10 left them.
+
 ### `complete-statement`
 
 Ported from `roadmap-leftovers` (`eedfd3c`). Fleet 1.48 was asked first, Ctrl+Shift+Enter at the

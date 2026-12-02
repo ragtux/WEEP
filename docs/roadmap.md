@@ -650,6 +650,11 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   ready, to any other server (also one whose sync kind is None or missing),
   and when a lone CR comes before the range's end (servers disagree on
   whether it ends a line). Edits far apart send what is between them too.
+- Done (2026-12-02, ported from `roadmap-leftovers`): Home and End by the wrapped row
+  first, then by the line, as Fleet's go; Fleet has no caret at a wrapped row's end (one
+  offset, drawn at the next row's start, as WEEP's) and adds carets by the line while it
+  moves them by the wrapped row, as WEEP does (`docs/fleet-probe.md`, "Ported leftovers:
+  smart-port").
 - Done (2026-12-02, ported from `roadmap-leftovers`): `complete-statement` without a
   server, from the line and the syntax tree (`weep_syntax::complete_statement`; Fleet 1.48
   does nothing visible with it on this machine, so every form is IntelliJ's, an estimate:
@@ -658,11 +663,8 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
 (the server's `tooltip`, label parts' `location` and `textEdits` are not
-read), asking for the rows in view alone in a large file, a caret at the
-end of a wrapped row (it is the next row's start, so a click on a hint
-there goes before the row's last char, and a drag onto it leaves that
-char out), one goal column for adding carets (by the row) and moving
-them (by the wrapped row) where lines wrap,
+read; Fleet 1.48 shows, follows and writes none of them, so they wait for a probe of
+an IDE: `docs/fleet-probe.md`, "Ported leftovers: smart-port"), asking for the rows in view alone in a large file,
 a probe of Fleet's run icons at tests,
 a probe of Fleet's inline rename (its look, `editor.rename.current|entries`
 and `editor.renamePostline.*`, whether the other occurrences change as the

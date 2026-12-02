@@ -2283,6 +2283,15 @@ impl EditorView {
             .move_carets(&mut self.cursor, &mut self.goals, buffer, delta, select);
     }
 
+    /// Home or End (`end`) by the display row, then the line, as Fleet's
+    /// go where lines wrap (`DisplayMap::home_end`).
+    fn home_end(&mut self, end: bool, select: bool, cx: &App) {
+        self.sync_map(cx);
+        let buffer = &self.document.read(cx).buffer;
+        self.cursor.sync(buffer);
+        self.map.home_end(&mut self.cursor, buffer, end, select);
+    }
+
     // ---- actions --------------------------------------------------------
 
     fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2318,19 +2327,19 @@ impl EditorView {
         self.after_move(cx);
     }
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.move_line_start(b, false));
+        self.home_end(false, false, cx);
         self.after_move(cx);
     }
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.move_line_end(b, false));
+        self.home_end(true, false, cx);
         self.after_move(cx);
     }
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.move_line_start(b, true));
+        self.home_end(false, true, cx);
         self.after_move(cx);
     }
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.go(cx, |c, b| c.move_line_end(b, true));
+        self.home_end(true, true, cx);
         self.after_move(cx);
     }
     // Fleet's Page Up and Page Down move the caret a page and scroll only as

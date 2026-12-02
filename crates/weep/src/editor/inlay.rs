@@ -219,6 +219,19 @@ fn last_column(cols: &Range<usize>, continues: bool) -> usize {
     cols.end - usize::from(continues && cols.end > cols.start)
 }
 
+/// A line's own Home, as `Cursor::move_line_start` goes: to the first
+/// non-blank char, and from there to column 0.
+fn line_home(buffer: &Buffer, head: usize) -> usize {
+    let at = buffer.offset_to_point(head);
+    let indent = buffer
+        .line(at.row)
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count();
+    let column = if at.column == indent { 0 } else { indent };
+    buffer.point_to_offset(TextPoint::new(at.row, column))
+}
+
 /// The part of a selection on one display row: the columns from the row's
 /// first char, and whether it goes on before and after the row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -434,6 +447,54 @@ impl DisplayMap {
         self.rows
             .get(row)
             .is_some_and(|r| seg + 1 < r.segments.len())
+    }
+
+    /// End for a caret at `head`, by the display row first as Fleet's End
+    /// goes where lines wrap: to the last column of the caret's row while
+    /// the line goes on after it (before the row's last char, which the
+    /// next row's start shares its offset with), and from there, or from
+    /// the line's last row, to the line's end.
+    pub(super) fn row_end(&self, buffer: &Buffer, head: usize) -> usize {
+        let at = buffer.offset_to_point(head);
+        let line_end = TextPoint::new(at.row, buffer.line_len(at.row));
+        let seg = self.segment_of(at.row, at.column);
+        if !self.continues(at.row, seg) || self.fold_at_head(at.row).is_some() {
+            return buffer.point_to_offset(line_end);
+        }
+        let last = last_column(&self.segment_range(buffer, at.row, seg), true);
+        if at.column >= last {
+            return buffer.point_to_offset(line_end);
+        }
+        buffer.point_to_offset(TextPoint::new(at.row, last))
+    }
+
+    /// Home for a caret at `head` on a wrapped line's later row: that row's
+    /// start, unless the caret is there already (Fleet's Home); `None` for
+    /// the line's own Home.
+    pub(super) fn row_start(&self, buffer: &Buffer, head: usize) -> Option<usize> {
+        let at = buffer.offset_to_point(head);
+        let seg = self.segment_of(at.row, at.column);
+        if seg == 0 || self.fold_at_head(at.row).is_some() {
+            return None;
+        }
+        let start = self.segment_range(buffer, at.row, seg).start;
+        (at.column != start).then(|| buffer.point_to_offset(TextPoint::new(at.row, start)))
+    }
+
+    /// Home or End (`end`) on every caret, Shift's selection with `select`:
+    /// by the display row, then by the line ([`Self::row_end`],
+    /// [`Self::row_start`]). Where lines do not wrap, the line's.
+    pub(super) fn home_end(&self, cursor: &mut Cursor, buffer: &Buffer, end: bool, select: bool) {
+        cursor.move_each(buffer, select, |buffer, selection, _| {
+            let head = selection.head;
+            let to = if end {
+                self.row_end(buffer, head)
+            } else {
+                self.row_start(buffer, head)
+                    .unwrap_or_else(|| line_home(buffer, head))
+            };
+            (to, None)
+        });
     }
 
     /// Where a caret at `head` goes by `delta` display rows, aiming for the
@@ -1565,6 +1626,67 @@ mod tests {
         assert_eq!(heads(&cursor), vec![27]);
         whole.move_carets(&mut cursor, &mut goals, &buffer, 1, false);
         assert_eq!((heads(&cursor), goals), (vec![42], Goals::Rows));
+    }
+
+    #[test]
+    fn end_goes_to_the_rows_end_then_the_lines() {
+        let text = "aaaa bbbb cccc dddd eeee\nx";
+        let buffer = Buffer::new(text);
+        let wrapped = map(&buffer, &[], Some(10));
+        let whole = map(&buffer, &[], None);
+        let map = wrapped;
+        // `aaaa bbbb `, `cccc dddd `, `eeee`.
+        assert_eq!(map.rows[0].segments, vec![0, 10, 20]);
+        // Before the row's last char (the blank), as Fleet's End stops.
+        assert_eq!(map.row_end(&buffer, 2), 9);
+        assert_eq!(map.row_end(&buffer, 9), 24);
+        // From the second row's start (the offset the first row ends at).
+        assert_eq!(map.row_end(&buffer, 10), 19);
+        assert_eq!(map.row_end(&buffer, 19), 24);
+        // On the last row, and on a line that does not wrap.
+        assert_eq!(map.row_end(&buffer, 21), 24);
+        assert_eq!(map.row_end(&buffer, 25), 26);
+        // Without wrapping, the line's end at once.
+        assert_eq!(whole.row_end(&buffer, 2), 24);
+    }
+
+    #[test]
+    fn home_goes_to_the_rows_start_then_the_lines_home() {
+        let text = "  aaaa bbbb cccc dddd\nx";
+        let buffer = Buffer::new(text);
+        let map = map(&buffer, &[], Some(10));
+        // `  aaaa `, `bbbb cccc `, `dddd`.
+        assert_eq!(map.rows[0].segments, vec![0, 7, 17]);
+        assert_eq!(map.row_start(&buffer, 19), Some(17));
+        assert_eq!(map.row_start(&buffer, 17), None);
+        assert_eq!(map.row_start(&buffer, 4), None);
+        let mut cursor = Cursor::new(&buffer);
+        let mut home = |at: usize| {
+            cursor.set_cursor(&buffer, at);
+            map.home_end(&mut cursor, &buffer, false, false);
+            cursor.selection.head
+        };
+        assert_eq!(home(19), 17);
+        // A row's start: the line's Home, its first non-blank, then 0.
+        assert_eq!(home(17), 2);
+        assert_eq!(home(2), 0);
+        assert_eq!(home(0), 2);
+    }
+
+    #[test]
+    fn shift_end_selects_to_the_rows_end_then_the_lines() {
+        let buffer = Buffer::new("aaaa bbbb cccc\nx");
+        let map = map(&buffer, &[], Some(10));
+        let mut cursor = Cursor::new(&buffer);
+        cursor.set_cursor(&buffer, 1);
+        cursor.add_caret_at(&buffer, 16);
+        map.home_end(&mut cursor, &buffer, true, true);
+        let ranges: Vec<_> = cursor.selections().iter().map(|s| s.range()).collect();
+        assert_eq!(ranges, vec![1..9, 16..16]);
+        map.home_end(&mut cursor, &buffer, true, true);
+        assert_eq!(cursor.selections()[0].range(), 1..14);
+        map.home_end(&mut cursor, &buffer, false, true);
+        assert_eq!(cursor.selections()[0].range(), 1..10);
     }
 
     #[test]
