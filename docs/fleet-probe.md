@@ -3723,7 +3723,7 @@ WEEP shows no card where it has nothing to do (a complete line opens the line be
 | unclosed `(`, `[`, string, char on the line; a `{` not at its end | closed (` }` when the `{` is followed by a space), then the `;` or `,` |
 | `if`/`while`/`for`/`loop`/`match`/`fn`/`impl`/`struct`/`enum`/`trait`/`else`/`unsafe` head without a body | ` {`, an indented line with the caret, `}` at the line's indentation; a tuple struct and `mod x` take `;` |
 | a line ending in `{` (JSON: `{` or `[`; TOML: either in a value) | an indented line inside; the closer added when the next code line is neither deeper nor that closer |
-| a complete line (`;`, `,`, `}`, an attribute, an operator that goes on, a blank or comment line) | a new line below at the line's indentation |
+| a complete line (`;`, `,`, `}`, an attribute, an operator that goes on, a blank line) | a new line below at the line's indentation (a comment line: nothing, "Leftover gaps: editor-gaps") |
 | JSON member before another member | `,`; strings, arrays and objects on the line closed |
 | TOML | strings, arrays, inline tables and table headers closed; else the line below; a `"""` string left alone |
 | Markdown, plain text | the line below |
@@ -3739,7 +3739,7 @@ snippet's `todo!()` tabstop → `todo!();`; in the tui skin a complete line open
 below. The saved file was read back each time. Fleet binds the chord to
 `insert-newline-character` too, after it; WEEP's bundled keymap lists `complete-statement`
 last so it wins in the editor (gpui lets the later binding win; tested). A statement over
-several lines is read by its last line alone (open).
+several lines is read by its last line alone (open; settled: "Leftover gaps: editor-gaps").
 
 ## Ported leftovers: run-port (`dependsOn` and `allowParallelRun`; Linux, `xprobe.py` displays 111 and 211, scale 2, 2026-12-02)
 
@@ -4128,4 +4128,27 @@ list item `- word…`: its rows at column 0, the line's indentation, not under t
 caret, selection, click, hint, guide and scrollbar code each reads a row's x from it; done
 properly it is the map carrying an x offset per segment and every one of those reading it, with
 the wrap width reduced by the indent. Left (estimate of size: the map and the element's row code).
+
+### `complete-statement` over several lines
+
+Fleet's action does nothing visible here in any language ("Ported leftovers: smart-port"), so
+the forms stay WEEP's own, extended from the single-line ones (`weep_syntax::complete_statement`,
+tested in Rust, JSON and TOML). The statement is now where the tree says it starts: the item of
+the nearest block, or of the nearest list that closes after the caret's line (a list the
+statement leaves open, the tree's `MISSING` closer, is part of it); where error recovery joined
+two statements, a later line as far left as the statement's own (not a closer or a `.`) starts
+the next one. Then:
+
+| case | WEEP |
+|---|---|
+| brackets opened on earlier lines and closed nowhere below | closed after the caret line's own: inline when the opener had more on its line (`foo(1,` / `2` → `2);`), else on a line of their own at the opener's indentation after a `,` in Rust and TOML (`let v = vec![` / `1,` / `2` → `2,` / `];`); JSON adds no `,` before such a closer (`2` / `],` when a member follows) |
+| a bracket closed below (a closer at its opener's indentation, or one the tree closes after the line) | the caret's line is an item of it: the single-line form (`h(1` above `);` → `h(1),`) |
+| the terminator | the statement's head decides: `;`, or `,` in a match arm, field, argument or element (`None => foo(1,` / `2` → `2),`); a block head over several lines (`if a &&` / `b`) takes its body at the head's indentation |
+| a method chain, a block left open several lines up | the line's form (`.c()` → `.c();`; `h()` in an unclosed `if x {` → `h();`; a block's `{` is never closed) |
+| a comment after the caret's code | stays on the caret's line, before a closer moved below |
+| several carets | each its own statement, all in one undo step; a caret in a string or a comment stays where it is |
+| inside a string (a closed one, or one from an earlier line) or a comment with no code before it on its line, in all three languages | nothing at all (was: a comment line opened a line below; a block comment's or a multi-line string's lines were completed as code). A string the line leaves open is still closed, and a comment after code still lets the code be finished |
+
+Seen on WEEP's screen (both skins): `let v = vec![` / `1,` / `2` above `}` → `2,` / `];`, and a
+match arm `None => foo(1,` / `2` → `2),`, the saved files read back. Estimates, all of it.
 

@@ -13,6 +13,14 @@
 //! JSON and TOML close strings and brackets, JSON adds the `,` between two
 //! members, else the same line below.
 //!
+//! A statement over several lines is read from where the tree says it
+//! starts (the item of the nearest block, or of the nearest list that closes
+//! after the caret's line): brackets it left open on earlier lines are
+//! closed too, inline after the caret's code when the opener had more on its
+//! line, else on a line of their own at the opener's indentation (after a
+//! `,`, in Rust and TOML), and its head decides the terminator or the body.
+//! Inside a string or a comment nothing is done.
+//!
 //! Fleet's exact behaviour is unprobed: this is IntelliJ's, as an estimate
 //! (`docs/fleet-probe.md`).
 
@@ -29,16 +37,393 @@ pub struct StatementEdit {
 }
 
 /// What [`complete_statement`] does at byte `caret` of `text` in
-/// `language`; `tree` is `text`'s (Rust reads its lists off it), `unit` one
-/// level of indentation.
+/// `language`; `tree` is `text`'s (the statement's extent and Rust's lists
+/// are read off it), `unit` one level of indentation. `None`: nothing to do
+/// (the caret is inside a string or a comment).
 pub fn complete_statement(
     language: Language,
     text: &str,
     tree: Option<&SyntaxTree>,
     caret: usize,
     unit: &str,
-) -> StatementEdit {
+) -> Option<StatementEdit> {
     let caret = caret.min(text.len());
+    if let Some(tree) = tree {
+        if inside_string_or_comment(language, text, tree, caret) {
+            return None;
+        }
+        if let Some(edit) = several_lines(language, text, tree, caret, unit) {
+            return Some(edit);
+        }
+    }
+    Some(complete_line(language, text, tree, caret, unit))
+}
+
+/// The line holding byte `at`: its start, the end of its text (before a
+/// `\r`) and the end before its `\n`.
+fn line_bounds(text: &str, at: usize) -> (usize, usize, usize) {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let line_end = if text[start..end].ends_with('\r') {
+        end - 1
+    } else {
+        end
+    };
+    (start, line_end, end)
+}
+
+/// Whether the caret is inside a string or a comment, where there is no
+/// statement to finish: a closed string (or one from an earlier line), a
+/// comment with no code before it on its line. A string the caret's line
+/// leaves open is the line's to close, and a comment after code leaves the
+/// code to finish.
+fn inside_string_or_comment(
+    language: Language,
+    text: &str,
+    tree: &SyntaxTree,
+    caret: usize,
+) -> bool {
+    let (start, line_end, _) = line_bounds(text, caret);
+    let from = caret.saturating_sub(1).max(start);
+    let Some(mut node) = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(from, caret)
+    else {
+        return false;
+    };
+    loop {
+        let kind = node.kind();
+        let (a, b) = (node.start_byte(), node.end_byte());
+        if kind.contains("comment") {
+            let inside = a < caret && (caret < b || !text[a..b].trim_end().ends_with("*/"));
+            let code_before = a >= start && !text[start..a].trim().is_empty();
+            return inside && !code_before;
+        }
+        let string = match language {
+            Language::Rust => matches!(
+                kind,
+                "string_literal" | "raw_string_literal" | "char_literal"
+            ),
+            Language::Json | Language::Toml => kind == "string",
+            Language::Markdown => false,
+        };
+        if string {
+            if !(a < caret && caret < b) {
+                return false;
+            }
+            if a >= start {
+                // Opened on this line and left open (or a TOML `"""`): the
+                // line's logic closes it, or leaves it alone.
+                let line = scan(&text[start..line_end], language);
+                if line.quote.is_some() || line.multiline {
+                    return false;
+                }
+            }
+            return true;
+        }
+        match node.parent() {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
+}
+
+/// Rust's lists: their items end `,`.
+const RUST_LISTS: &[&str] = &[
+    "match_block",
+    "field_declaration_list",
+    "field_initializer_list",
+    "enum_variant_list",
+    "arguments",
+    "array_expression",
+    "tuple_expression",
+    "parameters",
+    "tuple_pattern",
+    "struct_pattern",
+    "use_list",
+    "token_tree",
+    "ordered_field_declaration_list",
+];
+
+/// Where the statement the caret's line belongs to starts: the item of the
+/// nearest block, or of the nearest list closing after the line (a list the
+/// line's statement leaves open is part of it). `None` where the tree has no
+/// such parent (its error recovery made the root an error).
+fn statement_start(
+    language: Language,
+    tree: &SyntaxTree,
+    first: usize,
+    line_end: usize,
+) -> Option<usize> {
+    let mut node = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(first, first)?;
+    loop {
+        let parent = node.parent()?;
+        let kind = parent.kind();
+        let (root, container) = match language {
+            Language::Rust => (
+                kind == "source_file",
+                matches!(kind, "block" | "declaration_list") || RUST_LISTS.contains(&kind),
+            ),
+            Language::Json => (kind == "document", matches!(kind, "object" | "array")),
+            Language::Toml => (
+                matches!(kind, "document" | "table" | "table_array_element"),
+                matches!(kind, "array" | "inline_table"),
+            ),
+            Language::Markdown => return None,
+        };
+        if root || (container && closes_after(parent, line_end)) {
+            return Some(node.start_byte());
+        }
+        node = parent;
+    }
+}
+
+/// Whether `node` ends with a real closer at or after byte `at`.
+fn closes_after(node: tree_sitter::Node, at: usize) -> bool {
+    let Some(last) = node.child(node.child_count().saturating_sub(1)) else {
+        return false;
+    };
+    matches!(last.kind(), ")" | "]" | "}") && !last.is_missing() && last.start_byte() >= at
+}
+
+/// A statement that starts on an earlier line (`None`: the caret's line
+/// alone decides, as for a single line).
+fn several_lines(
+    language: Language,
+    text: &str,
+    tree: &SyntaxTree,
+    caret: usize,
+    unit: &str,
+) -> Option<StatementEdit> {
+    let (start, line_end, end) = line_bounds(text, caret);
+    let line = &text[start..line_end];
+    let lead = line.len() - line.trim_start().len();
+    let rest = line.trim_start();
+    // A blank line, or one that closes something: the line's logic.
+    if rest.is_empty() || rest.starts_with([')', ']', '}']) {
+        return None;
+    }
+    let in_tree = statement_start(language, tree, start + lead, line_end)?;
+    let mut item = in_tree;
+    // The tree's recovery may join statements a missing closer left open: a
+    // later line as far left as the statement's own, not a closer or a
+    // method's dot, starts another.
+    let mut item_lead = indent_of(text, item);
+    let mut at = line_bounds(text, item).2 + 1;
+    while at <= start && at < text.len() {
+        let (from, to, next) = line_bounds(text, at);
+        let l = &text[from..to];
+        let rest = l.trim_start();
+        let lead = l.len() - rest.len();
+        if !rest.is_empty() && lead <= item_lead && !rest.starts_with([')', ']', '}', '.']) {
+            item = from + lead;
+            item_lead = lead;
+        }
+        at = next + 1;
+    }
+    if item >= start {
+        return None;
+    }
+    // The brackets and strings from the statement's start to the line's end.
+    let mut open = Vec::new();
+    let mut from = item;
+    let last = loop {
+        let (_, to, next) = line_bounds(text, from);
+        let s = scan_from(&text[from..to], language, open, from);
+        if to >= line_end {
+            break s;
+        }
+        if s.multiline || s.quote.is_some() {
+            return None;
+        }
+        open = s.open;
+        from = next + 1;
+    };
+    if last.multiline {
+        return None;
+    }
+    let (inner, outer): (Vec<_>, Vec<_>) = last.open.iter().partition(|&&(_, at)| at >= start);
+    let item_line = line_bounds(text, item);
+    let item_indent = {
+        let l = &text[item_line.0..item_line.1];
+        &l[..l.len() - l.trim_start().len()]
+    };
+    let head = text[item..item_line.1].trim();
+    let code = &line[..last.code_end];
+    let tail = line[last.code_end..].trim_end();
+    let range = start + last.code_end..line_end;
+    if outer.is_empty() {
+        // Nothing left open above: a block head over several lines takes its
+        // body; anything else is the line's.
+        let finished = !inner.is_empty()
+            || last.quote.is_some()
+            || ends_with_any(code.trim_end(), &[";", ",", "{", "}"]);
+        if language == Language::Rust
+            && is_rust_head(head)
+            && !finished
+            && !text[item..line_end].contains('{')
+        {
+            let text = format!(" {{{tail}\n{item_indent}{unit}");
+            let caret = text.len();
+            return Some(StatementEdit {
+                range,
+                text: format!("{text}\n{item_indent}}}"),
+                caret,
+            });
+        }
+        return None;
+    }
+    // A Rust block's brace is no list's: the tree lost the statement.
+    if language == Language::Rust
+        && outer.iter().any(|&&(open, at)| {
+            let before = text[line_bounds(text, at).0..at].trim();
+            open == '{'
+                && (before.is_empty()
+                    || is_rust_head(before)
+                    || ends_with_any(before, &[")", "=>", "else"]))
+        })
+    {
+        return None;
+    }
+    // A bracket closed further down: the line is inside it, the line's
+    // logic. One that ends its line is closed by a closer at its line's
+    // indentation; another as the tree says.
+    let root = tree.tree().root_node();
+    let closed_below = outer.iter().any(|&&(open, at)| {
+        let (_, opener_end, _) = line_bounds(text, at);
+        if text[at + 1..opener_end].trim().is_empty() {
+            closer_below(text, end, indent_of(text, at), closer(open), item_lead)
+        } else {
+            root.descendant_for_byte_range(at, at + 1)
+                .and_then(|n| n.parent())
+                .is_some_and(|list| closes_after(list, line_end))
+        }
+    });
+    if closed_below {
+        return None;
+    }
+    // The caret line's own string and brackets first, then the earlier
+    // lines' from the innermost out.
+    let mut insert = String::new();
+    if let Some(quote) = last.quote {
+        insert.push_str(quote);
+    }
+    for &&(open, at) in inner.iter().rev() {
+        if open == '{' && text[at + 1..].starts_with(' ') {
+            insert.push(' ');
+        }
+        insert.push_str(closer(open));
+    }
+    let trailing_comma = matches!(language, Language::Rust | Language::Toml);
+    let mut tail_at = None;
+    for &&(open, at) in outer.iter().rev() {
+        let (opener_start, opener_end, _) = line_bounds(text, at);
+        let after = text[at + 1..opener_end].trim_start();
+        let ends_line = after.is_empty()
+            || after.starts_with("//")
+            || (language == Language::Toml && after.starts_with('#'));
+        if ends_line {
+            let before = format!("{}{insert}", code.trim_end());
+            if trailing_comma && !before.ends_with([',', '(', '[', '{']) {
+                insert.push(',');
+            }
+            tail_at.get_or_insert(insert.len());
+            let opener_line = &text[opener_start..opener_end];
+            let indent = &opener_line[..opener_line.len() - opener_line.trim_start().len()];
+            insert.push('\n');
+            insert.push_str(indent);
+            insert.push_str(closer(open));
+        } else {
+            if open == '{' && text[at + 1..].starts_with(' ') {
+                insert.push(' ');
+            }
+            insert.push_str(closer(open));
+        }
+    }
+    // The comment after the caret's code stays on its line.
+    let tail_len = if tail_at.is_some() { tail.len() } else { 0 };
+    match language {
+        Language::Rust => {
+            if is_rust_head(head) {
+                insert.push_str(&format!(" {{\n{item_indent}{unit}"));
+                let caret = insert.len() + tail_len;
+                insert.push_str(&format!("\n{item_indent}}}"));
+                let text = with_tail(insert, tail, tail_at);
+                return Some(StatementEdit { range, text, caret });
+            }
+            // The tree's statement says where it sits (a list or a block).
+            insert.push(if rust_list_item(Some(tree), in_tree) {
+                ','
+            } else {
+                ';'
+            });
+        }
+        Language::Json => {
+            let next = next_code_line(&text[end..]);
+            if next.is_some_and(|(_, rest)| !rest.starts_with(['}', ']'])) {
+                insert.push(',');
+            }
+        }
+        Language::Toml | Language::Markdown => {}
+    }
+    let caret = insert.len() + tail_len;
+    Some(StatementEdit {
+        range,
+        text: with_tail(insert, tail, tail_at),
+        caret,
+    })
+}
+
+/// The indentation's length of the line holding byte `at`.
+fn indent_of(text: &str, at: usize) -> usize {
+    let (from, to, _) = line_bounds(text, at);
+    let l = &text[from..to];
+    l.len() - l.trim_start().len()
+}
+
+/// Whether a line after byte `from` starts with `close` at indentation
+/// `lead`, before one as far left as `stop` that starts something else.
+fn closer_below(text: &str, from: usize, lead: usize, close: &str, stop: usize) -> bool {
+    for l in text[from..].split('\n').skip(1) {
+        let rest = l.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let at = l.len() - l.trim_start().len();
+        if at == lead && rest.starts_with(close) {
+            return true;
+        }
+        if at < lead || (at <= stop && !rest.starts_with([')', ']', '}'])) {
+            return false;
+        }
+    }
+    false
+}
+
+/// `insert` with the line's trailing comment kept on the caret's line: at
+/// `at` (before the first closer moved to a line of its own), else after.
+fn with_tail(insert: String, tail: &str, at: Option<usize>) -> String {
+    if tail.is_empty() {
+        return insert;
+    }
+    match at {
+        Some(at) => format!("{}{tail}{}", &insert[..at], &insert[at..]),
+        None => format!("{insert}{tail}"),
+    }
+}
+
+/// The single-line form: the caret's line alone, with the tree's lists.
+fn complete_line(
+    language: Language,
+    text: &str,
+    tree: Option<&SyntaxTree>,
+    caret: usize,
+    unit: &str,
+) -> StatementEdit {
     let start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
     let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
     let line = text[start..end]
@@ -279,8 +664,17 @@ struct Scan {
 }
 
 fn scan(line: &str, language: Language) -> Scan {
+    scan_from(line, language, Vec::new(), 0)
+}
+
+/// [`scan`] with brackets still open from earlier lines, the line starting
+/// at byte `base` (the offsets are `base`'s).
+fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usize) -> Scan {
     let bytes = line.as_bytes();
-    let mut out = Scan::default();
+    let mut out = Scan {
+        open,
+        ..Scan::default()
+    };
     let mut code_end = line.len();
     let mut i = 0;
     let mut prev_ident = false;
@@ -360,7 +754,7 @@ fn scan(line: &str, language: Language) -> Scan {
             }
         }
         match b {
-            b'(' | b'[' | b'{' => out.open.push((b as char, i)),
+            b'(' | b'[' | b'{' => out.open.push((b as char, base + i)),
             b')' | b']' | b'}' => {
                 let want = match b {
                     b')' => '(',
@@ -409,7 +803,8 @@ mod tests {
         let caret = text.find('|').expect("a caret");
         let text = text.replacen('|', "", 1);
         let tree = SyntaxTree::parse(language, &text);
-        let edit = complete_statement(language, &text, tree.as_ref(), caret, "    ");
+        let edit =
+            complete_statement(language, &text, tree.as_ref(), caret, "    ").expect("an edit");
         let mut out = text.clone();
         let inserted = format!("{}|{}", &edit.text[..edit.caret], &edit.text[edit.caret..]);
         out.replace_range(edit.range, &inserted);
@@ -608,5 +1003,164 @@ mod tests {
         assert_eq!(toml("xs = [|\n"), "xs = [\n    |\n]\n");
         // A multi-line string is left alone.
         assert_eq!(toml("s = \"\"\"a|\n"), "s = \"\"\"a\n|\n");
+    }
+
+    /// `text` with a `|` per caret, each completed on the text before any
+    /// (as the editor plans them), applied from the last; `None`'s carets
+    /// stay where they were.
+    fn run_all(language: Language, text: &str) -> String {
+        let mut carets = Vec::new();
+        let mut plain = String::new();
+        for (i, part) in text.split('|').enumerate() {
+            if i > 0 {
+                carets.push(plain.len());
+            }
+            plain.push_str(part);
+        }
+        let tree = SyntaxTree::parse(language, &plain);
+        let mut edits: Vec<(Range<usize>, String)> = carets
+            .iter()
+            .map(
+                |&at| match complete_statement(language, &plain, tree.as_ref(), at, "    ") {
+                    Some(e) => (
+                        e.range,
+                        format!("{}|{}", &e.text[..e.caret], &e.text[e.caret..]),
+                    ),
+                    None => (at..at, "|".to_string()),
+                },
+            )
+            .collect();
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        let mut out = plain;
+        for (range, text) in edits {
+            out.replace_range(range, &text);
+        }
+        out
+    }
+
+    fn rust_all(text: &str) -> String {
+        run_all(Language::Rust, text)
+    }
+
+    /// `fn main() { … }` round `body` (its lines indented four).
+    fn in_main(body: &str) -> String {
+        format!("fn main() {{\n{body}}}\n")
+    }
+
+    #[test]
+    fn a_statement_over_several_lines_is_read_whole() {
+        // A call whose arguments run over lines: its `(` closed, then `;`.
+        assert_eq!(
+            rust_all(&in_main("    foo(1,\n        2|\n")),
+            in_main("    foo(1,\n        2);|\n")
+        );
+        // A `let` with a multi-line initialiser, its `(` ending its line:
+        // the closer on a line of its own, after a `,`.
+        assert_eq!(
+            rust_all(&in_main(
+                "    let x = foo(\n        1,\n        2|\n    let y = 3;\n"
+            )),
+            in_main("    let x = foo(\n        1,\n        2,\n    );|\n    let y = 3;\n")
+        );
+        assert_eq!(
+            rust_all(&in_main("    let v = vec![\n        1,\n        2|\n")),
+            in_main("    let v = vec![\n        1,\n        2,\n    ];|\n")
+        );
+        // A method chain.
+        assert_eq!(
+            rust_all(&in_main("    let x = a\n        .b()\n        .c()|\n")),
+            in_main("    let x = a\n        .b()\n        .c();|\n")
+        );
+        // A struct literal.
+        assert_eq!(
+            rust_all(&in_main(
+                "    let s = S {\n        a: 1,\n        b: 2|\n    let t = 3;\n"
+            )),
+            in_main("    let s = S {\n        a: 1,\n        b: 2,\n    };|\n    let t = 3;\n")
+        );
+        // A match arm takes the `,`.
+        assert_eq!(
+            rust_all(&in_main(
+                "    match x {\n        Some(y) => y,\n        None => foo(1,\n            2|\n    }\n"
+            )),
+            in_main(
+                "    match x {\n        Some(y) => y,\n        None => foo(1,\n            2),|\n    }\n"
+            )
+        );
+        // A block head over two lines takes its body at its own indentation.
+        assert_eq!(
+            rust_all(&in_main("    if a &&\n        b|\n")),
+            in_main("    if a &&\n        b {\n        |\n    }\n")
+        );
+        // A comment after the code stays on the caret's line.
+        assert_eq!(
+            rust_all(&in_main("    let v = vec![\n        1 // one|\n")),
+            in_main("    let v = vec![\n        1, // one\n    ];|\n")
+        );
+    }
+
+    #[test]
+    fn what_is_closed_below_or_above_stays() {
+        // An unclosed block several lines up: the statement is the line's.
+        assert_eq!(
+            rust_all("fn main() {\n    if x {\n        g();\n        h()|\n"),
+            "fn main() {\n    if x {\n        g();\n        h();|\n"
+        );
+        // A list closed below at its opener's indentation: an item of it.
+        assert_eq!(
+            rust_all(&in_main("    g(\n        h(1|\n    );\n")),
+            in_main("    g(\n        h(1),|\n    );\n")
+        );
+    }
+
+    #[test]
+    fn several_carets_finish_their_own_statements() {
+        assert_eq!(
+            rust_all(&in_main("    foo(1,\n        2|\n    bar(3,\n        4|\n")),
+            in_main("    foo(1,\n        2);|\n    bar(3,\n        4);|\n")
+        );
+        assert_eq!(
+            rust_all(&in_main(
+                "    let x = a\n        .b()|\n    let v = vec![\n        1|\n"
+            )),
+            in_main("    let x = a\n        .b();|\n    let v = vec![\n        1,\n    ];|\n")
+        );
+    }
+
+    #[test]
+    fn json_and_toml_over_several_lines() {
+        let json = |t: &str| run_all(Language::Json, t);
+        assert_eq!(
+            json("{\n  \"a\": [\n    1,\n    2|\n  \"b\": 1\n}\n"),
+            "{\n  \"a\": [\n    1,\n    2\n  ],|\n  \"b\": 1\n}\n"
+        );
+        let toml = |t: &str| run_all(Language::Toml, t);
+        assert_eq!(
+            toml("a = [\n  1,\n  2|\nb = 1\n"),
+            "a = [\n  1,\n  2,\n]|\nb = 1\n"
+        );
+    }
+
+    #[test]
+    fn nothing_inside_a_string_or_a_comment() {
+        for t in [
+            in_main("    let s = \"one\n    two|\n    three\";\n"),
+            in_main("    /* a\n    foo(1|\n    */\n"),
+            in_main("    // foo(1|\n"),
+            in_main("    let s = \"ab|c\";\n"),
+            in_main("    let c = '|x';\n"),
+        ] {
+            assert_eq!(rust_all(&t), t);
+        }
+        for t in ["{\n  \"a\": \"x|y\"\n}\n", "{\n  // a(|\n}\n"] {
+            assert_eq!(run_all(Language::Json, t), t);
+        }
+        for t in ["a = \"x|y\"\n", "# [c|\n", "s = \"\"\"\none(|\n\"\"\"\n"] {
+            assert_eq!(run_all(Language::Toml, t), t);
+        }
+        // The string the line leaves open is still closed; a comment after
+        // code still lets the code be finished.
+        assert_eq!(rust("    let s = \"ab|\n"), "    let s = \"ab\";|\n");
+        assert_eq!(rust("    let x = 1 // on|e\n"), "    let x = 1;| // one\n");
     }
 }

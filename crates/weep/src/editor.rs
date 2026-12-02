@@ -2640,19 +2640,30 @@ impl EditorView {
             let primary = heads.iter().position(|&h| h == c.selection.head);
             (heads, primary.unwrap_or(0))
         });
-        let (edits, primary) = self.document.update(cx, |doc, _| {
+        let planned = self.document.update(cx, |doc, _| {
             let text = doc.buffer.text();
             let unit = doc.buffer.indent.unit();
             let bytes: Vec<usize> = heads.iter().map(|&h| doc.buffer.char_to_byte(h)).collect();
             let tree = doc.syntax();
-            let planned: Vec<weep_syntax::StatementEdit> = bytes
+            let planned: Vec<Option<weep_syntax::StatementEdit>> = bytes
                 .iter()
                 .map(|&at| weep_syntax::complete_statement(language, &text, tree, at, &unit))
                 .collect();
+            if planned.iter().all(Option::is_none) {
+                return None;
+            }
+            // A caret in a string or a comment stays where it is.
+            let planned = planned.into_iter().zip(&bytes).map(|(e, &at)| {
+                e.unwrap_or(weep_syntax::StatementEdit {
+                    range: at..at,
+                    text: String::new(),
+                    caret: 0,
+                })
+            });
             // Carets on one line make the same edit: it goes once.
             let mut edits: Vec<(Range<usize>, String, usize)> = Vec::new();
             let mut primary_edit = 0;
-            for (i, e) in planned.into_iter().enumerate() {
+            for (i, e) in planned.enumerate() {
                 let start = doc.buffer.byte_to_char(e.range.start);
                 let end = doc.buffer.byte_to_char(e.range.end);
                 let caret = e.text[..e.caret].chars().count();
@@ -2667,8 +2678,12 @@ impl EditorView {
                     primary_edit = ix;
                 }
             }
-            (edits, primary_edit)
+            Some((edits, primary_edit))
         });
+        // Every caret inside a string or a comment: nothing to finish.
+        let Some((edits, primary)) = planned else {
+            return;
+        };
         self.edit(cx, |c, b| {
             c.commit();
             c.replace_ranges_with_carets(b, edits, primary);
