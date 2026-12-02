@@ -125,6 +125,9 @@ impl Workspace {
     /// Asks for the file's inlay hints 250 ms after the last change, as for
     /// the semantic tokens and the code lenses.
     pub(super) fn request_inlay_hints(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if crate::workspace::manifest::is_manifest(path) {
+            return;
+        }
         let Some(number) = self.smart.inlay.wait(path) else {
             return;
         };

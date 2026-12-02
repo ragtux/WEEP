@@ -127,7 +127,7 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4. * m.zoom))
+        .rounded(px(m.button_radius))
         .cursor_pointer()
         // Above the caption's drag area, so a click is the button's.
         .occlude()
@@ -432,7 +432,6 @@ fn render_fleet(
             })
             .on_click(move |_, window, cx| f(ix, window, cx))
     };
-    let _ = (state.left_open, state.bottom_open, state.right_open);
     let name_color: Hsla = theme.text_primary;
     let title = div()
         .absolute()
@@ -499,6 +498,7 @@ fn render_fleet(
             d.child(
                 div()
                     .size(px(m.toolbar_button))
+                    .mr(px(m.toolbar_logo_margin))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -511,9 +511,33 @@ fn render_fleet(
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMainMenu), cx)),
             )
         })
-        .child(toggle(0, "weep/panel-left", "Toggle Left Panel"))
-        .child(toggle(1, "weep/panel-bottom", "Toggle Bottom Panel"))
-        .child(toggle(2, "weep/panel-right", "Toggle Right Panel"))
+        .child(toggle(
+            0,
+            if state.left_open {
+                "weep/panel-left-open"
+            } else {
+                "weep/panel-left"
+            },
+            "Toggle Left Panel",
+        ))
+        .child(toggle(
+            1,
+            if state.bottom_open {
+                "weep/panel-bottom-open"
+            } else {
+                "weep/panel-bottom"
+            },
+            "Toggle Bottom Panel",
+        ))
+        .child(toggle(
+            2,
+            if state.right_open {
+                "weep/panel-right-open"
+            } else {
+                "weep/panel-right"
+            },
+            "Toggle Right Panel",
+        ))
         .child(separator(theme, m))
         .child(
             icon_button("tools", "weep/grid", theme, m)

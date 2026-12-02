@@ -52,8 +52,8 @@ right — Fleet's islands at Fleet's sizes, in Fleet Dark's colors, on macOS.*
 Milestones M0 to M6 built, M7's first pass, M8 and M9 built. WEEP clones Fleet 1.48 as it behaves without
 Smart Mode first — the shell, the editor, Files, Goto, Search, Git, Terminal, Run, Settings,
 themes and keymaps — and then adds Smart Mode through language servers in place of Fleet's
-IntelliJ backend. The first Smart Mode pass is in, through rust-analyzer, which is also
-what Fleet's own Rust Smart Mode runs. Against the tables Fleet 1.48.261 ships, WEEP binds
+IntelliJ backend. Rust uses rust-analyzer, the same server as Fleet. Other languages
+share the same Smart Mode tools. Against the tables Fleet 1.48.261 ships, WEEP binds
 145 of its 203 default-chord action ids, reads 104 of its 430 `settings.json` keys and
 paints 199 of its 684 theme color keys. M9, the first step past Fleet, adds the Rust
 tools Fleet lacks, after a probe of RustRover: a test runner, call hierarchy, a Cargo
@@ -81,7 +81,8 @@ next and all occurrences, Alt+click), find and replace with case, word and regex
 folding with the gutter chevrons and sticky lines, expand and shrink selection, bracket
 matching, indent guides, soft wrap, the indenter and auto-pairs, `.editorconfig`, trailing
 space trimming, autosave, line-ending and case commands, and paste from history.
-Highlighting is tree-sitter (Rust, JSON, TOML, Markdown) mapped onto Fleet's
+Highlighting is tree-sitter (Rust, C, C++, Go, JavaScript/JSX, TypeScript/TSX,
+JSON, TOML and Markdown) mapped onto Fleet's
 `textAttributes` keys, so a Fleet theme colors it unchanged.
 
 ## The tools
@@ -117,13 +118,34 @@ Highlighting is tree-sitter (Rust, JSON, TOML, Markdown) mapped onto Fleet's
 
 ## Smart Mode
 
-The lightning in the toolbar attaches a language server — rust-analyzer today, found on
-`PATH` or through rustup. With it on: diagnostics and quick fixes in the problems widget,
-semantic highlighting over tree-sitter's, completion with additional edits and snippets,
-parameter info, documentation on hover, go to declaration and type declaration, find
-usages, back and forward, inline rename across files, optimize imports, reformat and format
-on save, code vision, inlay hints. Other languages' servers are still ahead. The debugger runs over DAP through lldb-dap: breakpoints in the gutter, the Debug,
-Breakpoints and Debugger Console tools, stepping, watches and the floating debug panel.
+Click the lightning in the toolbar to enable Smart Mode. Opening files starts the
+appropriate servers for that workspace. Depending on the server, Smart Mode provides
+completion, parameter info, hover, diagnostics and quick fixes, navigation, cross-file
+rename, formatting, semantic highlighting, inlay hints and code vision.
+
+| Source | Language server | Debug adapter |
+| --- | --- | --- |
+| C and C++ | clangd | lldb-dap |
+| Go | gopls | Delve (`dlv dap`) |
+| Rust | rust-analyzer (also discovered through rustup) | lldb-dap |
+| JavaScript and TypeScript | typescript-language-server or vtsls | Microsoft js-debug with Node.js |
+| Python | pyright-langserver, basedpyright-langserver or pylsp | debugpy |
+| Lua | lua-language-server | lua-debug with its bundled Lua 5.4 |
+
+WEEP looks up tools on `PATH`. For JavaScript, install the TypeScript SDK alongside
+the language server. For debugging, set `WEEP_JS_DEBUG_PATH` to the extracted
+standalone js-debug directory or its `src/dapDebugServer.js`. Python uses the
+project's `.venv` when present. Additional server mappings are in
+[`weep-lsp/src/servers.rs`](crates/weep-lsp/src/servers.rs).
+
+Click the gutter to set a breakpoint. **Debug in Context** (Alt+Shift+R on Windows
+and Linux, Cmd+Alt+R on macOS) uses the configuration at the caret, a source
+runnable or the remembered debug target. With none selected it debugs the active
+source file. Standalone C/C++ and Rust files build with debug information in a
+temporary directory. Cargo projects use Cargo, and Go modules use the file's package.
+For a multi-file C++ build, point a `.fleet/run.json` command at the built executable.
+Node runs JavaScript directly and needs a runtime that supports the TypeScript used
+by the script.
 
 ## Measured against Fleet
 
@@ -183,8 +205,9 @@ right-click > Open.
 
 On Windows a release build is a GUI program with its icon and version resource
 (`crates/weep/build.rs`) and a static C runtime (`.cargo/config.toml`), so it needs no
-Visual C++ Redistributable; started from a terminal it still prints `--help` and its
-diagnostics there.
+Visual C++ Redistributable. When started from a terminal, the editor stays open after
+the terminal closes. `weep --help` prints to the terminal. Redirect stderr to a file
+to capture editor diagnostics.
 
 `weep --theme dark|dark_purple|light` picks a bundled theme; `--theme path.json` loads any
 Fleet-format theme, including one from `~/.config/JetBrains/Fleet/themes`. Settings come
@@ -209,13 +232,19 @@ from `~/.config/weep/keymaps/`. `weep --help` prints every flag.
 | `weep-terminal` | A shell on a PTY through `alacritty_terminal` |
 | `weep-run` | Fleet's `.fleet/run.json` and the processes it starts |
 | `weep-lsp` | A language server on its pipes: transport, requests, positions, edits, semantic tokens |
-| `weep-dap` | A debug adapter on its pipes: breakpoints, stepping, memory, disassembly, every thread's stack |
+| `weep-dap` | Debug adapters over stdio or loopback TCP, with breakpoints, stepping, variables, memory, disassembly and per-thread stacks |
 | `weep-cargo` | Cargo for the Rust tools: metadata, features, compiler messages, coverage |
 | `weep-crates` | `Cargo.toml` help from the crates.io index and cargo's own cache |
 
-Every crate but `weep` is free of gpui and tested on its own — git, the terminal, run and
-cargo against the real binaries, `weep-lsp` against a real rust-analyzer and `weep-dap`
-against a real lldb-dap.
+Every crate but `weep` is free of gpui and tested on its own — git, the terminal, run and cargo
+against real binaries. The LSP and DAP tests exercise installed servers and adapters.
+With the corresponding toolchains and adapters installed, these commands run the
+active-file build examples and the breakpoint, local variable and continue checks:
+
+```
+cargo test -p weep-run --test active_file -- --include-ignored
+cargo test -p weep-dap --test lldb language_smoke -- --ignored
+```
 
 ## Roadmap
 

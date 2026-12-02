@@ -48,13 +48,11 @@ impl Workspace {
         .detach();
     }
 
-    /// The server the hierarchy is asked of: the Rust one, ready.
+    /// The server that produced this tree also owns its opaque item data.
     fn hierarchy_server(&self) -> Option<usize> {
-        self.smart.servers.iter().position(|s| {
-            s.language == Language::Rust
-                && s.ready
-                && s.client.capabilities().is_some_and(h::provided)
-        })
+        self.smart
+            .hierarchy_server
+            .filter(|&ix| self.smart.servers.get(ix).is_some_and(|s| s.ready))
     }
 
     fn load_calls(
@@ -100,8 +98,22 @@ impl Workspace {
             self.jump_to_tool(Tool::CallHierarchy, window, cx);
             return;
         };
+        let server = located.server;
+        if !self.smart.servers[server]
+            .client
+            .capabilities()
+            .is_some_and(h::provided)
+        {
+            self.notify(
+                Level::Info,
+                "Call Hierarchy",
+                Some("The language server does not provide a call hierarchy".into()),
+                cx,
+            );
+            return;
+        }
         self.request::<h::CallHierarchyPrepare>(
-            located.server,
+            server,
             h::prepare_params(located.uri, located.position),
             move |this, result, cx| {
                 let items = result.map(|v| h::items(&v)).unwrap_or_default();
@@ -114,6 +126,7 @@ impl Workspace {
                     );
                     return;
                 };
+                this.smart.hierarchy_server = Some(server);
                 let tool = this.rust_tools.hierarchy.clone();
                 tool.update(cx, |t, cx| t.show(item, Direction::Callers, cx));
                 this.jump_to_tool_later(Tool::CallHierarchy, cx);

@@ -97,6 +97,14 @@ struct Queued {
 pub struct Client {
     name: String,
     child: Child,
+    socket_address: Option<crate::socket::Address>,
+    adapter: AdapterCommand,
+    /// js-debug's launcher stays connected while the target handles DAP
+    /// requests on its own connection.
+    launcher: Option<crate::socket::Connection>,
+    node_target: Option<(String, Value)>,
+    node_breakpoints: HashMap<PathBuf, Vec<SourceBreakpoint>>,
+    node_filters: Vec<String>,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
     stderr: Receiver<String>,
@@ -170,6 +178,9 @@ impl Client {
     ) -> Result<Client, String> {
         let wake: Wake = Arc::new(wake);
         let mut cmd = std::process::Command::new(&adapter.program);
+        if adapter.name == "lldb-dap" {
+            crate::adapters::lldb_environment(&mut cmd);
+        }
         cmd.args(&adapter.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -193,14 +204,35 @@ impl Client {
         let (out_tx, out_rx) = channel::<Vec<u8>>();
         let (in_tx, in_rx) = channel::<Incoming>();
         let (err_tx, err_rx) = channel::<String>();
-        transport::spawn_writer(Box::new(stdin), out_rx);
-        transport::spawn_reader(Box::new(stdout), in_tx, wake.clone());
+        let socket_address = if matches!(adapter.name.as_str(), "delve" | "js-debug") {
+            Some(crate::socket::announced(
+                stdout,
+                out_rx,
+                in_tx,
+                err_tx.clone(),
+                wake.clone(),
+            ))
+        } else {
+            transport::spawn_writer(Box::new(stdin), out_rx);
+            transport::spawn_reader(Box::new(stdout), in_tx, wake.clone());
+            None
+        };
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
         let attach = !matches!(start, Start::Launch(_));
         let entry_pending = matches!(&start, Start::Launch(l) if l.stop_on_entry);
         let mut client = Client {
             name: adapter.name.clone(),
             child,
+            socket_address,
+            adapter: adapter.clone(),
+            launcher: None,
+            node_target: None,
+            node_breakpoints: if adapter.name == "js-debug" {
+                breakpoints.iter().cloned().collect()
+            } else {
+                HashMap::new()
+            },
+            node_filters: Vec::new(),
             out: out_tx,
             incoming: in_rx,
             stderr: err_rx,
@@ -237,7 +269,7 @@ impl Client {
         client.write(
             None,
             "initialize",
-            protocol::initialize_arguments(),
+            protocol::initialize_arguments(adapter.adapter_id()),
             Pending::Initialize,
         );
         Ok(client)
@@ -658,6 +690,16 @@ impl Client {
     fn respond(&mut self, request_seq: i64, command: &str, result: Result<Value, String>) {
         let seq = self.next_seq;
         self.next_seq += 1;
+        Self::send_response(&self.out, seq, request_seq, command, result);
+    }
+
+    fn send_response(
+        out: &Sender<Vec<u8>>,
+        seq: i64,
+        request_seq: i64,
+        command: &str,
+        result: Result<Value, String>,
+    ) {
         let body = match result {
             Ok(body) => json!({
                 "seq": seq, "type": "response", "request_seq": request_seq,
@@ -668,7 +710,7 @@ impl Client {
                 "success": false, "command": command, "message": message,
             }),
         };
-        let _ = self.out.send(transport::frame(&body.to_string()));
+        let _ = out.send(transport::frame(&body.to_string()));
     }
 
     /// Everything that arrived since the last call; never blocks.
@@ -677,6 +719,27 @@ impl Client {
         while let Ok(line) = self.stderr.try_recv() {
             if !line.trim().is_empty() {
                 events.push(Event::Error(format!("{}: {line}", self.name)));
+            }
+        }
+        // The launcher owns the debuggee's output and session lifetime. Its
+        // launch response can arrive after the target has already stopped.
+        if let Some(launcher) = &self.launcher {
+            let reply = launcher.out.clone();
+            let messages: Vec<_> = launcher.incoming.try_iter().collect();
+            for message in messages {
+                match &message {
+                    Incoming::Event { event, .. } if event == "terminated" => {
+                        self.report_terminated(&mut events);
+                        self.kill_now();
+                    }
+                    Incoming::Event { event, .. } if event != "output" && event != "exited" => {}
+                    Incoming::Request { seq, command, .. } => {
+                        Self::send_response(&reply, self.next_seq, *seq, command,
+                            Err(format!("The Node launcher cannot start {command} while its target is active")));
+                        self.next_seq += 1;
+                    }
+                    _ => self.handle(message, &mut events),
+                }
             }
         }
         let mut closed = false;
@@ -692,6 +755,11 @@ impl Client {
         }
         if closed && self.phase != Phase::Over {
             // The adapter's stdout closed: it is gone, whatever it said.
+            if self.socket_address.is_some() {
+                // The standalone adapter can keep listening after a target
+                // closes its socket. Waiting for that process would hang.
+                self.kill_adapter();
+            }
             let _ = self.child.wait();
             self.phase = Phase::Over;
             self.fail_queued(&mut events);
@@ -771,11 +839,59 @@ impl Client {
                         return;
                     }
                 }
-                // startDebugging (child sessions) is not WEEP's yet.
+                if command == "startDebugging" && self.name == "js-debug" {
+                    if let Err(e) = self.start_node_target(seq, &arguments) {
+                        self.respond(seq, &command, Err(e));
+                    }
+                    return;
+                }
                 let message = format!("WEEP does not support the {command} request");
                 self.respond(seq, &command, Err(message));
             }
         }
+    }
+
+    fn start_node_target(&mut self, seq: i64, args: &Value) -> Result<(), String> {
+        if self.launcher.is_some() {
+            return Err("A Node.js target is already active".into());
+        }
+        let configuration = args
+            .get("configuration")
+            .filter(|v| v.is_object())
+            .ok_or("Missing child configuration")?
+            .clone();
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .filter(|r| matches!(*r, "launch" | "attach"))
+            .ok_or("Invalid child request")?;
+        let address = self
+            .socket_address
+            .as_ref()
+            .and_then(|a| a.get())
+            .ok_or("Missing adapter port")?;
+        let target =
+            crate::socket::child(*address, self.wake.clone()).map_err(|e| e.to_string())?;
+        self.respond(seq, "startDebugging", Ok(json!({})));
+        self.launcher = Some(crate::socket::Connection {
+            out: std::mem::replace(&mut self.out, target.out),
+            incoming: std::mem::replace(&mut self.incoming, target.incoming),
+        });
+        self.node_target = Some((request.into(), configuration));
+        self.phase = Phase::Initializing;
+        let rows = self.node_breakpoints.clone();
+        self.initial_breakpoints = rows
+            .into_iter()
+            .map(|(p, rows)| (self.allocate(), p, rows))
+            .collect();
+        self.set_exception_breakpoints(&self.node_filters.clone());
+        self.write(
+            None,
+            "initialize",
+            protocol::initialize_arguments("pwa-node"),
+            Pending::Initialize,
+        );
+        Ok(())
     }
 
     fn answered(
@@ -792,13 +908,29 @@ impl Client {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
+                    if let Some((request, args)) = self.node_target.take() {
+                        self.write(
+                            None,
+                            if request == "attach" {
+                                "attach"
+                            } else {
+                                "launch"
+                            },
+                            args,
+                            Pending::Launch,
+                        );
+                        return;
+                    }
                     // M10: the formatters of the toolchain chosen for the
                     // folder the debuggee starts in (an attach: WEEP's own).
-                    let mut init = match &self.start {
-                        Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
-                        _ => crate::rust_init_commands(),
-                    };
+                    let mut init = Vec::new();
                     if self.is_lldb() {
+                        init = match &self.start {
+                            Some(Start::Launch(launch)) => {
+                                crate::rust_init_commands_in(&launch.cwd)
+                            }
+                            _ => crate::rust_init_commands(),
+                        };
                         // lldb-dap gives a frame its file only when LLDB's
                         // setting would not show disassembly at the frame's
                         // pc. The default (`no-debuginfo`) looks the line up
@@ -814,7 +946,7 @@ impl Client {
                         Some(Start::Launch(launch)) => self.write(
                             None,
                             "launch",
-                            protocol::launch_arguments(&launch, &init),
+                            self.adapter.launch_arguments(&launch, &init),
                             Pending::Launch,
                         ),
                         Some(Start::Attach { pid }) => self.write(
@@ -1033,6 +1165,11 @@ impl Client {
             return;
         }
         for (id, path, rows) in std::mem::take(&mut self.initial_breakpoints) {
+            events.push(Event::ConfiguringBreakpoints {
+                id,
+                path: path.clone(),
+                lines: rows.iter().map(|b| b.line).collect(),
+            });
             let args = protocol::set_breakpoints_arguments(&path, &rows);
             self.write(
                 Some(id),
@@ -1073,6 +1210,10 @@ impl Client {
 
     /// Replaces the breakpoints of one file (an empty list clears them).
     pub fn set_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) -> RequestId {
+        if self.name == "js-debug" {
+            self.node_breakpoints
+                .insert(path.into(), breakpoints.to_vec());
+        }
         let args = protocol::set_breakpoints_arguments(path, breakpoints);
         self.request(
             "setBreakpoints",
@@ -1101,6 +1242,9 @@ impl Client {
     /// adapter offers ([`Event::ExceptionFilters`]) go out; answered by
     /// [`Response::SetExceptionBreakpoints`].
     pub fn set_exception_breakpoints(&mut self, filters: &[String]) -> RequestId {
+        if self.name == "js-debug" {
+            self.node_filters = filters.to_vec();
+        }
         self.request(
             "setExceptionBreakpoints",
             json!({ "filters": filters }),
@@ -1417,7 +1561,9 @@ impl Client {
         frame_id: Option<i64>,
         context: EvalContext,
     ) -> RequestId {
-        if let (Some(path), Some(frame_id)) = (eval::rust_path(expression), frame_id) {
+        if let (true, Some(path), Some(frame_id)) =
+            (self.is_lldb(), eval::rust_path(expression), frame_id)
+        {
             if eval::has_tuple_field(&path) {
                 let walk = Walk::new(expression, context, path);
                 return self.request(
@@ -1451,7 +1597,11 @@ impl Client {
     /// command goes behind that prefix: Fleet's "commands" mode, whatever
     /// the adapter's own mode (Xcode's lldb-dap, LLDB 2103).
     pub fn command(&mut self, command: &str, frame_id: Option<i64>) -> RequestId {
-        let line = format!("{COMMAND_ESCAPE}{}", command.trim());
+        let line = if self.is_lldb() {
+            format!("{COMMAND_ESCAPE}{}", command.trim())
+        } else {
+            command.trim().to_owned()
+        };
         let args = protocol::evaluate_arguments(&line, frame_id, EvalContext::Repl);
         let request = EvalRequest {
             expression: line,
@@ -1472,7 +1622,17 @@ impl Client {
         events: &mut Vec<Event>,
     ) {
         let Some(error) = error else {
-            let response = protocol::response(&Pending::Evaluate(request), body);
+            let command = self
+                .is_lldb()
+                .then(|| request.expression.strip_prefix(COMMAND_ESCAPE))
+                .flatten();
+            let command_echo = command.map(|line| format!("(lldb) {line}\n"));
+            let mut response = protocol::response(&Pending::Evaluate(request), body);
+            if let (Response::Evaluate { result, .. }, Some(echo)) = (&mut response, command_echo) {
+                if result.starts_with(&echo) {
+                    result.drain(..echo.len());
+                }
+            }
             events.push(Event::Response {
                 id,
                 result: Ok(response),
@@ -1480,7 +1640,7 @@ impl Client {
             return;
         };
         let cleaned = eval::clean_error(&error);
-        if self.phase == Phase::Configured {
+        if self.phase == Phase::Configured && self.is_lldb() {
             if let (Some(path), Some(frame_id)) =
                 (eval::rust_path(&request.expression), request.frame_id)
             {
@@ -1679,10 +1839,28 @@ impl Client {
 
     fn kill_now(&mut self) {
         if self.phase != Phase::Over {
-            let _ = self.child.kill();
+            self.kill_adapter();
             let _ = self.child.wait();
             self.phase = Phase::Over;
         }
+    }
+
+    fn kill_adapter(&mut self) {
+        #[cfg(windows)]
+        if matches!(self.name.as_str(), "js-debug" | "debugpy")
+            && self.child.try_wait().ok() == Some(None)
+        {
+            // Runtime managers (e.g. Volta) spawn the interpreter and wait
+            // for it. Terminate our owned descendants as well as the shim.
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = self.child.kill();
     }
 
     /// Kills the adapter without asking (the window closes);

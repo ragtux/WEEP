@@ -66,6 +66,83 @@ fn missing_adapter_message() -> String {
     format!("Debugging needs lldb-dap (or lldb-vscode) on PATH. {how}.")
 }
 
+/// Keep Fleet's command rows usable as ordinary Run configurations. For an
+/// interpreter, Debug needs its source file rather than the interpreter binary.
+fn command_target(command: &weep_run::Command) -> Result<(AdapterCommand, LaunchRequest), String> {
+    let path = command
+        .env
+        .iter()
+        .find(|(key, _)| key == "PATH" || cfg!(windows) && key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os("PATH"));
+    let program = command.program_path(path.as_deref());
+    let stem = program.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let (adapter, program, args) = match (stem, command.args.as_slice()) {
+        ("lua", [file, args @ ..]) if !file.starts_with('-') => {
+            let adapter = AdapterCommand::find_lua_debug()
+                .ok_or("Lua debugging needs the lua-debug adapter on PATH.")?;
+            (adapter, command.cwd.join(file), args)
+        }
+        ("lua", _) => return Err("Debug a Lua command as lua <script> [arguments].".into()),
+        ("python" | "python3", [file, args @ ..]) if !file.starts_with('-') => {
+            let venv = command.cwd.join(if cfg!(windows) {
+                ".venv/Scripts/python.exe"
+            } else {
+                ".venv/bin/python"
+            });
+            let runtime =
+                if venv.is_file() && matches!(command.program.as_str(), "python" | "python3") {
+                    venv
+                } else {
+                    program
+                };
+            (
+                AdapterCommand::debugpy(runtime),
+                command.cwd.join(file),
+                args,
+            )
+        }
+        ("python" | "python3", _) => {
+            return Err("Debug a Python command as python <script> [arguments].".into())
+        }
+        ("node" | "nodejs", [file, args @ ..]) if !file.starts_with('-') => (
+            AdapterCommand::find_js_debug(program)?,
+            command.cwd.join(file),
+            args,
+        ),
+        ("node" | "nodejs", _) => {
+            return Err("Debug a Node.js command as node <script> [arguments].".into())
+        }
+        ("go", [run, target, args @ ..]) if run == "run" && !target.starts_with('-') => {
+            if target.ends_with(".go") && args.first().is_some_and(|s| s.ends_with(".go")) {
+                return Err("Debug the package directory to include multiple Go files.".into());
+            }
+            let adapter = AdapterCommand::find_delve().ok_or("Go debugging needs dlv on PATH (go install github.com/go-delve/delve/cmd/dlv@latest).")?;
+            (adapter, command.cwd.join(target), args)
+        }
+        ("go", _) => {
+            return Err(
+                "Debug a Go command as go run <package directory or .go file> [arguments].".into(),
+            )
+        }
+        _ => (
+            AdapterCommand::find_lldb().ok_or_else(missing_adapter_message)?,
+            program,
+            command.args.as_slice(),
+        ),
+    };
+    Ok((
+        adapter,
+        LaunchRequest {
+            program,
+            args: args.to_vec(),
+            cwd: command.cwd.clone(),
+            env: command.env.clone(),
+            ..Default::default()
+        },
+    ))
+}
+
 impl Workspace {
     /// Debugs a row of run.json, and remembers it.
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
@@ -91,11 +168,7 @@ impl Workspace {
             );
             return false;
         }
-        let Some(adapter) = AdapterCommand::find_lldb() else {
-            self.notify_error("No debug adapter found", missing_adapter_message(), cx);
-            return false;
-        };
-        let env_file = Self::settings(cx)
+        let env_file = crate::settings::for_root(cx, &self.root)
             .run_environment_file()
             .map(|f| self.root.join(f));
         let command = match config.command(&self.root, env_file.as_deref()) {
@@ -116,6 +189,13 @@ impl Workspace {
         } else {
             None
         };
+        let (adapter, launch) = match command_target(&command) {
+            Ok(target) => target,
+            Err(e) => {
+                self.notify_error("Cannot debug", e, cx);
+                return false;
+            }
+        };
         let session = self.new_debug_session(config.name.clone(), cx);
         self.start_debug_run_tab(
             session.clone(),
@@ -125,26 +205,12 @@ impl Workspace {
         );
         match build {
             Some(build) => {
-                session.update(cx, |s, cx| s.build_then_start(build, adapter, cx));
+                session.update(cx, |s, cx| {
+                    s.build_then_start(crate::debugger::Build::Cargo(build), adapter, cx)
+                });
             }
             None => {
-                // A bare name is looked up on the row's PATH, else the app's.
-                let path = command
-                    .env
-                    .iter()
-                    .find(|(k, _)| k == "PATH")
-                    .map(|(_, v)| std::ffi::OsString::from(v))
-                    .or_else(|| std::env::var_os("PATH"));
-                let start = Start::Launch(LaunchRequest {
-                    program: command.program_path(path.as_deref()),
-                    args: command.args.clone(),
-                    cwd: command.cwd.clone(),
-                    env: command.env.clone(),
-                    stop_on_entry: false,
-                    // Fleet's run.json has no key for it.
-                    run_in_terminal: false,
-                });
-                session.update(cx, |s, cx| s.start(&adapter, start, cx));
+                session.update(cx, |s, cx| s.start(&adapter, Start::Launch(launch), cx));
             }
         }
         self.reveal_debug_tool(cx);
@@ -446,7 +512,54 @@ impl Workspace {
                 return;
             }
         }
-        self.open_run_popup(window, cx);
+        if !self.debug_active_file(cx) {
+            self.open_run_popup(window, cx);
+        }
+    }
+
+    /// Fall back to the open file when there is no configured or remembered debug target.
+    fn debug_active_file(&mut self, cx: &mut Context<Self>) -> bool {
+        use weep_run::source::{debug_target, SourceTarget};
+        let Some(editor) = self.active_editor().cloned() else {
+            return false;
+        };
+        let Some(path) = editor.read(cx).path(cx) else {
+            return false;
+        };
+        let target = match debug_target(&path, &self.root) {
+            Ok(Some(target)) => target,
+            Ok(None) => return false,
+            Err(e) => {
+                self.notify_error("Cannot prepare debug target", e.to_string(), cx);
+                return true;
+            }
+        };
+        if editor.read(cx).is_dirty(cx) && !self.write_editor(&editor, cx) {
+            return true;
+        }
+        match target {
+            SourceTarget::Configuration(config) => {
+                self.launch_debug(&config, cx);
+            }
+            SourceTarget::Compile(build) => {
+                let Some(adapter) = AdapterCommand::find_lldb() else {
+                    self.notify_error("No debug adapter found", missing_adapter_message(), cx);
+                    return true;
+                };
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let session = self.new_debug_session(name.clone(), cx);
+                self.start_debug_run_tab(session.clone(), name, "command".into(), cx);
+                session.update(cx, |s, cx| {
+                    s.build_then_start(crate::debugger::Build::Source(build), adapter, cx)
+                });
+                self.reveal_debug_tool(cx);
+            }
+        }
+        true
     }
 
     /// A gutter icon or the popup asked to debug configuration `ix`.

@@ -30,8 +30,9 @@ pub mod metrics {
     pub const TOOLBAR_GAP: f32 = 4.;
     /// Window edge to the logo's 24 px box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
-    /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
-    pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
+    /// Extra space after the logo, before the row of 28 px controls begins.
+    pub const TOOLBAR_LOGO_MARGIN: f32 = 2.;
+    pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 5.;
     pub const LOGO_SIZE: f32 = 24.;
     pub const ICON_SIZE: f32 = 16.;
     /// Windows caption buttons drawn into the toolbar: each 46.67 wide, the
@@ -75,22 +76,16 @@ pub mod metrics {
     pub const PANEL_MIN_HEIGHT: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
-    pub const PANEL_TAB_RADIUS: f32 = 6.;
-    /// A text panel tab's padding, selected or not: Fleet's tabs keep their
-    /// places when another is selected (M10 merged-tree pass, `git-fleet-git-tool`:
-    /// Files 14-56 around its label 21-49, the labels at 21, 67, 130.5, 168.5
-    /// with Files or Git selected). The selected-only 6 against 9 was the
-    /// batch 3 estimate.
-    pub const PANEL_TAB_PAD_X: f32 = 6.;
-    /// The extra room after a text tab: its box ends 5 before the next one's
-    /// (Files 56, Search's box from 61; Git's box 121 after Search's 116).
-    pub const PANEL_TAB_MARGIN_RIGHT: f32 = 3.;
-    /// A short label's tab is this wide with the label centred (Git: 121-157
-    /// around 130.5-147.5).
-    pub const PANEL_TAB_MIN_WIDTH: f32 = 36.;
-    pub const PANEL_TAB_GAP: f32 = 2.;
-    /// The `+` box sits 4 after the last tab (its glyph is 21.3 past History's text).
+    pub const PANEL_TAB_RADIUS: f32 = if cfg!(windows) { 4. } else { 6. };
+    pub const PANEL_TAB_BORDER: f32 = if cfg!(windows) { 2. } else { 1. };
+    pub const PANEL_TAB_PAD_X: f32 = if cfg!(windows) { 5. } else { 6. };
+    pub const PANEL_TAB_MARGIN_RIGHT: f32 = if cfg!(windows) { 0. } else { 3. };
+    pub const PANEL_TAB_MIN_WIDTH: f32 = if cfg!(windows) { 0. } else { 36. };
+    pub const PANEL_TAB_GAP: f32 = if cfg!(windows) { 4. } else { 2. };
+    /// Gap between the last panel tab and the add button.
     pub const PANEL_TAB_PLUS_GAP: f32 = 4.;
+    pub const PANEL_TAB_ICON_GAP: f32 = 4.;
+    pub const PANEL_TAB_CLOSE_MARGIN: f32 = if cfg!(windows) { 0. } else { 8. / 3. };
     pub const PANEL_HEADER_PAD_TOP: f32 = 6.;
     pub const PANEL_HEADER_PAD_BOTTOM: f32 = 5.;
     pub const PANEL_PAD_X: f32 = 6.;
@@ -117,20 +112,11 @@ pub mod metrics {
     /// arrives behind the scrolled view (estimate, as are its size and inset).
     pub const SCROLL_TO_BOTTOM_SIZE: f32 = 28.;
     pub const SCROLL_TO_BOTTOM_MARGIN: f32 = 12.;
-    /// A terminal's panel tab (batch 9): the tool icon 6 in (16 px, its
-    /// ink at 389.33 in a tab whose border starts at 381.33), the label 4
-    /// after it, then a 16 px close box flush with the tab's right border
-    /// (the cross's ink at 468-476, the border at 480-481.33). The next tab's
-    /// border and the `+` both sit 2.67 further than after a text tab.
-    pub const PANEL_TAB_ICON_PAD: f32 = 6.;
-    pub const PANEL_TAB_ICON_GAP: f32 = 4.;
-    pub const PANEL_TAB_CLOSE_MARGIN: f32 = 8. / 3.;
-    /// An empty panel: a 24 px icon, 20, the 16 px title on a 20 line, 6, the
+    /// An empty panel: a 24 px icon, 20, the tool title on a 20 px line, 6, the
     /// 13 px description on a 16 line, 10, a 24 px button; left-aligned in a box
     /// inset 15 % of the island's width, vertically centred (batch 2).
     pub const EMPTY_PANEL_ICON: f32 = 24.;
     pub const EMPTY_PANEL_GAP_ICON: f32 = 20.;
-    pub const EMPTY_PANEL_TITLE_SIZE: f32 = 16.;
     pub const EMPTY_PANEL_TITLE_LINE: f32 = 20.;
     pub const EMPTY_PANEL_GAP_TITLE: f32 = 6.;
     pub const EMPTY_PANEL_TEXT_LINE: f32 = 16.;
@@ -256,7 +242,7 @@ pub mod metrics {
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
-    pub const EDITOR_TAB_RADIUS: f32 = 6.;
+    pub const EDITOR_TAB_RADIUS: f32 = if cfg!(windows) { 4. } else { 6. };
     /// The selected tab's border: 1 px on whole device pixels (`device_line`), which is 2
     /// device px both at 1.5 (the 1.33 logical of the Windows probe) and at 2 (1 logical:
     /// Linux, M10 pass, `editor`, where 1.33 drew 3 device px against Fleet's 2).
@@ -284,9 +270,6 @@ pub mod metrics {
     pub const GUTTER_NUMBER_RIGHT: f32 = 36.;
     pub const GUTTER_WIDTH: f32 = 62.;
     pub const GUTTER_NUMBER_LEFT: f32 = 12.;
-    pub const EDITOR_FONT_SIZE: f32 = 13.;
-    /// 33 device px at 1.5 (Windows probe); 60 at 2.76 (KDE probe) agrees with 22.
-    pub const EDITOR_LINE_HEIGHT: f32 = 22.;
     /// Lines of empty space the editor scrolls past its end: Fleet's thumb for a
     /// 38-line file in a 696 px view was 523 px, which fits 4 lines (Windows probe).
     pub const EDITOR_OVERSCROLL_LINES: f32 = 4.;
@@ -297,10 +280,10 @@ pub mod metrics {
     pub const EDITOR_SCROLL_MARGIN_TOP_LINES: f32 = 1.;
     pub const EDITOR_SCROLL_MARGIN_BOTTOM_LINES: f32 = 2.;
     pub const CARET_WIDTH: f32 = 2.;
-    /// Batch 5: each selected row is its own rounded rectangle; an empty
-    /// selected row shows a short stub at the text start.
+    /// Corners along the outline of selected text. Selecting a line break
+    /// on an empty row leaves a narrow strip between its neighbors.
     pub const SELECTION_RADIUS: f32 = 3.33;
-    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 3.33;
+    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 4.;
     /// The identifier-under-caret box is 0.67 in from the line's top and bottom
     /// with about 2 px of rounding (batch 5).
     pub const OCCURRENCE_INSET: f32 = 0.67;
@@ -589,7 +572,7 @@ pub mod metrics {
     /// two equal blocks; the lower one's texts and buttons start 22 in.
     /// Then 8.67 to the 24 px Commit button, 12 to the 24 px "Changed files"
     /// header, 2 to the first 26 px row; in a row the glyph ends 16.67 in,
-    /// the icon is centred 34 in, the name starts 46.67 in, the 14.67 px
+    /// the icon is centred 34 in, the name starts 46.67 in, the
     /// checkbox ends 12.67 before the island's edge. A 2 px gap splits the
     /// island; under it "Unsynced commits" on a 24 line 8 down, the 24.67 px
     /// Push button 13.33 lower, the branch chip (21.33 tall, 40–81) 24 lower,
@@ -610,7 +593,10 @@ pub mod metrics {
     pub const GIT_ICON_X: f32 = 34.;
     pub const GIT_NAME_X: f32 = 46.67;
     pub const GIT_OLD_NAME_GAP: f32 = 6.67;
-    pub const GIT_CHECKBOX: f32 = 14.67;
+    /// At 110% on a 1x display the square is 15 device pixels with an
+    /// 11-pixel centre. At 120% it is 17 with a 13-pixel centre.
+    pub const CHECKBOX_SIZE: f32 = 14.;
+    pub const CONTROL_BORDER: f32 = 2.;
     pub const GIT_CHECKBOX_RIGHT: f32 = 6.67;
     pub const GIT_SPLIT_GAP: f32 = 2.;
     pub const GIT_UNSYNCED_TOP: f32 = 8.;
@@ -1023,7 +1009,11 @@ pub mod metrics {
     pub const SCROLLBAR_THUMB_MIN: f32 = 24.;
     /// The popup's own scrollbar is narrower (batch 2).
     pub const POPUP_SCROLLBAR_THUMB: f32 = 4.67;
-    pub const UI_FONT_SIZE: f32 = 13.;
+    pub const UI_FONT_SIZE: f32 = if cfg!(target_os = "windows") {
+        12.5
+    } else {
+        13.
+    };
     /// 42 device px at 1.5 (Windows probe).
     pub const STATUS_BAR_HEIGHT: f32 = 28.;
     pub const STATUS_PAD_X: f32 = 8.;
@@ -1031,20 +1021,22 @@ pub mod metrics {
     pub const STATUS_PAD_RIGHT: f32 = 4.;
     pub const STATUS_GAP: f32 = 12.;
     /// A popup (the `+` tool chooser, batch 2): 1 px border, 6 px padding, a 24 px
-    /// search field, 6, a separator, 6, 28 px rows with an 8 px left pad, a 16 px
-    /// icon and a 4 px gap. Width 166, height capped at 316.67 (estimate: fixed).
+    /// search field, 6, a separator, 6, then rows with an 8 px left pad, a 16 px
+    /// icon and a 4 px gap. At 110% each row is 32 px and the popup is 345 px tall.
     pub const POPUP_RADIUS: f32 = 6.;
     pub const POPUP_PAD: f32 = 6.;
     pub const POPUP_FIELD_HEIGHT: f32 = 24.;
-    pub const POPUP_ROW_HEIGHT: f32 = 28.;
+    pub const POPUP_ROW_HEIGHT: f32 = 29.;
     pub const POPUP_ROW_PAD_X: f32 = 8.;
     pub const POPUP_ROW_ICON_GAP: f32 = 4.;
     pub const POPUP_ROW_RADIUS: f32 = 4.;
     pub const POPUP_WIDTH: f32 = 166.;
-    pub const POPUP_MAX_HEIGHT: f32 = 316.67;
+    pub const POPUP_MAX_HEIGHT: f32 = 314.;
     /// The popup opens 2 px below the tab row, its left edge on the `+` glyph's
     /// left edge, 8 px into the 28 px box (batch 2: popup at 233.3, glyph at 234).
     pub const POPUP_OFFSET_Y: f32 = 2.;
+    /// Four physical pixels from the Open Tool button at 110% zoom.
+    pub const BUTTON_MENU_GAP: f32 = 3.67;
     pub const POPUP_OFFSET_X: f32 = 8.;
     /// The popup's shadow, heavier below. Fleet on Linux (M10 merged-tree pass,
     /// `goto-fleet-tools`, `confirm-fleet-delete-folder`): it fades out 5.5
@@ -1088,12 +1080,13 @@ pub mod metrics {
     pub const GOTO_ROW_HEIGHT: f32 = 24.;
     pub const GOTO_TAB_HEIGHT: f32 = 28.;
     pub const GOTO_TAB_PAD_X: f32 = 8.;
-    pub const GOTO_TAB_GAP: f32 = 6.;
+    pub const GOTO_TAB_GAP: f32 = 4.;
     pub const GOTO_TAB_TOP: f32 = 5.33;
     pub const GOTO_TAB_FIELD_GAP: f32 = 10.;
     pub const GOTO_PAD: f32 = 8.;
     pub const GOTO_CHIP_HEIGHT: f32 = 24.;
-    pub const GOTO_CHIP_GAP: f32 = 10.67;
+    pub const GOTO_CHIP_MIN_WIDTH: f32 = 60.;
+    pub const GOTO_CHIP_GAP: f32 = 8.;
     pub const GOTO_CHIP_TOP_GAP: f32 = 6.;
     pub const GOTO_BLOCK_GAP: f32 = 8.;
     pub const GOTO_LIST_FIELD_GAP: f32 = 10.;
@@ -1118,6 +1111,8 @@ pub mod metrics {
     /// Estimates left in the Goto panel: the preview box's radius and its
     /// breadcrumb footer, the Symbols in File tree's indent per level.
     pub const GOTO_PREVIEW_RADIUS: f32 = 6.;
+    /// Space above the first preview row and after its line number.
+    pub const GOTO_PREVIEW_INSET: f32 = 6.;
     pub const GOTO_PREVIEW_FOOTER: f32 = 24.;
     pub const GOTO_TREE_INDENT: f32 = 24.;
     /// A key-cap hint (`shortcut.*`): 20 tall, 4 px padding, radius 3 (estimate).
@@ -1320,22 +1315,22 @@ pub mod metrics {
     /// the editor island holding a 720 px column centred in it. The search field
     /// (28, with the 2 px ring) has its top at y 116 in the 1280×800 window, 40
     /// under the top of WEEP's pane body (Fleet's tab row ends 8 lower than
-    /// WEEP's strip, so this is 32 under Fleet's); 18 under it the scope row (a
-    /// 28 px "Global" chip in the `tab.*.selectedFocused` colours, the workspace
-    /// name 16 after it, "Plugins" at the right); 8.67 under that a 1 px
+    /// WEEP's strip, so this is 32 under Fleet's); 18 under it the scope row
+    /// (Global and the workspace use the panel tab metrics, with Plugins at
+    /// the right); 8 under that a 1 px
     /// separator. Below: a 200 px section tree of 34 px rows (32 px wash, labels
     /// 35.33 in, children 16.67 further) starting 30 under the separator, and
-    /// 26 to its right the content: a 20 px section title 24 under the separator
-    /// on a 32 line, 12 to a card (`background.secondary`, 494.67 wide, 9.33 px
-    /// top and bottom padding) of 40 px rows whose labels start 26.67 in; the
-    /// 24 px controls end 40 before the card's right edge and start 108 after
+    /// 26 to its right the content: a 19 px section title 28 under the separator
+    /// on a 32 line, 8 to a card (`background.secondary`, 494 wide, 8 px
+    /// top and bottom padding) of 40 px rows whose labels start 26 in; the
+    /// controls end 40 before the card's right edge and start 108 after
     /// the label column or 10 after a longer label; a 15 px group title on a
     /// 32 line, 8.67 under the card's padding or a 16 px spacer after the
     /// previous group, 1.33 above its first row (the three read off page 3:
     /// card top to first control centre 71.33, row centre to title centre
-    /// 60.67, title centre to row centre 37.33); 16 px checkboxes with the
-    /// label 8 after, a description line of 17 under it; cards 20.67 apart
-    /// before the next title; the content scrolls under the fixed tree with a
+    /// 60.67, title centre to row centre 37.33); checkboxes with the
+    /// label 8 after, a description line of 17 under it; successive cards have
+    /// a 65 px gap containing the section title. The content scrolls beside the fixed tree with a
     /// 6 px scrollbar at the card's right edge.
     pub const SETTINGS_COLUMN_WIDTH: f32 = 720.;
     /// M10: in a pane narrower than the column plus twice this, the column
@@ -1356,7 +1351,7 @@ pub mod metrics {
     pub const SETTINGS_SCOPE_CHIP_GAP: f32 = 4.;
     pub const SETTINGS_TREE_LINK_GAP: f32 = 24.;
     pub const SETTINGS_TREE_LINK_PAD: f32 = 16.;
-    pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
+    pub const SETTINGS_SEPARATOR_GAP: f32 = if cfg!(windows) { 8. } else { 8.67 };
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
     pub const SETTINGS_TREE_TOP: f32 = 30.;
     pub const SETTINGS_TREE_ROW: f32 = 34.;
@@ -1365,20 +1360,21 @@ pub mod metrics {
     pub const SETTINGS_TREE_CHEVRON_X: f32 = 15.33;
     pub const SETTINGS_TREE_INDENT: f32 = 16.67;
     pub const SETTINGS_CONTENT_GAP: f32 = 26.;
-    pub const SETTINGS_TITLE_TOP: f32 = 24.;
-    pub const SETTINGS_TITLE_SIZE: f32 = 20.;
+    pub const SETTINGS_TITLE_TOP: f32 = 28.;
+    pub const SETTINGS_TITLE_SIZE: f32 = 19.;
     pub const SETTINGS_TITLE_LINE: f32 = 32.;
-    pub const SETTINGS_TITLE_GAP: f32 = 12.;
+    pub const SETTINGS_TITLE_GAP: f32 = 8.;
     pub const SETTINGS_TITLE_PAD_X: f32 = 4.;
-    pub const SETTINGS_CARD_PAD: f32 = 9.33;
+    pub const SETTINGS_CARD_PAD: f32 = 8.;
     pub const SETTINGS_CARD_PAD_RIGHT: f32 = 40.;
-    pub const SETTINGS_CARD_PAD_X: f32 = 26.67;
+    pub const SETTINGS_CARD_PAD_X: f32 = 26.;
     pub const SETTINGS_CARD_RADIUS: f32 = 8.;
     pub const SETTINGS_ROW: f32 = 40.;
     pub const SETTINGS_LABEL_WIDTH: f32 = 108.;
     pub const SETTINGS_LABEL_GAP: f32 = 10.;
     pub const SETTINGS_CONTROL_WIDTH: f32 = 320.;
-    pub const SETTINGS_CONTROL_HEIGHT: f32 = 24.;
+    /// Requested 24-device-pixel height at 110% zoom on a 1x display.
+    pub const SETTINGS_CONTROL_HEIGHT: f32 = 22.;
     pub const SETTINGS_CONTROL_PAD_X: f32 = 6.;
     pub const SETTINGS_GROUP_TITLE_SIZE: f32 = 15.;
     pub const SETTINGS_GROUP_TITLE_LINE: f32 = 32.;
@@ -1386,11 +1382,9 @@ pub mod metrics {
     pub const SETTINGS_GROUP_TOP: f32 = 8.67;
     pub const SETTINGS_GROUP_SPACER: f32 = 16.;
     pub const SETTINGS_SCROLLBAR: f32 = 6.;
-    pub const SETTINGS_SCOPE_PAD_X: f32 = 8.67;
-    pub const SETTINGS_CHECKBOX: f32 = 16.;
     pub const SETTINGS_CHECKBOX_GAP: f32 = 8.;
     pub const SETTINGS_DESCRIPTION_LINE: f32 = 17.;
-    pub const SETTINGS_CARD_GAP: f32 = 20.67;
+    pub const SETTINGS_SECTION_TOP: f32 = 25.;
     /// The modified-value bar (ninth pass): 2 wide at the card's left edge, 24
     /// tall on the row. The dropdown list: 2.33 outside the control each side,
     /// 3.33 under it, 4.67 padding, rows 26.67 apart with a 24 px wash.
@@ -1571,7 +1565,15 @@ macro_rules! scaled_metrics {
 
         impl Metrics {
             pub fn at(zoom: f32) -> Metrics {
-                Metrics { zoom, $($field: metrics::$konst * zoom,)* }
+                let mut m = Metrics { zoom, $($field: metrics::$konst * zoom,)* };
+                // Keep the compact Windows UI face on half-pixel steps as it zooms.
+                #[cfg(target_os = "windows")]
+                {
+                    m.ui_font_size = (m.ui_font_size * 2.).round() / 2.;
+                }
+                // Fleet's Files list has a 26 px pitch at 100% and 28 px at 110%.
+                m.tree_row_height = m.tree_row_height.floor();
+                m
             }
         }
     };
@@ -1582,6 +1584,7 @@ scaled_metrics!(
     toolbar_button = TOOLBAR_BUTTON,
     toolbar_gap = TOOLBAR_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
+    toolbar_logo_margin = TOOLBAR_LOGO_MARGIN,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
     logo_size = LOGO_SIZE,
     icon_size = ICON_SIZE,
@@ -1601,10 +1604,13 @@ scaled_metrics!(
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
+    panel_tab_border = PANEL_TAB_BORDER,
     panel_tab_margin_right = PANEL_TAB_MARGIN_RIGHT,
     panel_tab_min_width = PANEL_TAB_MIN_WIDTH,
     panel_tab_gap = PANEL_TAB_GAP,
     panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
+    panel_tab_icon_gap = PANEL_TAB_ICON_GAP,
+    panel_tab_close_margin = PANEL_TAB_CLOSE_MARGIN,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
     panel_header_pad_bottom = PANEL_HEADER_PAD_BOTTOM,
     panel_pad_x = PANEL_PAD_X,
@@ -1614,12 +1620,8 @@ scaled_metrics!(
     terminal_wheel_line_px = TERMINAL_WHEEL_LINE_PX,
     scroll_to_bottom_size = SCROLL_TO_BOTTOM_SIZE,
     scroll_to_bottom_margin = SCROLL_TO_BOTTOM_MARGIN,
-    panel_tab_icon_pad = PANEL_TAB_ICON_PAD,
-    panel_tab_icon_gap = PANEL_TAB_ICON_GAP,
-    panel_tab_close_margin = PANEL_TAB_CLOSE_MARGIN,
     empty_panel_icon = EMPTY_PANEL_ICON,
     empty_panel_gap_icon = EMPTY_PANEL_GAP_ICON,
-    empty_panel_title_size = EMPTY_PANEL_TITLE_SIZE,
     empty_panel_title_line = EMPTY_PANEL_TITLE_LINE,
     empty_panel_gap_title = EMPTY_PANEL_GAP_TITLE,
     empty_panel_text_line = EMPTY_PANEL_TEXT_LINE,
@@ -1658,8 +1660,6 @@ scaled_metrics!(
     gutter_number_right = GUTTER_NUMBER_RIGHT,
     gutter_width = GUTTER_WIDTH,
     gutter_number_left = GUTTER_NUMBER_LEFT,
-    editor_font_size = EDITOR_FONT_SIZE,
-    editor_line_height = EDITOR_LINE_HEIGHT,
     caret_width = CARET_WIDTH,
     selection_radius = SELECTION_RADIUS,
     selection_empty_line_width = SELECTION_EMPTY_LINE_WIDTH,
@@ -1812,7 +1812,8 @@ scaled_metrics!(
     git_icon_x = GIT_ICON_X,
     git_name_x = GIT_NAME_X,
     git_old_name_gap = GIT_OLD_NAME_GAP,
-    git_checkbox = GIT_CHECKBOX,
+    checkbox_size = CHECKBOX_SIZE,
+    control_border = CONTROL_BORDER,
     git_checkbox_right = GIT_CHECKBOX_RIGHT,
     git_split_gap = GIT_SPLIT_GAP,
     git_unsynced_top = GIT_UNSYNCED_TOP,
@@ -2059,6 +2060,7 @@ scaled_metrics!(
     popup_row_radius = POPUP_ROW_RADIUS,
     popup_width = POPUP_WIDTH,
     popup_max_height = POPUP_MAX_HEIGHT,
+    button_menu_gap = BUTTON_MENU_GAP,
     popup_offset_y = POPUP_OFFSET_Y,
     popup_offset_x = POPUP_OFFSET_X,
     popup_shadow_blur = POPUP_SHADOW_BLUR,
@@ -2082,6 +2084,7 @@ scaled_metrics!(
     goto_tab_top = GOTO_TAB_TOP,
     goto_tab_field_gap = GOTO_TAB_FIELD_GAP,
     goto_chip_height = GOTO_CHIP_HEIGHT,
+    goto_chip_min_width = GOTO_CHIP_MIN_WIDTH,
     goto_chip_gap = GOTO_CHIP_GAP,
     goto_chip_top_gap = GOTO_CHIP_TOP_GAP,
     goto_block_gap = GOTO_BLOCK_GAP,
@@ -2099,6 +2102,7 @@ scaled_metrics!(
     goto_buttons_pad = GOTO_BUTTONS_PAD,
     goto_button_gap = GOTO_BUTTON_GAP,
     goto_preview_radius = GOTO_PREVIEW_RADIUS,
+    goto_preview_inset = GOTO_PREVIEW_INSET,
     goto_preview_footer = GOTO_PREVIEW_FOOTER,
     goto_tree_indent = GOTO_TREE_INDENT,
     shortcut_height = SHORTCUT_HEIGHT,
@@ -2228,11 +2232,9 @@ scaled_metrics!(
     settings_group_top = SETTINGS_GROUP_TOP,
     settings_group_spacer = SETTINGS_GROUP_SPACER,
     settings_scrollbar = SETTINGS_SCROLLBAR,
-    settings_scope_pad_x = SETTINGS_SCOPE_PAD_X,
-    settings_checkbox = SETTINGS_CHECKBOX,
     settings_checkbox_gap = SETTINGS_CHECKBOX_GAP,
     settings_description_line = SETTINGS_DESCRIPTION_LINE,
-    settings_card_gap = SETTINGS_CARD_GAP,
+    settings_section_top = SETTINGS_SECTION_TOP,
     settings_modified_width = SETTINGS_MODIFIED_WIDTH,
     settings_modified_height = SETTINGS_MODIFIED_HEIGHT,
     settings_options_overhang = SETTINGS_OPTIONS_OVERHANG,
@@ -2308,14 +2310,25 @@ scaled_metrics!(
 impl Global for Metrics {}
 
 impl Metrics {
-    /// The editor's text metrics for the settings: `editor.fontSize` times the
-    /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
+    /// Snap the visible fields and checkbox outlines after both zoom and
+    /// monitor scaling. Flex positions and padding keep their subpixel sizes.
+    pub fn for_controls(mut self, scale: f32) -> Self {
+        let snap = |size: f32| (size * scale).round().max(1.) / scale;
+        self.control_border = snap(self.control_border);
+        self.checkbox_size = snap(self.checkbox_size);
+        // Keep the measured 24 px field at 100% and 110%. Smaller zoom levels
+        // still scale down, while larger ones grow past that size.
+        self.settings_control_height =
+            snap(self.settings_control_height.max(24. * self.zoom.min(1.)));
+        self
+    }
+
+    /// Round the baseline distance after applying the configured spacing and zoom.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
         let font_size = settings.editor_font_size() * self.zoom;
-        let line_height = match settings.editor_line_spacing() {
-            Some(spacing) => (font_size * spacing).round(),
-            None => (font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE).round(),
-        };
+        let line_height = (font_size * settings.editor_line_spacing().unwrap_or(1.7))
+            .round()
+            .max(1.);
         (font_size, line_height)
     }
 
@@ -2669,6 +2682,7 @@ pub struct Theme {
     // button.primary.*, button.secondary.*, toggleButton.on.*
     pub button_primary_bg: Hsla,
     pub button_primary_bg_hovered: Hsla,
+    pub button_primary_bg_pressed: Hsla,
     pub button_primary_text: Hsla,
     pub button_secondary_bg: Hsla,
     pub button_secondary_bg_hovered: Hsla,
@@ -2738,6 +2752,7 @@ pub struct Theme {
     // button.dangerous.*
     pub button_dangerous_bg: Hsla,
     pub button_dangerous_bg_hovered: Hsla,
+    pub button_dangerous_bg_pressed: Hsla,
     pub button_dangerous_text: Hsla,
     // button.<kind>.focusBorder and .focusOutline: a focused button's 1 px
     // inner border and the 2 px ring outside it (M10 pass, the confirm dialog)
@@ -2752,6 +2767,7 @@ pub struct Theme {
     // dropdown.*, checkbox.* (the Settings tool's controls)
     pub dropdown_bg: Hsla,
     pub dropdown_border: Hsla,
+    pub dropdown_border_hovered: Hsla,
     pub dropdown_text: Hsla,
     pub checkbox_on_bg: Hsla,
     pub checkbox_off_bg: Hsla,
@@ -3297,6 +3313,10 @@ impl Theme {
                 Color::rgb(0x18, 0x68, 0xCB),
             ),
             button_primary_text: c("button.primary.text.default", Color::rgb(0xFF, 0xFF, 0xFF)),
+            button_primary_bg_pressed: c(
+                "button.primary.background.pressed",
+                Color::rgb(0x1D, 0x61, 0xBA),
+            ),
             button_secondary_bg: c(
                 "button.secondary.background.default",
                 text_primary.with_alpha(0x21),
@@ -3408,6 +3428,10 @@ impl Theme {
                 "button.dangerous.background.hovered",
                 Color::rgb(0xC7, 0x2C, 0x49),
             ),
+            button_dangerous_bg_pressed: c(
+                "button.dangerous.background.pressed",
+                Color::rgb(0xB3, 0x45, 0x45),
+            ),
             button_dangerous_text: c(
                 "button.dangerous.text.default",
                 Color::rgb(0xFF, 0xFF, 0xFF),
@@ -3439,6 +3463,7 @@ impl Theme {
             popup_close_icon: c("popup.closeIcon.default", text_primary.with_alpha(0x43)),
             dropdown_bg: c("dropdown.background.default", text_primary.with_alpha(0x16)),
             dropdown_border: c("dropdown.border.default", Color::rgb(0x3E, 0x41, 0x47)),
+            dropdown_border_hovered: c("dropdown.border.hovered", Color::rgb(0x4C, 0x51, 0x57)),
             dropdown_text: c("dropdown.text.default", text_primary),
             checkbox_on_bg: c(
                 "checkbox.on.background.default",
@@ -3491,9 +3516,54 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
     px((width * scale).round().max(1.) / scale)
 }
 
+/// File tabs and Settings fields use a full second device pixel at 110%.
+pub fn outward_stroke(window: &Window, width: f32) -> Pixels {
+    let scale = window.scale_factor();
+    px((width * scale).ceil().max(1.) / scale)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_ui_type_uses_the_measured_small_zoom_sizes() {
+        for (zoom, size) in [(1., 12.5), (1.1, 14.), (1.2, 15.)] {
+            assert_eq!(Metrics::at(zoom).ui_font_size, size);
+        }
+    }
+
+    #[test]
+    fn file_tree_and_editor_pitch_at_common_zooms() {
+        let defaults = weep_settings::Settings::parse(r#"{"editor.fontSize":15}"#).unwrap();
+        let explicit =
+            weep_settings::Settings::parse(r#"{"editor.fontSize":15,"editor.lineSpacing":1.7}"#)
+                .unwrap();
+        for (zoom, tree, editor) in [(1., 26., 26.), (1.1, 28., 28.), (1.2, 31., 31.)] {
+            let m = Metrics::at(zoom);
+            assert_eq!(m.tree_row_height, tree);
+            assert_eq!(m.editor_text(&defaults).1, editor);
+            assert_eq!(m.editor_text(&explicit), m.editor_text(&defaults));
+        }
+    }
+
+    #[test]
+    fn control_dimensions_follow_zoom_and_monitor_scale() {
+        for (zoom, scale, field, checkbox, border, inner) in [
+            (1.0, 1.0, 24, 14, 2, 10),
+            (1.1, 1.0, 24, 15, 2, 11),
+            (1.2, 1.0, 26, 17, 2, 13),
+            (1.1, 1.5, 36, 23, 3, 17),
+        ] {
+            let m = Metrics::at(zoom).for_controls(scale);
+            let device = |n: f32| (n * scale).round() as i32;
+            assert_eq!(device(m.settings_control_height), field);
+            assert_eq!(device(m.checkbox_size), checkbox);
+            assert_eq!(device(m.control_border), border);
+            assert_eq!(device(m.checkbox_size - 2. * m.control_border), inner);
+        }
+    }
 
     #[test]
     fn every_bundled_theme_loads() {

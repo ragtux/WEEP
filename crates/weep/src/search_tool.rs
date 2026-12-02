@@ -19,7 +19,7 @@
 use crate::actions::{GoToNextHistoryItem, GoToPrevHistoryItem, PopupDown, PopupUp};
 use crate::assets::{file_icon, icon};
 use crate::input::{InputEvent, TextInput};
-use crate::settings::AppSettings;
+use crate::settings::{self, Scope};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics, Metrics, Theme};
 use gpui::{
@@ -210,7 +210,7 @@ impl SearchTool {
     }
 
     fn options(&self, cx: &App) -> GrepOptions {
-        let settings = &cx.global::<AppSettings>().settings;
+        let settings = settings::scoped(&self.root, Scope::Project, cx);
         GrepOptions {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
@@ -940,10 +940,23 @@ pub fn toggle_button(
     } else {
         (theme.toggle_off_text, theme.toggle_off_text_hovered)
     };
-    div()
-        .id(id)
+    toggle_surface(id, on, theme, m)
         .w(px(m.find_bar_toggle))
         .h(px(m.find_bar_toggle))
+        .when(!on, |d| d.border_color(gpui::transparent_black()))
+        .group(id)
+        .child(icon(glyph, m.icon_size, color).group_hover(id, move |s| s.text_color(hovered)))
+}
+
+/// Search filters share their pressed, hovered and selected states.
+pub fn toggle_surface(
+    id: impl Into<ElementId>,
+    on: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
+    div()
+        .id(id)
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -951,20 +964,23 @@ pub fn toggle_button(
         .rounded(px(m.button_radius))
         .cursor_pointer()
         .border_1()
-        .group(id)
         .map(|d| {
             if on {
                 d.bg(theme.toggle_on_bg)
+                    .text_color(theme.toggle_on_text)
                     .border_color(theme.toggle_on_border)
                     .hover(|s| s.bg(theme.toggle_on_bg_hovered))
             } else {
                 d.bg(theme.toggle_off_bg)
-                    .border_color(gpui::transparent_black())
-                    .hover(|s| s.bg(theme.toggle_off_bg_hovered))
+                    .border_color(theme.toggle_off_border)
+                    .text_color(theme.toggle_off_text)
+                    .hover(|s| {
+                        s.bg(theme.toggle_off_bg_hovered)
+                            .text_color(theme.toggle_off_text_hovered)
+                    })
                     .active(|s| s.bg(theme.toggle_off_bg_pressed))
             }
         })
-        .child(icon(glyph, m.icon_size, color).group_hover(id, move |s| s.text_color(hovered)))
 }
 
 /// A field's frame with the focus ring (batch 5's find field).

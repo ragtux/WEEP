@@ -5,7 +5,7 @@
 //! where is in `docs/fleet-probe.md`.
 
 use crate::actions::*;
-use crate::assets::{file_icon, icon};
+use crate::assets::{file_icon, file_type_icon, icon};
 use crate::breakpoints::{moved_path, BreakpointStore};
 use crate::document::Document;
 use crate::editor::{EditorEvent, EditorView};
@@ -43,7 +43,7 @@ use crate::search_tool::SearchTool;
 use crate::settings::{self, AppSettings};
 use crate::settings_view::SettingsView;
 use crate::terminal::TerminalView;
-use crate::theme::{metrics::EMPTY_PANEL_INSET, Metrics, Theme};
+use crate::theme::{device_line, metrics::EMPTY_PANEL_INSET, Metrics, Theme};
 use crate::toolbar;
 use crate::tooltip::Tooltip;
 use gpui::AnyWindowHandle;
@@ -53,6 +53,7 @@ use gpui::{
     MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -269,12 +270,9 @@ impl Panel {
 /// The `+` chooser (or the empty panel's "Open Tool" list).
 struct Chooser {
     side: Side,
-    origin: Point<Pixels>,
-    /// Opened upwards: the box's bottom edge this far above the window's
-    /// bottom (a `+` near the window's foot, as the bottom panel's).
-    bottom: Option<Pixels>,
+    anchor: Rc<Cell<Bounds<Pixels>>>,
     query: String,
-    selected: usize,
+    selected: Option<usize>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -511,6 +509,12 @@ impl Tab {
     fn path(&self, cx: &App) -> Option<PathBuf> {
         self.editor().and_then(|e| e.read(cx).path(cx))
     }
+
+    fn file_caret(&self, cx: &mut App) -> Option<(PathBuf, weep_text::Point)> {
+        self.editor()?.update(cx, |editor, cx| {
+            Some((editor.path(cx)?, editor.cursor_position(cx)))
+        })
+    }
 }
 
 struct Pane {
@@ -524,6 +528,15 @@ struct Pane {
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// M10: the selected row of the empty pane's recent files.
     recent_selected: usize,
+    /// The previous tab and viewport geometry; a manual scroll leaves them unchanged.
+    tab_strip: Rc<Cell<TabStripLayout>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct TabStripLayout {
+    arrows: bool,
+    viewport: Pixels,
+    active: Option<(EntityId, Pixels, Pixels)>,
 }
 
 impl Pane {
@@ -543,6 +556,7 @@ impl Pane {
             focus_handle: cx.focus_handle(),
             find,
             tui_grid: Rc::new(Cell::new((0, 0))),
+            tab_strip: Default::default(),
             recent_selected: 0,
         }
     }
@@ -579,6 +593,7 @@ impl Render for TabGhost {
             .border(px(m.editor_tab_drag_ring))
             .border_color(theme.tab_drag_outline)
             .font_family(theme.ui_font.clone())
+            .font_weight(FontWeight::MEDIUM)
             .text_size(px(m.ui_font_size))
             .child(tab_body(
                 self.title.clone(),
@@ -663,7 +678,7 @@ fn tab_body(
                 .size(px(m.icon_size))
                 .flex_shrink_0()
                 .mr(px(m.editor_tab_icon_gap))
-                .child(icon(icon_path, m.icon_size, theme.icon_secondary))
+                .child(file_type_icon(icon_path, m.icon_size, theme))
         }))
         .child(
             div()
@@ -774,6 +789,7 @@ pub struct Workspace {
     window_closed: bool,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
+    closed_file_carets: HashMap<PathBuf, weep_text::Point>,
     goto_preview_hidden: bool,
     /// The workspace's files for `goto/file`, rebuilt when the disk changes.
     file_index: Arc<FileIndex>,
@@ -858,6 +874,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        settings::register_project(&root, cx);
+        cx.on_release(|workspace, cx| settings::unregister_project(&workspace.root, cx))
+            .detach();
         let file_tree = cx.new(|cx| FileTree::new(root.clone(), cx));
         cx.subscribe(
             &file_tree,
@@ -966,6 +985,7 @@ impl Workspace {
             asking: None,
             window_closed: false,
             recent: layout.recent.clone(),
+            closed_file_carets: HashMap::new(),
             goto_preview_hidden: layout.goto_preview_hidden,
             file_index: Arc::new(FileIndex::default()),
             notifications_open: false,
@@ -1072,6 +1092,13 @@ impl Workspace {
     // ---- tabs ---------------------------------------------------------------
 
     fn find_tab(&self, path: &Path, cx: &App) -> Option<(usize, usize)> {
+        let active = &self.panes[self.active_pane];
+        if let Some(ix) = active
+            .active
+            .filter(|&ix| active.tabs[ix].path(cx).as_deref() == Some(path))
+        {
+            return Some((self.active_pane, ix));
+        }
         self.panes.iter().enumerate().find_map(|(p, pane)| {
             pane.tabs
                 .iter()
@@ -1289,6 +1316,9 @@ impl Workspace {
         let existing_preview = pane.tabs.iter().position(|t| t.preview && !t.is_dirty(cx));
         match (preview, existing_preview) {
             (true, Some(ix)) => {
+                if let Some((path, caret)) = pane.tabs[ix].file_caret(cx) {
+                    self.closed_file_carets.insert(path, caret);
+                }
                 pane.tabs[ix].view = TabView::Editor(editor);
                 pane.active = Some(ix);
             }
@@ -1409,7 +1439,8 @@ impl Workspace {
     /// calls `after_activate`.
     fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
-        if let Some(path) = tab.path(cx) {
+        if let Some((path, caret)) = tab.file_caret(cx) {
+            self.closed_file_carets.insert(path.clone(), caret);
             self.closed.push(path);
         }
         drop(tab);
@@ -1655,7 +1686,7 @@ impl Workspace {
     /// prompt for the name of a file in the Files tree's selected folder (the
     /// active file's folder, or the root).
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::settings(cx).create_scratch_on_new_file() {
+        if settings::for_root(cx, &self.root).create_scratch_on_new_file() {
             self.open_scratch(cx);
             self.focus_editor_now(window, cx);
             return;
@@ -1866,6 +1897,12 @@ impl Workspace {
             }
         }
         self.smart_refresh_editors(cx);
+        for (path, caret) in self.closed_file_carets.clone() {
+            if let Some(moved) = moved_path(&path, from, &to) {
+                self.closed_file_carets.remove(&path);
+                self.closed_file_carets.insert(moved, caret);
+            }
+        }
         for path in self.recent.iter_mut().chain(&mut self.closed) {
             if let Some(moved) = moved_path(path, from, &to) {
                 *path = moved;
@@ -2280,7 +2317,17 @@ impl Workspace {
         window.minimize_window();
     }
     fn edit_settings_file(&mut self, _: &EditSettingsFile, _: &mut Window, cx: &mut Context<Self>) {
-        let path = settings::settings_file(cx);
+        let scope = self.panes[self.active_pane]
+            .active_tab()
+            .and_then(|tab| match &tab.view {
+                TabView::Settings(view) => Some(view.read(cx).scope()),
+                _ => None,
+            });
+        let path = if scope == Some(settings::Scope::Project) {
+            Some(settings::project_file(&self.root))
+        } else {
+            settings::settings_file(cx)
+        };
         self.open_own_file(path, "{\n}\n", cx);
     }
     fn edit_keymap_file(&mut self, _: &EditKeymapFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -2403,40 +2450,23 @@ impl Workspace {
     fn open_chooser(
         &mut self,
         side: Side,
-        anchor: Bounds<Pixels>,
+        anchor: Rc<Cell<Bounds<Pixels>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
-        let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
-        // Fleet opens the list above a `+` that has no room under it for the
-        // whole list (M10 pass, `terminal-linux`: the bottom panel's).
-        let viewport = window.viewport_size().height;
-        let bottom = (!tui
-            && anchor.bottom() + px(m.popup_offset_y + m.popup_max_height)
-                > viewport - px(m.island_margin))
-        .then(|| viewport - anchor.origin.y + px(m.popup_offset_y));
-        let origin = if tui {
-            // On the grid: the box's corner on the cell under the anchor's
-            // first one, kept inside the window's columns.
-            let cell = crate::skin::Cell::current(cx);
-            let (o, cols, _) = self.tui_grid(cell);
-            let col = (f32::from(anchor.origin.x - o.x) / cell.w).round().max(0.) as usize;
-            let row = (f32::from(anchor.bottom() - o.y) / cell.h).round().max(0.) as usize;
-            let col = col.min(cols.saturating_sub(TUI_CHOOSER_COLS + 1));
-            point(o.x + cell.cols(col), o.y + cell.rows(row))
-        } else {
-            point(
-                anchor.origin.x + px(m.popup_offset_x),
-                anchor.origin.y + anchor.size.height + px(m.popup_offset_y),
-            )
-        };
+        if self
+            .chooser
+            .as_ref()
+            .is_some_and(|open| Rc::ptr_eq(&open.anchor, &anchor))
+        {
+            self.close_chooser(window, cx);
+            return;
+        }
         let chooser = Chooser {
             side,
-            origin,
-            bottom,
+            anchor,
             query: String::new(),
-            selected: 0,
+            selected: (crate::skin::Skin::current(cx) == crate::skin::Skin::Tui).then_some(0),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         };
@@ -2498,8 +2528,9 @@ impl Workspace {
 
     fn popup_up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = &mut self.chooser {
-            c.selected = c.selected.saturating_sub(1);
-            c.scroll.scroll_to_item(c.selected);
+            let ix = c.selected.unwrap_or(c.matches().len()).saturating_sub(1);
+            c.selected = Some(ix);
+            c.scroll.scroll_to_item(ix);
             cx.notify();
         }
     }
@@ -2507,8 +2538,9 @@ impl Workspace {
         if let Some(c) = &mut self.chooser {
             let n = c.matches().len();
             if n > 0 {
-                c.selected = (c.selected + 1).min(n - 1);
-                c.scroll.scroll_to_item(c.selected);
+                let ix = c.selected.map_or(0, |ix| (ix + 1).min(n - 1));
+                c.selected = Some(ix);
+                c.scroll.scroll_to_item(ix);
             }
             cx.notify();
         }
@@ -2516,7 +2548,7 @@ impl Workspace {
     fn popup_confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = &self.chooser {
             let side = c.side;
-            if let Some(tool) = c.matches().get(c.selected).copied() {
+            if let Some(tool) = c.matches().get(c.selected.unwrap_or(0)).copied() {
                 self.choose_tool(side, tool, window, cx);
             }
         }
@@ -2527,7 +2559,8 @@ impl Workspace {
     fn popup_backspace(&mut self, _: &PopupBackspace, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(c) = &mut self.chooser {
             c.query.pop();
-            c.selected = 0;
+            c.selected = Some(0);
+            c.scroll.scroll_to_item(0);
             cx.notify();
         }
     }
@@ -2544,7 +2577,8 @@ impl Workspace {
         if let Some(t) = typed {
             if t.chars().all(|ch| !ch.is_control()) {
                 c.query.push_str(&t);
-                c.selected = 0;
+                c.selected = Some(0);
+                c.scroll.scroll_to_item(0);
                 cx.notify();
             }
         }
@@ -2573,7 +2607,12 @@ impl Workspace {
         let pane = &self.panes[p];
         let tab = &pane.tabs[ix];
         let selected = pane.active == Some(ix);
-        let focused = selected && tab.focus_handle(cx).is_focused(window);
+        let focused = selected
+            && if tui.is_some() {
+                tab.focus_handle(cx).is_focused(window)
+            } else {
+                window.is_window_active() && pane.focus_handle.contains_focused(window, cx)
+            };
         let title: SharedString = tab.title(cx).into();
         let dirty = tab.is_dirty(cx);
         let gone = tab.is_gone(cx);
@@ -2639,12 +2678,10 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .rounded(px(m.editor_tab_radius))
-                    .border(crate::theme::device_line(window, m.editor_tab_border))
+                    .border(crate::theme::outward_stroke(window, m.editor_tab_border))
                     .border_color(border)
                     .bg(bg)
                     .text_color(text)
-                    // The selected tab's label is semibold (Windows probe: 3 px wider).
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .cursor_pointer()
                     // The dragged tab's slot stays, empty, until the drop (batch 3).
                     .when(hidden, |d| d.opacity(0.))
@@ -2802,8 +2839,7 @@ impl Workspace {
                                     .inset_0()
                                     .when(close_left, |d| d.group_hover("tab", |s| s.invisible()))
                                     .children(
-                                        icon_path
-                                            .map(|p| icon(p, m.icon_size, theme.icon_secondary)),
+                                        icon_path.map(|p| file_type_icon(p, m.icon_size, theme)),
                                     ),
                             )
                             .when(close_left, |d| {
@@ -2841,11 +2877,9 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        div()
-                            .whitespace_nowrap()
+                        crate::tool_tab::label(title, selected)
                             .when(preview, |d| d.italic())
-                            .when(gone, |d| d.line_through())
-                            .child(title),
+                            .when(gone, |d| d.line_through()),
                     )
                     .when(dirty, |d| {
                         d.child(
@@ -2904,8 +2938,15 @@ impl Workspace {
         let tabs: Vec<_> = (0..pane.tabs.len())
             .map(|ix| self.render_tab(p, ix, theme, m, window, cx, None))
             .collect();
-        let overflow = pane.scroll.max_offset().x > px(0.);
-        let offset = pane.scroll.offset().x;
+        let overflow = pane.tab_strip.get().arrows;
+        let layout = pane.tab_strip.clone();
+        let active = pane
+            .active_tab()
+            .zip(pane.active)
+            .map(|(tab, ix)| (tab.id(), ix));
+        let tab_count = tabs.len();
+        let scroll = pane.scroll.clone();
+        let arrow_width = px(m.editor_tab_scroll_box);
         let entity = cx.entity();
         let arrow = |which: &'static str, path: &'static str, delta: f32| {
             let scroll = pane.scroll.clone();
@@ -2917,10 +2958,14 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .on_click(move |_, _, _| {
+                .rounded(px(m.button_radius))
+                .hover(|s| s.bg(theme.ghost_hovered))
+                .active(|s| s.bg(theme.ghost_pressed))
+                .on_click(move |_, window, _| {
                     let o = scroll.offset();
                     let max = scroll.max_offset().x;
                     scroll.set_offset(point((o.x + px(delta)).clamp(-max, px(0.)), o.y));
+                    window.refresh();
                 })
                 .child(icon(path, m.icon_size, theme.text_tertiary))
         };
@@ -2967,13 +3012,39 @@ impl Workspace {
                             }),
                     ),
             )
-            .when(overflow && offset < px(0.), |d| d)
             .when(overflow, |d| {
                 d.child(arrow(
                     "tabs-right",
                     "expui/general/chevronRight",
                     -120. * m.zoom,
                 ))
+            })
+            .on_children_prepainted(move |_, window, _| {
+                let viewport = scroll.bounds();
+                let first = scroll.bounds_for_item(0);
+                let last = tab_count
+                    .checked_sub(1)
+                    .and_then(|ix| scroll.bounds_for_item(ix));
+                let available =
+                    viewport.size.width + if overflow { arrow_width * 2. } else { px(0.) };
+                let arrows = first
+                    .zip(last)
+                    .is_some_and(|(a, b)| b.right() - a.left() > available);
+                let active_bounds = active.and_then(|(id, ix)| {
+                    let b = scroll.bounds_for_item(ix)?;
+                    Some((id, b.left() - viewport.left(), b.size.width))
+                });
+                let next = TabStripLayout {
+                    arrows,
+                    viewport: viewport.size.width,
+                    active: active_bounds,
+                };
+                if layout.replace(next) != next {
+                    if let Some((_, ix)) = active {
+                        scroll.scroll_to_item(ix);
+                    }
+                    window.on_next_frame(|window, _| window.refresh());
+                }
             })
     }
 
@@ -3022,7 +3093,7 @@ impl Workspace {
             // island (its column is placed from the island's top).
             None => div().flex_1().min_h_0(),
         };
-        let show_tabs = Self::settings(cx).editor_show_tabs()
+        let show_tabs = settings::for_root(cx, &self.root).editor_show_tabs()
             && !Self::settings(cx).editor_distraction_free_mode();
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
@@ -3113,10 +3184,7 @@ impl Workspace {
     }
 
     /// A panel's tab row: its tools, then the `+` that opens the chooser.
-    /// The selected tab takes the `selectedFocused` colours while its panel
-    /// has the focus, as the editor tabs do (batch 9: the terminal's tab is
-    /// blue while the shell is focused, grey once the editor is). A
-    /// terminal's tab carries the tool icon and a close cross.
+    /// A terminal's tab carries the tool icon and a close cross.
     fn render_panel_tabs(
         &self,
         side: Side,
@@ -3130,13 +3198,11 @@ impl Workspace {
         let panel_focused = panel.focus_handle.contains_focused(window, cx);
         let tabs = panel.tools.iter().enumerate().map(|(ix, tab)| {
             let selected = ix == panel.active;
-            // `contains_focused` reads the last rendered frame; a terminal
-            // focused as its panel opens is asked directly.
-            let own_focus = tab.tool == Tool::Terminal
+            let terminal_focused = tab.tool == Tool::Terminal
                 && self
                     .terminal_view(tab.instance)
                     .is_some_and(|v| v.read(cx).focus_handle(cx).is_focused(window));
-            let focused = selected && (panel_focused || own_focus);
+            let focused = selected && (panel_focused || terminal_focused);
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
@@ -3172,61 +3238,23 @@ impl Workspace {
             } else {
                 None
             };
-            // The border is always laid out (transparent until focused), so
-            // a text tab's measured padding is taken less its width.
-            let border = f32::from(crate::theme::device_line(window, m.editor_tab_border));
-            // A text tab keeps its box whether selected or not (Fleet's do).
-            let (pad_left, pad_right) = if is_terminal {
-                (m.panel_tab_icon_pad - border, 0.)
-            } else {
-                (m.panel_tab_pad_x - border, m.panel_tab_pad_x - border)
-            };
-            let (bg, border_color, text) = if focused {
-                (
-                    theme.tab_bg_selected_focused,
-                    theme.tab_border_selected_focused,
-                    theme.tab_text_selected,
-                )
-            } else if selected {
-                // Fleet rings the selected tab of an unfocused panel in
-                // `tab.border.selected` over its fill (M10 pass, `editor`).
-                (
-                    theme.tab_bg_selected,
-                    theme.tab_border_selected,
-                    theme.tab_text_selected,
-                )
-            } else {
-                (
-                    gpui::transparent_black(),
-                    gpui::transparent_black(),
-                    theme.tab_text,
-                )
-            };
             let close_hovered = theme.tab_close_icon_hovered;
-            div()
+            crate::tool_tab::surface(selected, theme, m, window)
                 .id(ElementId::NamedInteger(
                     format!("panel-tab-{}", side.index()).into(),
                     ix as u64,
                 ))
-                .h(px(m.panel_tab_height))
-                .pl(px(pad_left))
-                .pr(px(pad_right))
                 .when(is_terminal, |d| d.mr(px(m.panel_tab_close_margin)))
+                .when(is_terminal && !cfg!(windows), |d| d.pr_0().gap_0())
                 .when(!is_terminal, |d| {
                     d.mr(px(m.panel_tab_margin_right))
                         .min_w(px(m.panel_tab_min_width))
                         .justify_center()
                 })
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .rounded(px(m.panel_tab_radius))
-                .border(px(border))
-                .border_color(border_color)
-                .bg(bg)
-                .text_color(text)
-                .cursor_pointer()
-                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(focused, |d| {
+                    d.bg(theme.tab_bg_selected_focused)
+                        .border_color(theme.tab_border_selected_focused)
+                })
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
                 .when_some(tooltip, |d, (title, detail)| {
                     // The terminal's on one line, as Fleet's (M10 editor forms).
@@ -3254,8 +3282,8 @@ impl Workspace {
                         div()
                             .size(px(m.icon_size))
                             .flex_shrink_0()
+                            .when(!cfg!(windows), |d| d.mr(px(m.panel_tab_icon_gap)))
                             .relative()
-                            .mr(px(m.panel_tab_icon_gap))
                             .child(icon(path, m.icon_size, theme.icon_secondary))
                             // M8 (batch 13): a green dot while it runs.
                             .when(running, |d| {
@@ -3301,15 +3329,18 @@ impl Workspace {
                 .when(
                     tab.tool == Tool::Search && label.as_ref() != Tool::Search.label(),
                     |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .mr(px(m.panel_tab_icon_gap))
-                                .child(icon("expui/general/search", m.icon_size, text)),
-                        )
+                        d.child(div().flex_shrink_0().child(icon(
+                            "expui/general/search",
+                            m.icon_size,
+                            if selected {
+                                theme.tab_text_selected
+                            } else {
+                                theme.tab_text
+                            },
+                        )))
                     },
                 )
-                .child(div().whitespace_nowrap().child(label))
+                .child(crate::tool_tab::label(label, selected))
                 .when(is_terminal, |d| {
                     d.child(
                         div()
@@ -3378,13 +3409,13 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.ghost_hovered))
                     .on_click(move |_, window, cx| {
-                        let bounds = anchor_read.get();
-                        open.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                        let anchor = anchor_read.clone();
+                        open.update(cx, |this, cx| this.open_chooser(side, anchor, window, cx));
                     })
                     .child(
                         canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
                             .absolute()
-                            .size_full(),
+                            .inset_0(),
                     )
                     .child(icon("expui/general/add", m.icon_size, theme.icon_secondary)),
             )
@@ -3404,9 +3435,10 @@ impl Workspace {
         let entity = cx.entity();
         let anchor = panel.button_anchor.clone();
         let anchor_read = panel.button_anchor.clone();
-        let ring = theme.focus_outline;
-        let border_focused = theme.border_focused;
-        let outline_width = m.focus_outline;
+        let open = self.chooser.as_ref().is_some_and(|c| c.side == side);
+        let border = device_line(window, m.control_border);
+        let keyboard_anchor = panel.button_anchor.clone();
+        let keyboard = entity.clone();
         div().size_full().flex().items_center().child(
             div()
                 .flex_1()
@@ -3420,7 +3452,7 @@ impl Workspace {
                 .child(
                     div()
                         .mt(px(m.empty_panel_gap_icon))
-                        .text_size(px(m.empty_panel_title_size))
+                        .text_size(px(m.empty_tool_title_size))
                         .line_height(px(m.empty_panel_title_line))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
@@ -3430,7 +3462,7 @@ impl Workspace {
                     div()
                         .mt(px(m.empty_panel_gap_title))
                         .line_height(px(m.empty_panel_text_line))
-                        .text_color(theme.text_secondary)
+                        .text_color(theme.text_tertiary)
                         .child("Open new tool or drag-n-drop tool from other panels"),
                 )
                 .child(
@@ -3442,37 +3474,56 @@ impl Workspace {
                         .track_focus(&panel.button_focus)
                         .mt(px(m.empty_panel_gap_text))
                         .h(px(m.button_height))
-                        .px(px(m.button_pad_x))
+                        .px(px(m.panel_tab_pad_x))
                         .relative()
                         .flex()
                         .items_center()
                         .gap(px(m.button_icon_gap))
                         .rounded(px(m.button_radius))
-                        .border_1()
-                        .border_color(theme.button_secondary_border)
-                        .bg(theme.button_secondary_bg)
-                        .text_color(theme.button_secondary_text)
+                        .border(border)
+                        .border_color(if open {
+                            theme.dropdown_border_hovered
+                        } else {
+                            theme.dropdown_border
+                        })
+                        .bg(theme.dropdown_bg)
+                        .text_color(theme.dropdown_text)
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                        .active(|s| s.bg(theme.button_secondary_bg_pressed))
+                        .hover(|s| s.border_color(theme.dropdown_border_hovered))
                         .when(button_focused, |d| {
-                            d.border_color(border_focused)
+                            d.border_color(theme.border_focused)
                                 .child(crate::dialog::focus_ring(
-                                    px(1.),
-                                    outline_width,
+                                    border,
+                                    m.focus_outline,
                                     m.button_radius,
-                                    ring,
+                                    theme.focus_outline,
                                 ))
                         })
+                        .on_key_down(move |event, window, cx| {
+                            if !event.keystroke.modifiers.modified()
+                                && matches!(
+                                    event.keystroke.key.as_str(),
+                                    "enter" | "space" | "down"
+                                )
+                            {
+                                cx.stop_propagation();
+                                keyboard.update(cx, |this, cx| {
+                                    this.open_chooser(side, keyboard_anchor.clone(), window, cx)
+                                });
+                            }
+                        })
                         .on_click(move |_, window, cx| {
-                            let bounds = anchor_read.get();
+                            let anchor = anchor_read.clone();
                             entity
-                                .update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                                .update(cx, |this, cx| this.open_chooser(side, anchor, window, cx));
                         })
                         .child(
-                            canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                                .absolute()
-                                .size_full(),
+                            canvas(
+                                move |bounds, _, _| anchor.set(bounds.dilate(border)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
                         )
                         .child("Open Tool")
                         .child(
@@ -3484,7 +3535,11 @@ impl Workspace {
                                 .justify_center()
                                 .overflow_hidden()
                                 .child(icon(
-                                    "expui/general/chevronDown",
+                                    if open {
+                                        "expui/general/chevronUp"
+                                    } else {
+                                        "expui/general/chevronDown"
+                                    },
                                     m.icon_size,
                                     theme.icon_primary,
                                 )),
@@ -3737,13 +3792,13 @@ impl Workspace {
                 ))
                 .relative()
                 .on_click(move |_, window, cx| {
-                    let bounds = anchor_read.get();
-                    open.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                    let anchor = anchor_read.clone();
+                    open.update(cx, |this, cx| this.open_chooser(side, anchor, window, cx));
                 })
                 .child(
                     canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
                         .absolute()
-                        .size_full(),
+                        .inset_0(),
                 )
                 .child(label(" + ".into(), false, false))
                 .into_any_element(),
@@ -3824,7 +3879,7 @@ impl Workspace {
         let entity = cx.entity();
         let rows = matches.iter().enumerate().map(|(ix, tool)| {
             let tool = *tool;
-            let selected = ix == chooser.selected;
+            let selected = Some(ix) == chooser.selected;
             let entity = entity.clone();
             div()
                 .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
@@ -3849,8 +3904,23 @@ impl Workspace {
                 .child(tool.label())
         });
         let close = entity.clone();
+        let trigger = chooser.anchor.clone();
         let query: SharedString = chooser.query.clone().into();
-        Some(deferred(
+        let height = (matches.len() as f32 * m.popup_row_height
+            + 4. * m.popup_pad
+            + m.popup_field_height
+            + 3.)
+            .min(m.popup_max_height);
+        let desired = gpui::size(px(m.popup_width), px(height));
+        let plus = !self.panel(side).tools.is_empty();
+        let gap = px(if plus {
+            m.popup_offset_y
+        } else {
+            m.button_menu_gap
+        });
+        let inset = if plus { px(m.popup_offset_x) } else { px(0.) };
+        let anchor = chooser.anchor.clone();
+        Some(crate::menu_placement::overlay(
             div()
                 .id("tool-chooser")
                 .key_context("Popup")
@@ -3861,17 +3931,14 @@ impl Workspace {
                 .on_action(cx.listener(Self::popup_cancel))
                 .on_action(cx.listener(Self::popup_backspace))
                 .on_key_down(cx.listener(Self::popup_key))
-                .on_mouse_down_out(move |_, window, cx| {
+                .on_mouse_down_out(move |event, window, cx| {
+                    if trigger.get().contains(&event.position) {
+                        return;
+                    }
                     close.update(cx, |this, cx| this.close_chooser(window, cx));
                 })
-                .absolute()
-                .left(chooser.origin.x)
-                .map(|d| match chooser.bottom {
-                    Some(bottom) => d.bottom(bottom),
-                    None => d.top(chooser.origin.y),
-                })
-                .w(px(m.popup_width))
-                .max_h(px(m.popup_max_height))
+                .occlude()
+                .size_full()
                 .flex()
                 .flex_col()
                 .p(px(m.popup_pad))
@@ -3892,12 +3959,14 @@ impl Workspace {
                         .pl(px(m.popup_row_pad_x))
                         .flex()
                         .items_center()
-                        .gap(px(m.popup_row_icon_gap))
-                        .child(icon(
+                        .child(div().mr(px(m.popup_row_icon_gap)).child(icon(
                             "expui/general/search",
                             m.icon_size,
                             theme.icon_secondary,
-                        ))
+                        )))
+                        .when(query.is_empty(), |d| {
+                            d.child(div().w(px(1.)).h(px(m.icon_size)).bg(theme.editor_caret))
+                        })
                         .map(|d| {
                             if query.is_empty() {
                                 d.child(div().text_color(theme.text_tertiary).child("Search"))
@@ -3905,7 +3974,9 @@ impl Workspace {
                                 d.child(div().text_color(theme.popup_text).child(query.clone()))
                             }
                         })
-                        .child(div().w(px(1.)).h(px(m.icon_size)).bg(theme.editor_caret)),
+                        .when(!query.is_empty(), |d| {
+                            d.child(div().w(px(1.)).h(px(m.icon_size)).bg(theme.editor_caret))
+                        }),
                 )
                 .child(
                     div()
@@ -3917,16 +3988,13 @@ impl Workspace {
                 .child(
                     div()
                         .relative()
+                        .flex_1()
                         .min_h_0()
                         .child(
                             div()
                                 .id("chooser-list")
                                 .w_full()
-                                // As tall as its rows, up to the popup's cap, then scrolling.
-                                .max_h(px(m.popup_max_height
-                                    - 4. * m.popup_pad
-                                    - m.popup_field_height
-                                    - 1.))
+                                .h_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&chooser.scroll)
                                 .flex()
@@ -3941,6 +4009,11 @@ impl Workspace {
                             m,
                         )),
                 ),
+            move |_, viewport| {
+                let mut trigger = anchor.get();
+                trigger.origin.x += inset;
+                crate::menu_placement::dropdown(trigger, desired, viewport, gap)
+            },
         ))
     }
 
@@ -4307,8 +4380,8 @@ impl Workspace {
                 .text_color(theme.list_text_focused)
         })
         .on_click(move |_, window, cx| {
-            let bounds = anchor_read.get();
-            entity.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+            let anchor = anchor_read.clone();
+            entity.update(cx, |this, cx| this.open_chooser(side, anchor, window, cx));
         })
         .child(
             canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
@@ -4358,7 +4431,17 @@ impl Workspace {
         let matches = chooser.matches();
         let entity = cx.entity();
         let list_rows = matches.len().max(1);
-        let rows = list_rows + 4;
+        let (origin, cols, grid_rows) = self.tui_grid(cell);
+        let grid = Bounds::new(origin, gpui::size(cell.cols(cols), cell.rows(grid_rows)));
+        let width = TUI_CHOOSER_COLS.min(cols);
+        let bounds = crate::menu_placement::dropdown(
+            chooser.anchor.get(),
+            gpui::size(cell.cols(width), cell.rows(list_rows + 4)),
+            grid,
+            px(0.),
+        );
+        let rows = crate::skin::Cell::fit(bounds.size.height, cell.h);
+        let mut items = Vec::<gpui::AnyElement>::new();
         let row = |d: Div| d.h(px(cell.h)).flex().flex_shrink_0().whitespace_nowrap();
         let mut body: Vec<gpui::AnyElement> = Vec::new();
         let query: SharedString = chooser.query.clone().into();
@@ -4381,7 +4464,7 @@ impl Workspace {
         );
         body.push(div().h(px(cell.h)).into_any_element()); // the rule's row
         if matches.is_empty() {
-            body.push(
+            items.push(
                 row(div())
                     .pl(cell.cols(1))
                     .text_color(theme.text_tertiary)
@@ -4390,9 +4473,9 @@ impl Workspace {
             );
         }
         for (ix, tool) in matches.iter().copied().enumerate() {
-            let selected = ix == chooser.selected;
+            let selected = Some(ix) == chooser.selected;
             let entity = entity.clone();
-            body.push(
+            items.push(
                 row(div())
                     .id(ElementId::NamedInteger("chooser-row".into(), ix as u64))
                     .w_full()
@@ -4411,7 +4494,19 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        body.push(
+            div()
+                .id("tui-chooser-items")
+                .h(cell.rows(rows.saturating_sub(4)))
+                .overflow_y_scroll()
+                .track_scroll(&chooser.scroll)
+                .flex()
+                .flex_col()
+                .children(items)
+                .into_any_element(),
+        );
         let close = entity.clone();
+        let trigger = chooser.anchor.clone();
         Some(
             deferred(
                 div()
@@ -4424,16 +4519,19 @@ impl Workspace {
                     .on_action(cx.listener(Self::popup_cancel))
                     .on_action(cx.listener(Self::popup_backspace))
                     .on_key_down(cx.listener(Self::popup_key))
-                    .on_mouse_down_out(move |_, window, cx| {
+                    .on_mouse_down_out(move |event, window, cx| {
+                        if trigger.get().contains(&event.position) {
+                            return;
+                        }
                         close.update(cx, |this, cx| this.close_chooser(window, cx));
                     })
                     .occlude()
                     .absolute()
-                    .left(chooser.origin.x)
-                    .top(chooser.origin.y)
+                    .left(bounds.left())
+                    .top(bounds.top())
                     .child(crate::skin::boxed(
                         cell,
-                        TUI_CHOOSER_COLS,
+                        width,
                         rows,
                         Vec::new(),
                         vec![2],
@@ -4492,6 +4590,11 @@ impl Workspace {
             right.push(
                 language
                     .map(|l| l.display_name())
+                    .or_else(|| {
+                        path.as_deref()
+                            .and_then(weep_lsp::servers::other_language_for_path)
+                            .map(|l| l.display_name)
+                    })
                     .unwrap_or("Plain text")
                     .into(),
             );
@@ -5029,6 +5132,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(theme.background_primary)
             .font_family(theme.ui_font.clone())
+            .when(!tui, |d| d.font_weight(FontWeight::MEDIUM))
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
             .child(toolbar)

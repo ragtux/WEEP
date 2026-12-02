@@ -403,7 +403,7 @@ impl Workspace {
             .client
             .capabilities()
             .is_some_and(|c| c.document_symbol_provider.is_some());
-        if !server.ready || !symbols || server.language != Language::Rust {
+        if !server.ready || !symbols || server.family != "rust-analyzer" {
             return;
         }
         let (Some(uri), Some(synced)) = (weep_lsp::uri(path), server.open.get(path)) else {
@@ -644,6 +644,9 @@ impl Workspace {
         let Some(located) = self.locate(&editor, None, cx) else {
             return;
         };
+        if self.smart.servers[located.server].family != "rust-analyzer" {
+            return;
+        }
         let version = located.version;
         self.request::<weep_lsp::expand::ExpandMacro>(
             located.server,

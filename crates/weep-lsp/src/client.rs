@@ -150,6 +150,7 @@ pub struct Client {
     /// Frames to send once `initialized` went out.
     queued: Vec<Vec<u8>>,
     capabilities: Option<ServerCapabilities>,
+    folders: Option<Vec<WorkspaceFolder>>,
     encoding: Encoding,
     /// The settings subtree the server's `workspace/configuration` reads
     /// (Fleet's `rust-analyzer.*` keys, nested).
@@ -175,7 +176,13 @@ impl Client {
         let wake: Wake = Arc::new(wake);
         // M10: under the toolchain chosen for the workspace (rust-analyzer
         // takes cargo and rustc from `CARGO` and `RUSTC`).
-        let mut cmd = weep_toolchain::command(&command.program, &command.args, root);
+        let mut cmd = if command.name == "rust-analyzer" {
+            weep_toolchain::command(&command.program, &command.args, root)
+        } else {
+            let mut cmd = std::process::Command::new(&command.program);
+            cmd.args(&command.args);
+            cmd
+        };
         cmd.current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -197,6 +204,16 @@ impl Client {
         transport::spawn_writer(Box::new(stdin), out_rx);
         transport::spawn_reader(Box::new(stdout), in_tx, wake.clone());
         transport::spawn_stderr(Box::new(stderr), err_tx, wake);
+        let root_uri = crate::uri(root);
+        let folders = root_uri.clone().map(|uri| {
+            vec![WorkspaceFolder {
+                name: root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                uri,
+            }]
+        });
         let mut client = Client {
             name: command.name.clone(),
             child,
@@ -209,30 +226,22 @@ impl Client {
             state: State::Starting,
             queued: Vec::new(),
             capabilities: None,
+            folders,
             encoding: Encoding::Utf16,
             config,
             progress: HashMap::new(),
             flycheck: Default::default(),
             exit_reported: false,
         };
-        let root_uri = crate::uri(root);
         // `rootUri` is deprecated in favour of the folders, but rust-analyzer
         // still reads it when the folders are absent elsewhere; both are sent.
         #[allow(deprecated)]
         let params = InitializeParams {
             process_id: Some(std::process::id()),
-            root_uri: root_uri.clone(),
+            root_uri,
             initialization_options: Some(client.config.clone()),
             capabilities: client_capabilities(),
-            workspace_folders: root_uri.map(|uri| {
-                vec![WorkspaceFolder {
-                    name: root
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                    uri,
-                }]
-            }),
+            workspace_folders: client.folders.clone(),
             client_info: Some(ClientInfo {
                 name: "WEEP".into(),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
@@ -420,6 +429,15 @@ impl Client {
 
     /// Everything that arrived since the last poll.
     pub fn poll(&mut self) -> Vec<Event> {
+        self.poll_with_configuration(|_| None)
+    }
+
+    /// Supply document-specific settings (for example the TypeScript server's
+    /// formattingOptions) while servicing workspace/configuration requests.
+    pub fn poll_with_configuration(
+        &mut self,
+        scoped: impl Fn(&lsp_types::ConfigurationItem) -> Option<Value>,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         while let Ok(line) = self.stderr.try_recv() {
             events.push(Event::Log(line));
@@ -427,7 +445,7 @@ impl Client {
         let mut closed = false;
         loop {
             match self.incoming.try_recv() {
-                Ok(message) => self.handle(message, &mut events),
+                Ok(message) => self.handle(message, &mut events, &scoped),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     closed = true;
@@ -451,7 +469,12 @@ impl Client {
         events
     }
 
-    fn handle(&mut self, message: Incoming, events: &mut Vec<Event>) {
+    fn handle(
+        &mut self,
+        message: Incoming,
+        events: &mut Vec<Event>,
+        scoped: &dyn Fn(&lsp_types::ConfigurationItem) -> Option<Value>,
+    ) {
         match message {
             Incoming::Response { id, result, error } => {
                 let Some(id) = id.as_i64().map(RequestId) else {
@@ -482,7 +505,7 @@ impl Client {
             }
             Incoming::Notification { method, params } => self.notification(&method, params, events),
             Incoming::Request { id, method, params } => {
-                self.server_request(id, &method, params, events)
+                self.server_request(id, &method, params, events, scoped)
             }
         }
     }
@@ -587,7 +610,14 @@ impl Client {
         }
     }
 
-    fn server_request(&mut self, id: Value, method: &str, params: Value, events: &mut Vec<Event>) {
+    fn server_request(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        events: &mut Vec<Event>,
+        scoped: &dyn Fn(&lsp_types::ConfigurationItem) -> Option<Value>,
+    ) {
         match method {
             "window/workDoneProgress/create"
             | "client/registerCapability"
@@ -612,7 +642,9 @@ impl Client {
                     .unwrap_or_default();
                 let answer: Vec<Value> = items
                     .iter()
-                    .map(|item| self.configuration(item.section.as_deref()))
+                    .map(|item| {
+                        scoped(item).unwrap_or_else(|| self.configuration(item.section.as_deref()))
+                    })
                     .collect();
                 self.respond(id, Ok(Value::Array(answer)));
             }
@@ -627,7 +659,7 @@ impl Client {
                 }
             }
             "workspace/workspaceFolders" => {
-                self.respond(id, Ok(Value::Null));
+                self.respond(id, Ok(serde_json::json!(self.folders)));
             }
             _ => self.respond(
                 id,
@@ -1057,6 +1089,150 @@ mod tests {
         }
     }
 
+    /// Ask a real server for the definition of a local call in a tiny project.
+    /// Like the rust-analyzer integration, each case runs when its tool is installed.
+    fn definition_round_trip(language: &str, file: &str, source: &str, project: (&str, &str)) {
+        let Some(command) = crate::servers::for_language(language) else {
+            eprintln!("{language} language server is not installed; skipping");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let path = root.join(file);
+        std::fs::write(&path, source).unwrap();
+        std::fs::write(dir.path().join(project.0), project.1).unwrap();
+        let uri = crate::uri(&path).unwrap();
+        let mut h = Harness {
+            client: Client::spawn(&command, &root, json!({}), || {}).unwrap(),
+            events: Vec::new(),
+        };
+        h.client
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: language.into(),
+                    version: 1,
+                    text: source.into(),
+                },
+            });
+        assert!(
+            h.wait(40, |e| matches!(e, Event::Ready).then_some(()))
+                .is_some(),
+            "{language}: {:?}",
+            h.events
+        );
+        let reference = source.rfind("helper").unwrap();
+        let position = crate::position_of(source, reference, h.client.encoding());
+        let params = GotoDefinitionParams {
+            text_document_position_params: text_position(
+                uri.clone(),
+                position.line,
+                position.character,
+            ),
+            work_done_progress_params: no_progress(),
+            partial_result_params: Default::default(),
+        };
+        let declaration =
+            crate::position_of(source, source.find("helper").unwrap(), h.client.encoding());
+        let is_declaration = |uri: &Url, start| {
+            start == declaration
+                && crate::path(uri)
+                    .and_then(|p| p.canonicalize().ok())
+                    .as_ref()
+                    == Some(&path)
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let id = h.client.request::<GotoDefinition>(params.clone());
+            let reply = h.response::<Option<GotoDefinitionResponse>>(id, 30);
+            let found = match &reply {
+                Ok(Some(GotoDefinitionResponse::Scalar(loc))) => {
+                    is_declaration(&loc.uri, loc.range.start)
+                }
+                Ok(Some(GotoDefinitionResponse::Array(locs))) => {
+                    locs.iter().any(|l| is_declaration(&l.uri, l.range.start))
+                }
+                Ok(Some(GotoDefinitionResponse::Link(links))) => links
+                    .iter()
+                    .any(|l| is_declaration(&l.target_uri, l.target_selection_range.start)),
+                _ => false,
+            };
+            if found {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{language} definition: {reply:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if language == "cpp" {
+            let diagnostics = h
+                .wait(15, |event| match event {
+                    Event::Diagnostics(d)
+                        if crate::path(&d.uri)
+                            .and_then(|p| p.canonicalize().ok())
+                            .as_ref()
+                            == Some(&path) =>
+                    {
+                        Some(d.diagnostics.clone())
+                    }
+                    _ => None,
+                })
+                .expect("clangd published diagnostics");
+            assert!(
+                !diagnostics
+                    .iter()
+                    .any(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)),
+                "{diagnostics:?}"
+            );
+        }
+        h.client.shutdown();
+        assert!(h
+            .wait(15, |e| matches!(e, Event::Exited(_)).then_some(()))
+            .is_some());
+    }
+
+    #[test]
+    fn clangd_definition() {
+        definition_round_trip(
+            "cpp",
+            "main.cpp",
+            "#include <cstdio>\n#include <vector>\nint helper() { return 1; }\nint main() { std::vector<int> xs{helper()}; std::printf(\"%d\", xs.front()); }\n",
+            ("compile_flags.txt", "-std=c++17\n"),
+        );
+    }
+
+    #[test]
+    fn gopls_definition() {
+        definition_round_trip(
+            "go",
+            "main.go",
+            "package main\nfunc helper() int { return 1 }\nfunc main() { _ = helper() }\n",
+            ("go.mod", "module example.org/probe\n\ngo 1.22\n"),
+        );
+    }
+
+    #[test]
+    fn typescript_definition() {
+        definition_round_trip(
+            "typescript",
+            "main.ts",
+            "function helper(): number { return 1; }\nconsole.log(helper());\n",
+            ("tsconfig.json", "{}"),
+        );
+    }
+
+    #[test]
+    fn javascript_definition() {
+        definition_round_trip(
+            "javascript",
+            "main.js",
+            "function helper() { return 1; }\nconsole.log(helper());\n",
+            ("jsconfig.json", "{}"),
+        );
+    }
+
     #[test]
     fn rust_analyzer_round_trip() {
         let Some(command) = crate::servers::rust_analyzer() else {
@@ -1256,7 +1432,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         };
         let location = main.location.expect("a location");
-        assert_eq!(location.uri, uri);
+        assert_eq!(crate::path(&location.uri), crate::path(&uri));
         assert_eq!(
             (location.range.start.line, location.range.start.character),
             (4, 3)

@@ -85,7 +85,7 @@ pub struct SmartState {
     pub(super) hover: Option<HoverPopup>,
     /// The quick fixes fetched for the expanded problem and (M10) the
     /// hovered one: each problem's index and titles, the primary first.
-    pub(super) fixes: Vec<(usize, Vec<String>)>,
+    fixes: Vec<ProblemFixes>,
     /// The problems the fixes were asked for (M9: the problem itself, not
     /// its index alone, which names another problem once a fix is applied).
     fixes_for: Vec<FixKey>,
@@ -104,19 +104,28 @@ pub struct SmartState {
     pointer_task: Option<Task<()>>,
 }
 
+struct ProblemFixes {
+    key: FixKey,
+    titles: Vec<String>,
+    server: Option<(
+        weep_lsp::stale::Moment,
+        Vec<weep_lsp::lsp_types::CodeActionOrCommand>,
+    )>,
+}
+
 /// What says which problem a card's fixes belong to: its place in the list
 /// with its range and words. After the problems change (a fix applied, an
 /// edit, the server's next answer) the same index may hold another problem,
 /// or the same one elsewhere, whose fixes must be asked for again.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FixKey {
+pub(crate) struct FixKey {
     index: usize,
-    range: Range<usize>,
+    pub(crate) range: Range<usize>,
     message: String,
 }
 
 impl FixKey {
-    pub(super) fn of(problems: &[crate::document::Problem], index: usize) -> Option<FixKey> {
+    pub(crate) fn of(problems: &[crate::document::Problem], index: usize) -> Option<FixKey> {
         problems.get(index).map(|p| FixKey {
             index,
             range: p.range.clone(),
@@ -141,6 +150,61 @@ fn kind_disc(kind: Option<CompletionItemKind>) -> Option<&'static str> {
 }
 
 impl EditorView {
+    pub fn completion_item(&self, ix: usize) -> Option<&CompletionItem> {
+        self.smart
+            .completion
+            .as_ref()?
+            .candidates
+            .get(ix)
+            .map(|c| &c.item)
+    }
+
+    pub fn problem_fix(
+        &self,
+        problem: usize,
+        ix: usize,
+    ) -> Option<(
+        weep_lsp::stale::Moment,
+        weep_lsp::lsp_types::CodeActionOrCommand,
+    )> {
+        let fixes = self.smart.fixes.iter().find(|f| f.key.index == problem)?;
+        let (asked, actions) = fixes.server.as_ref()?;
+        Some((asked.clone(), actions.get(ix)?.clone()))
+    }
+
+    /// Titles in the same order as the diagnostic's actions.
+    pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
+        self.smart
+            .fixes
+            .iter()
+            .find(|f| f.key.index == ix)
+            .map(|f| &f.titles)
+    }
+
+    pub(crate) fn resolve_problem_fix(
+        &mut self,
+        problem: usize,
+        item: usize,
+        asked: &weep_lsp::stale::Moment,
+        resolved: weep_lsp::lsp_types::CodeActionOrCommand,
+    ) -> bool {
+        let Some((_, actions)) = self
+            .smart
+            .fixes
+            .iter_mut()
+            .find(|f| f.key.index == problem)
+            .and_then(|f| f.server.as_mut())
+            .filter(|(request, _)| request == asked)
+        else {
+            return false;
+        };
+        let Some(slot) = actions.get_mut(item) else {
+            return false;
+        };
+        *slot = resolved;
+        true
+    }
+
     // ---- what the workspace tells the view ------------------------------------
 
     /// Whether a server serves this document, and the chars after which it
@@ -358,11 +422,48 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The quick fixes the server offers for a problem (its index), the
-    /// primary first.
+    /// Titles for a diagnostic owned by the built-in Cargo manifest service.
     pub fn set_fixes(&mut self, problem: usize, titles: Vec<String>, cx: &mut Context<Self>) {
-        self.smart.fixes.retain(|(p, _)| *p != problem);
-        self.smart.fixes.push((problem, titles));
+        if let Some(key) = FixKey::of(&self.problems(cx), problem) {
+            self.store_fixes(
+                ProblemFixes {
+                    key,
+                    titles,
+                    server: None,
+                },
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn set_server_fixes(
+        &mut self,
+        key: FixKey,
+        titles: Vec<String>,
+        asked: weep_lsp::stale::Moment,
+        actions: Vec<weep_lsp::lsp_types::CodeActionOrCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        if FixKey::of(&self.problems(cx), key.index).as_ref() == Some(&key) {
+            self.store_fixes(
+                ProblemFixes {
+                    key,
+                    titles,
+                    server: Some((asked, actions)),
+                },
+                cx,
+            );
+        }
+    }
+
+    fn store_fixes(&mut self, fixes: ProblemFixes, cx: &mut Context<Self>) {
+        if !self.smart.fixes_for.contains(&fixes.key) {
+            return;
+        }
+        self.smart
+            .fixes
+            .retain(|old| old.key.index != fixes.key.index);
+        self.smart.fixes.push(fixes);
         cx.notify();
     }
 
@@ -974,10 +1075,7 @@ impl EditorView {
         }
         if self.smart.on {
             self.smart.fixes_for.retain(|k| wanted.contains(k));
-            let kept = self.smart.fixes_for.clone();
-            self.smart
-                .fixes
-                .retain(|(ix, _)| kept.iter().any(|k| k.index == *ix));
+            self.smart.fixes.retain(|f| wanted.contains(&f.key));
             for key in wanted {
                 if !self.smart.fixes_for.contains(&key) {
                     cx.emit(EditorEvent::ProblemFixes(key.index));
@@ -1459,25 +1557,25 @@ impl EditorView {
 
 // ---- the tui skin ------------------------------------------------------------------
 
-/// A completion's one-cell mark (`docs/tui-skin.md`): `ƒ` callables, `◇`
-/// types, `▪` fields and values, `·` the rest.
+/// A completion's one-cell mark (`docs/tui-skin.md`): `Ж’` callables, `в—‡`
+/// types, `в–Є` fields and values, `В·` the rest.
 fn kind_glyph(kind: Option<CompletionItemKind>, theme: &Theme) -> (&'static str, Hsla) {
     match kind {
         Some(CompletionItemKind::FUNCTION)
         | Some(CompletionItemKind::METHOD)
-        | Some(CompletionItemKind::CONSTRUCTOR) => ("ƒ", theme.icon_red),
+        | Some(CompletionItemKind::CONSTRUCTOR) => ("Ж’", theme.icon_red),
         Some(CompletionItemKind::STRUCT)
         | Some(CompletionItemKind::CLASS)
         | Some(CompletionItemKind::ENUM)
         | Some(CompletionItemKind::INTERFACE)
         | Some(CompletionItemKind::TYPE_PARAMETER)
-        | Some(CompletionItemKind::MODULE) => ("◇", theme.icon_blue),
+        | Some(CompletionItemKind::MODULE) => ("в—‡", theme.icon_blue),
         Some(CompletionItemKind::FIELD)
         | Some(CompletionItemKind::PROPERTY)
         | Some(CompletionItemKind::VARIABLE)
         | Some(CompletionItemKind::CONSTANT)
-        | Some(CompletionItemKind::ENUM_MEMBER) => ("▪", theme.icon_green),
-        _ => ("·", theme.text_tertiary),
+        | Some(CompletionItemKind::ENUM_MEMBER) => ("в–Є", theme.icon_green),
+        _ => ("В·", theme.text_tertiary),
     }
 }
 
@@ -1488,7 +1586,7 @@ enum DocLine {
 }
 
 /// Markdown lines as whole rows of `cols` cells: prose wrapped, code cut
-/// with `…`, a separator as a rule; no rule first or last, no two in a row.
+/// with `вЂ¦`, a separator as a rule; no rule first or last, no two in a row.
 fn doc_lines(lines: &[Line], cols: usize) -> Vec<DocLine> {
     let mut out: Vec<DocLine> = Vec::new();
     for line in lines {
@@ -1769,7 +1867,7 @@ impl EditorView {
             // The documentation goes under the completion box, which keeps
             // its frame column (and the scroll bar on it) whole; the
             // documentation's corners and rules there are drawn again on its
-            // side of the line, so its edges join that line (`┤`, `├`).
+            // side of the line, so its edges join that line (`в”¤`, `в”њ`).
             out.push(
                 div()
                     .absolute()

@@ -220,57 +220,79 @@ pub fn button(
     theme: &Theme,
     m: &Metrics,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, bg_hovered, text, border, focus_border, focus_outline) = match kind {
+    button_surface(id, kind, theme, m)
+        .px(px(m.text_button_pad_x + m.button_pad_x))
+        .justify_center()
+        .when(focused, |d| {
+            let (border, outline) = match kind {
+                ButtonKind::Primary => (
+                    theme.button_primary_focus_border,
+                    theme.button_primary_focus_outline,
+                ),
+                ButtonKind::Secondary => (
+                    theme.button_secondary_focus_border,
+                    theme.button_secondary_focus_outline,
+                ),
+                ButtonKind::Dangerous => (
+                    theme.button_dangerous_focus_border,
+                    theme.button_dangerous_focus_outline,
+                ),
+            };
+            d.relative().border_color(border).child(focus_ring(
+                px(1.),
+                m.focus_outline,
+                m.button_radius,
+                outline,
+            ))
+        })
+        .child(label)
+}
+
+/// A Fleet action button. The caller supplies its label, optional shortcut and padding.
+pub fn button_surface(
+    id: impl Into<ElementId>,
+    kind: ButtonKind,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    let (bg, bg_hovered, bg_pressed, text, border) = match kind {
         ButtonKind::Primary => (
             theme.button_primary_bg,
             theme.button_primary_bg_hovered,
+            theme.button_primary_bg_pressed,
             theme.button_primary_text,
             gpui::transparent_black(),
-            theme.button_primary_focus_border,
-            theme.button_primary_focus_outline,
         ),
         ButtonKind::Secondary => (
             theme.button_secondary_bg,
             theme.button_secondary_bg_hovered,
+            theme.button_secondary_bg_pressed,
             theme.button_secondary_text,
             theme.button_secondary_border,
-            theme.button_secondary_focus_border,
-            theme.button_secondary_focus_outline,
         ),
         ButtonKind::Dangerous => (
             theme.button_dangerous_bg,
             theme.button_dangerous_bg_hovered,
+            theme.button_dangerous_bg_pressed,
             theme.button_dangerous_text,
             gpui::transparent_black(),
-            theme.button_dangerous_focus_border,
-            theme.button_dangerous_focus_outline,
         ),
     };
     div()
         .id(id)
         .h(px(m.button_height))
-        .px(px(m.text_button_pad_x + m.button_pad_x))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_center()
         .rounded(px(m.button_radius))
         .cursor_pointer()
         .bg(bg)
         .text_color(text)
         .border_1()
-        .border_color(if focused { focus_border } else { border })
-        .when(focused, |d| {
-            d.relative().child(focus_ring(
-                px(1.),
-                m.focus_outline,
-                m.button_radius,
-                focus_outline,
-            ))
-        })
+        .border_color(border)
         .hover(move |s| s.bg(bg_hovered))
+        .active(move |s| s.bg(bg_pressed))
         .whitespace_nowrap()
-        .child(label)
 }
 
 /// Fleet's check box in a dialog (`confirm-revert.png`): 14 px, radius 3

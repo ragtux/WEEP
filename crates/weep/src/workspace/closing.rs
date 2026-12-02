@@ -794,10 +794,9 @@ impl Workspace {
             this.update(cx, |this, cx| this.should_close(cx))
                 .unwrap_or(true)
         });
-        crate::settings::register_workspace(&self.root, cx); // M10: its own settings
-                                                             // M10: a workspace is recent from its opening (Fleet's startup page
-                                                             // lists it at once), and the startup page that may replace the
-                                                             // window opens where it was.
+        // M10: a workspace is recent from its opening (Fleet's startup page
+        // lists it at once), and the startup page that may replace the
+        // window opens where it was.
         self.save_layout();
         let id = self.window.window_id();
         cx.global_mut::<OpenWindows>().last_bounds = Some(window.bounds());

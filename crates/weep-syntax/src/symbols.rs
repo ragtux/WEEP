@@ -394,6 +394,50 @@ fn walk_markdown(node: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
     }
 }
 
+/// Named declarations shared by the C, Go and JavaScript grammar families.
+fn walk_declarations(
+    node: Node<'_>,
+    text: &str,
+    depth: usize,
+    owner: Option<&str>,
+    out: &mut Vec<Symbol>,
+) {
+    let kind = match node.kind() {
+        "function_definition" | "function_declaration" | "generator_function_declaration" => {
+            Some(SymbolKind::Function)
+        }
+        "method_declaration" | "method_definition" => Some(SymbolKind::Method),
+        "class_declaration" | "class_specifier" | "struct_specifier" => Some(SymbolKind::Struct),
+        "interface_declaration" => Some(SymbolKind::Trait),
+        "type_spec" | "type_alias_declaration" => Some(SymbolKind::Type),
+        "enum_declaration" | "enum_specifier" => Some(SymbolKind::Enum),
+        _ => None,
+    };
+    let name_node = kind.and_then(|_| {
+        node.child_by_field_name("name").or_else(|| {
+            let mut declarator = node.child_by_field_name("declarator")?;
+            while let Some(inner) = declarator.child_by_field_name("declarator") {
+                declarator = inner;
+            }
+            Some(declarator)
+        })
+    });
+    let name = name_node.map(|n| text_of(n, text));
+    if let (Some(kind), Some(n), Some(name)) = (kind, name_node, name.as_ref()) {
+        push_symbol(out, n, name.clone(), None, kind, node, depth, owner);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        walk_declarations(
+            child,
+            text,
+            depth + usize::from(name.is_some()),
+            name.as_deref().or(owner),
+            out,
+        );
+    }
+}
+
 impl SyntaxTree {
     /// The symbols the file declares, in source order.
     pub fn symbols(&self, text: &str) -> Vec<Symbol> {
@@ -404,6 +448,7 @@ impl SyntaxTree {
             Language::Json => walk_json(root, text, 0, &mut out),
             Language::Toml => walk_toml(root, text, &mut out),
             Language::Markdown => walk_markdown(root, text, &mut out),
+            _ => walk_declarations(root, text, 0, None, &mut out),
         }
         out
     }

@@ -14,7 +14,7 @@ pub const TEMPLATE: &str = "{\n  \"configurations\": [\n  ]\n}\n";
 /// The relative path of the file in a workspace.
 pub const FILE: &str = ".fleet/run.json";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunConfig {
     /// `name`: "Allows to refer to the configuration and distinguish it from others."

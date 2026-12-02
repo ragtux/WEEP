@@ -736,7 +736,7 @@ impl BreakpointsTool {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
-        let m = *cx.global::<Metrics>();
+        let m = cx.global::<Metrics>().for_controls(window.scale_factor());
         if items.is_empty() {
             let empty = no_breakpoints().fleet(&theme, &m);
             return self

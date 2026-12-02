@@ -3,7 +3,7 @@
 //! and groups of its left tree, each row's label, the `settings.json` key it
 //! writes (from `documentation.yaml`), the kind of control and Fleet's
 //! default as the page displayed it. Rows whose key Fleet's documentation
-//! does not name (the AI rows, inlay hints, the scrollbar toggles, the shell
+//! does not name (the AI rows, the scrollbar toggles, the shell
 //! integration rows, the collaboration username) are left out rather than
 //! bound to a guessed key.
 
@@ -103,6 +103,7 @@ const ZOOMS: &[(&str, &str)] = &[
     ("0.9", "90%"),
     ("1.0", "100%"),
     ("1.1", "110%"),
+    ("1.2", "120%"),
     ("1.25", "125%"),
     ("1.5", "150%"),
     ("1.75", "175%"),
@@ -155,6 +156,43 @@ const TERMINAL_CARETS: &[(&str, &str)] = &[
     ("\"Underline\"", "Underline"),
 ];
 
+const FILES_GROUP: Group = Group {
+    title: Some("Files"),
+    items: &[
+        described(
+            "Enable compact folders",
+            "files.compactDirectories",
+            "true",
+            "Display nested subfolders in a compact, single-line view to save vertical space",
+        ),
+        check(
+            "Select open file in Files tool",
+            "files.selectOpenedFile",
+            "true",
+        ),
+        item(
+            "Open file on",
+            "files.openFileMode",
+            Kind::Dropdown(CLICKS),
+            "\"Single\"",
+        ),
+        item(
+            "Expand folder on",
+            "files.toggleFolderMode",
+            Kind::Dropdown(CLICKS),
+            "\"Double\"",
+        ),
+        link("Exclude", "files.exclude"),
+    ],
+};
+
+const SHOW_TABS: Item = check("Show editor tabs", "editor.showTabs", "true");
+const SCRATCH_ON_NEW: Item = check(
+    "Create temporary file using New File action",
+    "createScratchOnNewFile",
+    "true",
+);
+
 pub const SECTIONS: &[Section] = &[
     Section {
         title: "General",
@@ -162,11 +200,10 @@ pub const SECTIONS: &[Section] = &[
             title: None,
             items: &[
                 item("Theme", "theme", Kind::Dropdown(THEMES), "\"dark\""),
-                // WEEP's own row: Fleet has no skin (`weep.skin`).
-                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
                 item("Zoom", "zoomLevel", Kind::Dropdown(ZOOMS), "1.0"),
                 item("Keymap", "keymap", Kind::Dropdown(KEYMAPS), "\"fleet\""),
                 item("Auto save", "autoSave", Kind::Dropdown(AUTO_SAVE), "\"OnFocus\""),
+                item("Skin", "weep.skin", Kind::Dropdown(SKINS), "\"fleet\""),
             ],
         }],
     },
@@ -193,6 +230,12 @@ pub const SECTIONS: &[Section] = &[
                         "editor.showCodeVision",
                         "true",
                         "Show markers in the code with the number of usages and implementations (code vision)",
+                    ),
+                    described(
+                        "Show inlay hints",
+                        "editor.showInlayHints",
+                        "true",
+                        "Show additional information in the code, such as parameter names and inferred types",
                     ),
                     described(
                         "Show sticky lines",
@@ -283,7 +326,7 @@ pub const SECTIONS: &[Section] = &[
             Group {
                 title: Some("Tabs"),
                 items: &[
-                    check("Show editor tabs", "editor.showTabs", "true"),
+                    SHOW_TABS,
                     item("Tab limit", "editor.tabLimit", Kind::Number, "10"),
                     check("Enable preview tab", "editor.previewTab", "true"),
                 ],
@@ -299,11 +342,7 @@ pub const SECTIONS: &[Section] = &[
             Group {
                 title: Some("New File"),
                 items: &[
-                    check(
-                        "Create temporary file using New File action",
-                        "createScratchOnNewFile",
-                        "true",
-                    ),
+                    SCRATCH_ON_NEW,
                     check(
                         "Suggest file templates for new files",
                         "editor.showFileTemplatesSuggestion",
@@ -324,21 +363,7 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                 )],
             },
-            Group {
-                title: Some("Files"),
-                items: &[
-                    described(
-                        "Enable compact folders",
-                        "files.compactDirectories",
-                        "true",
-                        "Display nested subfolders in a compact, single-line view to save vertical space",
-                    ),
-                    check("Select open file in Files tool", "files.selectOpenedFile", "true"),
-                    item("Open file on", "files.openFileMode", Kind::Dropdown(CLICKS), "\"Single\""),
-                    item("Expand folder on", "files.toggleFolderMode", Kind::Dropdown(CLICKS), "\"Double\""),
-                    link("Exclude", "files.exclude"),
-                ],
-            },
+            FILES_GROUP,
             Group {
                 title: Some("Run and Debug"),
                 items: &[
@@ -498,6 +523,14 @@ pub const WORKSPACE_SECTIONS: &[Section] = &[
                     "false",
                 )],
             },
+            Group {
+                title: Some("Tabs"),
+                items: &[SHOW_TABS],
+            },
+            Group {
+                title: Some("New File"),
+                items: &[SCRATCH_ON_NEW],
+            },
         ],
     },
     Section {
@@ -511,10 +544,7 @@ pub const WORKSPACE_SECTIONS: &[Section] = &[
                     "true",
                 )],
             },
-            Group {
-                title: Some("Files"),
-                items: &[link("Exclude", "files.exclude")],
-            },
+            FILES_GROUP,
         ],
     },
 ];
@@ -540,7 +570,9 @@ pub fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value::*;
     match (a, b) {
         (Number(x), Number(y)) => {
-            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs() < 1e-9
+            // Zoom shortcuts historically persisted the scale as an f32.
+            (x.as_f64().unwrap_or(f64::NAN) - y.as_f64().unwrap_or(f64::NAN)).abs()
+                <= f64::from(f32::EPSILON)
         }
         (String(x), String(y)) => x.eq_ignore_ascii_case(y),
         _ => a == b,
@@ -575,6 +607,7 @@ mod tests {
             }
         }
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
+        assert_eq!(option_label(ZOOMS, &serde_json::json!(1.2_f32)), "120%");
     }
 
     #[test]

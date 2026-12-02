@@ -6,10 +6,8 @@
 //! their tabs, the status bar. Settings come from `~/.config/weep/settings.json`
 //! over Fleet's own file; `--theme`, `--zoom` and `--skin` override them for the run.
 
-// A release build on Windows is a GUI program, so launching it from Explorer opens
-// no console window; `attach_parent_console` keeps `--help` and the diagnostics on
-// stderr when it is started from a terminal. Debug builds stay console programs.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// The editor must survive closing the terminal it was launched from.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod actions;
 mod annotations; // M9: what other lanes hand the editor to draw
@@ -45,6 +43,7 @@ mod layout;
 mod list_popup;
 mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
+mod menu_placement;
 mod notifications;
 mod popup;
 mod run_icons;
@@ -64,6 +63,7 @@ mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
+mod tool_tab;
 mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
@@ -111,6 +111,8 @@ fn parse_args() -> Args {
                 })
             }
             "-h" | "--help" => {
+                #[cfg(windows)]
+                attach_parent_console();
                 println!(
                     "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--skin fleet|tui] [--size WxH] [--scratch]"
                 );
@@ -343,11 +345,9 @@ fn mac_app_menu(cx: &mut App) {
     ])]);
 }
 
-/// Writes stdout and stderr to the terminal WEEP was started from, if any. A GUI
-/// program gets no console of its own; streams already redirected to a file or a
-/// pipe keep their handles. From Explorer there is no parent console and this
-/// does nothing.
-#[cfg(all(windows, not(debug_assertions)))]
+/// Show CLI help in the calling terminal. Attaching for a GUI session would
+/// also make Windows terminate the editor when that console closes.
+#[cfg(windows)]
 fn attach_parent_console() {
     #[link(name = "kernel32")]
     extern "system" {
@@ -361,8 +361,6 @@ fn attach_parent_console() {
 }
 
 fn main() {
-    #[cfg(all(windows, not(debug_assertions)))]
-    attach_parent_console();
     // M9: WEEP as its own test helper (`weep_run::testing`: cargo runs it
     // around a test binary, or as `RUSTDOC`, where there is no shell script).
     // It answers only to the helper's flag or variable; else WEEP goes on.

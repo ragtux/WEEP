@@ -21,6 +21,7 @@ mod client;
 mod eval;
 pub mod memory;
 pub mod protocol;
+mod socket;
 pub mod transport;
 
 pub use adapters::{
@@ -395,6 +396,13 @@ pub enum Response {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// The client submits these exact lines during an initial handshake or
+    /// when a Node target inherits its launcher's breakpoints.
+    ConfiguringBreakpoints {
+        id: RequestId,
+        path: PathBuf,
+        lines: Vec<usize>,
+    },
     Response {
         id: RequestId,
         result: Result<Response, String>,

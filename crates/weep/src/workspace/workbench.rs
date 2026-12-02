@@ -208,6 +208,8 @@ impl Workspace {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(50);
+        self.closed_file_carets
+            .retain(|path, _| self.recent.contains(path));
     }
 
     /// Focus moves after the current update, through this workspace's window.
@@ -1921,7 +1923,7 @@ impl Workspace {
 
     fn goto_sources(&mut self, cx: &mut Context<Self>) -> GotoSources {
         let (show_shortcuts, symbols_first, exclude, search_big_files) = {
-            let s = Self::settings(cx);
+            let s = crate::settings::for_root(cx, &self.root);
             (
                 s.goto_panel_show_shortcuts(),
                 s.ff_preview_file_symbols_in_goto(),
@@ -1951,10 +1953,29 @@ impl Workspace {
             .iter()
             .flat_map(|p| p.tools.iter().map(|t| t.tool))
             .collect();
+        // Match find_tab's preference when a file is open in several splits.
+        let mut file_carets = HashMap::new();
+        for tab in self.panes.iter().flat_map(|pane| &pane.tabs) {
+            if let Some((path, caret)) = tab.file_caret(cx) {
+                file_carets.entry(path).or_insert(caret);
+            }
+        }
+        for (path, caret) in &self.closed_file_carets {
+            file_carets.entry(path.clone()).or_insert(*caret);
+        }
+        let pane = &self.panes[self.active_pane];
+        if let Some((path, caret)) = pane
+            .active
+            .and_then(|ix| pane.tabs.get(ix))
+            .and_then(|tab| tab.file_caret(cx))
+        {
+            file_carets.insert(path, caret);
+        }
         GotoSources {
             root: self.root.clone(),
             files: self.file_index.clone(),
             recent: self.recent.clone(),
+            file_carets,
             symbols,
             tools: Tool::ALL.to_vec(),
             active_tools,
@@ -2129,10 +2150,20 @@ impl Workspace {
     ) {
         match target {
             GotoTarget::File(path) => {
+                let caret = self
+                    .find_tab(&path, cx)
+                    .is_none()
+                    .then(|| self.closed_file_carets.get(&path).copied())
+                    .flatten();
                 if split {
                     self.split_right(&SplitRight, window, cx);
                 }
-                self.open_path(path, false, cx);
+                self.open_path(path.clone(), false, cx);
+                if let (Some(caret), Some(editor)) = (caret, self.active_editor().cloned()) {
+                    if editor.read(cx).path(cx).as_deref() == Some(path.as_path()) {
+                        editor.update(cx, |e, cx| e.goto(caret.row, caret.column, cx));
+                    }
+                }
                 self.focus_editor_now(window, cx);
             }
             GotoTarget::Symbol { path, range } => {

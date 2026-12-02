@@ -376,17 +376,6 @@ impl Workspace {
         self.manifest.editors.iter().any(|(e, _)| *e == weak)
     }
 
-    /// Whether the completion `editor` asks for is a manifest's. The
-    /// subscription made in `manifest_editor_created` answers it.
-    pub(super) fn manifest_completion(
-        &mut self,
-        editor: &Entity<EditorView>,
-        _explicit: bool,
-        _cx: &mut Context<Self>,
-    ) -> bool {
-        self.manifest_owns(editor)
-    }
-
     fn manifest_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -394,7 +383,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            EditorEvent::Completion { explicit } => self.manifest_complete(editor, *explicit, cx),
             EditorEvent::Accepted {
                 command: Some(command),
             } if command.command == VERSIONS_COMMAND => self.manifest_complete(editor, false, cx),
@@ -489,7 +477,7 @@ impl Workspace {
 
     /// Completion at the caret of a manifest's view: the items for what the
     /// caret is in, with what they need looked up in the background.
-    fn manifest_complete(
+    pub(super) fn manifest_complete(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,

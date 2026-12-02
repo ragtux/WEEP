@@ -179,6 +179,151 @@ fn line(n: usize) -> SourceBreakpoint {
     }
 }
 
+/// Opt-in live smoke tests fail if the requested tool is missing. Use the
+/// same breakpoint, local value and continue checks for each adapter.
+fn language_smoke(language: &str, file: &str, text: &str, stop: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join(file);
+    std::fs::write(&source, text).unwrap();
+    let exe = dir
+        .path()
+        .join(format!("example{}", std::env::consts::EXE_SUFFIX));
+    let (adapter, program) = match language {
+        "lua" => (
+            AdapterCommand::find_lua_debug().expect("lua-debug"),
+            source.clone(),
+        ),
+        "go" => {
+            std::fs::write(
+                dir.path().join("go.mod"),
+                "module local.example/smoke\n\ngo 1.22\n",
+            )
+            .unwrap();
+            (AdapterCommand::find_delve().expect("dlv"), source.clone())
+        }
+        "node" => {
+            let node = weep_dap::find_on_path("node").expect("node");
+            (AdapterCommand::find_js_debug(node).unwrap(), source.clone())
+        }
+        "python" => {
+            let python = weep_dap::find_on_path("python3")
+                .filter(|_| !cfg!(windows))
+                .or_else(|| weep_dap::find_on_path("python"))
+                .expect("python");
+            (AdapterCommand::debugpy(python), source.clone())
+        }
+        native => {
+            let mut compiler = match native {
+                "rust" => {
+                    let mut c = Command::new("rustc");
+                    c.arg("-g");
+                    c
+                }
+                "cpp" => {
+                    let mut c = Command::new("clang++");
+                    c.args(["-g", "-O0"]);
+                    if cfg!(target_env = "msvc") {
+                        c.args(["-gcodeview", "-Wl,/debug"]);
+                    }
+                    c
+                }
+                _ => unreachable!(),
+            };
+            assert!(compiler
+                .arg(&source)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success());
+            (AdapterCommand::find_lldb().expect("lldb-dap"), exe)
+        }
+    };
+    let mut session = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source, vec![line(stop)])],
+    );
+    let (reason, thread) = session.stopped();
+    assert_eq!(reason, "breakpoint");
+    let frame = session.top_frame(thread);
+    assert_eq!(frame.line, stop);
+    let locals = session.locals(frame.id);
+    assert!(
+        locals.iter().any(|v| v.name == "answer" && v.value == "42"),
+        "{locals:?}"
+    );
+    let id = session.client.resume(thread);
+    session.ok(id);
+    session.terminated();
+}
+
+#[test]
+#[ignore = "requires clang++ and lldb-dap"]
+fn language_smoke_cpp() {
+    language_smoke(
+        "cpp",
+        "example.cpp",
+        "int main() {\n    int answer = 42;\n    return answer - 42;\n}\n",
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires rustc and lldb-dap"]
+fn language_smoke_rust() {
+    language_smoke(
+        "rust",
+        "example.rs",
+        "fn main() {\n    let answer = 42;\n    std::process::exit(answer - 42);\n}\n",
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires go and dlv"]
+fn language_smoke_go() {
+    language_smoke(
+        "go",
+        "main.go",
+        "package main\n\nfunc main() {\n    answer := 42\n    println(answer)\n}\n",
+        4,
+    );
+}
+
+#[test]
+#[ignore = "requires node and the standalone js-debug server"]
+fn language_smoke_node() {
+    language_smoke(
+        "node",
+        "main.js",
+        "function main() {\n  const answer = 42;\n  console.log(answer);\n}\nmain();\n",
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires Python and debugpy"]
+fn language_smoke_python() {
+    language_smoke(
+        "python",
+        "example.py",
+        "def main():\n    answer = 42\n    print(answer)\n\nmain()\n",
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires lua-debug and its bundled Lua runtime"]
+fn language_smoke_lua() {
+    language_smoke(
+        "lua",
+        "example.lua",
+        "local answer = 42\nprint(answer)\n",
+        1,
+    );
+}
+
 struct Session {
     client: Client,
     /// Arrived and not yet taken by a `wait`.
@@ -570,11 +715,16 @@ fn rust_breakpoint_and_formatted_values() {
     assert_eq!(frame.line, RUST_PRINT_LINE);
     let locals = s.locals(frame.id);
     eprintln!("rust locals: {locals:#?}");
-    let answer = locals.iter().find(|v| v.name == "answer").expect("answer");
+    // Windows PDBs can produce multiple entries labeled "answer @ main.rs:N".
+    // Their evaluateName still names the variable in the selected frame.
+    let named = |v: &&weep_dap::Variable, name: &str| {
+        v.name == name || v.evaluate_name.as_deref() == Some(name)
+    };
+    let answer = locals.iter().find(|v| named(v, "answer")).expect("answer");
     assert_eq!(answer.value, "42");
     let greeting = locals
         .iter()
-        .find(|v| v.name == "greeting")
+        .find(|v| named(v, "greeting"))
         .expect("greeting");
     if weep_dap::rust_init_commands().is_empty() {
         eprintln!(

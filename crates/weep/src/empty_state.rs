@@ -92,22 +92,10 @@ impl EmptyState {
             let on_click = b.on_click.clone();
             // The Debug tool's "Add Watch" form: a 24 px `button.secondary`,
             // 8 in each side; the chord one Inter space after the label.
-            div()
-                .id(ElementId::Name(b.id.into()))
+            crate::dialog::button_surface(b.id, crate::dialog::ButtonKind::Secondary, theme, m)
                 .mt(px(m.empty_tool_gap_text))
-                .h(px(m.button_height))
                 .px(px(m.debug_add_watch_pad_x))
-                .flex()
-                .items_center()
-                .flex_shrink_0()
                 .gap(px(m.run_popup_button_chord_gap))
-                .whitespace_nowrap()
-                .rounded(px(m.button_radius))
-                .bg(theme.button_secondary_bg)
-                .text_color(theme.button_secondary_text)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                .active(|s| s.bg(theme.button_secondary_bg_pressed))
                 .on_click(move |_, window, cx| on_click(window, cx))
                 .child(b.label)
                 .when_some(b.chord, |d, chord| {

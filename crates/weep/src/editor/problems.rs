@@ -461,15 +461,6 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The fix titles fetched for problem `ix`, primary first.
-    pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
-        self.smart
-            .fixes
-            .iter()
-            .find(|(p, _)| *p == ix)
-            .map(|(_, t)| t)
-    }
-
     // ---- the Fleet skin ----------------------------------------------------------
 
     /// The popup's sizes: its width from the widest of the header, the rows
@@ -1371,10 +1362,10 @@ fn wrapped_words(text: &str) -> gpui::Div {
 
 fn severity_glyph_text(severity: Severity) -> &'static str {
     match severity {
-        Severity::Error => "✗",
-        Severity::Warning => "▲",
-        Severity::Weak => "△",
-        Severity::Info => "●",
+        Severity::Error => "вњ—",
+        Severity::Warning => "в–І",
+        Severity::Weak => "в–і",
+        Severity::Info => "в—Џ",
     }
 }
 

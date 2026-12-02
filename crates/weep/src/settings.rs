@@ -10,6 +10,7 @@ use gpui::{App, Global};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+pub use weep_settings::workspace::file as project_file;
 use weep_settings::{Paths, Settings, Watcher, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP};
 
 /// What the command line fixed for this run, overriding the files.
@@ -18,6 +19,12 @@ pub struct Overrides {
     pub theme: Option<ThemeSource>,
     pub zoom: Option<f32>,
     pub skin: Option<Skin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Project,
 }
 
 pub struct AppSettings {
@@ -34,19 +41,21 @@ pub struct AppSettings {
 }
 
 /// A workspace's own keys and the settings they make with the user's.
-pub struct WorkspaceLayer {
+struct WorkspaceLayer {
+    windows: usize,
     pub keys: serde_json::Map<String, serde_json::Value>,
     stamp: Option<SystemTime>,
     pub effective: Settings,
 }
 
 impl WorkspaceLayer {
-    fn read(root: &Path, user: &Settings) -> WorkspaceLayer {
+    fn read(root: &Path, user: &Settings, windows: usize) -> WorkspaceLayer {
         let keys = weep_settings::workspace::read(root).unwrap_or_else(|e| {
             eprintln!("weep: {e:#}; ignored");
             Default::default()
         });
         WorkspaceLayer {
+            windows,
             effective: user.with_workspace(&keys),
             stamp: weep_settings::workspace::stamp(root),
             keys,
@@ -131,12 +140,12 @@ pub fn reload(cx: &mut App) {
 /// workspace files that changed on disk too. True when a workspace file had.
 fn relayer(app: &mut AppSettings, reread: bool) -> bool {
     let mut changed = false;
-    let user = app.settings.clone();
+    let user = &app.settings;
     for (root, layer) in app.workspaces.iter_mut() {
         if reread && weep_settings::workspace::stamp(root) != layer.stamp {
-            *layer = WorkspaceLayer::read(root, &user);
+            *layer = WorkspaceLayer::read(root, user, layer.windows);
             changed = true;
-        } else {
+        } else if !reread {
             layer.effective = user.with_workspace(&layer.keys);
         }
     }
@@ -145,11 +154,28 @@ fn relayer(app: &mut AppSettings, reread: bool) -> bool {
 
 /// M10: a workspace window opened on `root`: its `.fleet/settings.json` is
 /// read, and followed while the app runs.
-pub fn register_workspace(root: &Path, cx: &mut App) {
+pub fn register_project(root: &Path, cx: &mut App) {
     let app = cx.global_mut::<AppSettings>();
-    if !app.workspaces.contains_key(root) {
-        let layer = WorkspaceLayer::read(root, &app.settings);
-        app.workspaces.insert(root.to_path_buf(), layer);
+    app.workspaces
+        .entry(root.to_path_buf())
+        .or_insert_with(|| WorkspaceLayer::read(root, &app.settings, 0))
+        .windows += 1;
+}
+
+pub fn unregister_project(root: &Path, cx: &mut App) {
+    let app = cx.global_mut::<AppSettings>();
+    if let Some(layer) = app.workspaces.get_mut(root) {
+        layer.windows -= 1;
+        if layer.windows == 0 {
+            app.workspaces.remove(root);
+        }
+    }
+}
+
+pub fn scoped<'a>(root: &Path, scope: Scope, cx: &'a App) -> &'a Settings {
+    match scope {
+        Scope::Global => &cx.global::<AppSettings>().settings,
+        Scope::Project => for_root(cx, root),
     }
 }
 
@@ -190,10 +216,12 @@ pub fn set_workspace_value(root: &Path, key: &str, value: Option<serde_json::Val
         let error = format!("{e:#}");
         eprintln!("weep: cannot save settings: {error}");
         crate::workspace::notify_settings_error(error, cx);
+        return;
     }
     let app = cx.global_mut::<AppSettings>();
-    let layer = WorkspaceLayer::read(root, &app.settings);
-    app.workspaces.insert(root.to_path_buf(), layer);
+    if let Some(layer) = app.workspaces.get_mut(root) {
+        *layer = WorkspaceLayer::read(root, &app.settings, layer.windows);
+    }
     apply(cx);
 }
 

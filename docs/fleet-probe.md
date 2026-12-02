@@ -299,7 +299,7 @@ replace bar is Ctrl+H), which gave the Run & Debug popup as a bonus for M6.
 
 | Element | Fleet | Constant or key |
 | --- | --- | --- |
-| Selection | `editor.selection.focused` fill, the full 22 px line, each row its own rounded rectangle (radius about 3.3: the edge rows start 1.3 px in); a row ending exactly at the line's end (Shift+End) ends at the last character; a row the selection runs past gets one character cell more (7.5–8 measured on lines 1 and 3); an empty selected row shows a 3.33 px stub at the text start; the current-line wash stays under it | `SELECTION_RADIUS` 3.33, `SELECTION_EMPTY_LINE_WIDTH` 3.33, the stub is the space advance |
+| Selection | Full line height. Shift+End stops at the last character. Selecting a line break adds one character cell after a nonempty line. The later Windows captures below show the joined outline and the four-pixel empty line. | `editor.selection.focused`, `SELECTION_RADIUS`, `SELECTION_EMPTY_LINE_WIDTH` |
 | Current line with a selection | the wash is painted; the selection paints over it | |
 | Identifier under the caret | `identifier.underCaret` box on every whole-word occurrence, the caret's own included: the glyph run wide, 20.67 tall (0.67 in from the line's top and bottom), rounded (AA on the end columns, about 2 px) | `OCCURRENCE_INSET` 0.67, `OCCURRENCE_RADIUS` 2 (estimate) |
 | When the boxes appear | with the caret put at 7:12 by Goto they were there; after a click at 7:15 none showed within 2 s. Estimate: when the caret touches an identifier and the view has been idle | |
@@ -2055,6 +2055,68 @@ and Down land when gaps make a caret fall between two cells.
   right edge, and a green "no problems" badge in the top-right corner.
 - The status bar: the file's path as `a / b / c` breadcrumbs on the left,
   then `line:col`, encoding and language on the right.
+
+## Windows UI comparison at 110%
+
+The side-by-side Fleet and WEEP screenshot supplied on 2 December 2026 shows
+the Files label at 11 device pixels tall in both applications. Fleet's regular
+labels have denser strokes. WEEP uses bundled Inter Medium (500) for UI labels
+and SemiBold (600) for the selected tool and settings scope. Both states reserve
+the width of the semibold label.
+
+In Fleet Dark the selected Git and Global tabs have a two-pixel outline
+(#37383A) over a #28292B fill. The outline follows a roughly four-pixel
+corner radius. The unchecked boxes in both Settings and Git measure 15 × 15
+pixels, with an 11 × 11 interior. Both applications' original dropdowns
+measure 26 pixels high including their borders. WEEP targets the requested
+24-pixel outer height at this zoom.
+
+In a 1280 × 800 Windows capture at 100% display scaling, switching Files to
+Git moved the neighbouring Search label 5 pixels in the old build and 0 in
+the new build at 100%, 110% and 120% application zoom. At 110%, the gap
+between the scope buttons is 4 pixels. With the requested 5-unit horizontal
+padding, Git and Global measure 34 and 59 pixels across. Fleet's corresponding
+buttons in the supplied image measure 40 and 64.
+
+## Go editor, Files and panel menus on Windows
+
+Two further Fleet/WEEP comparisons on 2 December 2026 used a 15 px editor font.
+At 100% the Fleet editor advances 26 pixels per line. At 110% it advances 28.
+The earlier WEEP fallback derived the line height from the rounded 22 px height
+of a 13 px font. Applying the default spacing of 1.7 before rounding reproduces
+both captures. At 110% the Files list advances 28 pixels, compared with 29
+in the earlier WEEP capture. In the updated Windows build, the Files list
+and editor advance 26, 28 and 31 pixels at 100%, 110% and 120%, respectively.
+
+In the selection from a closing parenthesis across a blank line to `func`,
+Fleet draws one outline. Its empty row is 4 pixels wide at 100%, with curved
+inside corners where it joins wider rows. The focused fill is #225090 in both
+captured editors. Inactive selection in Fleet Dark is #4C5157.
+The updated WEEP captures show a 4 px bridge at 100% and 110%, and 5 px at
+120%. Both 4 px bridges widen to 5 px at the rounded joins.
+
+The Open Tool menu aligns with the left side of its button, with about 4 pixels
+between their edges at 110%. Fleet opens the right panel's menu below its
+button and the bottom panel's menu above. Both buttons show an upward chevron
+while the menu is open. In a 1280 × 550 WEEP window at 110%, the Auto Save
+menu also opens above its control, exposing all three choices. Selecting Off
+by mouse persisted the setting.
+
+## Windows UI and Goto preview at 100%
+
+In the side-by-side 100% capture, the ink for Search in the Files header was
+40 × 9 pixels in Fleet and 43 × 11 in WEEP. Its top was three pixels higher
+in WEEP. At 110% both already measured 46 × 11. The Windows UI now uses
+Inter at 12.5 logical pixels at 100% and 14 at 110%. The new 100% capture
+measures 41 × 9 with the same top as Fleet. The four Goto tab labels begin
+at x=315, 367, 436 and 492 in both images. The status bar filename
+`api_test.go` measures 64 × 12 in WEEP and 63 × 12 in Fleet.
+
+With the caret after `"testing"` on line 6, Recent shows that line in the
+preview. The first glyph of `package` starts at x=354 in both previews. In
+the main editor that glyph was already 66 pixels from the island's left edge.
+In Settings, the Theme, Zoom, Keymap and Auto save fields start at y=283, 323,
+363 and 403 in both captures and are 24 pixels tall.
 
 ## What this does not settle
 

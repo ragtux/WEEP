@@ -16,10 +16,10 @@
 use crate::actions::{
     TreeDown, TreeExtendDown, TreeExtendUp, TreeLeft, TreeOpen, TreeRight, TreeSelect, TreeUp,
 };
-use crate::assets::{file_icon, icon};
+use crate::assets::{file_icon, file_type_icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
-use crate::settings::AppSettings;
+use crate::settings::{self, Scope};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::Entity;
@@ -93,9 +93,10 @@ impl Render for DragGhost {
             .border_color(theme.drag_border)
             .bg(theme.popup_bg)
             .font_family(theme.ui_font.clone())
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_size(px(m.ui_font_size))
             .text_color(theme.list_text)
-            .child(icon(self.icon, m.icon_size, theme.icon_secondary))
+            .child(file_type_icon(self.icon, m.icon_size, &theme))
             .child(self.title.clone())
             .into_any_element()
     }
@@ -300,7 +301,7 @@ pub fn bind_keys(cx: &mut App) {
 
 impl FileTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let options = Options::from(&cx.global::<AppSettings>().settings, true);
+        let options = Options::from(settings::scoped(&root, Scope::Project, cx), true);
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -447,7 +448,7 @@ impl FileTree {
     /// Re-reads the settings; a change in what is shown reloads the folder.
     fn refresh_options(&mut self, cx: &App) {
         let options = Options::from(
-            &cx.global::<AppSettings>().settings,
+            settings::scoped(&self.root.path, Scope::Project, cx),
             self.options.show_hidden,
         );
         if options == self.options {
@@ -1136,11 +1137,7 @@ impl FileTree {
                                         .when(not_renaming, |d| folder_arrow(d, entity))
                                         .child(icon(chevron, m.icon_size, theme.icon_secondary))
                                 } else {
-                                    d.child(icon(
-                                        file_icon(&first),
-                                        m.icon_size,
-                                        theme.icon_secondary,
-                                    ))
+                                    d.child(file_type_icon(ghost_icon, m.icon_size, theme))
                                 }
                             }),
                     )

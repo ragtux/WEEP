@@ -137,7 +137,7 @@ impl Workspace {
         if self.run_as_tests(config, cx) {
             return true;
         }
-        let env_file = Self::settings(cx)
+        let env_file = crate::settings::for_root(cx, &self.root)
             .run_environment_file()
             .map(|f| self.root.join(f));
         match config.command(&self.root, env_file.as_deref()) {

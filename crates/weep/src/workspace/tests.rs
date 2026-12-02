@@ -153,9 +153,8 @@ impl Workspace {
     /// Whether the Tests tool runs `config` itself (a test configuration),
     /// rather than a run tab its command.
     pub(super) fn run_as_tests(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let env_file = Self::settings(cx)
-            .run_environment_file()
-            .map(|f| self.root.join(f));
+        let settings = crate::settings::for_root(cx, &self.root);
+        let env_file = settings.run_environment_file().map(|f| self.root.join(f));
         let Ok(origin) = config.command(&self.root, env_file.as_deref()) else {
             // `launch_config` says what is wrong with it.
             return false;
@@ -163,7 +162,7 @@ impl Workspace {
         if !testing::is_test(&origin) {
             return false;
         }
-        let command = with_runner(&captured(&origin), Self::settings(cx).weep_tests_runner());
+        let command = with_runner(&captured(&origin), settings.weep_tests_runner());
         let setup = self.test_setup(&command);
         let Some(plan) = TestPlan::new(&command, &setup) else {
             return false;

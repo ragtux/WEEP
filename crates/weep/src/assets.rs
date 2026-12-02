@@ -1,10 +1,11 @@
 //! What the binary carries: the icons, the two font families and the
 //! bundled themes and keymap.
 //!
-//! Icons come from three places, all drawn on a 16-unit grid with 1 px
+//! Icons share a 16-unit grid with 1 px
 //! strokes so they mix in one toolbar: JetBrains' Apache-licensed `expui`
 //! set (`assets/icons/expui`, each file with its own copyright header),
-//! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
+//! WEEP's own drawings (`assets/icons/weep`), file glyphs from the bundled
+//! JetBrains Mono (`assets/icons/font`, SIL OFL), and the logo, adapted from Noto
 //! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
 //! the current text colour, so every icon is monochrome. The fonts are Inter
 //! and JetBrains Mono, both SIL OFL, the two faces Fleet's UI and editor use.
@@ -25,11 +26,16 @@ macro_rules! bundle {
 
 bundle!(
     "icons/noto/logo.svg",
+    "icons/font/go.svg",
+    "icons/font/yaml.svg",
     "icons/weep/lightning-filled.svg",
     "icons/weep/panel-left.svg",
     "icons/weep/folder.svg", // M10: the startup page's outlined folder
     "icons/weep/panel-bottom.svg",
     "icons/weep/panel-right.svg",
+    "icons/weep/panel-left-open.svg",
+    "icons/weep/panel-bottom-open.svg",
+    "icons/weep/panel-right-open.svg",
     "icons/weep/grid.svg",
     "icons/weep/terminal.svg",
     "icons/weep/user-add.svg",
@@ -260,18 +266,39 @@ pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// The icon a file row and a tab show for `name`. gpui paints an SVG as a
-/// single-colour mask, so only outline drawings survive: the expui
-/// file-type icons are filled shapes and would come out as blobs, hence
-/// WEEP's own monograms and one generic document for everything else.
+/// The file's icon in the tree, editor tabs and file lists.
 pub fn file_icon(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), ".clang-format" | "_clang-format") {
+        return YAML_ICON;
+    }
+    if matches!(
+        lower.as_str(),
+        "go.mod" | "go.sum" | "go.work" | "go.work.sum"
+    ) {
+        return GO_ICON;
+    }
     let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
+        "go" => GO_ICON,
+        "yaml" | "yml" => YAML_ICON,
         "rs" => "weep/file-rust",
         "toml" => "weep/file-toml",
         "json" | "jsonc" | "json5" => "weep/file-json",
-        "md" | "markdown" => "weep/file-markdown",
+        "md" | "markdown" => MARKDOWN_ICON,
         _ => "weep/file-text",
     }
+}
+
+const GO_ICON: &str = "font/go";
+const YAML_ICON: &str = "font/yaml";
+const MARKDOWN_ICON: &str = "expui/fileTypes/markdown";
+
+pub fn file_type_icon(path: &str, size: f32, theme: &crate::theme::Theme) -> Svg {
+    let color = match path {
+        GO_ICON | MARKDOWN_ICON => theme.icon_blue,
+        YAML_ICON => gpui::rgb(0xA660D4).into(),
+        _ => theme.icon_secondary,
+    };
+    icon(path, size, color)
 }
