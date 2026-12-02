@@ -3088,9 +3088,12 @@ impl Workspace {
             };
             let focused = pane.focus_handle.contains_focused(window, cx);
             // The island's fill and place are the window grid's (`render_tui_area`).
+            let empty = pane.active_tab().is_none();
             return div()
                 .size_full()
                 .track_focus(&pane.focus_handle)
+                // The welcome's recent files take Up, Down and Enter.
+                .when(empty, |d| Self::recent_keys(p, d, cx))
                 .child(crate::skin::framed_edges(
                     cell,
                     &pane.tui_grid,
@@ -3137,7 +3140,11 @@ impl Workspace {
             })
             .child(body)
             .when(pane.active_tab().is_none(), |d| {
-                d.relative().child(self.render_empty_pane(p, theme, m, cx))
+                // The keys on the element that holds the pane's focus: a
+                // key context under it is not on the dispatch path.
+                Self::recent_keys(p, d, cx)
+                    .relative()
+                    .child(self.render_empty_pane(p, theme, m, cx))
             })
             .into_any_element()
     }
@@ -4183,8 +4190,12 @@ impl Workspace {
 
     /// The empty editor area in the tui skin: `WEEP` as a five-row banner of
     /// block cells, and under it the chords to start from, one per row
-    /// (`⌘P  Go to file`), the block centred on whole cells.
+    /// (`⌘P  Go to file`), then the recent files, the block centred on whole
+    /// cells.
     fn render_tui_welcome(&self, p: usize, theme: &Theme, cx: &Context<Self>) -> Div {
+        // The recent files' width in cells when the chords are narrower
+        // (WEEP's own: the tui skin has no Fleet size).
+        const TUI_RECENT_COLS: usize = 64;
         // Each letter is 5 x 5 blocks; a block is two cells wide, so it is
         // near square on the 1:2.5 cell.
         const LETTERS: [[&str; 5]; 4] = [
@@ -4221,8 +4232,18 @@ impl Workspace {
             .unwrap_or(0);
         let hints_w = chord_w + 2 + label_w;
         let banner_w = 4 * 10 + 3 * 2;
-        let banner = cols >= banner_w + 2 && rows >= 5 + 2 + hints.len();
-        let height = if banner { 7 } else { 0 } + hints.len();
+        // The recent files under the chords (a blank row and a heading
+        // first), as the Fleet skin's pane lists them; the banner gives way
+        // to them when both do not fit.
+        let recent = self
+            .empty_pane_rows()
+            .len()
+            .min(crate::theme::metrics::RECENT_MAX_ROWS);
+        let recent_block = if recent > 0 { 2 + recent } else { 0 };
+        let banner = cols >= banner_w + 2 && rows >= 5 + 2 + hints.len() + recent_block;
+        let recent = recent.min(rows.saturating_sub(if banner { 7 } else { 0 } + hints.len() + 2));
+        let recent_block = if recent > 0 { 2 + recent } else { 0 };
+        let height = if banner { 7 } else { 0 } + hints.len() + recent_block;
         let top = rows.saturating_sub(height) / 2;
         let mut d = div().size_full().relative();
         if banner {
@@ -4277,6 +4298,17 @@ impl Workspace {
         }
         let left = cols.saturating_sub(hints_w) / 2;
         let first = top + if banner { 7 } else { 0 };
+        if recent > 0 {
+            // As wide as the chords, or `TUI_RECENT_COLS` when that is wider.
+            let width = cols.saturating_sub(4).min(hints_w.max(TUI_RECENT_COLS));
+            let place = (
+                cols.saturating_sub(width) / 2,
+                first + hints.len(),
+                width,
+                recent,
+            );
+            d = d.children(self.render_tui_recent(p, place, theme, cx));
+        }
         d.children(hints.into_iter().enumerate().map(|(i, (chord, label))| {
             let pad = chord_w - crate::skin::Cell::text_cols(&chord);
             div()

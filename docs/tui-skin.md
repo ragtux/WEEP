@@ -67,7 +67,13 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `border_focused`, and dragging moves it by whole columns.
 - A panel or split that is focused has its frame in `border_focused`, the rest in `border`.
 - Empty editor area (no tab open): the frame with `WEEP` drawn as a 5-row block-element banner in
-  `text_tertiary`, and under it the hints as rows: `⌘P  Goto file`, `⌘N  New file` and so on.
+  `text_tertiary`, and under it the hints as rows: `⌘P  Goto file`, `⌘N  New file` and so on;
+  then, when there are recent files, a blank row, `Recent Files` in `text_secondary` and a row
+  each (a cell in: the name in `text_primary`, two cells, the full path cut in its middle with `…`
+  in `text_tertiary`), the selected one filled with `list_bg_focused`, as wide as the chords or
+  64 cells (WEEP's own), centred; Up, Down and Enter as the Fleet skin's list, a click opens
+  one. The same rows as the Fleet skin's (at most `RECENT_MAX_ROWS`); the banner gives way when
+  the pane is too short for both, then the rows are cut.
 
 ### Toolbar (title bar)
 - One row of cells, plus the rows the platform's caption needs (macOS traffic lights), with the
@@ -393,7 +399,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   centred in the window: `[ Open... ]  [ New File ]` a cell in, a rule, the recent workspaces as
   rows (name, then the path in `text_tertiary` cut with `…`), the selected one filled. Open...
   and the search add a field row under the buttons. The editor's empty pane keeps its welcome
-  (the banner and the chords): it is the tui form of Fleet's tiles.
+  (the banner and the chords): it is the tui form of Fleet's tiles, with the recent files under
+  it as the Fleet skin's pane has them.
 
 ### Drag and drop
 - The dragged tab or file is a one-row box following the pointer, snapped to cells; the drop

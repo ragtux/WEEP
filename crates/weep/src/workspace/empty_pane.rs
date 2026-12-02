@@ -4,7 +4,8 @@
 //! hint, or over "Recent Files": the recent files as rows, the first one
 //! selected, Up and Down to move and Enter to open while the pane has the
 //! focus. The column sits 10 under the island's top and 30 % down what is
-//! left. The tui skin keeps its own welcome (`render_tui_welcome`).
+//! left. The tui skin keeps its own welcome (`render_tui_welcome`), with
+//! the same recent files under its chords (`render_tui_recent`).
 
 use super::{display_path, Workspace};
 use crate::actions::{PopupConfirm, PopupDown, PopupUp};
@@ -51,6 +52,25 @@ pub fn split_middle(text: &str) -> (&str, &str) {
     let half = text.chars().count() / 2;
     let at = text.char_indices().nth(half).map_or(text.len(), |(i, _)| i);
     text.split_at(at)
+}
+
+/// `text` cut to `cols` cells in the middle, a `…` where it was cut: the
+/// tui skin's form of Fleet's middle-shortened path (one char a cell).
+pub fn fit_middle(text: &str, cols: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= cols {
+        return text.to_string();
+    }
+    if cols == 0 {
+        return String::new();
+    }
+    let keep = cols - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep / 2;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
 }
 
 /// `text` on one line, shortened in the middle with "..." when it does not
@@ -124,7 +144,7 @@ pub fn tile(
 }
 
 impl Workspace {
-    fn empty_pane_rows(&self) -> Vec<PathBuf> {
+    pub(super) fn empty_pane_rows(&self) -> Vec<PathBuf> {
         recent_rows(&self.recent, |p| p.is_file(), RECENT_MAX_ROWS)
     }
 
@@ -251,7 +271,6 @@ impl Workspace {
                     }),
                 ))
         };
-        let (up, down, enter) = (entity.clone(), entity.clone(), entity);
         // 10 from the island's top, then 30 % of what is left above the
         // column and 70 % under it (`EMPTY_PANE_TOP`).
         let mut above = div();
@@ -267,16 +286,6 @@ impl Workspace {
             .top_0()
             .left_0()
             .size_full()
-            .key_context("EmptyPane")
-            .on_action(move |_: &PopupUp, _, cx| {
-                up.update(cx, |this, cx| this.step_recent(p, -1, cx))
-            })
-            .on_action(move |_: &PopupDown, _, cx| {
-                down.update(cx, |this, cx| this.step_recent(p, 1, cx))
-            })
-            .on_action(move |_: &PopupConfirm, _, cx| {
-                enter.update(cx, |this, cx| this.open_recent(p, cx))
-            })
             .pt(px(m.empty_pane_top))
             .flex()
             .flex_col()
@@ -292,6 +301,89 @@ impl Workspace {
                     .child(below),
             )
             .child(under)
+    }
+
+    /// Up, Down and Enter on the recent files while the pane has the focus,
+    /// in either skin.
+    pub(super) fn recent_keys(p: usize, d: Div, cx: &Context<Self>) -> Div {
+        let (up, down, enter) = (cx.entity(), cx.entity(), cx.entity());
+        d.key_context("EmptyPane")
+            .on_action(move |_: &PopupUp, _, cx| {
+                up.update(cx, |this, cx| this.step_recent(p, -1, cx))
+            })
+            .on_action(move |_: &PopupDown, _, cx| {
+                down.update(cx, |this, cx| this.step_recent(p, 1, cx))
+            })
+            .on_action(move |_: &PopupConfirm, _, cx| {
+                enter.update(cx, |this, cx| this.open_recent(p, cx))
+            })
+    }
+
+    /// The tui welcome's recent files: under the chords, a blank row,
+    /// `Recent Files` in `text_secondary`, then a row each (the name, two
+    /// cells, the path cut in its middle in `text_tertiary`), the selected
+    /// one filled with `list_bg_focused`, as the startup page's rows; a click
+    /// opens one. `left`, `top`, `width` in cells; at most `max` rows.
+    pub(super) fn render_tui_recent(
+        &self,
+        p: usize,
+        (left, top, width, max): (usize, usize, usize, usize),
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let cell = crate::skin::Cell::current(cx);
+        let rows = self.empty_pane_rows();
+        let selected = self.panes[p]
+            .recent_selected
+            .min(rows.len().saturating_sub(1));
+        let mut out = vec![div()
+            .absolute()
+            .left(cell.cols(left + 1))
+            .top(cell.rows(top + 1))
+            .h(px(cell.h))
+            .whitespace_nowrap()
+            .text_color(theme.text_secondary)
+            .child("Recent Files")
+            .into_any_element()];
+        let entity = cx.entity();
+        for (ix, path) in rows.into_iter().enumerate().take(max) {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let room = width.saturating_sub(crate::skin::Cell::text_cols(&name) + 4);
+            let shown = fit_middle(&display_path(&path), room);
+            let entity = entity.clone();
+            out.push(
+                div()
+                    .id(ElementId::NamedInteger("tui-recent".into(), ix as u64))
+                    .absolute()
+                    .left(cell.cols(left))
+                    .top(cell.rows(top + 2 + ix))
+                    .w(cell.cols(width))
+                    .h(px(cell.h))
+                    .flex()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .when(ix == selected, |d| d.bg(theme.list_bg_focused))
+                    .child(div().w(cell.cols(1)).flex_shrink_0())
+                    .child(div().text_color(theme.text_primary).child(name))
+                    .child(div().w(cell.cols(2)).flex_shrink_0())
+                    .child(div().text_color(theme.text_tertiary).child(shown))
+                    .on_click(move |_, _, cx| {
+                        let open = path.clone();
+                        entity.update(cx, |this, cx| {
+                            this.active_pane = p;
+                            this.panes[p].recent_selected = 0;
+                            this.open_path(open, false, cx);
+                            this.focus_active_editor(cx);
+                        });
+                    })
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     fn step_recent(&mut self, p: usize, delta: isize, cx: &mut Context<Self>) {
@@ -351,6 +443,16 @@ mod tests {
         assert_eq!(split_middle("/ab/cd"), ("/ab", "/cd"));
         assert_eq!(split_middle("añb"), ("a", "ñb"));
         assert_eq!(split_middle(""), ("", ""));
+    }
+
+    #[test]
+    fn a_path_is_fitted_in_its_middle() {
+        assert_eq!(fit_middle("/a/b.rs", 10), "/a/b.rs");
+        assert_eq!(fit_middle("/home/u/src/main.rs", 9), "/hom…n.rs");
+        assert_eq!(fit_middle("/home/u/src/main.rs", 9).chars().count(), 9);
+        assert_eq!(fit_middle("ñañaña", 4), "ña…a");
+        assert_eq!(fit_middle("abc", 1), "…");
+        assert_eq!(fit_middle("abc", 0), "");
     }
 
     #[test]

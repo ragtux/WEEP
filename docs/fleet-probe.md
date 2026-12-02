@@ -2896,7 +2896,8 @@ chords' and labels' cap tops within 0.5, the title and hint within 0.5, the fill
 three states; the recent rows' tops within 0.5. In the light theme the fill is clear and
 `tileButton.off.border.default` (`#00000022`) draws the tile; WEEP draws that border over the
 fill. Not built: the focus ring a click leaves on a tile (WEEP's tiles take no focus); the cap of
-10 recent rows is an estimate (Fleet showed all of its five). The tui skin keeps its welcome.
+10 recent rows is an estimate (Fleet showed all of its five). The tui skin keeps its welcome
+(with the recent files under it since the start-gaps lane).
 
 **The startup page** (`start_page.rs`; `startpage-last-window-closed.png`, the workbench pass's
 `empty-state-last-window.png`). Fleet on Linux keeps the window when its last workspace closes:
@@ -4199,3 +4200,12 @@ Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP)
   both kept; Ctrl+Shift+F4 on one: the other alone; on the last: the startup page and `[]`;
   Ctrl+Q there: `[]`. `xprobe.py` now keeps Fleet's config folder too under
   `XPROBE_KEEP_CONFIG=1`, and starts Fleet with no argument for a workspace of `-`.
+- **The recent files on the tui welcome** (no Fleet probe: the tui skin is WEEP's own). The
+  welcome lists the Fleet skin's rows (`empty_pane_rows`) under its chords: `Recent Files`, then
+  the name and the path cut in its middle (`fit_middle`, tested), the selected row filled
+  (`docs/tui-skin.md`). Up, Down and Enter now sit on the element that holds the pane's focus in
+  both skins: on the empty pane's own child they were never on gpui's dispatch path, so the Fleet
+  skin's Down and Enter did nothing either once the pane had the focus (the start-forms pass saw
+  the wash move only before). Seen on display 221 in both skins (`w-tui-keys.png`,
+  `w-fleet-keys.png`, `w-enter-tabs.png`): three files opened and closed, a click on the pane,
+  Down Down to `Cargo.toml`, Up to `notes.txt`, Enter opened `notes.txt`.
