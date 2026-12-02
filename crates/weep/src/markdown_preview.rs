@@ -35,7 +35,7 @@ use gpui::{
     Hsla, InteractiveText, ObjectFit, Pixels, ScrollHandle, SharedString, StrikethroughStyle,
     StyledImage, StyledText, Subscription, TextRun, UnderlineStyle, WeakEntity, Window,
 };
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,12 @@ pub struct MarkdownPreview {
     focus_handle: FocusHandle,
     /// The editor's caret row and top row when the preview last followed.
     followed: (usize, usize),
+    /// The editor's top row, for the first frame laid out: a new preview
+    /// (a split, a second window, a restored session) starts where the
+    /// editor's text does.
+    start: Option<usize>,
+    /// Images' pixel sizes, read from their headers once.
+    image_sizes: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
     _watch: Vec<Subscription>,
 }
 
@@ -232,6 +238,7 @@ fn expand_tabs(s: &str) -> String {
 impl MarkdownPreview {
     pub fn new(editor: &Entity<EditorView>, root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let document = editor.read(cx).document.clone();
+        let followed = editor.update(cx, |e, cx| (e.cursor_position(cx).row, e.top_row()));
         let watch = vec![
             cx.observe(&document, |_, _, cx| cx.notify()),
             cx.observe(editor, |this, editor, cx| this.follow(&editor, cx)),
@@ -245,7 +252,9 @@ impl MarkdownPreview {
             code_spans: HashMap::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            followed: (usize::MAX, usize::MAX),
+            followed,
+            start: Some(followed.1),
+            image_sizes: RefCell::default(),
             _watch: watch,
         }
     }
@@ -295,14 +304,10 @@ impl MarkdownPreview {
     /// is on), else its top line when it scrolled.
     fn follow(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
         let (caret, top) = editor.update(cx, |e, cx| (e.cursor_position(cx).row, e.top_row()));
-        let first = self.followed.0 == usize::MAX;
         let by_caret = self
             .settings(cx)
             .markdown_preview_scroll_on_editor_selection();
-        if first {
-            // A new preview starts where the editor's text does.
-            self.scroll_to_line(top, false);
-        } else if caret != self.followed.0 && by_caret {
+        if caret != self.followed.0 && by_caret {
             self.scroll_to_line(caret, true);
         } else if top != self.followed.1 {
             self.scroll_to_line(top, false);
@@ -380,6 +385,16 @@ fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
 impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
+        if let Some(top) = self.start {
+            // The blocks' bounds are the last frame's: wait for one.
+            if self.scroll.bounds_for_item(0).is_some() {
+                self.start = None;
+                self.scroll_to_line(top, false);
+            } else if !self.parsed.blocks.is_empty() {
+                let entity = cx.entity();
+                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            }
+        }
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let (code_size, code_line) = m.editor_text(self.settings(cx));
@@ -391,6 +406,8 @@ impl Render for MarkdownPreview {
             code_size,
             code_line,
             stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
+            hair: crate::theme::device_line(window, m.zoom),
+            image_sizes: &self.image_sizes,
             spans: &self.code_spans,
             base: self.base_dir(cx),
             root: self.root.clone(),
@@ -455,6 +472,9 @@ struct Painter<'a> {
     code_line: f32,
     /// The tui skin's line width.
     stroke: f32,
+    /// A 1 px line at the zoom, on whole device pixels.
+    hair: Pixels,
+    image_sizes: &'a RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
     spans: &'a HashMap<(Language, String), Rc<Vec<Span>>>,
     base: Option<PathBuf>,
     root: Option<PathBuf>,
@@ -538,12 +558,12 @@ impl Painter<'_> {
                 color,
                 background_color: s.code.then_some(theme.background_primary),
                 underline: (s.link.is_some() || base.underline).then_some(UnderlineStyle {
-                    thickness: px(1.),
+                    thickness: self.hair,
                     color: Some(color),
                     wavy: false,
                 }),
                 strikethrough: s.strike.then_some(StrikethroughStyle {
-                    thickness: px(1.),
+                    thickness: self.hair,
                     color: Some(color),
                 }),
             });
@@ -596,7 +616,7 @@ impl Painter<'_> {
                     .line_height(px((size * 1.25).round()))
                     .when(*level <= 2, |d| {
                         d.pb(px(m.md_block_gap / 2.))
-                            .border_b(px(1.))
+                            .border_b(self.hair)
                             .border_color(theme.separator)
                     })
                     .child(self.text(text, base))
@@ -663,8 +683,12 @@ impl Painter<'_> {
             Kind::Table { align, head, rows } => self.table(align, head, rows, color),
             Kind::Rule => match self.tui {
                 Some(cell) => self.hline(cell, theme.separator).into_any_element(),
+                // As wide as the page, and kept from shrinking to nothing in
+                // a page taller than the view (it has no content to hold it).
                 None => div()
-                    .h(px(1.))
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(self.hair)
                     .my(px(m.md_block_gap / 2.))
                     .bg(theme.separator)
                     .into_any_element(),
@@ -696,13 +720,14 @@ impl Painter<'_> {
             Inline::Image(_) => true,
             Inline::Text(t) => t.text.trim().is_empty(),
         });
+        let m_item_gap = self.m.md_item_gap;
         if only_images {
             // A row of images (badges), wrapping.
             return div()
                 .flex()
                 .flex_wrap()
                 .items_start()
-                .gap(px(4.))
+                .gap(px(m_item_gap))
                 .children(inlines.iter().filter_map(|i| match i {
                     Inline::Image(img) => Some(self.image(img)),
                     Inline::Text(_) => None,
@@ -728,7 +753,12 @@ impl Painter<'_> {
         };
         let placeholder = {
             let tui = self.tui.is_some();
-            let (text, border, pad) = (theme.text_secondary, theme.border, self.m.md_item_gap);
+            let (text, border, pad, hair) = (
+                theme.text_secondary,
+                theme.border,
+                self.m.md_item_gap,
+                self.hair,
+            );
             let label = if tui {
                 format!("▣ {alt}")
             } else {
@@ -740,7 +770,9 @@ impl Painter<'_> {
                     .flex()
                     .child(
                         div()
-                            .when(!tui, |d| d.px(px(pad * 2.)).border_1().border_color(border))
+                            .when(!tui, |d| {
+                                d.px(px(pad * 2.)).border(hair).border_color(border)
+                            })
                             .text_color(text)
                             .child(label.clone()),
                     )
@@ -750,7 +782,12 @@ impl Painter<'_> {
         let path = image_path(&image.src, self.base.as_deref())
             .and_then(|p| allowed_image(&p, self.root.as_deref()));
         let element = match (path, self.tui) {
-            (Some(path), None) => img(path)
+            // Its pixels are CSS pixels, scaled by the zoom as the text is.
+            (Some(path), None) => img(path.clone())
+                .map(|i| match self.image_size(&path) {
+                    Some((w, h)) => i.w(px(w * self.m.zoom)).h(px(h * self.m.zoom)),
+                    None => i,
+                })
                 .max_w_full()
                 .object_fit(ObjectFit::ScaleDown)
                 .with_fallback(placeholder)
@@ -772,6 +809,20 @@ impl Painter<'_> {
             }
             None => element,
         }
+    }
+
+    /// An image file's pixel size, from its header (cached).
+    fn image_size(&self, path: &Path) -> Option<(f32, f32)> {
+        *self
+            .image_sizes
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                imagesize::size(path)
+                    .ok()
+                    .filter(|s| s.width > 0 && s.height > 0)
+                    .map(|s| (s.width as f32, s.height as f32))
+            })
     }
 
     fn code(&self, info: &str, text: &str) -> AnyElement {
@@ -866,7 +917,7 @@ impl Painter<'_> {
                 .child(
                     div()
                         .size(px(m.md_task_box))
-                        .rounded(px(3.))
+                        .rounded(px(3. * m.zoom))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -879,7 +930,7 @@ impl Painter<'_> {
                         })
                         .when(!done, |d| {
                             d.bg(theme.checkbox_off_bg)
-                                .border_1()
+                                .border(self.hair)
                                 .border_color(theme.checkbox_off_border)
                         }),
                 )
@@ -973,7 +1024,7 @@ impl Painter<'_> {
                     None => d
                         .px(px(m.md_cell_padding_x))
                         .py(px(m.md_cell_padding_y))
-                        .when(c > 0, |d| d.border_l_1().border_color(theme.border)),
+                        .when(c > 0, |d| d.border_l(self.hair).border_color(theme.border)),
                 };
                 d.child(self.text(&cell_text, base))
             }))
@@ -988,13 +1039,13 @@ impl Painter<'_> {
             None => div()
                 .flex()
                 .flex_col()
-                .border_1()
+                .border(self.hair)
                 .border_color(theme.border)
                 .rounded(px(m.md_code_radius))
                 .child(row(head, true).bg(theme.background_primary))
                 .children(
                     rows.iter()
-                        .map(|r| row(r, false).border_t_1().border_color(theme.border)),
+                        .map(|r| row(r, false).border_t(self.hair).border_color(theme.border)),
                 ),
         };
         div()

@@ -219,6 +219,8 @@ impl Workspace {
         let body = if !shown {
             text(editor).into_any_element()
         } else {
+            // Below, the line is stretched across the column (a percentage
+            // width there came out 0).
             let separator = |below: bool| match tui {
                 // A column (row) of the grid with a line down (across) its centre.
                 Some(cell) => {
@@ -251,7 +253,7 @@ impl Workspace {
                         },
                     )
                     .map(|c| match below {
-                        true => c.h(px(cell.h)).w_full(),
+                        true => c.h(px(cell.h)),
                         false => c.w(px(cell.w)).h_full(),
                     })
                     .flex_shrink_0()
@@ -259,7 +261,7 @@ impl Workspace {
                 }
                 None => div()
                     .map(|d| match below {
-                        true => d.h(px(m.md_split_line)).w_full(),
+                        true => d.h(px(m.md_split_line)),
                         false => d.w(px(m.md_split_line)).h_full(),
                     })
                     .flex_shrink_0()
@@ -270,27 +272,33 @@ impl Workspace {
             // preview to its right.
             let half = |d: gpui::Div| d.flex_1().min_w_0().min_h_0();
             match layout {
+                // Laid right to left so the text half paints last: its badge
+                // sits over the preview, not under a code block there.
                 PreviewLayout::Right => div()
                     .size_full()
                     .flex()
-                    .child(half(div()).h_full().child(text(editor)))
-                    .child(separator(false))
+                    .flex_row_reverse()
                     .child(
                         half(div())
                             .h_full()
                             .overflow_hidden()
                             .child(preview.view.clone()),
                     )
+                    .child(separator(false))
+                    .child(half(div()).h_full().child(text(editor)))
                     .into_any_element(),
                 PreviewLayout::Below => div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(half(div()).w_full().child(text(editor)))
+                    // Stretched across, not `w_full`: a percentage of the
+                    // column's width left the text half 0 wide.
+                    .child(div().flex_1().min_h_0().child(text(editor)))
                     .child(separator(true))
                     .child(
-                        half(div())
-                            .w_full()
+                        div()
+                            .flex_1()
+                            .min_h_0()
                             .overflow_hidden()
                             .child(preview.view.clone()),
                     )
@@ -409,6 +417,10 @@ impl Workspace {
                 div()
                     .w(px(width))
                     .h_full()
+                    // A click on the buttons stays theirs: the text under
+                    // them (the preview hidden) keeps its caret.
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .px(px(m.md_layout_pad))
                     .flex()
                     .rounded(px(m.md_layout_radius))

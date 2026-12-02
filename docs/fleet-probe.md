@@ -3954,7 +3954,8 @@ preview), the tui skin (the old commit's form, kept). A link needs a frame betwe
 release (gpui's `InteractiveText`): xdotool's instant click is lost, a press, 150 ms and a release
 works. Not seen: session restore and a second window (every editor gets its preview through the one
 creation path, so a restored or second window's `.md` editor opens with the preview on the right),
-the light theme, zoom, macOS and Windows. New constants: `MD_SPLIT_LINE` (2, measured),
+the light theme, zoom, macOS and Windows. (Settled but macOS and Windows: "Leftover gaps:
+editor-gaps".) New constants: `MD_SPLIT_LINE` (2, measured),
 `MD_LAYOUT_BUTTON`, `MD_LAYOUT_CELL`, `MD_LAYOUT_PAD`, `MD_LAYOUT_RIGHT`, `MD_LAYOUT_TOP` (measured),
 `MD_LAYOUT_RADIUS` (4, read off an anti-aliased corner: an estimate); the `MD_*` page sizes and the
 tables' column width (now 0.72 of the font size per char, no wrapping in a cell) are estimates.
@@ -4053,3 +4054,27 @@ Not walked: Alt+click (openbox takes it), the middle button, `less --mouse`,
 a chain closed by closing the window, a file renamed or deleted under an open preview, the
 very long Markdown file. In the other lanes' hands (noted only): stop-on-failure (`after fail`
 ran after `failing` exited 3, as Fleet), the scoped search's empty form.
+
+## Leftover gaps: editor-gaps (2026-12-02, Linux, `xprobe.py` displays 122 and 222, scale 2)
+
+Gaps the markdown-port and smart-port lanes left. Fleet 1.48 ran offline in the sandbox on
+`make-fixture.py`'s fixture plus `docs/sample.md` (every block kind, a 160 × 60 PNG, a remote
+image, raw HTML), `docs/long.md`, `wrap.txt` and `src/long.rs` (lines of 60 words); WEEP the same.
+Shots in the lane's scratch.
+
+### The Markdown preview in the states nobody had seen
+
+Fleet's page still only spins (above), so the preview was judged against the editor beside it:
+
+| state | seen in WEEP | fixed |
+|---|---|---|
+| light theme, `dark_purple` | every colour follows the theme (code on `background.primary`, links in `link`, task boxes in the checkbox keys, which `dark_purple` makes purple); legible in both | the rule (`---`) never showed in any theme: an empty div in the page's column has no width and shrank to nothing in a page taller than the view (`w_full`, `flex_shrink_0`) |
+| zoom 1.5 and 0.8 | the text, gaps, code, tables, task boxes, the layout button's box and group scale | the image stayed at its pixel size (gpui sizes an image by its pixels): now its header's size times the zoom (`imagesize`, which gpui's `usvg` brings already); the 1 px lines (rule, h1/h2 rule, table and placeholder borders, the open task box, underline and strikethrough) were 1 logical px at every zoom: now the zoom's px on whole device pixels (`device_line`), the task box's radius zoomed; at 1.5 the status badge, which sits over the preview, went under a code block scrolled there: the Right layout is now laid right to left so the text half, and its badge, paint last |
+| Below | the text half was 0 px wide (a percentage width of the column), so the top half was empty and took no clicks; the separator too | the halves and the line stretch across the column instead |
+| a click on the layout buttons with the preview hidden | the click also moved the caret in the text under the button (3:96 after choosing Only) | the button's box occludes and keeps the mouse-down |
+| a split, a second window | each editor its own preview and scroll; a split's new editor starts at the top, its preview with it | a preview's first follow came on the editor's first notify (a theme change, say) and scrolled it back to the editor's top: it now starts at the editor's top row once laid out, and later follows only the caret and the editor's scrolling |
+| session restore (`XPROBE_KEEP_CONFIG=1`) | WEEP reopens the session's workspaces with no editor tabs (no folds, no scroll), so no preview comes back: consistent with the editor's per-view state, nothing to restore | — |
+
+Fleet's own restore of a tab's split and layout was not seen: the probe makes Fleet's config
+folder new for every run (estimate). Not seen either: macOS, Windows, a GIF (gpui animates it).
+

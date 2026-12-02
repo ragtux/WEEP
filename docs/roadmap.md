@@ -1155,7 +1155,10 @@ the open list of the walk. M8's estimates wait for a Fleet debugger.
 Fleet's three layouts (right, below, alone) with its layout button and
 `toggle-split-preview`, and Fleet's five `markdown/*` edits as Fleet makes
 them (`docs/fleet-probe.md`, "Ported leftovers: markdown-port"); the page
-itself stays an estimate, since Fleet's JCEF never painted on the probe's display.
+itself stays an estimate, since Fleet's JCEF never painted on the probe's display. Seen
+since in the light and `dark_purple` themes, at zoom 0.8 and 1.5, in a split and a second
+window, its images, lines and Below layout fixed (`docs/fleet-probe.md`, "Leftover gaps:
+editor-gaps").
 
 #### M11 The language seam (L)
 

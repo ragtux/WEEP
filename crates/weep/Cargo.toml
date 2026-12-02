@@ -29,6 +29,7 @@ weep-crates.workspace = true
 weep-history.workspace = true
 weep-markdown.workspace = true
 futures.workspace = true
+imagesize.workspace = true
 trash.workspace = true
 anyhow.workspace = true
 serde.workspace = true
