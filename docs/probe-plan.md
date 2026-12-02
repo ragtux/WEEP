@@ -145,6 +145,24 @@ nix-shell -p python3Packages.pillow --run "python3 tools/fleet-probe/compare.py 
   editor and the display. A stand-in `xdg-open` records in `<scratch>/d<N>/xdg-open.log`;
   each program's output is in `<scratch>/d<N>/{fleet,weep,xvfb,openbox}.log`, Fleet's own log
   in `fleet-home/.cache/JetBrains/Fleet/log/fleet.log`.
+- **Nothing opens outside.** gpui's `open_url` runs `xdg-open`, then the `open` crate's
+  fallbacks `gio open`, `gnome-open`, `kde-open6`, `kde-open5`, `kde-open`, and only when all
+  fail the desktop portal over D-Bus. Every one of the six gets a recording stand-in first on
+  PATH (`<scratch>/d<N>/xdg-open.log`, the program's name before the arguments for all but
+  `xdg-open`); a WEEP run also gets a runtime folder of its own (`d<N>/weep-run` as
+  `XDG_RUNTIME_DIR`, as Fleet's sandbox has) and `DBUS_SESSION_BUS_ADDRESS` naming a socket
+  that does not exist, so no session bus is reachable. `XPROBE_NO_OPENER=1` (for every step of
+  the run, not only `open`) leaves the stand-ins out and hides the system's six. Checked
+  2026-12-02 (editor-gaps lane): with no opener a link click in the Markdown preview left WEEP
+  with no child process and no socket but its two to the X server, nothing in the log; before
+  the six were covered, the same click with `xdg-open` alone hidden reached `gio`/`kde-open`,
+  which started the user's Chrome on the real profile (it aborted at once on its profile lock:
+  "Failed to create a ProcessSingleton for your profile directory"); so never hide `xdg-open`
+  by hand with `--hide`, use `XPROBE_NO_OPENER`.
+- **A click is a press, 100 ms and a release** (`XPROBE_CLICK_HOLD_MS`): gpui's
+  `InteractiveText` (the Markdown preview's links) drops a click whose press and release land in
+  one frame, as xdotool's own `click` does. A double click is still xdotool's. The `editor`,
+  `find`, `rings` and `tabs` scenes ran through on WEEP with it.
 - First results (2026-12-02, `editor` and `find` on both): every frame edge of `editor`
   (toolbar, islands, tab row, tree rows, current line, status bar) within 1 px and all five
   colour samples equal; off are the two scans that run through text (`tab row`, `root row`:

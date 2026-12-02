@@ -38,15 +38,23 @@ the editor's window. Coordinates in a scene are window-relative logical pixels; 
 pixels, and compare.py reads the scale off the image width.
 
 WEEP draws through Mesa's software Vulkan (lavapipe) and gets a fresh WEEP_CONFIG_DIR and fresh
-XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME per launch. Run the driver inside the repo's
-nix-shell, which supplies the libraries gpui dlopens.
+XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME per launch, and a runtime folder of its own
+(XDG_RUNTIME_DIR) with no session bus in it (DBUS_SESSION_BUS_ADDRESS names a socket that does not
+exist): gpui hands a URL to the desktop portal over D-Bus when `xdg-open` fails, and that must
+reach nothing outside. XPROBE_NO_OPENER=1 (for every step, not only `open`) leaves the
+stand-ins for the six openers (OPENERS) out and hides the system's, to see what WEEP does with no
+opener. Run the driver inside the repo's nix-shell, which
+supplies the libraries gpui dlopens.
+
+A click is a press, a hold of XPROBE_CLICK_HOLD_MS (default 100) and a release: gpui's
+InteractiveText drops a click whose press and release land in one frame, as xdotool's own does.
 
 Fleet (`jetbrains-fleet` on PATH, or FLEET_EXE) runs inside bubblewrap with a scratch folder
 mounted over the user's home and another over XDG_RUNTIME_DIR, in its own pid namespace: the
 real profile cannot be reached, and stopping the run stops every process Fleet started. What
 Fleet can no longer download is copied once from the user's own Fleet cache (FLEET_SEED below);
-the config folder is made new for every run. A stand-in `xdg-open` only records its arguments
-in d<N>/xdg-open.log.
+the config folder is made new for every run. A stand-in `xdg-open` (and one for each of gpui's
+fallback openers) only records its arguments in d<N>/xdg-open.log.
 
 A scene's chords are written as on Windows. Fleet's keymap gives Windows and Linux the same
 chord for every action WEEP binds, so they are sent as written; a chord bound on Windows only is
@@ -84,6 +92,12 @@ FLEET_CONFIG_SEED = ("license-agreement-submission.0.json",)
 # server, and its toast would sit over the editor's corner).
 FLEET_WORKSPACE_SETTINGS = {"rust-analyzer.procMacro.enable": False}
 
+# What a program may hand a URL or a file to: `xdg-open`, then the `open` crate's fallbacks
+# (gpui's open_url tries them in this order, then the desktop portal over D-Bus). Each gets a
+# recording stand-in; with XPROBE_NO_OPENER all are hidden. Without the stand-ins a WEEP link
+# click once reached `gio`/`kde-open`, which started the desktop's real browser.
+OPENERS = ("xdg-open", "gio", "gnome-open", "kde-open6", "kde-open5", "kde-open")
+
 XKEYS = {
     "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift", "win": "super", "cmd": "super",
     "meta": "super", "escape": "Escape", "esc": "Escape", "enter": "Return", "return": "Return",
@@ -118,14 +132,26 @@ class Run:
         self.path = self.tool_path()
 
     def tool_path(self):
-        """PATH with the stand-in xdg-open first and the X tools on it."""
+        """PATH with the openers' stand-ins first and the X tools on it."""
         bindir = os.path.join(self.root, "bin")
         os.makedirs(bindir, exist_ok=True)
-        stand_in = os.path.join(bindir, "xdg-open")
-        with open(stand_in, "w") as fh:
-            fh.write("#!/bin/sh\n# xprobe's stand-in: records what was to be opened, opens nothing.\n"
-                     f"echo \"$(date +%FT%T) $*\" >> '{self.root}/xdg-open.log'\n")
-        os.chmod(stand_in, 0o755)
+        no_opener = bool(os.environ.get("XPROBE_NO_OPENER"))
+        for name in OPENERS:
+            stand_in = os.path.join(bindir, name)
+            if no_opener:
+                # No opener at all: the stand-ins gone and the system's hidden.
+                if name not in self.hide:
+                    self.hide.append(name)
+                try:
+                    os.remove(stand_in)
+                except OSError:
+                    pass
+                continue
+            with open(stand_in, "w") as fh:
+                fh.write("#!/bin/sh\n# xprobe's stand-in: records what was to be opened, opens nothing.\n"
+                         f"echo \"$(date +%FT%T) {'' if name == 'xdg-open' else name + ' '}$*\" "
+                         f">> '{self.root}/xdg-open.log'\n")
+            os.chmod(stand_in, 0o755)
         path = os.environ.get("PATH", "")
         if not all(shutil.which(t, path=path) for t in TOOLS):
             cache = os.path.join(self.scratch, "tools.path")
@@ -168,8 +194,11 @@ class Run:
         for k in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
                   "DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN"):
             e.pop(k, None)
-        e.update(DISPLAY=f":{self.display}", XDG_SESSION_TYPE="x11", PATH=self.path,
-                 BROWSER=os.path.join(self.root, "bin", "xdg-open"))
+        e.update(DISPLAY=f":{self.display}", XDG_SESSION_TYPE="x11", PATH=self.path)
+        if os.environ.get("XPROBE_NO_OPENER"):
+            e.pop("BROWSER", None)
+        else:
+            e["BROWSER"] = os.path.join(self.root, "bin", "xdg-open")
         # The helpers write too (openbox its log, libX11 its compose cache): into the run's folder.
         for var, name in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
                           ("XDG_CACHE_HOME", "cache"), ("XCOMPOSECACHE", "compose")):
@@ -416,7 +445,13 @@ def weep_command(run, workspace, extra):
     # XPROBE_KEEP_CONFIG=1 keeps the previous launch's config and XDG folders (session restore,
     # recent workspaces); a workspace of `-` starts WEEP with no argument (the start page).
     made = (lambda p: (os.makedirs(p, exist_ok=True), p)[1]) if os.environ.get("XPROBE_KEEP_CONFIG") else fresh
-    env = run.env(WEEP_CONFIG_DIR=made(os.path.join(run.root, "weep-config")),
+    # Its own runtime folder, as Fleet's sandbox has, and no session bus: gpui falls back to the
+    # desktop portal over D-Bus when xdg-open fails, which must not reach the user's session.
+    runtime = os.path.join(run.root, "weep-run")
+    os.makedirs(runtime, mode=0o700, exist_ok=True)
+    env = run.env(XDG_RUNTIME_DIR=runtime,
+                  DBUS_SESSION_BUS_ADDRESS=f"unix:path={os.path.join(runtime, 'no-bus')}",
+                  WEEP_CONFIG_DIR=made(os.path.join(run.root, "weep-config")),
                   XDG_CONFIG_HOME=made(os.path.join(run.root, "weep-xdg", "config")),
                   XDG_DATA_HOME=made(os.path.join(run.root, "weep-xdg", "data")),
                   XDG_CACHE_HOME=made(os.path.join(run.root, "weep-xdg", "cache")),
@@ -636,7 +671,12 @@ def do(run, step, out_dir=".", prefix="shot"):
         if kind == "double":
             x("xdotool", "click", "--repeat", "2", "--delay", "60", "1")
         else:
-            x("xdotool", "click", "3" if kind == "right" else "1")
+            # Press, a frame or more, release: gpui's InteractiveText (the Markdown preview's
+            # links) drops a click whose press and release land in one frame.
+            button = "3" if kind == "right" else "1"
+            x("xdotool", "mousedown", button)
+            time.sleep(float(os.environ.get("XPROBE_CLICK_HOLD_MS", "100")) / 1000)
+            x("xdotool", "mouseup", button)
         for m in reversed(mods):
             x("xdotool", "keyup", m)
     elif op == "drag":

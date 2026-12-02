@@ -3940,7 +3940,8 @@ desktop's handler, anything else (other schemes, folders) does nothing. In the r
 `xdg-open` logged `https://example.org/page` for one click and nothing else; no browser started.
 Raw HTML shows as its source in `text.tertiary`. Note for the harness: xprobe drops
 `DBUS_SESSION_BUS_ADDRESS` but not `XDG_RUNTIME_DIR`, and gpui falls back to the desktop portal
-over D-Bus when `xdg-open` fails; the stand-in always succeeds, so it was not reached.
+over D-Bus when `xdg-open` fails; the stand-in always succeeds, so it was not reached. (Closed:
+"Leftover gaps: editor-gaps" and `docs/probe-plan.md`, "Nothing opens outside".)
 
 **Two parsers.** `weep-syntax`'s tree-sitter-md stays the editor's highlighter; the preview parses
 with `pulldown-cmark` (MIT, `default-features = false`: no HTML writer; its dependencies were in
@@ -3952,7 +3953,7 @@ tooltips, the badge over the preview, local and placeholder images, the raw HTML
 file link clicked, the preview following the caret to the end, a split (each editor its own
 preview), the tui skin (the old commit's form, kept). A link needs a frame between press and
 release (gpui's `InteractiveText`): xdotool's instant click is lost, a press, 150 ms and a release
-works. Not seen: session restore and a second window (every editor gets its preview through the one
+works (now the driver's default click). Not seen: session restore and a second window (every editor gets its preview through the one
 creation path, so a restored or second window's `.md` editor opens with the preview on the right),
 the light theme, zoom, macOS and Windows. (Settled but macOS and Windows: "Leftover gaps:
 editor-gaps".) New constants: `MD_SPLIT_LINE` (2, measured),
@@ -4151,4 +4152,18 @@ the next one. Then:
 
 Seen on WEEP's screen (both skins): `let v = vec![` / `1,` / `2` above `}` → `2,` / `];`, and a
 match arm `None => foo(1,` / `2` → `2),`, the saved files read back. Estimates, all of it.
+
+### The harness: no bus, no opener, a click gpui's links take
+
+`xprobe.py` now gives a WEEP run a runtime folder of its own and a session bus address that
+leads nowhere, puts recording stand-ins for all six programs gpui's `open_url` tries (`xdg-open`,
+`gio`, `gnome-open`, `kde-open6`, `kde-open5`, `kde-open`) first on PATH, and with
+`XPROBE_NO_OPENER=1` hides them all; its click holds the button 100 ms (`docs/probe-plan.md`,
+"Linux, headless"). Seen: WEEP starts and draws with them; with no opener, a click on the
+preview's `https://example.org/page` link left WEEP with no child and no socket but the X
+server's; with the stand-ins, the same click logged the URL once. One run before `gio` and the
+KDE openers were covered (only `xdg-open` hidden) reached them and started the user's Chrome
+on the real profile, which aborted on its own profile lock without opening a window; nothing
+else of the user's was touched that the lane could see. The `editor`, `find`, `rings` and
+`tabs` scenes ran through on WEEP with the new click.
 
