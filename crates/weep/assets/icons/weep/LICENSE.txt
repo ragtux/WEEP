@@ -5,7 +5,11 @@ Aa, W and .* toggles, the Debug tool's watch glasses, the floating debug panel's
 pause bars, restart and step-over arrows and its last button's box, the
 empty Debug tool's bug, the
 problems widget's sliders and its error mark (a circle and an exclamation,
-painted in two colours). Drawn on the same 16-unit grid with 1 px strokes as the
+painted in two colours), and the M9 tools' marks (the tests' check, the call
+hierarchy's tree, cargo's crate, the coverage stripe, the memory chip, the
+disassembly's rows, the parallel stacks' boxes) and gutter marks (an arrow down from a ring, an
+arrow up from one, a loop), and M10's outlined sliders and folder of the Search
+tool and the Notifications popup's crossed bell. Drawn on the same 16-unit grid with 1 px strokes as the
 expui set beside them, so the two mix in one toolbar.
 
 Not WEEP's own: `weep.ico`, `weep.icns` and `weep.png`, the application icons, are

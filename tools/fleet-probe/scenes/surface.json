@@ -24,6 +24,7 @@
     ],
     "weep": [
       ["wait", 1000],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
       ["key", "ctrl+home"], ["wait", 300],
       ["key", "shift+end"], ["wait", 400], ["shot", "selection"],
       ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+right"], ["key", "shift+right"], ["key", "shift+right"], ["wait", 400], ["shot", "selection-multiline"],
@@ -41,7 +42,7 @@
   },
   "weep_args": ["{workspace}/src/main.rs"],
   "scans": [
-    {"name": "selection row (y=87, line 1)", "axis": "x", "at": 87, "from": 376, "edges": ["island left", "selection left", "selection right"]},
+    {"name": "selection row (y=78.5, line 1 above its glyphs: at 87 the scan crossed the text)", "axis": "x", "at": 78.5, "from": 376, "edges": ["island left", "selection left", "selection right", "badge cut-out left", "badge cut-out right", "scrollbar left", "island right"]},
     {"name": "find bar column (x=1000)", "axis": "y", "at": 1000, "from": 36, "to": 200, "edges": ["island top", "find bar top", "find bar bottom"]}
   ],
   "samples": [

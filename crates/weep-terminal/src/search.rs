@@ -210,22 +210,16 @@ impl Search {
     }
 
     /// A new query's first scan: the current match is the first at or after
-    /// `origin` (the previous query's current match), else the last one
-    /// starting on or above the viewport's bottom row, the newest output
-    /// in view.
+    /// `origin` (the previous query's current match), else the oldest, the
+    /// first in the scrollback (Fleet: "1" then "17" over `seq 1 200` is 1/12
+    /// on line 17, M10 editor forms).
     pub(crate) fn seat<T>(&mut self, term: &Term<T>, origin: Option<Point>) {
         self.scan(term);
-        let bottom = Line(term.screen_lines() as i32 - 1 - term.grid().display_offset() as i32);
         self.current = if self.matches.is_empty() {
             None
         } else {
             let after = origin.and_then(|o| self.matches.iter().position(|m| *m.start() >= o));
-            Some(after.unwrap_or_else(|| {
-                self.matches
-                    .iter()
-                    .rposition(|m| m.start().line <= bottom)
-                    .unwrap_or(0)
-            }))
+            Some(after.unwrap_or(0))
         };
         self.set_anchor(term);
     }
@@ -302,9 +296,12 @@ impl Search {
     }
 
     /// The matches' parts on the viewport's rows.
-    pub(crate) fn spans<T>(&self, term: &Term<T>) -> Vec<MatchSpan> {
-        let offset = term.grid().display_offset() as i32;
-        let rows = term.screen_lines() as i32;
+    /// The matches on the rows painted: the `above` rows of the scrollback
+    /// over the screen (pixel scrolling) and the screen's, counted from the
+    /// first painted.
+    pub(crate) fn spans<T>(&self, term: &Term<T>, above: usize) -> Vec<MatchSpan> {
+        let offset = term.grid().display_offset() as i32 + above as i32;
+        let rows = term.screen_lines() as i32 + above as i32;
         let top = Line(-offset);
         let bottom = Line(rows - 1 - offset);
         let last = term.last_column();
@@ -462,7 +459,7 @@ mod tests {
         let mut s = Search::new("hello", opts()).unwrap();
         s.seat(&term, None);
         assert_eq!(s.status().count, 1);
-        let spans = s.spans(&term);
+        let spans = s.spans(&term, 0);
         assert_eq!(
             spans,
             vec![
@@ -486,20 +483,20 @@ mod tests {
         let mut s = Search::new("汉字", opts()).unwrap();
         s.seat(&term, None);
         assert_eq!(s.status().count, 1);
-        assert_eq!(s.spans(&term)[0].cols, 1..5);
+        assert_eq!(s.spans(&term, 0)[0].cols, 1..5);
     }
 
     #[test]
-    fn steps_round_and_seats_at_the_newest_in_view() {
+    fn steps_round_and_seats_at_the_oldest() {
         let term = mock_term("x\r\nx\r\n-\r\nx");
         let mut s = Search::new("x", opts()).unwrap();
         s.seat(&term, None);
-        assert_eq!(s.status().current, Some(2));
-        s.step(&term, true);
         assert_eq!(s.status().current, Some(0));
         s.step(&term, false);
         assert_eq!(s.status().current, Some(2));
-        s.step(&term, false);
+        s.step(&term, true);
+        assert_eq!(s.status().current, Some(0));
+        s.step(&term, true);
         assert_eq!(s.status().current, Some(1));
         // A changed query starts from the current match.
         let origin = s.current_match().map(|m| *m.start());
@@ -520,9 +517,10 @@ mod tests {
         // line 1 and line 10–19, all in the scrollback.
         assert_eq!(s.status().count, 11);
         assert!(s.matches.iter().all(|m| m.start().line.0 < 0));
-        // Not in view: no spans; the newest one is current.
-        assert!(s.spans(&term).is_empty());
-        assert_eq!(s.status().current, Some(10));
+        // Not in view: no spans; the oldest one is current.
+        assert!(s.spans(&term, 0).is_empty());
+        assert_eq!(s.status().current, Some(0));
+        s.step(&term, false);
         s.step(&term, false);
         s.step(&term, false);
         let current = s.current_match().unwrap().clone();
@@ -539,7 +537,7 @@ mod tests {
 
         // Scrolled to it, it is painted as current.
         term.scroll_to_point(*s.current_match().unwrap().start());
-        let spans = s.spans(&term);
+        let spans = s.spans(&term, 0);
         assert!(spans.iter().any(|sp| sp.current && sp.cols == (0..6)));
     }
 
@@ -553,8 +551,9 @@ mod tests {
         assert_eq!(term.history_size(), 10);
         let mut s = Search::new("row 3", opts()).unwrap();
         s.seat(&term, None);
-        // Only row 30–39 are left of the forty.
+        // Only row 30–39 are left of the forty; the oldest is current.
         assert_eq!(s.status().count, 10);
+        s.step(&term, false);
         s.step(&term, false);
         s.step(&term, false);
         assert_eq!(

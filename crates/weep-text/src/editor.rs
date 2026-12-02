@@ -222,7 +222,7 @@ fn word_right_from(buffer: &Buffer, from: usize) -> usize {
 }
 
 /// The run of same-class characters around `offset`, for double-click.
-fn word_range_at(buffer: &Buffer, offset: usize) -> Range<usize> {
+pub(crate) fn word_range_at(buffer: &Buffer, offset: usize) -> Range<usize> {
     let len = buffer.len_chars();
     if len == 0 {
         return 0..0;
@@ -598,6 +598,14 @@ impl Cursor {
 
     pub fn has_multiple(&self) -> bool {
         !self.extra.is_empty()
+    }
+
+    /// The primary selection's place among all of them in text order.
+    pub fn primary_order(&self) -> usize {
+        self.sorted_items()
+            .iter()
+            .position(|i| i.rank == PRIMARY)
+            .unwrap_or(0)
     }
 
     /// Back to the primary selection alone.
@@ -1191,7 +1199,7 @@ impl Cursor {
     /// later selections are shifted by what the earlier edits added or
     /// removed. With `join`, the edits go into the last transaction
     /// instead of a new one (typing that continues a word).
-    fn run_edit(
+    pub(crate) fn run_edit(
         &mut self,
         buffer: &mut Buffer,
         join: bool,

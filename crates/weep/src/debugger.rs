@@ -38,6 +38,16 @@
 //! then each variable), since the adapter's references change every stop,
 //! and the paths still open are fetched again as their parents arrive.
 //!
+//! M9 (`docs/rust-tools.md`, the dap lane): data breakpoints belong to the
+//! session ([`DataBreakpointEntry`]: a `dataId` is an address of this
+//! process, so they are neither persisted nor carried over a restart); a
+//! stop on one names it (`watchpoint list` maps LLDB's number to the
+//! address). The Memory, Disassembly and Parallel Stacks tools ask the
+//! client through [`DebugSession::request`] and read what it keeps
+//! ([`DebugSession::client`]); [`DebugSession::stop_count`] tells them a new
+//! stop came. The step filter (`weep.debugger.*` settings, read through
+//! [`step_filter_regex`]) goes to LLDB at the start and on every change.
+//!
 //! Lines are 0-based.
 
 use crate::breakpoints::{BreakpointStore, BreakpointsEvent, LineBreakpoint, RUST_PANIC};
@@ -50,8 +60,8 @@ use gpui::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use weep_dap::{
-    AdapterCommand, Client, Event, FunctionBreakpoint, RequestId, Response, RunInTerminalRequest,
-    SourceBreakpoint, Start,
+    AdapterCommand, Client, DataAccess, DataBreakpoint, Event, FunctionBreakpoint, RequestId,
+    Response, RunInTerminalRequest, SourceBreakpoint, Start,
 };
 pub use weep_dap::{EvalContext, OutputCategory, StackFrame, Thread, Variable};
 
@@ -360,6 +370,122 @@ pub fn panic_header(line: &str) -> Option<String> {
 /// panic's message is known (estimate: Fleet's Rust panic stop unprobed).
 pub const PANIC_DESCRIPTION: &str = "panic";
 
+// ---- M9: data breakpoints and the step filter ---------------------------------
+
+/// A data breakpoint (a watchpoint) of one session. It lives as long as the
+/// session: its `data_id` is an address of this process, so a restart
+/// starts without it (estimate: RustRover keeps watchpoints for the session
+/// only too, its probe's note 11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataBreakpointEntry {
+    /// The session's own number for it, for the views.
+    pub id: u64,
+    /// What it watches, as the variables tree named it (`counter`,
+    /// `points[0].x`).
+    pub label: String,
+    /// The adapter's words (lldb-dap: "8 bytes at 7FFFFFFF7010 counter").
+    pub description: String,
+    /// The adapter's `dataId` (lldb-dap: `<hex address>/<size>`).
+    pub data_id: String,
+    pub access: DataAccess,
+    /// What the adapter offered for it.
+    pub access_types: Vec<DataAccess>,
+    pub enabled: bool,
+    /// The adapter's verdict on the last `setDataBreakpoints`.
+    pub verified: Option<bool>,
+}
+
+impl DataBreakpointEntry {
+    /// The watched bytes: address and size, from an lldb-dap `dataId`.
+    pub fn place(&self) -> Option<(u64, u64)> {
+        parse_data_id(&self.data_id)
+    }
+}
+
+/// An access type as the views name it (estimate: RustRover's dialog says
+/// Read, Write, Any).
+pub fn access_label(access: DataAccess) -> &'static str {
+    match access {
+        DataAccess::Read => "Read",
+        DataAccess::Write => "Write",
+        DataAccess::ReadWrite => "Read/Write",
+    }
+}
+
+/// lldb-dap's `dataId`, `7FFFFFFF7010/8`: the address (hex, with or without
+/// `0x`) and the size.
+pub fn parse_data_id(id: &str) -> Option<(u64, u64)> {
+    let (address, size) = id.split_once('/')?;
+    let address = address.trim();
+    let address = address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+        .unwrap_or(address);
+    Some((
+        u64::from_str_radix(address, 16).ok()?,
+        size.trim().parse().ok()?,
+    ))
+}
+
+/// LLDB's number of the watchpoint a stop names ("watchpoint 5").
+pub fn watchpoint_number(description: &str) -> Option<i64> {
+    description
+        .trim()
+        .strip_prefix("watchpoint ")?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The address and size `watchpoint list <n> -b` prints ("Watchpoint 5:
+/// addr = 0x7fffffff7010 size = 8 state = enabled type = m"). lldb-dap
+/// numbers its watchpoints afresh on every `setDataBreakpoints`, in no
+/// order the request gives, so a stop is matched by its place.
+pub fn watchpoint_place(output: &str) -> Option<(u64, u64)> {
+    let line = output.lines().find(|l| l.contains("addr = "))?;
+    let after = |key: &str| -> Option<&str> {
+        let rest = &line[line.find(key)? + key.len()..];
+        rest.split_whitespace().next()
+    };
+    let address = after("addr = ")?;
+    let address = u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()?;
+    let size = after("size = ")?.parse().ok()?;
+    Some((address, size))
+}
+
+/// The crates a `Cargo.lock` lists with a `source` (a registry, git): the
+/// workspace's own members have none.
+pub fn locked_dependencies(lock: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for package in lock.split("[[package]]").skip(1) {
+        let field = |key: &str| {
+            package.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+            })
+        };
+        if let (Some(name), Some(_)) = (field("name"), field("source")) {
+            let name = name.replace('-', "_");
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// The step filter's regex for the settings: std's crates, the
+/// dependencies, both or neither (`None`: LLDB's own `^std::`).
+pub fn step_filter_regex(stdlib: bool, dependencies: &[String]) -> Option<String> {
+    let mut crates: Vec<&str> = Vec::new();
+    if stdlib {
+        crates.extend(weep_dap::STD_CRATES);
+    }
+    crates.extend(dependencies.iter().map(String::as_str));
+    weep_dap::step_avoid_regex(&crates)
+}
+
 /// What a request was for, so its answer lands in the right place.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
@@ -389,6 +515,17 @@ enum Pending {
     DropFrame,
     /// resume, pause, a step: named for an error line.
     Command(&'static str),
+    /// M9: whether a variable can be watched, for a new data breakpoint.
+    DataBreakpointInfo {
+        label: String,
+        access: DataAccess,
+    },
+    /// M9: the data breakpoints sent, by their ids in order.
+    SetDataBreakpoints(Vec<u64>),
+    /// M9: `watchpoint list` of the watchpoint a stop named.
+    WatchpointPlace,
+    /// M9: the step filter's command.
+    StepFilter,
 }
 
 /// A request the handling of an event or an answer asks to send.
@@ -401,6 +538,8 @@ enum Ask {
     Watch(String, Option<i64>),
     Pause(i64),
     ExceptionInfo(i64),
+    /// M9: where LLDB's watchpoint `n` is.
+    WatchpointPlace(i64),
 }
 
 /// What handling an event or an answer leaves to do with gpui at hand.
@@ -618,6 +757,22 @@ pub struct DebugSession {
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
+    // ---- M9 ----
+    /// The data breakpoints, in the order added.
+    pub data_breakpoints: Vec<DataBreakpointEntry>,
+    next_data_breakpoint: u64,
+    /// The data breakpoint the stop hit, once its place is known.
+    pub hit_data_breakpoint: Option<u64>,
+    /// Stops so far: a view that shows what a stop leaves (memory, the
+    /// disassembly, every stack) reads again when it changes.
+    pub stop_count: u64,
+    /// Requests of the M9 tools, answered through their channel.
+    requests: HashMap<RequestId, oneshot::Sender<Result<Response, String>>>,
+    /// A frame to select once the thread's frames arrive (Parallel Stacks).
+    select_after_frames: Option<i64>,
+    /// The step filter last sent (`None` inside: LLDB's default).
+    step_filter_sent: Option<Option<String>>,
+    _settings: Option<Subscription>,
 }
 
 impl EventEmitter<DebugSessionEvent> for DebugSession {}
@@ -678,6 +833,14 @@ impl DebugSession {
             _pump: None,
             _build_pump: None,
             _breakpoints: None,
+            data_breakpoints: Vec::new(),
+            next_data_breakpoint: 1,
+            hit_data_breakpoint: None,
+            stop_count: 0,
+            requests: HashMap::new(),
+            select_after_frames: None,
+            step_filter_sent: None,
+            _settings: None,
         }
     }
 
@@ -737,6 +900,16 @@ impl DebugSession {
         else {
             return None;
         };
+        if reason == "data breakpoint" {
+            // Estimate: RustRover's words for a watchpoint's stop unprobed.
+            let hit = self
+                .hit_data_breakpoint
+                .and_then(|id| self.data_breakpoints.iter().find(|d| d.id == id));
+            return Some(match hit {
+                Some(d) => format!("Data breakpoint: {} ({})", d.label, access_label(d.access)),
+                None => "Data breakpoint".to_string(),
+            });
+        }
         if reason != "exception" {
             return None;
         }
@@ -768,7 +941,8 @@ impl DebugSession {
         self.push_output(RunLineKind::Command, adapter_line(adapter));
         // M8 console: the Debugger Console's first lines.
         self.console_intro(&start);
-        self.attached = matches!(start, Start::Attach { .. });
+        // Every start but a launch is an attach: a stop detaches.
+        self.attached = !matches!(start, Start::Launch(_));
         self.follow_breakpoints(cx);
         let store = BreakpointStore::global(cx);
         let breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)> = store
@@ -791,6 +965,13 @@ impl DebugSession {
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.
                 self.send_exception_breakpoints(true, cx);
+                // M9: the step filter goes with them, and follows the setting.
+                self.send_step_filter(cx);
+                if self._settings.is_none() {
+                    self._settings = Some(cx.observe_global::<crate::settings::AppSettings>(
+                        |this, cx| this.send_step_filter(cx),
+                    ));
+                }
                 self._pump = Some(cx.spawn(async move |this, cx| {
                     while rx.next().await.is_some() {
                         if this.update(cx, |this, cx| this.drain(cx)).is_err() {
@@ -1000,10 +1181,11 @@ impl DebugSession {
     /// The store's enabled exception breakpoints to the adapter: its own
     /// filters with `setExceptionBreakpoints` (the client sends the ones
     /// this adapter offers), [`RUST_PANIC`] as a function breakpoint on
-    /// `rust_panic` (lldb-dap has no Rust filter; it binds
-    /// `__rustc::rust_panic`, which every panic of std's runtime calls
-    /// before unwinding). At the start the function breakpoints go only
-    /// when there is one, on a change always (an empty list clears).
+    /// `rust_panic` (lldb-dap has no Rust filter; with LLDB the client sets
+    /// it as a regex breakpoint, which binds `__rustc::rust_panic` under
+    /// every toolchain's naming, and answers with its id). At the start the
+    /// function breakpoints go only when there is one, on a change always
+    /// (an empty list clears).
     fn send_exception_breakpoints(&mut self, starting: bool, cx: &mut Context<Self>) {
         let filters = BreakpointStore::global(cx)
             .read(cx)
@@ -1060,6 +1242,10 @@ impl DebugSession {
         }
         for event in events {
             if let Event::Response { id, result } = &event {
+                if let Some(tx) = self.requests.remove(id) {
+                    let _ = tx.send(result.clone());
+                    continue;
+                }
                 if let Some(tx) = self.evals.remove(id) {
                     let expression = match self.pending.remove(id) {
                         Some(Pending::Eval(e)) => e,
@@ -1134,6 +1320,9 @@ impl DebugSession {
             for (_, tx) in self.evals.drain() {
                 let _ = tx.send(Err("the debug session ended".into()));
             }
+            for (_, tx) in self.requests.drain() {
+                let _ = tx.send(Err("the debug session ended".into()));
+            }
             self.pending.clear();
             cx.emit(DebugSessionEvent::Changed);
             if std::mem::take(&mut self.restart_pending) {
@@ -1176,6 +1365,10 @@ impl DebugSession {
             Ask::ExceptionInfo(thread) => (
                 client.exception_info(thread),
                 Pending::ExceptionInfo(thread),
+            ),
+            Ask::WatchpointPlace(n) => (
+                client.command(&format!("watchpoint list {n} -b"), None),
+                Pending::WatchpointPlace,
             ),
         };
         self.pending.insert(id, pending);
@@ -1229,6 +1422,11 @@ impl DebugSession {
                     (reason, description)
                 };
                 let exception = reason == "exception" && !self.stopped_on_panic;
+                self.stop_count += 1;
+                self.hit_data_breakpoint = None;
+                let watchpoint = (reason == "data breakpoint")
+                    .then(|| description.as_deref().and_then(watchpoint_number))
+                    .flatten();
                 self.state = SessionState::Stopped {
                     reason,
                     description,
@@ -1251,6 +1449,9 @@ impl DebugSession {
                     {
                         effects.asks.push(Ask::ExceptionInfo(thread));
                     }
+                }
+                if let Some(n) = watchpoint {
+                    effects.asks.push(Ask::WatchpointPlace(n));
                 }
                 effects
             }
@@ -1426,6 +1627,28 @@ impl DebugSession {
                     Pending::Command(name) => {
                         self.push_line(ConsoleKind::Error, format!("{name}: {message}"))
                     }
+                    Pending::DataBreakpointInfo { label, .. } => {
+                        // estimate: the words.
+                        return Effects {
+                            failed: Some((format!("Cannot watch {label}"), message)),
+                            ..Effects::default()
+                        };
+                    }
+                    Pending::SetDataBreakpoints(ids) => {
+                        for d in &mut self.data_breakpoints {
+                            if ids.contains(&d.id) {
+                                d.verified = Some(false);
+                            }
+                        }
+                        self.push_line(
+                            ConsoleKind::Error,
+                            format!("The data breakpoints were not set: {message}"),
+                        );
+                    }
+                    Pending::StepFilter => self.push_line(
+                        ConsoleKind::Error,
+                        format!("The step filter was not set: {message}"),
+                    ),
                     Pending::SetBreakpoints(path, lines) => {
                         let map = self.verified.entry(path.clone()).or_default();
                         map.clear();
@@ -1467,6 +1690,65 @@ impl DebugSession {
                 } else {
                     HashSet::new()
                 };
+                Effects::default()
+            }
+            (Pending::DataBreakpointInfo { label, access }, Response::DataBreakpointInfo(info)) => {
+                let Some(data_id) = info.data_id else {
+                    return Effects {
+                        failed: Some((format!("Cannot watch {label}"), info.description)),
+                        ..Effects::default()
+                    };
+                };
+                let access = if info.access_types.is_empty() || info.access_types.contains(&access)
+                {
+                    access
+                } else {
+                    info.access_types[0]
+                };
+                match self
+                    .data_breakpoints
+                    .iter_mut()
+                    .find(|d| d.data_id == data_id)
+                {
+                    // The same bytes again: the new access, enabled.
+                    Some(d) => {
+                        d.access = access;
+                        d.enabled = true;
+                    }
+                    None => {
+                        let id = self.next_data_breakpoint;
+                        self.next_data_breakpoint += 1;
+                        self.data_breakpoints.push(DataBreakpointEntry {
+                            id,
+                            label,
+                            description: info.description,
+                            data_id,
+                            access,
+                            access_types: info.access_types,
+                            enabled: true,
+                            verified: None,
+                        });
+                    }
+                }
+                self.send_data_breakpoints();
+                Effects::default()
+            }
+            (Pending::SetDataBreakpoints(ids), Response::SetDataBreakpoints(verdicts)) => {
+                for (id, b) in ids.iter().zip(&verdicts) {
+                    if let Some(d) = self.data_breakpoints.iter_mut().find(|d| d.id == *id) {
+                        d.verified = Some(b.verified);
+                    }
+                }
+                Effects::default()
+            }
+            (Pending::WatchpointPlace, Response::Evaluate { result, .. }) => {
+                if let Some(place) = watchpoint_place(&result) {
+                    self.hit_data_breakpoint = self
+                        .data_breakpoints
+                        .iter()
+                        .find(|d| d.enabled && d.place() == Some(place))
+                        .map(|d| d.id);
+                }
                 Effects::default()
             }
             (Pending::ExceptionInfo(thread), Response::ExceptionInfo(info)) => {
@@ -1543,7 +1825,12 @@ impl DebugSession {
                     })
                     .collect();
                 self.current_frame = 0;
-                if self.stopped_on_panic {
+                // M9: a frame Parallel Stacks picked in another thread.
+                if let Some(id) = self.select_after_frames.take() {
+                    if let Some(ix) = self.frames.iter().position(|f| f.id == id) {
+                        self.current_frame = ix;
+                    }
+                } else if self.stopped_on_panic {
                     // The panicking code, not std's machinery under it
                     // (estimate: where Fleet's panic stop lands is unprobed).
                     if let Some(ix) = self.frames.iter().position(|f| !self.is_library_frame(f)) {
@@ -1682,7 +1969,13 @@ impl DebugSession {
     }
 
     /// After the selected frame changed: its scopes, the watches in it.
+    /// lldb-dap numbers a frame's scopes afresh on every `scopes` (Locals
+    /// is 1 in every frame), so what the last frame's references fetched
+    /// goes; the expansion's paths bring the open nodes back.
     fn frame_selected(&mut self) -> Effects {
+        self.children.clear();
+        self.expanded.clear();
+        self.expansion.forget_references();
         let mut effects = Effects::default();
         let frame_id = self.frame_id();
         if let Some(id) = frame_id {
@@ -1720,6 +2013,7 @@ impl DebugSession {
         if self.state.is_over() {
             return;
         }
+        self.hit_data_breakpoint = None;
         self.state = SessionState::Running;
         self.reveal = false;
         self.stopped_on_panic = false;
@@ -1732,6 +2026,9 @@ impl DebugSession {
     /// The session is over: what is left of the output, the verdicts cleared.
     fn finish(&mut self) -> Effects {
         self.ended = true;
+        // M9: a data breakpoint's address means nothing past its process.
+        self.data_breakpoints.clear();
+        self.hit_data_breakpoint = None;
         self.flush_partial();
         self.clear_frames();
         self.verified.clear();
@@ -1932,6 +2229,14 @@ impl DebugSession {
         self.restart_pending = false;
         self._pump = None;
         self._build_pump = None;
+        // M9: the data breakpoints are the old process's addresses.
+        self.data_breakpoints.clear();
+        self.hit_data_breakpoint = None;
+        self.select_after_frames = None;
+        self.step_filter_sent = None;
+        for (_, tx) in self.requests.drain() {
+            let _ = tx.send(Err("the debug session restarted".into()));
+        }
     }
 
     /// The session ended badly: it never started, the debuggee exited with
@@ -2166,6 +2471,182 @@ impl DebugSession {
             e.elapsed = Some(e.started.elapsed());
             e.answer = Some(answer);
         }
+    }
+
+    // ---- M9 -------------------------------------------------------------------
+
+    /// The adapter's client, for what it keeps (memory references, frames'
+    /// instruction pointers, capabilities); `None` before the start and
+    /// after the end.
+    pub fn client(&self) -> Option<&Client> {
+        self.client.as_ref().filter(|_| !self.state.is_over())
+    }
+
+    /// Sends a request made by `send` and hands its answer back: the M9
+    /// tools' reads (memory, disassembly, every stack). `None` without a
+    /// live client.
+    pub fn request(
+        &mut self,
+        send: impl FnOnce(&mut Client) -> RequestId,
+    ) -> Option<oneshot::Receiver<Result<Response, String>>> {
+        let live = !self.state.is_over();
+        let client = self.client.as_mut().filter(|_| live)?;
+        let id = send(client);
+        let (tx, rx) = oneshot::channel();
+        self.requests.insert(id, tx);
+        Some(rx)
+    }
+
+    /// `weep/debug/add-data-breakpoint`: a data breakpoint on the child
+    /// `name` of `container` (a variables reference), or, without one, on
+    /// `&expression` in the selected frame (lldb-dap watches the address an
+    /// expression yields). The adapter is asked first whether it can; a
+    /// refusal is the workspace's notification.
+    pub fn add_data_breakpoint(
+        &mut self,
+        container: i64,
+        name: &str,
+        expression: Option<&str>,
+        access: DataAccess,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.is_stopped() {
+            return;
+        }
+        let frame_id = self.frame_id();
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let label = expression.unwrap_or(name).to_string();
+        let id = if container > 0 {
+            client.data_breakpoint_info(container, name)
+        } else {
+            client.data_breakpoint_info_at(&format!("&{label}"), frame_id)
+        };
+        self.pending
+            .insert(id, Pending::DataBreakpointInfo { label, access });
+        cx.notify();
+    }
+
+    pub fn remove_data_breakpoint(&mut self, id: u64, cx: &mut Context<Self>) {
+        let before = self.data_breakpoints.len();
+        self.data_breakpoints.retain(|d| d.id != id);
+        if self.data_breakpoints.len() != before {
+            self.send_data_breakpoints();
+            cx.emit(DebugSessionEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    pub fn set_data_breakpoint_enabled(&mut self, id: u64, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(d) = self.data_breakpoints.iter_mut().find(|d| d.id == id) {
+            if d.enabled != enabled {
+                d.enabled = enabled;
+                d.verified = None;
+                self.send_data_breakpoints();
+                cx.emit(DebugSessionEvent::Changed);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn set_data_breakpoint_access(
+        &mut self,
+        id: u64,
+        access: DataAccess,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(d) = self.data_breakpoints.iter_mut().find(|d| d.id == id) {
+            if d.access != access {
+                d.access = access;
+                d.verified = None;
+                self.send_data_breakpoints();
+                cx.emit(DebugSessionEvent::Changed);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The enabled data breakpoints to the adapter (all of them replace the
+    /// last set).
+    fn send_data_breakpoints(&mut self) {
+        let live = !self.state.is_over();
+        let Some(client) = self.client.as_mut().filter(|_| live) else {
+            return;
+        };
+        let enabled: Vec<&DataBreakpointEntry> =
+            self.data_breakpoints.iter().filter(|d| d.enabled).collect();
+        let list: Vec<DataBreakpoint> = enabled
+            .iter()
+            .map(|d| DataBreakpoint {
+                data_id: d.data_id.clone(),
+                access_type: Some(d.access),
+                condition: None,
+                hit_condition: None,
+            })
+            .collect();
+        let ids = enabled.iter().map(|d| d.id).collect();
+        let id = client.set_data_breakpoints(&list);
+        self.pending.insert(id, Pending::SetDataBreakpoints(ids));
+    }
+
+    /// The step filter the settings ask for, sent when it changed.
+    fn send_step_filter(&mut self, cx: &mut Context<Self>) {
+        let settings = &cx.global::<crate::settings::AppSettings>().settings;
+        // WEEP's own keys (`weep.debugger.skipStdlibInStepping`,
+        // `weep.debugger.skipDependenciesInStepping`): steps into std, core
+        // and alloc, or into the crates `Cargo.lock` takes from a registry
+        // or git, carry on out of them.
+        let stdlib = settings.weep_debugger_skip_stdlib_in_stepping();
+        let dependencies = settings.weep_debugger_skip_dependencies_in_stepping();
+        let deps = if dependencies {
+            self.workspace_roots
+                .first()
+                .and_then(|root| std::fs::read_to_string(root.join("Cargo.lock")).ok())
+                .map(|lock| locked_dependencies(&lock))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let regex = step_filter_regex(stdlib, &deps);
+        if self.step_filter_sent.as_ref() == Some(&regex) || self.state.is_over() {
+            return;
+        }
+        let Some(client) = self.client.as_mut().filter(|c| c.is_lldb()) else {
+            return;
+        };
+        // Nothing to undo at the start: LLDB's default is what `None` is.
+        if regex.is_none() && self.step_filter_sent.is_none() {
+            self.step_filter_sent = Some(None);
+            return;
+        }
+        let id = client.set_step_filter(regex.as_deref());
+        self.pending.insert(id, Pending::StepFilter);
+        self.step_filter_sent = Some(regex);
+    }
+
+    /// One instruction over (the Disassembly tool's step with the focus).
+    pub fn step_over_instruction(&mut self, cx: &mut Context<Self>) {
+        self.command("step over", |c, t| c.step_over_instruction(t), cx);
+    }
+
+    /// One instruction in.
+    pub fn step_into_instruction(&mut self, cx: &mut Context<Self>) {
+        self.command("step into", |c, t| c.step_into_instruction(t), cx);
+    }
+
+    /// Selects `thread` and its frame `frame_id` (Parallel Stacks): at once
+    /// when that thread's frames are shown, else once they arrive.
+    pub fn select_thread_frame(&mut self, thread: i64, frame_id: i64, cx: &mut Context<Self>) {
+        if self.current_thread == Some(thread) && !self.frames.is_empty() {
+            if let Some(ix) = self.frames.iter().position(|f| f.id == frame_id) {
+                self.select_frame(ix, cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.select_after_frames = Some(frame_id);
+        self.select_thread(thread, cx);
     }
 
     /// The console's first lines (batch 13, debug-fleet-console): the mode
@@ -3384,5 +3865,127 @@ note: run with `RUST_BACKTRACE=1`
         let e = s.on_event(stopped(Some(1)));
         assert_eq!(e, Effects::default());
         assert!(s.state.is_over());
+    }
+
+    // ---- M9 ----
+
+    fn counter_breakpoint() -> DataBreakpointEntry {
+        DataBreakpointEntry {
+            id: 1,
+            label: "counter".into(),
+            description: "8 bytes at 7FFFFFFF7010 counter".into(),
+            data_id: "7FFFFFFF7010/8".into(),
+            access: DataAccess::Write,
+            access_types: vec![DataAccess::Read, DataAccess::Write, DataAccess::ReadWrite],
+            enabled: true,
+            verified: Some(true),
+        }
+    }
+
+    #[test]
+    fn watchpoint_words_are_read() {
+        assert_eq!(parse_data_id("7FFFFFFF7010/8"), Some((0x7fff_ffff_7010, 8)));
+        assert_eq!(parse_data_id("0x10/4"), Some((0x10, 4)));
+        assert_eq!(parse_data_id("nope"), None);
+        assert_eq!(watchpoint_number("watchpoint 5"), Some(5));
+        assert_eq!(watchpoint_number("breakpoint 1.1"), None);
+        assert_eq!(
+            watchpoint_place(
+                "Watchpoint 5: addr = 0x7fffffff7010 size = 8 state = enabled type = m\n"
+            ),
+            Some((0x7fff_ffff_7010, 8))
+        );
+        assert_eq!(watchpoint_place("error: invalid watchpoint"), None);
+    }
+
+    /// A stop on a watchpoint asks LLDB where it is, and names the data
+    /// breakpoint at that place; running again forgets it.
+    #[test]
+    fn a_watchpoint_stop_names_its_data_breakpoint() {
+        let mut s = DebugSession::new("t".into());
+        running(&mut s);
+        s.data_breakpoints.push(counter_breakpoint());
+        let e = s.on_event(Event::Stopped {
+            reason: "data breakpoint".into(),
+            thread_id: Some(1),
+            all_threads: true,
+            description: Some("watchpoint 5".into()),
+            hit_breakpoint_ids: Vec::new(),
+        });
+        assert!(e.asks.contains(&Ask::WatchpointPlace(5)), "{e:?}");
+        assert_eq!(s.stop_count, 1);
+        assert_eq!(s.stop_text().as_deref(), Some("Data breakpoint"));
+        s.on_response(
+            Pending::WatchpointPlace,
+            Ok(Response::Evaluate {
+                result: "Watchpoint 5: addr = 0x7fffffff7010 size = 8 state = enabled type = m\n"
+                    .into(),
+                type_name: None,
+                variables_reference: 0,
+            }),
+        );
+        assert_eq!(s.hit_data_breakpoint, Some(1));
+        assert_eq!(
+            s.stop_text().as_deref(),
+            Some("Data breakpoint: counter (Write)")
+        );
+        s.set_running();
+        assert_eq!(s.hit_data_breakpoint, None);
+    }
+
+    /// `dataBreakpointInfo`'s answer adds the breakpoint (or says why it
+    /// cannot); the same bytes again change the access; the end clears them.
+    #[test]
+    fn data_breakpoints_are_added_from_the_adapters_answer() {
+        let mut s = DebugSession::new("t".into());
+        running(&mut s);
+        let info = |id: Option<&str>| {
+            Ok(Response::DataBreakpointInfo(weep_dap::DataBreakpointInfo {
+                data_id: id.map(str::to_string),
+                description: "8 bytes at 7FFFFFFF7010 counter".into(),
+                access_types: vec![DataAccess::Read, DataAccess::Write],
+                can_persist: false,
+            }))
+        };
+        let pending = |access| Pending::DataBreakpointInfo {
+            label: "counter".into(),
+            access,
+        };
+        s.on_response(pending(DataAccess::Write), info(Some("7FFFFFFF7010/8")));
+        assert_eq!(s.data_breakpoints.len(), 1);
+        assert_eq!(s.data_breakpoints[0].access, DataAccess::Write);
+        assert_eq!(s.data_breakpoints[0].place(), Some((0x7fff_ffff_7010, 8)));
+        // Not offered: the first offered instead.
+        s.on_response(pending(DataAccess::ReadWrite), info(Some("7FFFFFFF7010/8")));
+        assert_eq!(s.data_breakpoints.len(), 1);
+        assert_eq!(s.data_breakpoints[0].access, DataAccess::Read);
+        let e = s.on_response(pending(DataAccess::Write), info(None));
+        assert_eq!(
+            e.failed.map(|f| f.0).as_deref(),
+            Some("Cannot watch counter")
+        );
+        s.on_response(
+            Pending::SetDataBreakpoints(vec![1]),
+            Ok(Response::SetDataBreakpoints(vec![weep_dap::Breakpoint {
+                verified: false,
+                ..Default::default()
+            }])),
+        );
+        assert_eq!(s.data_breakpoints[0].verified, Some(false));
+        s.on_event(Event::Terminated);
+        assert!(s.data_breakpoints.is_empty());
+    }
+
+    #[test]
+    fn the_step_filter_follows_the_settings() {
+        let lock = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"serde-json\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"itoa\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        assert_eq!(locked_dependencies(lock), vec!["serde_json", "itoa"]);
+        assert_eq!(step_filter_regex(false, &[]), None);
+        let std = step_filter_regex(true, &[]).unwrap();
+        assert!(std.contains("(std|core|alloc)"));
+        let both = step_filter_regex(true, &["itoa".into()]).unwrap();
+        assert!(both.contains("(std|core|alloc|itoa)"));
+        let deps = step_filter_regex(false, &["itoa".into()]).unwrap();
+        assert!(deps.contains("(itoa)") && !deps.contains("str|bool"));
     }
 }

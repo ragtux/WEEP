@@ -1,0 +1,13 @@
+[package]
+name = "weep-toolchain"
+description = "WEEP's toolchains, free of gpui: Fleet's `toolchains` choice found, resolved and applied to every process a language's tools start"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

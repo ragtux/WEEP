@@ -89,7 +89,7 @@ pub enum DebugViewEvent {
 }
 
 impl DebugViewEvent {
-    fn menu(position: Point<Pixels>, entries: Vec<MenuEntry>) -> DebugViewEvent {
+    pub fn menu(position: Point<Pixels>, entries: Vec<MenuEntry>) -> DebugViewEvent {
         DebugViewEvent::Menu {
             position,
             entries: Rc::new(RefCell::new(entries)),
@@ -520,6 +520,10 @@ pub struct TreeRow {
     pub expanded: bool,
     /// The expression that evaluates to this node (Add to Watches).
     pub expression: Option<String>,
+    /// M9: the variables reference that listed this node (0 for a watch, a
+    /// scope, the field): with the name, what `dataBreakpointInfo` and the
+    /// memory reference are asked by.
+    pub container: i64,
 }
 
 impl TreeRow {
@@ -590,6 +594,7 @@ pub fn tree_rows(src: &TreeSource, editing: Option<Editing>) -> Vec<TreeRow> {
             reference,
             expanded,
             expression: Some(watch.expression.clone()),
+            container: 0,
         });
         if expanded {
             let parent = watch_parent(&watch.expression);
@@ -619,6 +624,7 @@ pub fn tree_rows(src: &TreeSource, editing: Option<Editing>) -> Vec<TreeRow> {
             reference,
             expanded,
             expression: None,
+            container: 0,
         });
         if expanded {
             push_children(src, reference, 1, None, &mut vec![reference], &mut rows);
@@ -638,6 +644,7 @@ fn input_row(editing: Option<usize>) -> TreeRow {
         reference: 0,
         expanded: false,
         expression: None,
+        container: 0,
     }
 }
 
@@ -661,6 +668,7 @@ fn push_children(
             reference: 0,
             expanded: false,
             expression: None,
+            container: 0,
         });
         return;
     };
@@ -681,6 +689,7 @@ fn push_children(
             reference: r,
             expanded,
             expression: Some(expression.clone()),
+            container: reference,
         });
         if expanded && depth < MAX_DEPTH && !path.contains(&r) {
             path.push(r);
@@ -946,6 +955,14 @@ impl DebugTool {
 
     fn selected_row(&self, cx: &App) -> Option<TreeRow> {
         self.rows(cx).get(self.selected).cloned()
+    }
+
+    /// M9: the variable or watch selected in Variables, what
+    /// `weep/debug/show-in-memory` and `weep/debug/add-data-breakpoint` act
+    /// on (a watch's value or a variable, not a scope or an error).
+    pub fn selected_variable(&self, cx: &App) -> Option<TreeRow> {
+        self.selected_row(cx)
+            .filter(|r| matches!(r.kind, NodeKind::Variable | NodeKind::Watch(_)) && !r.error)
     }
 
     /// Threads & Frames' rows and the highlighted one.
@@ -1383,6 +1400,7 @@ impl DebugTool {
                             session.update(cx, |s, cx| s.add_watch(expression.clone(), cx));
                         }));
                     }
+                    m9_entries(row, &session, &mut entries, cx);
                 }
                 NodeKind::Watch(w) => {
                     let edit = weak.clone();
@@ -1391,10 +1409,13 @@ impl DebugTool {
                             this.start_editing(Editing::Watch(w), window, cx)
                         });
                     }));
-                    let session = session.clone();
+                    let delete = session.clone();
                     entries.push(MenuEntry::custom("Delete Watch", move |_, cx| {
-                        session.update(cx, |s, cx| s.delete_watch(w, cx));
+                        delete.update(cx, |s, cx| s.delete_watch(w, cx));
                     }));
+                    if !row.error && row.value.is_some() {
+                        m9_entries(row, &session, &mut entries, cx);
+                    }
                 }
                 _ => {}
             }
@@ -1408,6 +1429,46 @@ impl DebugTool {
         }));
         cx.emit(DebugViewEvent::menu(position, entries));
         cx.notify();
+    }
+}
+
+/// M9's rows in a variable's (or a watch's) menu: Show in Memory, and a
+/// data breakpoint for each access type the adapter can watch (estimates:
+/// RustRover's "Add Data Breakpoint" opens a dialog with Read, Write, Any).
+fn m9_entries(
+    row: &TreeRow,
+    session: &Entity<DebugSession>,
+    entries: &mut Vec<MenuEntry>,
+    cx: &App,
+) {
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::custom("Show in Memory", |window, cx| {
+        window.dispatch_action(crate::actions::DebugShowInMemory.boxed_clone(), cx);
+    }));
+    let can_watch = session
+        .read(cx)
+        .client()
+        .is_some_and(|c| c.supports_data_breakpoints());
+    if !can_watch {
+        return;
+    }
+    for access in [
+        weep_dap::DataAccess::Write,
+        weep_dap::DataAccess::Read,
+        weep_dap::DataAccess::ReadWrite,
+    ] {
+        let label = format!(
+            "Add Data Breakpoint ({})",
+            crate::debugger::access_label(access)
+        );
+        let session = session.clone();
+        let row = row.clone();
+        entries.push(MenuEntry::custom(label, move |_, cx| {
+            let expression = row.expression.clone();
+            session.update(cx, |s, cx| {
+                s.add_data_breakpoint(row.container, &row.name, expression.as_deref(), access, cx)
+            });
+        }));
     }
 }
 

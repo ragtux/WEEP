@@ -48,7 +48,7 @@ impl Versions {
 }
 
 /// When a request was sent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moment {
     /// The last version sent before it.
     sent: i32,

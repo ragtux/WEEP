@@ -1,0 +1,31 @@
+{
+  "name": "toast",
+  "about": "M10 (Linux): an error notification's toast, then the same with the pointer on it (the close cross and the message's wash), then the Notifications popup holding it. Fleet's comes from Smart Mode failing to load the standard library: run it with `--trust` and `RUST_SRC_PATH=/nonexistent/rust-src` in the driver's environment (the driver only sets the variable when it is unset), main.rs opened through Goto, about 40 s for rust-analyzer. WEEP's comes from a file it cannot read, given on the command line (`/proc/self/mem`: 'Cannot read file').",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", "main.rs"], ["wait", 1500], ["key", "enter"], ["wait", 40000],
+      ["shot", "toast"],
+      ["move", 1100, 100], ["wait", 1000], ["shot", "toast-hovered"],
+      ["move", 1094, 18], ["click"], ["wait", 1500], ["shot", "notifications"],
+      ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 2000], ["shot", "toast"],
+      ["move", 1100, 100], ["wait", 1000], ["shot", "toast-hovered"],
+      ["move", 1230, 18], ["click"], ["wait", 1000], ["shot", "notifications"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "weep_args": ["/proc/self/mem"],
+  "scans": [
+    {"name": "toast column (x=1200)", "axis": "y", "at": 1200, "from": 30, "to": 200, "edges": ["toast top", "toast bottom"]},
+    {"name": "toast row (y=130)", "axis": "x", "at": 130, "from": 930, "to": 1280, "edges": ["toast left", "toast right"]}
+  ],
+  "samples": [
+    {"name": "toast fill", "at": [960, 45], "key": "popup.background"}
+  ]
+}

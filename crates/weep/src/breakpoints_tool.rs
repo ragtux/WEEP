@@ -35,6 +35,16 @@
 //!   a breakpoint and its gutter menu has no such row (batch 13), so the
 //!   tool is where they are edited.
 //!
+//! M9 (`docs/rust-tools.md`): the active debug session's data breakpoints
+//! follow, a group of their own ("Data Breakpoints" and the count, shown
+//! whatever `SHOW_BREAKPOINT_EXTRAS` says): a square mark in the breakpoint
+//! red (hollow when off, grey when the adapter refused it; tui `■ □`), the
+//! watched expression, its access in `text.secondary`, the check box. Space
+//! and the check box switch it, Delete removes it, the row menu changes its
+//! access. They last as long as the session (a data id is an address of
+//! that process): a restart or the end clears them. Estimates all: Fleet
+//! has no data breakpoints, and RustRover's dialog was not copied.
+//!
 //! Keys (context `BreakpointsTool`, on the list): arrows move, Space toggles
 //! the check box (`debug/toggle-enabled-breakpoint`), Delete or Backspace
 //! removes a line breakpoint (`debug/remove-breakpoint`), Enter or a double
@@ -47,7 +57,8 @@ use crate::actions::{
 };
 use crate::assets::icon;
 use crate::breakpoints::{BreakpointStore, ExceptionBreakpoint, LineBreakpoint, Look, Properties};
-use crate::debug_tool::{relative_path, section_title, DebugViewEvent};
+use crate::debug_tool::{relative_path, section_title, DebugViewEvent, Follow};
+use crate::debugger::{access_label, DataBreakpointEntry};
 use crate::empty_state::EmptyState;
 use crate::git_tool::{checkbox, tui_list, CheckState};
 use crate::input::{InputEvent, TextInput};
@@ -139,11 +150,12 @@ pub fn all_state(rows: &[BpRow]) -> CheckState {
 }
 
 /// One selectable row of the tool: the line breakpoints, then the
-/// exception breakpoints.
+/// exception breakpoints, then the session's data breakpoints (M9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Line(BpRow),
     Exception(ExceptionBreakpoint),
+    Data(DataBreakpointEntry),
 }
 
 impl Item {
@@ -151,9 +163,19 @@ impl Item {
         match self {
             Item::Line(r) => r.enabled,
             Item::Exception(e) => e.enabled,
+            Item::Data(d) => d.enabled,
         }
     }
 }
+
+/// M9: a data breakpoint's row text: the expression and its access
+/// (`counter  Write`).
+pub fn data_row_text(d: &DataBreakpointEntry) -> (String, String) {
+    (d.label.clone(), access_label(d.access).to_string())
+}
+
+/// M9: the data group's title (estimate: IntelliJ's group name).
+const DATA: &str = "Data Breakpoints";
 
 /// The tool's rows in order: every line breakpoint, then every exception
 /// breakpoint.
@@ -276,6 +298,8 @@ pub struct BreakpointsTool {
     tui_bars: FrameBars,
     tui_scroll: RowScroll,
     _store: Subscription,
+    /// M9: the active session, for its data breakpoints.
+    follow: Follow,
 }
 
 impl EventEmitter<DebugViewEvent> for BreakpointsTool {}
@@ -310,6 +334,7 @@ impl BreakpointsTool {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             _store: observer,
+            follow: Follow::start(|t: &mut BreakpointsTool| &mut t.follow, |_, _| {}, cx),
         };
         tool.load_fields(cx);
         tool
@@ -348,11 +373,23 @@ impl BreakpointsTool {
 
     fn items(&mut self, cx: &App) -> Vec<Item> {
         let rows = self.rows(cx);
-        if !SHOW_BREAKPOINT_EXTRAS {
-            return items(rows, &[]);
+        let mut list = if !SHOW_BREAKPOINT_EXTRAS {
+            items(rows, &[])
+        } else {
+            let store = BreakpointStore::global(cx);
+            items(rows, store.read(cx).exception_breakpoints())
+        };
+        if let Some(session) = &self.follow.session {
+            list.extend(
+                session
+                    .read(cx)
+                    .data_breakpoints
+                    .iter()
+                    .cloned()
+                    .map(Item::Data),
+            );
         }
-        let store = BreakpointStore::global(cx);
-        items(rows, store.read(cx).exception_breakpoints())
+        list
     }
 
     fn selected_item(&mut self, cx: &App) -> Option<Item> {
@@ -364,7 +401,7 @@ impl BreakpointsTool {
     fn selected_key(&mut self, cx: &App) -> Option<(PathBuf, usize)> {
         match self.selected_item(cx)? {
             Item::Line(r) => Some((r.path, r.line)),
-            Item::Exception(_) => None,
+            Item::Exception(_) | Item::Data(_) => None,
         }
     }
 
@@ -522,9 +559,17 @@ impl BreakpointsTool {
     }
 
     fn remove(&mut self, _: &DebugRemoveBreakpoint, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Item::Line(row)) = self.selected_item(cx) {
-            let store = BreakpointStore::global(cx);
-            store.update(cx, |s, cx| s.remove(&row.path, row.line, cx));
+        match self.selected_item(cx) {
+            Some(Item::Line(row)) => {
+                let store = BreakpointStore::global(cx);
+                store.update(cx, |s, cx| s.remove(&row.path, row.line, cx));
+            }
+            Some(Item::Data(d)) => {
+                if let Some(session) = self.follow.session.clone() {
+                    session.update(cx, |s, cx| s.remove_data_breakpoint(d.id, cx));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -547,10 +592,11 @@ impl BreakpointsTool {
     ) {
         self.focus_handle.focus(window, cx);
         self.select(ix, cx);
-        let Some(Item::Line(row)) = self.selected_item(cx) else {
-            return;
+        let entries = match self.selected_item(cx) {
+            Some(Item::Line(row)) => crate::breakpoints::tool_menu(&row.path, row.line, cx),
+            Some(Item::Data(d)) => self.data_menu(&d),
+            _ => return,
         };
-        let entries = crate::breakpoints::tool_menu(&row.path, row.line, cx);
         if entries.is_empty() {
             return;
         }
@@ -558,6 +604,54 @@ impl BreakpointsTool {
             position,
             entries: Rc::new(RefCell::new(entries)),
         });
+    }
+}
+
+impl BreakpointsTool {
+    /// M9: a data breakpoint's row menu (estimates): Remove, Disable or
+    /// Enable, then its access.
+    fn data_menu(&self, d: &DataBreakpointEntry) -> Vec<crate::menu::MenuEntry> {
+        use crate::menu::MenuEntry;
+        let Some(session) = self.follow.session.clone() else {
+            return Vec::new();
+        };
+        let id = d.id;
+        let mut entries = Vec::new();
+        let remove = session.clone();
+        entries.push(MenuEntry::custom("Remove Data Breakpoint", move |_, cx| {
+            remove.update(cx, |s, cx| s.remove_data_breakpoint(id, cx));
+        }));
+        let toggle = session.clone();
+        let on = d.enabled;
+        entries.push(MenuEntry::custom(
+            if on {
+                "Disable Data Breakpoint"
+            } else {
+                "Enable Data Breakpoint"
+            },
+            move |_, cx| {
+                toggle.update(cx, |s, cx| s.set_data_breakpoint_enabled(id, !on, cx));
+            },
+        ));
+        entries.push(MenuEntry::Separator);
+        let offered = if d.access_types.is_empty() {
+            vec![
+                weep_dap::DataAccess::Write,
+                weep_dap::DataAccess::Read,
+                weep_dap::DataAccess::ReadWrite,
+            ]
+        } else {
+            d.access_types.clone()
+        };
+        for access in offered {
+            let mark = if access == d.access { "✓ " } else { "" };
+            let set = session.clone();
+            entries.push(MenuEntry::custom(
+                format!("{mark}Break on {}", access_label(access)),
+                move |_, cx| set.update(cx, |s, cx| s.set_data_breakpoint_access(id, access, cx)),
+            ));
+        }
+        entries
     }
 }
 
@@ -572,6 +666,11 @@ fn set_item_enabled(item: &Item, enabled: bool, cx: &mut App) {
         Item::Exception(e) => {
             let store = BreakpointStore::global(cx);
             store.update(cx, |s, cx| s.set_exception_enabled(&e.filter, enabled, cx));
+        }
+        Item::Data(d) => {
+            if let Some(session) = crate::debugger::Debugger::global(cx).read(cx).active() {
+                session.update(cx, |s, cx| s.set_data_breakpoint_enabled(d.id, enabled, cx));
+            }
         }
     }
 }
@@ -650,11 +749,12 @@ impl BreakpointsTool {
             .iter()
             .filter_map(|i| match i {
                 Item::Line(r) => Some(r.clone()),
-                Item::Exception(_) => None,
+                Item::Exception(_) | Item::Data(_) => None,
             })
             .collect();
         let n_lines = rows.len();
-        let n_exceptions = items.len() - n_lines;
+        let n_data = items.iter().filter(|i| matches!(i, Item::Data(_))).count();
+        let n_exceptions = items.len() - n_lines - n_data;
         let tooltips: Vec<Option<String>> = rows
             .iter()
             .map(|r| {
@@ -665,8 +765,10 @@ impl BreakpointsTool {
             .collect();
         if self.reveal {
             self.reveal = false;
-            // The exception group's title is a child of the list too.
-            let child = self.selected + usize::from(self.selected >= n_lines);
+            // The groups' titles are children of the list too.
+            let child = self.selected
+                + usize::from(self.selected >= n_lines && n_exceptions > 0)
+                + usize::from(self.selected >= n_lines + n_exceptions && n_data > 0);
             self.scroll.scroll_to_item(child);
         }
         let all = all_state(&rows);
@@ -782,6 +884,13 @@ impl BreakpointsTool {
                         .into_any_element(),
                 );
             }
+            if ix == n_lines + n_exceptions && n_data > 0 {
+                children.push(
+                    title(DATA, n_data)
+                        .mt(px(m.breakpoints_top))
+                        .into_any_element(),
+                );
+            }
             let el = match &item {
                 Item::Line(r) => {
                     let d = px(m.breakpoints_dot);
@@ -828,6 +937,46 @@ impl BreakpointsTool {
                     row(ix, "bp-exc-row", mark, text, item.clone())
                         .tooltip(Tooltip::text(e.filter.clone()))
                         .into_any_element()
+                }
+                Item::Data(d) => {
+                    // Estimate: the line breakpoint's dot as a square.
+                    let size = px(m.breakpoints_dot);
+                    let color = if d.verified == Some(false) {
+                        theme.breakpoint_unverified
+                    } else {
+                        theme.breakpoint
+                    };
+                    let square = div().size(size).rounded(size * 0.2);
+                    let mark = if d.enabled {
+                        square.bg(color)
+                    } else {
+                        ring(square, size * 0.15).border_color(color)
+                    };
+                    let (name, access) = data_row_text(d);
+                    let text = vec![
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.list_text)
+                            .child(SharedString::from(name))
+                            .into_any_element(),
+                        div()
+                            .ml(px(m.breakpoints_folder_gap - m.debug_chevron_gap))
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(theme.list_text_secondary)
+                            .child(SharedString::from(access))
+                            .into_any_element(),
+                    ];
+                    row(
+                        ix,
+                        "bp-data-row",
+                        mark.into_any_element(),
+                        text,
+                        item.clone(),
+                    )
+                    .tooltip(Tooltip::text(d.description.clone()))
+                    .into_any_element()
                 }
             };
             children.push(el);
@@ -1015,24 +1164,27 @@ impl BreakpointsTool {
         let focused = self.focus_handle.is_focused(window);
         let entity = cx.entity();
         let n_lines = items.iter().filter(|i| matches!(i, Item::Line(_))).count();
+        let n_data = items.iter().filter(|i| matches!(i, Item::Data(_))).count();
         let rows: Vec<BpRow> = items
             .iter()
             .filter_map(|i| match i {
                 Item::Line(r) => Some(r.clone()),
-                Item::Exception(_) => None,
+                Item::Exception(_) | Item::Data(_) => None,
             })
             .collect();
-        // The list's rows: the items, the exception group's title among
-        // them.
+        // The list's rows: the items, the groups' titles among them.
         enum Shown {
             Item(usize, Item),
-            Exceptions(usize),
+            Title(&'static str, usize),
         }
-        let n_exceptions = items.len() - n_lines;
+        let n_exceptions = items.len() - n_lines - n_data;
         let mut shown: Vec<Shown> = Vec::new();
         for (ix, item) in items.into_iter().enumerate() {
             if ix == n_lines && n_exceptions > 0 {
-                shown.push(Shown::Exceptions(n_exceptions));
+                shown.push(Shown::Title(EXCEPTIONS, n_exceptions));
+            }
+            if ix == n_lines + n_exceptions && n_data > 0 {
+                shown.push(Shown::Title(DATA, n_data));
             }
             shown.push(Shown::Item(ix, item));
         }
@@ -1105,7 +1257,7 @@ impl BreakpointsTool {
             .take(visible)
             .map(|(at, s)| {
                 let (ix, item) = match s {
-                    Shown::Exceptions(n) => return title_row(EXCEPTIONS, n).into_any_element(),
+                    Shown::Title(text, n) => return title_row(text, n).into_any_element(),
                     Shown::Item(ix, item) => (ix, item),
                 };
                 let selected = ix == self.selected;
@@ -1123,6 +1275,16 @@ impl BreakpointsTool {
                     Item::Exception(e) => {
                         let glyph = if e.enabled { "◆" } else { "◇" };
                         (glyph, theme.breakpoint, e.label.clone(), String::new())
+                    }
+                    Item::Data(d) => {
+                        let glyph = if d.enabled { "■" } else { "□" };
+                        let color = if d.verified == Some(false) {
+                            theme.breakpoint_unverified
+                        } else {
+                            theme.breakpoint
+                        };
+                        let (name, access) = data_row_text(d);
+                        (glyph, color, name, access)
                     }
                 };
                 let room = cols.saturating_sub(3 + 5);

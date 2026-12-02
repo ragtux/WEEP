@@ -20,8 +20,8 @@ use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
-    actions, div, point, prelude::*, px, App, BoxShadow, Context, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Stateful, Subscription, Window,
+    actions, div, point, prelude::*, px, App, Context, Div, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, Hsla, KeyBinding, SharedString, Stateful, Subscription, Window,
 };
 
 actions!(
@@ -56,7 +56,7 @@ pub enum FindBarEvent {
     /// The bar closed; the editor takes the focus back.
     Closed,
     /// Opened, closed or the query changed: the pane lays the editor out
-    /// again (a typed query pushes the text down).
+    /// again.
     Changed,
     /// A detached bar's query or toggles changed (an empty `text` clears).
     Query {
@@ -75,16 +75,17 @@ pub struct FindBar {
     pub find: Entity<TextInput>,
     pub replace: Entity<TextInput>,
     pub open: bool,
-    /// A query was typed since the bar opened: Fleet then pushes the text
-    /// down under the find row (a bar opened on a query does not).
-    pub pushed: bool,
     pub replace_shown: bool,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
-    /// Search only in the selection the bar opened with (a multi-line one),
-    /// with the buffer version it was taken at.
+    /// Search only in a range, with the buffer version it was taken at. Nothing
+    /// sets it since the M10 pass found that Fleet has no search in the
+    /// selection; kept for the search code that reads it.
     in_selection: Option<(Range<usize>, u64)>,
+    /// The query the bar just put in from the selection (its change event is
+    /// not a typed query).
+    seeded: Option<String>,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
     error: Option<String>,
@@ -135,12 +136,12 @@ impl FindBar {
             find,
             replace,
             open: false,
-            pushed: false,
             replace_shown: false,
             case_sensitive: false,
             whole_word: false,
             regex: false,
             in_selection: None,
+            seeded: None,
             matches: Vec::new(),
             current: None,
             error: None,
@@ -240,13 +241,8 @@ impl FindBar {
         // The selection's start, not the caret: a match selected by the bar
         // stays current when it opens again (the `find-tab` scene: Fleet
         // shows 1/8 on each reopen).
-        let (selected, origin, multiline) = editor.update(cx, |e, cx| {
-            let text = e.selected_text(cx);
-            (
-                text.clone(),
-                e.selection_range(cx).start,
-                text.contains('\n'),
-            )
+        let (selected, origin) = editor.update(cx, |e, cx| {
+            (e.selected_text(cx), e.selection_range(cx).start)
         });
         // Fleet's find opens without the replace row even after replace
         // was used; an open bar keeps it.
@@ -258,16 +254,18 @@ impl FindBar {
             .global::<AppSettings>()
             .settings
             .editor_use_selection_for_search();
-        if multiline {
-            self.in_selection =
-                Some(editor.update(cx, |e, cx| (e.selection_range(cx), e.version(cx))));
+        // Fleet has no search in the selection: a multi-line selection gives
+        // the query its first line and the whole file is searched (M10 pass,
+        // `find-selection`: "impl Record {" 1/1, then "Record" 3/8).
+        self.in_selection = None;
+        let first_line = selected.lines().next().unwrap_or_default();
+        if use_selection && !first_line.is_empty() {
+            // The seeded text's change event must not reselect: Fleet keeps a
+            // multi-line selection while its first line is the query.
+            self.seeded = Some(first_line.to_string());
+            self.find.update(cx, |f, cx| f.set_text(first_line, cx));
         } else {
-            self.in_selection = None;
-            if use_selection && !selected.is_empty() {
-                self.find.update(cx, |f, cx| f.set_text(&selected, cx));
-            } else {
-                self.find.update(cx, |f, cx| f.select_all(cx));
-            }
+            self.find.update(cx, |f, cx| f.select_all(cx));
         }
         let field = if with_replace && !self.find.read(cx).is_empty() {
             self.replace.clone()
@@ -276,20 +274,14 @@ impl FindBar {
         };
         let handle = field.read(cx).focus_handle(cx);
         handle.focus(window, cx);
-        self.search(true, cx);
+        self.search_on_open(cx);
         self.sync_status_top(cx);
         cx.notify();
     }
 
-    /// Whether the text is pushed down under the find row: a query typed
-    /// since the bar opened (a bar opened on one lies over the text).
-    pub fn pushes(&self, cx: &App) -> bool {
-        self.open && self.pushed && !self.find.read(cx).is_empty()
-    }
-
     /// Puts the editor's status badge under the bar, as Fleet does: below
-    /// the find row's band (`FIND_BAR_PUSH`) and the replace row, less the
-    /// part the text is already pushed down by.
+    /// the find row's band (`FIND_BAR_PUSH`) and the replace row; the same
+    /// band is the room the editor's scroll range gains above the text.
     fn sync_status_top(&self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
@@ -303,10 +295,18 @@ impl FindBar {
             } else {
                 0.
             };
-            let pushed = if self.pushes(cx) { m.find_bar_push } else { 0. };
-            m.find_bar_push + replace - pushed
+            m.find_bar_push + replace
         };
-        editor.update(cx, |e, cx| e.set_status_top(px(top), cx));
+        // The tui skin's bar is a command line under the text: no band.
+        let inset = if Skin::current(cx) == Skin::Tui {
+            0.
+        } else {
+            top
+        };
+        editor.update(cx, |e, cx| {
+            e.set_status_top(px(top), cx);
+            e.set_top_inset(px(inset), cx);
+        });
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -314,7 +314,6 @@ impl FindBar {
             return;
         }
         self.open = false;
-        self.pushed = false;
         if self.detached {
             self.tally = (None, 0);
             self.error = None;
@@ -344,7 +343,19 @@ impl FindBar {
 
     /// Runs the query; with `reseat`, the current match becomes the first at or
     /// after the origin, otherwise the one nearest the previous current match.
+    /// The bar opened on the query it kept: only a match the caret (or the
+    /// selection's start) touches is current; elsewhere the counter shows the
+    /// count alone and the caret stays (M10 editor forms: Fleet's "8" in
+    /// `find-selection`, 1/8 in `find-tab` with the caret after a match).
+    fn search_on_open(&mut self, cx: &mut Context<Self>) {
+        self.search_with(true, true, cx);
+    }
+
     fn search(&mut self, reseat: bool, cx: &mut Context<Self>) {
+        self.search_with(reseat, false, cx);
+    }
+
+    fn search_with(&mut self, reseat: bool, on_open: bool, cx: &mut Context<Self>) {
         if self.detached {
             cx.emit(FindBarEvent::Query {
                 text: self.query(cx),
@@ -403,6 +414,13 @@ impl FindBar {
             };
             Some(at.unwrap_or(0))
         };
+        if on_open {
+            // The caret and the selection stay as they are.
+            self.current = first_touching(&self.matches, self.origin);
+            self.push_to_editor(false, cx);
+            cx.notify();
+            return;
+        }
         self.push_to_editor(reseat || previous_start.is_none(), cx);
         cx.notify();
     }
@@ -438,7 +456,7 @@ impl FindBar {
         self.current = Some(match self.current {
             Some(i) if forward => (i + 1) % n,
             Some(i) => (i + n - 1) % n,
-            None => 0,
+            None => step_from(&self.matches, self.origin, forward),
         });
         self.push_to_editor(true, cx);
         cx.notify();
@@ -542,8 +560,10 @@ impl FindBar {
 
     fn on_find_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
+            InputEvent::Changed if self.seeded.take().as_deref() == Some(&*self.query(cx)) => {
+                cx.notify();
+            }
             InputEvent::Changed => {
-                self.pushed = true;
                 self.search(true, cx);
                 self.sync_status_top(cx);
                 cx.emit(FindBarEvent::Changed);
@@ -694,6 +714,28 @@ impl FindBar {
     }
 }
 
+/// The match the caret at `origin` touches (it sits in it or at one of its
+/// ends), if any.
+fn first_touching(matches: &[Range<usize>], origin: usize) -> Option<usize> {
+    matches
+        .iter()
+        .position(|m| m.start <= origin && origin <= m.end)
+}
+
+/// The first step from no current match: the first match at or after the
+/// caret going forward (round to the first), the last before it going back
+/// (round to the last).
+fn step_from(matches: &[Range<usize>], origin: usize, forward: bool) -> usize {
+    if forward {
+        matches.iter().position(|m| m.start >= origin).unwrap_or(0)
+    } else {
+        matches
+            .iter()
+            .rposition(|m| m.end <= origin)
+            .unwrap_or(matches.len().saturating_sub(1))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Toggle {
     Case,
@@ -743,6 +785,18 @@ fn ghost_icon(
     theme: &Theme,
     m: &Metrics,
 ) -> Stateful<Div> {
+    ghost_icon_in(id, path, theme.icon_primary, focused, theme, m)
+}
+
+/// `ghost_icon` with the icon in `color`.
+fn ghost_icon_in(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    color: Hsla,
+    focused: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> Stateful<Div> {
     let inset = (m.find_bar_focus_ring - m.icon_size) / 2.;
     div()
         .id(id)
@@ -756,7 +810,7 @@ fn ghost_icon(
         .cursor_pointer()
         .hover(|s| s.bg(theme.ghost_hovered))
         .active(|s| s.bg(theme.ghost_pressed))
-        .child(icon(path, m.icon_size, theme.icon_primary))
+        .child(icon(path, m.icon_size, color))
         .when(focused, |d| {
             d.child(
                 div()
@@ -781,10 +835,10 @@ fn separator(theme: &Theme, m: &Metrics) -> Div {
 
 /// A field's frame: `inputField.border.default`, or when `focused` the 1.33
 /// focus border inside the 2 px focus outline (batch 5).
-fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div {
+fn frame(focused: bool, width: f32, window: &Window, theme: &Theme, m: &Metrics) -> Div {
     div()
         .h(px(m.find_bar_height))
-        .w(px(m.find_bar_width))
+        .w(px(width))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -792,17 +846,18 @@ fn frame(focused: bool, window: &Window, theme: &Theme, m: &Metrics) -> Div {
         .bg(theme.input_bg)
         .map(|d| {
             if focused {
-                // gpui paints a shadow under the whole box, so a clear field
-                // would show the outline inside it: fill it as what is under it.
-                d.bg(theme.island_background.blend(theme.input_bg))
-                    .border(crate::theme::device_line(window, m.input_focus_border))
+                // The ring as a border outside the field's (a 0-blur shadow
+                // paints nothing under wgpu, M10 pass); the field stays clear.
+                let border = crate::theme::device_line(window, m.input_focus_border);
+                d.relative()
+                    .border(border)
                     .border_color(theme.input_focus_border)
-                    .shadow(vec![BoxShadow {
-                        color: theme.input_focus_outline,
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(m.focus_outline),
-                    }])
+                    .child(crate::dialog::focus_ring(
+                        border,
+                        m.focus_outline,
+                        m.input_radius,
+                        theme.input_focus_outline,
+                    ))
             } else {
                 d.border(px(1.)).border_color(theme.input_border)
             }
@@ -847,16 +902,24 @@ impl Render for FindBar {
                     })
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
             };
-        // A detached bar has no replace row, so no chevron to open one.
+        // A detached bar has no replace row, so no chevron to open one; its
+        // field takes the chevron's room.
+        let field_width = if self.detached {
+            m.find_bar_detached_width
+        } else {
+            m.find_bar_width
+        };
         let chevron = (!self.detached).then(|| {
             let entity = entity.clone();
-            ghost_icon(
+            // `icon.secondary`, dimmer than the field's buttons (M10 pass, `find-tab`).
+            ghost_icon_in(
                 "find-toggle-replace",
                 if self.replace_shown {
                     "expui/general/chevronDown"
                 } else {
                     "expui/general/chevronRight"
                 },
+                theme.icon_secondary,
                 ring == Some(Stop::Chevron),
                 &theme,
                 &m,
@@ -902,7 +965,7 @@ impl Render for FindBar {
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.close(cx)))
         };
         let find_row = div().flex().items_center().children(chevron).child(
-            frame(find_frame_focused, window, &theme, &m)
+            frame(find_frame_focused, field_width, window, &theme, &m)
                 .pl(px(m.find_bar_pad_left))
                 .pr(px(m.find_bar_pad_right))
                 .child(div().flex_1().min_w_0().h_full().child(self.find.clone()))
@@ -967,6 +1030,9 @@ impl Render for FindBar {
                     .rounded(px(m.button_radius))
                     .cursor_pointer()
                     .text_color(theme.button_secondary_text)
+                    // Semibold, as Fleet's (M10 pass, `find-tab`: 1884 lit device px
+                    // against WEEP's 1588 in regular).
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .hover(|s| s.bg(theme.ghost_hovered))
                     .active(|s| s.bg(theme.ghost_pressed))
                     .on_click(move |_, _, cx| on_click(cx))
@@ -985,7 +1051,7 @@ impl Render for FindBar {
                         .flex_shrink_0(),
                 )
                 .child(
-                    frame(replace_focused, window, &theme, &m)
+                    frame(replace_focused, m.find_bar_width, window, &theme, &m)
                         .pl(px(m.find_bar_pad_left))
                         .pr(px(m.find_bar_pad_right - m.find_bar_replace_button_pad_x))
                         .child(
@@ -1011,7 +1077,11 @@ impl Render for FindBar {
             .id("find-bar")
             .absolute()
             .top(px(m.find_bar_top - m.find_bar_cover_top))
-            .right(px(m.find_bar_right))
+            .right(px(if self.detached {
+                m.find_bar_detached_right
+            } else {
+                m.find_bar_right
+            }))
             // The text under the bar is hidden, not shown through the fields.
             .pt(px(m.find_bar_cover_top))
             .pl(px(m.find_bar_cover_left))
@@ -1207,5 +1277,30 @@ impl FindBar {
             .child(find_row)
             .children(replace_row)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_touching, step_from};
+
+    #[test]
+    fn reopening_seats_only_a_touched_match() {
+        let matches = vec![10..16, 30..36, 50..56];
+        // The caret after a match, or at its start: that one.
+        assert_eq!(first_touching(&matches, 16), Some(0));
+        assert_eq!(first_touching(&matches, 30), Some(1));
+        // Elsewhere none: the counter shows the count alone.
+        assert_eq!(first_touching(&matches, 0), None);
+        assert_eq!(first_touching(&matches, 40), None);
+    }
+
+    #[test]
+    fn the_first_step_goes_from_the_caret() {
+        let matches = vec![10..16, 30..36, 50..56];
+        assert_eq!(step_from(&matches, 20, true), 1);
+        assert_eq!(step_from(&matches, 20, false), 0);
+        assert_eq!(step_from(&matches, 60, true), 0);
+        assert_eq!(step_from(&matches, 5, false), 2);
     }
 }

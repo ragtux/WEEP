@@ -4,15 +4,21 @@ use crate::theme::{device_line, Metrics, Theme};
 use gpui::{div, prelude::*, px, Div, FontWeight, SharedString, Window};
 
 pub fn surface(selected: bool, theme: &Theme, m: &Metrics, window: &Window) -> Div {
+    let border = device_line(window, m.panel_tab_border);
+    let pad = if cfg!(windows) {
+        px(m.panel_tab_pad_x)
+    } else {
+        px(m.panel_tab_pad_x) - border
+    };
     div()
         .h(px(m.panel_tab_height))
-        .px(px(m.panel_tab_pad_x))
+        .px(pad)
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(px(m.panel_tab_gap))
+        .gap(px(m.panel_tab_icon_gap))
         .rounded(px(m.panel_tab_radius))
-        .border(device_line(window, m.panel_tab_border))
+        .border(border)
         .border_color(if selected {
             theme.tab_border_selected
         } else {

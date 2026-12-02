@@ -168,7 +168,7 @@ impl Workspace {
             );
             return false;
         }
-        let env_file = Self::settings(cx)
+        let env_file = crate::settings::for_root(cx, &self.root)
             .run_environment_file()
             .map(|f| self.root.join(f));
         let command = match config.command(&self.root, env_file.as_deref()) {

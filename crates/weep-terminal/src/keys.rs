@@ -128,9 +128,50 @@ pub fn encode(
     }
 }
 
+/// A wheel notch reported to a program that asked for the mouse (xterm's
+/// buttons 4 and 5: 64 up, 65 down) at the 0-based cell `row`, `col`: SGR
+/// (`CSI < b ; x ; y M`) when the program asked for it (1006), else the
+/// X10 bytes (`CSI M` and three bytes offset by 32), which cannot say a
+/// cell past 222. Fleet sends one report a notch (M10 leftovers,
+/// `terminal-scroll-mouse`).
+pub fn wheel_report(up: bool, row: usize, col: usize, sgr: bool) -> Option<Vec<u8>> {
+    let button = if up { 64 } else { 65 };
+    if sgr {
+        return Some(format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes());
+    }
+    if row > 222 || col > 222 {
+        return None;
+    }
+    Some(vec![
+        0x1b,
+        b'[',
+        b'M',
+        32 + button,
+        33 + col as u8,
+        33 + row as u8,
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_reports() {
+        assert_eq!(
+            wheel_report(true, 4, 9, true).unwrap(),
+            b"\x1b[<64;10;5M".to_vec()
+        );
+        assert_eq!(
+            wheel_report(false, 0, 0, false).unwrap(),
+            b"\x1b[Ma!!".to_vec()
+        );
+        assert_eq!(
+            wheel_report(true, 1, 2, false).unwrap(),
+            b"\x1b[M`#\"".to_vec()
+        );
+        assert_eq!(wheel_report(true, 300, 2, false), None);
+    }
 
     const META: KeyModes = KeyModes {
         app_cursor: false,

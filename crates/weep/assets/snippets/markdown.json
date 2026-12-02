@@ -1,0 +1,26 @@
+[
+  {
+    "prefixes": ["code"],
+    "body": "```${1|rust,toml,json,sh|}\n${TM_SELECTED_TEXT}$0\n```",
+    "key": "codeBlock",
+    "description": "Fenced code block with a language to pick"
+  },
+  {
+    "prefixes": ["link"],
+    "body": "[${1:${TM_SELECTED_TEXT:text}}](${2:url})$0",
+    "key": "link",
+    "description": "Link around the selection"
+  },
+  {
+    "prefixes": ["table"],
+    "body": "| ${1:Column} | ${2:Column} |\n| --- | --- |\n| $3 | $4 |\n$0",
+    "key": "table",
+    "description": "Table of two columns"
+  },
+  {
+    "prefixes": ["date"],
+    "body": "${CURRENT_YEAR}-${CURRENT_MONTH}-${CURRENT_DATE}",
+    "key": "date",
+    "description": "Today's date (UTC)"
+  }
+]

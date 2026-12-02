@@ -1,5 +1,5 @@
 //! Which language server runs for which language, and where it is on this
-//! machine. Servers are discovered on PATH, with rustup as a fallback for Rust.
+//! machine. Rust uses the selected workspace toolchain when available.
 
 use std::path::{Path, PathBuf};
 
@@ -149,6 +149,45 @@ pub fn for_language(language_id: &str) -> Option<ServerCommand> {
         }
     }
     installed
+}
+
+/// [`for_language`] for the workspace at `root`, under the toolchain chosen
+/// for it (M10).
+pub fn for_language_in(language_id: &str, root: &Path) -> Option<ServerCommand> {
+    match language_id {
+        "rust" => rust_analyzer_in(root),
+        _ => for_language(language_id),
+    }
+}
+
+/// rust-analyzer for the workspace at `root`: the chosen toolchain's own
+/// when it has one, else [`rust_analyzer`]'s, but past rustup's proxy (with
+/// the choice's `RUSTUP_TOOLCHAIN` the proxy would look for the component
+/// in the chosen toolchain, which lacks it), so the binary of rustup's
+/// default runs, against the chosen cargo and rustc.
+pub fn rust_analyzer_in(root: &Path) -> Option<ServerCommand> {
+    let Some(toolchain) = weep_toolchain::active_of("rust", root) else {
+        return rust_analyzer();
+    };
+    let own = toolchain.tool("rust-analyzer").map(Path::to_path_buf);
+    let on_path = find_on_path("rust-analyzer").filter(|p| {
+        !p.parent()
+            .is_some_and(|d| d.join("rustup").is_file() || d.join("rustup.exe").is_file())
+    });
+    let candidates = own
+        .into_iter()
+        .chain(on_path)
+        .chain(rustup_which("rust-analyzer"));
+    for program in candidates {
+        if runs(&program) {
+            return Some(ServerCommand {
+                name: "rust-analyzer".into(),
+                program,
+                args: Vec::new(),
+            });
+        }
+    }
+    None
 }
 
 /// rust-analyzer: on `PATH`, else the toolchain's component through

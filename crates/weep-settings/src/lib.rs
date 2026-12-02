@@ -18,8 +18,14 @@ use std::time::SystemTime;
 
 mod editorconfig;
 mod git;
+mod snippets;
+pub mod toolchains; // M10: Fleet's `toolchains` key
 mod workbench;
+pub mod workspace; // M10: the workspace scope, `.fleet/settings.json`
 pub use editorconfig::{EditorConfig, EndOfLine};
+pub use snippets::{
+    language_id, parse_snippets, read_user_snippets, user_snippets_dir, SnippetDef,
+};
 pub use workbench::KeyboardNavigation;
 
 /// Where the two files live on this machine.
@@ -130,6 +136,10 @@ pub enum CaretShape {
     Line,
     Block,
     Underline,
+    /// `Outline`: a 1 px frame round the character cell (M10 pass, `caret-outline`).
+    Outline,
+    /// `VerticalThin`: the bar 1 px wide where `Vertical`'s is 2 (M10 pass, `caret-thin`).
+    Thin,
 }
 
 impl CaretShape {
@@ -139,9 +149,37 @@ impl CaretShape {
             "line" | "bar" | "vertical" => Some(CaretShape::Line),
             "block" => Some(CaretShape::Block),
             "underline" | "underscore" => Some(CaretShape::Underline),
+            "outline" => Some(CaretShape::Outline),
+            "verticalthin" => Some(CaretShape::Thin),
             _ => None,
         }
     }
+
+    /// The nearest of the three shapes every caret draws: the fields, the
+    /// inline rename and the tui skin draw Outline as Block and Thin as Line.
+    pub fn plain(self) -> CaretShape {
+        match self {
+            CaretShape::Outline => CaretShape::Block,
+            CaretShape::Thin => CaretShape::Line,
+            shape => shape,
+        }
+    }
+}
+
+/// What runs a test configuration for the Tests tool (`weep.tests.runner`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestRunner {
+    /// `cargo test`.
+    Cargo,
+    /// `cargo nextest`.
+    Nextest,
+}
+
+/// `rust-analyzer.cargo.features`: every feature, or the ones named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CargoFeatures {
+    All,
+    Listed(Vec<String>),
 }
 
 /// The merged settings: WEEP's values over Fleet's, as one JSON object.
@@ -262,6 +300,85 @@ impl Settings {
         match self.str("weep.skin") {
             Some(s @ ("fleet" | "tui")) => s,
             _ => "fleet",
+        }
+    }
+
+    // M9, the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"): Fleet
+    // has none of these surfaces, so their switches are WEEP's own too.
+
+    /// `weep.cargo.registryLookups`: whether WEEP may ask crates.io for crate
+    /// names and versions (`Cargo.toml` completion and version hints). Off
+    /// by default: WEEP sends nothing by itself.
+    pub fn weep_cargo_registry_lookups(&self) -> bool {
+        self.bool("weep.cargo.registryLookups").unwrap_or(false)
+    }
+
+    /// `weep.editor.showInlineProblems`: a problem's message after the end
+    /// of its line, and the labels on its related spans. On by default.
+    pub fn weep_editor_show_inline_problems(&self) -> bool {
+        self.bool("weep.editor.showInlineProblems").unwrap_or(true)
+    }
+
+    /// `weep.editor.showGutterMarks`: the gutter's marks on implemented,
+    /// implementing and recursive items. On by default.
+    pub fn weep_editor_show_gutter_marks(&self) -> bool {
+        self.bool("weep.editor.showGutterMarks").unwrap_or(true)
+    }
+
+    /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
+    /// gutter. On by default (there are none until a run is asked for).
+    pub fn weep_coverage_show_in_gutter(&self) -> bool {
+        self.bool("weep.coverage.showInGutter").unwrap_or(true)
+    }
+
+    /// `weep.tests.runner`: what runs a test configuration for the Tests
+    /// tool, `cargo` (`cargo test`, the default) or `nextest`
+    /// (`cargo nextest`). An unknown value is `cargo`.
+    pub fn weep_tests_runner(&self) -> TestRunner {
+        match self.str("weep.tests.runner") {
+            Some("nextest") => TestRunner::Nextest,
+            _ => TestRunner::Cargo,
+        }
+    }
+
+    /// `weep.debugger.skipStdlibInStepping`: a step into std, core or alloc
+    /// carries on out of them. Off by default.
+    pub fn weep_debugger_skip_stdlib_in_stepping(&self) -> bool {
+        self.bool("weep.debugger.skipStdlibInStepping")
+            .unwrap_or(false)
+    }
+
+    /// `weep.debugger.skipDependenciesInStepping`: the same for the crates
+    /// the workspace takes from a registry or git. Off by default.
+    pub fn weep_debugger_skip_dependencies_in_stepping(&self) -> bool {
+        self.bool("weep.debugger.skipDependenciesInStepping")
+            .unwrap_or(false)
+    }
+
+    // ---- rust-analyzer's keys M9 reads and writes (Fleet's own) ----------------
+
+    /// `rust-analyzer.check.command`: the cargo command the server checks
+    /// with on save, `check` unless set (`clippy` is the other the linter
+    /// control offers).
+    pub fn rust_analyzer_check_command(&self) -> &str {
+        match self.str("rust-analyzer.check.command") {
+            Some(s) if !s.trim().is_empty() => s,
+            _ => "check",
+        }
+    }
+
+    /// `rust-analyzer.cargo.features`: the features the server (and the
+    /// Cargo tool's check boxes) turn on, a list of names or `"all"`.
+    /// None unless set.
+    pub fn rust_analyzer_cargo_features(&self) -> CargoFeatures {
+        match self.get("rust-analyzer.cargo.features") {
+            Some(Value::String(s)) if s == "all" => CargoFeatures::All,
+            Some(Value::Array(list)) => CargoFeatures::Listed(
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            _ => CargoFeatures::Listed(Vec::new()),
         }
     }
 
@@ -596,8 +713,7 @@ impl Settings {
 
     /// `editor.caretShape`: "Caret shape". Fleet writes `Vertical` (its
     /// default), `VerticalThin`, `Block`, `Outline` or `Underline`; WEEP draws
-    /// the vertical bar for `Vertical` (also `line`, `bar`), a block and an
-    /// underline.
+    /// each (`Vertical` also as `line` or `bar`).
     pub fn editor_caret_shape(&self) -> CaretShape {
         self.str("editor.caretShape")
             .and_then(CaretShape::parse)
@@ -868,6 +984,23 @@ impl Settings {
     pub fn editor_hover_tooltip_delay_ms(&self) -> u64 {
         self.usize("editor.hoverTooltipDelayMs").unwrap_or(500) as u64
     }
+
+    /// `quickFixes.preview.contextLines`: "Number of lines to show around
+    /// changed lines in the Quick Fixes preview". 0: Fleet's preview showed
+    /// the changed lines alone (M10, problems-forms pass; not on its
+    /// Settings pages).
+    pub fn quick_fixes_preview_context_lines(&self) -> usize {
+        self.usize("quickFixes.preview.contextLines").unwrap_or(0)
+    }
+
+    /// `quickFixes.preview.mergeDeletesInserts`: "Merge consecutive
+    /// insertions and deletions in the Quick Fixes preview". True: Fleet's
+    /// preview showed a replaced word as the new one alone until the key
+    /// was set false (M10, problems-forms pass).
+    pub fn quick_fixes_preview_merge_deletes_inserts(&self) -> bool {
+        self.bool("quickFixes.preview.mergeDeletesInserts")
+            .unwrap_or(true)
+    }
 }
 
 /// Fleet's documented range for `zoomLevel`.
@@ -985,6 +1118,11 @@ fn parse_object(text: &str) -> Result<Map<String, Value>> {
         Value::Object(map) => Ok(map),
         _ => anyhow::bail!("settings must be a JSON object"),
     }
+}
+
+/// Any JSON value in Fleet's lenient form (the snippet files).
+fn parse_value(text: &str) -> Result<Value> {
+    serde_json::from_str::<Value>(&strip_json5(text)).context("JSON")
 }
 
 /// Removes `//` line comments (outside strings) and trailing commas, which
@@ -1111,6 +1249,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rust_tool_keys_have_their_defaults() {
+        let s = Settings::parse("{}").unwrap();
+        assert!(!s.weep_cargo_registry_lookups());
+        assert!(s.weep_editor_show_inline_problems());
+        assert!(s.weep_editor_show_gutter_marks());
+        assert!(s.weep_coverage_show_in_gutter());
+        assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
+        assert!(!s.weep_debugger_skip_stdlib_in_stepping());
+        assert!(!s.weep_debugger_skip_dependencies_in_stepping());
+        let stepping = Settings::parse(
+            r#"{"weep.debugger.skipStdlibInStepping": true,
+                "weep.debugger.skipDependenciesInStepping": true}"#,
+        )
+        .unwrap();
+        assert!(stepping.weep_debugger_skip_stdlib_in_stepping());
+        assert!(stepping.weep_debugger_skip_dependencies_in_stepping());
+        assert_eq!(s.rust_analyzer_check_command(), "check");
+        assert_eq!(
+            s.rust_analyzer_cargo_features(),
+            CargoFeatures::Listed(Vec::new())
+        );
+        let s = Settings::parse(
+            r#"{"weep.cargo.registryLookups": true, "weep.tests.runner": "nextest",
+                "weep.editor.showInlineProblems": false,
+                "rust-analyzer.check.command": "clippy",
+                "rust-analyzer.cargo.features": ["serde", 3, "std"]}"#,
+        )
+        .unwrap();
+        assert!(s.weep_cargo_registry_lookups());
+        assert!(!s.weep_editor_show_inline_problems());
+        assert_eq!(s.weep_tests_runner(), TestRunner::Nextest);
+        assert_eq!(s.rust_analyzer_check_command(), "clippy");
+        assert_eq!(
+            s.rust_analyzer_cargo_features(),
+            CargoFeatures::Listed(vec!["serde".into(), "std".into()])
+        );
+        let s = Settings::parse(
+            r#"{"rust-analyzer.cargo.features": "all", "weep.tests.runner": "make",
+                "rust-analyzer.check.command": " "}"#,
+        )
+        .unwrap();
+        assert_eq!(s.rust_analyzer_cargo_features(), CargoFeatures::All);
+        assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
+        assert_eq!(s.rust_analyzer_check_command(), "check");
+    }
+
+    #[test]
     fn weep_skin_defaults_to_fleet() {
         assert_eq!(Settings::parse("{}").unwrap().weep_skin(), "fleet");
         let s = Settings::parse(r#"{"weep.skin": "tui"}"#).unwrap();
@@ -1232,6 +1417,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.editor_caret_shape(), CaretShape::Underline);
+        for (written, shape) in [
+            ("Outline", CaretShape::Outline),
+            ("VerticalThin", CaretShape::Thin),
+        ] {
+            let s = Settings::parse(&format!(r#"{{"editor.caretShape": "{written}"}}"#)).unwrap();
+            assert_eq!(s.editor_caret_shape(), shape);
+        }
+        assert_eq!(CaretShape::Outline.plain(), CaretShape::Block);
+        assert_eq!(CaretShape::Thin.plain(), CaretShape::Line);
         assert!(s.editor_render_whitespace());
         assert_eq!(s.editor_font_features(), vec!["ss02"]);
         assert_eq!(

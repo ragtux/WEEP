@@ -3,12 +3,13 @@
 //! it writes keys, reads a [`Snapshot`] to paint, scrolls, selects, and
 //! drains Alacritty's events (title, bell, exit) into plain fields.
 
+use crate::pixels::{self, Placement};
 use crate::profile::Profile;
 use crate::search::{lines_to_uncover, Cover, MatchSpan, Search, SearchOptions, SearchStatus};
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
@@ -20,6 +21,7 @@ use alacritty_terminal::vte::ansi::{
 };
 use anyhow::{Context, Result};
 use std::borrow::Cow;
+use std::cell::Cell as Slot;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc;
@@ -136,16 +138,25 @@ pub struct Cursor {
     pub wide: bool,
 }
 
-/// The visible grid, row-major, `cols` cells per row.
+/// The visible grid, row-major, `cols` cells per row: the rows of the
+/// scrollback that show above the screen (`above` of them, wholly or in
+/// part, see [`crate::pixels`]) and then the screen's.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub cols: usize,
+    /// Every row painted, `above` included.
     pub rows: usize,
     pub cells: Vec<Cell>,
-    /// The cursor when it is on screen (not scrolled away).
+    /// The cursor when it is on screen (not scrolled away); its row counts
+    /// the rows above, as every row here does.
     pub cursor: Option<Cursor>,
     /// Lines scrolled back from the bottom.
     pub display_offset: usize,
+    /// The rows from the scrollback over the screen's first, at the top of `cells`.
+    pub above: usize,
+    /// The top of the first row in `cells` below the view's top, in
+    /// pixels: zero or less (a part row cut at the top).
+    pub first_y: f32,
     /// Lines of scrollback above the screen.
     pub history: usize,
     pub modes: Modes,
@@ -180,6 +191,8 @@ pub struct Modes {
     /// The wheel sends arrow keys to a full-screen program.
     pub alternate_scroll: bool,
     pub mouse: bool,
+    /// Mouse reports in SGR form (1006).
+    pub sgr_mouse: bool,
 }
 
 impl Modes {
@@ -192,6 +205,7 @@ impl Modes {
             focus_in_out: mode.contains(TermMode::FOCUS_IN_OUT),
             alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
             mouse: mode.intersects(TermMode::MOUSE_MODE),
+            sgr_mouse: mode.contains(TermMode::SGR_MOUSE),
         }
     }
 }
@@ -243,6 +257,13 @@ pub struct Terminal {
     /// What the find bar hides of the grid, which a step scrolls a match
     /// out from under.
     cover: Cover,
+    /// The view's row height and height in pixels ([`Terminal::set_view`]);
+    /// zero until a view measured them.
+    line_px: f32,
+    view_px: f32,
+    /// The pixels the view sits beyond Alacritty's display offset (pixel
+    /// scrolling, [`crate::pixels`]); any whole-line scroll clears them.
+    frac: Slot<f32>,
 }
 
 impl Terminal {
@@ -330,6 +351,9 @@ impl Terminal {
             pid,
             search: None,
             cover: Cover::default(),
+            line_px: 0.,
+            view_px: 0.,
+            frac: Slot::new(0.),
         })
     }
 
@@ -422,6 +446,20 @@ impl Terminal {
         self.search = None;
     }
 
+    /// The bar closed with Escape: the current match stays selected, as
+    /// Fleet leaves it (M10 editor forms, `terminal-linux`), and the search
+    /// ends.
+    pub fn close_search_selecting(&mut self) {
+        if let Some(m) = self.search.as_ref().and_then(Search::current_match) {
+            let (start, end) = (*m.start(), *m.end());
+            let mut term = self.term.lock();
+            let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+            selection.update(end, Side::Right);
+            term.selection = Some(selection);
+        }
+        self.search = None;
+    }
+
     /// The counter: the current match and how many there are, while a
     /// query is set.
     pub fn search_status(&self) -> Option<SearchStatus> {
@@ -445,7 +483,15 @@ impl Terminal {
             return;
         };
         let mut term = self.term.lock();
-        term.scroll_to_point(start);
+        self.frac.set(0.);
+        // A match out of view comes to the view's middle, as Fleet's does
+        // ("17" over `seq 1 200` on the fifth of the panel's rows, M10 editor
+        // forms); one in view stays where it is.
+        let offset = term.grid().display_offset();
+        if term::point_to_viewport(offset, start).is_none_or(|p| p.line >= term.screen_lines()) {
+            let want = centred_offset(start.line.0, term.screen_lines(), term.history_size());
+            term.scroll_display(Scroll::Delta(want as i32 - offset as i32));
+        }
         let offset = term.grid().display_offset();
         let Some(at) = term::point_to_viewport(offset, start) else {
             return;
@@ -487,6 +533,7 @@ impl Terminal {
     /// Writes bytes to the shell and scrolls back to the bottom, as typing does.
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.frac.set(0.);
         self.notifier.notify(bytes);
     }
 
@@ -544,18 +591,79 @@ impl Terminal {
 
     pub fn scroll_lines(&self, delta: i32) {
         self.term.lock().scroll_display(Scroll::Delta(delta));
+        self.frac.set(0.);
     }
 
     pub fn scroll_page_up(&self) {
         self.term.lock().scroll_display(Scroll::PageUp);
+        self.frac.set(0.);
     }
 
     pub fn scroll_page_down(&self) {
         self.term.lock().scroll_display(Scroll::PageDown);
+        self.frac.set(0.);
     }
 
     pub fn scroll_to_bottom(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.frac.set(0.);
+    }
+
+    /// The view's row height and the height it has for rows, both in
+    /// pixels, from the top of the screen's first row to the view's bottom
+    /// (rows past it are cut). Pixel scrolling places the rows in it.
+    pub fn set_view(&mut self, line_px: f32, view_px: f32) {
+        self.line_px = line_px.max(0.);
+        self.view_px = view_px.max(0.);
+    }
+
+    /// Scrolls by `delta` pixels (positive: back into the scrollback), as
+    /// Fleet's wheel does: the view may stop between rows.
+    pub fn scroll_pixels(&self, delta: f32) {
+        let mut term = self.term.lock();
+        let now = self.settle(&mut term);
+        let to = pixels::place(
+            now.back + delta,
+            term.history_size(),
+            term.screen_lines(),
+            self.line_px,
+            self.view_px,
+        );
+        self.apply(&mut term, to);
+    }
+
+    /// Where the rows lie now ([`crate::pixels::place`]), the display
+    /// offset brought within the pixel range (a scroll to the top goes one
+    /// row too far when the view has a part row's slack).
+    pub fn placement(&self) -> Placement {
+        let mut term = self.term.lock();
+        self.settle(&mut term)
+    }
+
+    fn settle(&self, term: &mut Term<Listener>) -> Placement {
+        let offset = term.grid().display_offset();
+        let back = if self.line_px > 0. {
+            offset as f32 * self.line_px + self.frac.get()
+        } else {
+            offset as f32
+        };
+        let at = pixels::place(
+            back,
+            term.history_size(),
+            term.screen_lines(),
+            self.line_px,
+            self.view_px,
+        );
+        self.apply(term, at);
+        at
+    }
+
+    fn apply(&self, term: &mut Term<Listener>, at: Placement) {
+        let offset = term.grid().display_offset();
+        if at.offset != offset {
+            term.scroll_display(Scroll::Delta(at.offset as i32 - offset as i32));
+        }
+        self.frac.set(at.frac);
     }
 
     /// `terminal/clear`: the scrollback goes, and the shell redraws its
@@ -571,9 +679,22 @@ impl Terminal {
         self.write(b"\x0c".as_slice());
     }
 
-    /// Starts a selection at a viewport cell; `right_half` when the press
-    /// was in the cell's right half.
-    pub fn selection_start(&self, row: usize, col: usize, right_half: bool, kind: SelectionKind) {
+    /// The row and column under a point `x`, `y` pixels from the grid's
+    /// top-left (the view's top), for cells `cell_w` wide, and whether the
+    /// point is in the cell's right half. The row is the screen's
+    /// (negative for the scrollback rows shown above it).
+    pub fn cell_at(&self, x: f32, y: f32, cell_w: f32) -> (i32, usize, bool) {
+        let at = self.placement();
+        let rows = self.term.lock().screen_lines();
+        let row = pixels::row_at(y, &at, rows, self.line_px);
+        let x = (x / cell_w.max(1.)).max(0.);
+        (row, x as usize, x.fract() > 0.5)
+    }
+
+    /// Starts a selection at a cell of the view (`row` as
+    /// [`Terminal::cell_at`] gives it); `right_half` when the press was in
+    /// the cell's right half.
+    pub fn selection_start(&self, row: i32, col: usize, right_half: bool, kind: SelectionKind) {
         let mut term = self.term.lock();
         let point = self.viewport_point(&term, row, col);
         let ty = match kind {
@@ -585,7 +706,7 @@ impl Terminal {
         term.selection = Some(Selection::new(ty, point, side));
     }
 
-    pub fn selection_update(&self, row: usize, col: usize, right_half: bool) {
+    pub fn selection_update(&self, row: i32, col: usize, right_half: bool) {
         let mut term = self.term.lock();
         let point = self.viewport_point(&term, row, col);
         let side = if right_half { Side::Right } else { Side::Left };
@@ -623,18 +744,22 @@ impl Terminal {
             .filter(|s| !s.is_empty())
     }
 
-    fn viewport_point(&self, term: &Term<Listener>, row: usize, col: usize) -> Point {
-        let row = row.min(term.screen_lines().saturating_sub(1));
+    fn viewport_point(&self, term: &Term<Listener>, row: i32, col: usize) -> Point {
+        let row = row.min(term.screen_lines() as i32 - 1);
         let col = col.min(term.columns().saturating_sub(1));
-        term::viewport_to_point(term.grid().display_offset(), Point::new(row, Column(col)))
+        let line = (row - term.grid().display_offset() as i32).max(term.topmost_line().0);
+        Point::new(Line(line), Column(col))
     }
 
     /// The visible grid as cells with resolved colours.
     pub fn snapshot(&self) -> Snapshot {
-        let term = self.term.lock();
+        let mut term = self.term.lock();
+        let at = self.settle(&mut term);
         let content = term.renderable_content();
         let cols = term.columns();
-        let rows = term.screen_lines();
+        let screen = term.screen_lines();
+        let above = at.above;
+        let rows = screen + above;
         let display_offset = content.display_offset;
         let colors = content.colors;
         let selection = content.selection;
@@ -648,46 +773,47 @@ impl Terminal {
             };
             cols * rows
         ];
-        for indexed in content.display_iter {
-            let Some(point) = term::point_to_viewport(display_offset, indexed.point) else {
-                continue;
-            };
-            if point.line >= rows || point.column.0 >= cols {
-                continue;
+        // The grid's lines from the topmost shown: the rows above the
+        // screen, then the screen's own as `display_iter` would give them.
+        let grid = term.grid();
+        let top = -(display_offset as i32) - above as i32;
+        for row in 0..rows {
+            for col in 0..cols {
+                let point = Point::new(Line(top + row as i32), Column(col));
+                let cell = &grid[point];
+                let flags = cell.flags;
+                let mut fg = resolve(cell.fg, colors, true);
+                let mut bg = resolve(cell.bg, colors, false);
+                if flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                cells[row * cols + col] = Cell {
+                    c: cell.c,
+                    fg,
+                    bg,
+                    flags: CellFlags {
+                        bold: flags.intersects(Flags::BOLD),
+                        dim: flags.intersects(Flags::DIM),
+                        italic: flags.intersects(Flags::ITALIC),
+                        underline: flags.intersects(Flags::ALL_UNDERLINES),
+                        strikeout: flags.contains(Flags::STRIKEOUT),
+                        inverse: flags.contains(Flags::INVERSE),
+                        hidden: flags.contains(Flags::HIDDEN),
+                        wide: flags.contains(Flags::WIDE_CHAR),
+                        spacer: flags
+                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+                    },
+                    selected: selection.is_some_and(|s| s.contains(point)),
+                };
             }
-            let cell = &indexed.cell;
-            let flags = cell.flags;
-            let mut fg = resolve(cell.fg, colors, true);
-            let mut bg = resolve(cell.bg, colors, false);
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-            }
-            cells[point.line * cols + point.column.0] = Cell {
-                c: cell.c,
-                fg,
-                bg,
-                flags: CellFlags {
-                    bold: flags.intersects(Flags::BOLD),
-                    dim: flags.intersects(Flags::DIM),
-                    italic: flags.intersects(Flags::ITALIC),
-                    underline: flags.intersects(Flags::ALL_UNDERLINES),
-                    strikeout: flags.contains(Flags::STRIKEOUT),
-                    inverse: flags.contains(Flags::INVERSE),
-                    hidden: flags.contains(Flags::HIDDEN),
-                    wide: flags.contains(Flags::WIDE_CHAR),
-                    spacer: flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
-                },
-                selected: selection.is_some_and(|s| s.contains(indexed.point)),
-            };
         }
         let cursor = term::point_to_viewport(display_offset, content.cursor.point)
-            .filter(|p| p.line < rows && p.column.0 < cols)
+            .filter(|p| p.line < screen && p.column.0 < cols)
             .map(|p| Cursor {
-                row: p.line,
+                row: p.line + above,
                 col: p.column.0,
                 shape: content.cursor.shape.into(),
-                wide: cells[p.line * cols + p.column.0].flags.wide,
+                wide: cells[(p.line + above) * cols + p.column.0].flags.wide,
             });
         Snapshot {
             cols,
@@ -695,12 +821,14 @@ impl Terminal {
             cells,
             cursor,
             display_offset,
+            above,
+            first_y: at.first_y(self.line_px),
             history: term.history_size(),
             modes: Modes::from(content.mode),
             matches: self
                 .search
                 .as_ref()
-                .map(|s| s.spans(&*term))
+                .map(|s| s.spans(&*term, above))
                 .unwrap_or_default(),
         }
     }
@@ -760,8 +888,26 @@ fn resolve(color: AnsiColor, colors: &term::color::Colors, foreground: bool) -> 
     }
 }
 
+/// The display offset (lines scrolled back) that puts grid line `line`
+/// (negative in the scrollback) on the middle row of `rows`, within the
+/// `history` there is.
+fn centred_offset(line: i32, rows: usize, history: usize) -> usize {
+    let want = (rows / 2) as i32 - line;
+    want.clamp(0, history as i32) as usize
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_match_comes_to_the_middle_row() {
+        // Twenty rows of scrollback over a ten-row screen.
+        assert_eq!(centred_offset(-15, 10, 20), 20);
+        assert_eq!(centred_offset(-30, 10, 20), 20);
+        assert_eq!(centred_offset(-3, 10, 20), 8);
+        // On the screen's lower half: no scrolling back below zero.
+        assert_eq!(centred_offset(8, 10, 20), 0);
+    }
     use super::*;
 
     /// The shell this machine has for the PTY tests.
@@ -916,20 +1062,29 @@ mod tests {
             .expect("a query");
         let status = terminal.search_status().unwrap();
         assert_eq!(status.count, 30);
-        // The newest in view is current, and painted.
-        assert_eq!(status.current, Some(29));
-        let snap = terminal.snapshot();
-        let current = snap.matches.iter().find(|m| m.current).expect("in view");
-        assert!(snap.row_text(current.row).starts_with("weep-hit-30"));
-        assert_eq!(current.cols, 0..9);
-
-        // Back round to the first: the view scrolls up to it.
-        terminal.search_step(true);
-        assert_eq!(terminal.search_status().unwrap().current, Some(0));
+        // The oldest is current: the view scrolls up to it, and paints it.
+        assert_eq!(status.current, Some(0));
         let snap = terminal.snapshot();
         assert!(snap.display_offset > 0);
         let current = snap.matches.iter().find(|m| m.current).expect("in view");
         assert_eq!(snap.row_text(current.row), "weep-hit-1");
+        assert_eq!(current.cols, 0..9);
+
+        // Back round to the newest.
+        terminal.search_step(false);
+        assert_eq!(terminal.search_status().unwrap().current, Some(29));
+        let snap = terminal.snapshot();
+        let current = snap.matches.iter().find(|m| m.current).expect("in view");
+        assert!(snap.row_text(current.row).starts_with("weep-hit-30"));
+
+        // Escape leaves the current match selected.
+        terminal.close_search_selecting();
+        assert_eq!(terminal.search_status(), None);
+        assert_eq!(terminal.selection_text().as_deref(), Some("weep-hit-"));
+        terminal.clear_selection();
+        terminal
+            .search("WEEP-HIT-", SearchOptions::default())
+            .expect("a query");
 
         // Whole words and case: none of these.
         terminal
@@ -991,6 +1146,92 @@ mod tests {
 
         terminal.clear_search();
         assert!(terminal.snapshot().matches.is_empty());
+        terminal.write(b"exit\r".as_slice());
+    }
+
+    /// Pixel scrolling against a real shell: the part rows come from the
+    /// scrollback, a click lands on the row painted under it, a match on a
+    /// part row is painted on that row, a key goes back to the bottom.
+    #[cfg(unix)]
+    #[test]
+    fn scrolls_by_pixels() {
+        let Some(profile) = shell() else {
+            eprintln!("no shell on this machine; skipping");
+            return;
+        };
+        let size = Size {
+            cols: 40,
+            rows: 10,
+            cell_width: 8,
+            cell_height: 22,
+        };
+        let mut terminal = Terminal::spawn(
+            &profile,
+            None,
+            size,
+            1000,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        // Ten rows of 22 and 18 px over, as Fleet's view has.
+        terminal.set_view(22., 238.);
+        terminal.write(b"seq 1 100; echo pix-''done\r".as_slice());
+        let snap = wait_for(&mut terminal, |s| {
+            (0..s.rows).any(|r| s.row_text(r) == "pix-done")
+        });
+        assert!(snap.history > 0);
+        // At the bottom: one part row above the screen, cut by 4.
+        assert_eq!((snap.above, snap.first_y), (1, -4.));
+        assert_eq!(snap.rows, 11);
+
+        // One notch of 30: a line and 8 px back, two rows over the screen.
+        terminal.scroll_pixels(30.);
+        let snap = terminal.snapshot();
+        assert_eq!(snap.display_offset, 1);
+        assert_eq!((snap.above, snap.first_y), (2, -18.));
+        let texts: Vec<String> = (0..snap.rows).map(|r| snap.row_text(r)).collect();
+        // The rows run on without a gap: consecutive numbers down the view.
+        let numbers: Vec<u32> = texts.iter().filter_map(|t| t.parse().ok()).collect();
+        assert!(numbers.len() >= 5, "{texts:?}");
+        assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{texts:?}");
+
+        // A press 2 px under the view's top is on the part row: the first
+        // painted, a row above the screen's -1.
+        let (row, col, _) = terminal.cell_at(1., 2., 8.);
+        assert_eq!((row, col), (-2, 0));
+        let (row1, _, _) = terminal.cell_at(1., 27., 8.);
+        assert_eq!(row1, 0);
+        terminal.selection_start(row, 0, false, SelectionKind::Simple);
+        terminal.selection_update(row, 1, true);
+        assert_eq!(terminal.selection_text().as_deref(), Some(&texts[0][..2]));
+        let snap = terminal.snapshot();
+        assert!(snap.cell(0, 0).unwrap().selected);
+        assert!(!snap.cell(2, 0).unwrap().selected);
+        terminal.clear_selection();
+
+        // A match on the top part row is painted on it.
+        let query = texts[0].clone();
+        terminal.search(&query, SearchOptions::default()).unwrap();
+        terminal.scroll_to_bottom();
+        terminal.scroll_pixels(30.);
+        let snap = terminal.snapshot();
+        assert_eq!(snap.row_text(0), query);
+        assert!(snap.matches.iter().any(|m| m.row == 0));
+        for m in &snap.matches {
+            assert!(snap.row_text(m.row).contains(&query), "{m:?}");
+        }
+        terminal.clear_search();
+
+        // As far back as the scrollback goes: its first row on the view's top.
+        terminal.scroll_pixels(1.0e6);
+        let snap = terminal.snapshot();
+        assert_eq!(snap.first_y, 0.);
+        assert_eq!(snap.display_offset + snap.above, snap.history);
+        // A key: back to the bottom.
+        terminal.write(b"".as_slice());
+        let snap = terminal.snapshot();
+        assert_eq!((snap.display_offset, snap.first_y), (0, -4.));
         terminal.write(b"exit\r".as_slice());
     }
 

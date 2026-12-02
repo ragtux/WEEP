@@ -1,8 +1,10 @@
-//! An LSP snippet (`InsertTextFormat::SNIPPET`) as the plain text WEEP
-//! inserts: tabstops and variables removed, placeholders replaced by their
-//! default text, choices by their first choice, escapes resolved. WEEP has
-//! no snippet mode yet, so the caret lands on the first tabstop (`$1`, with
-//! its placeholder selected), else on `$0`, else at the end.
+//! An LSP snippet (`InsertTextFormat::SNIPPET`) as plain text, for the
+//! places that insert one without a session (a code action's snippet edit,
+//! a manifest completion): tabstops at their placeholders' text, choices at
+//! their first, variables at their default or empty, escapes resolved. The
+//! caret lands on the first tabstop (`$1`, with its placeholder selected),
+//! else on `$0`, else at the end. The syntax is `weep_text::snippet`'s,
+//! which also runs the editor's snippet sessions.
 
 use std::ops::Range;
 
@@ -14,108 +16,11 @@ pub struct Plain {
 }
 
 pub fn plain(snippet: &str) -> Plain {
-    let mut out = String::new();
-    let mut stops: Vec<(u32, Range<usize>)> = Vec::new();
-    let chars: Vec<char> = snippet.chars().collect();
-    let mut i = 0;
-    let mut out_len = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' && i + 1 < chars.len() {
-            out.push(chars[i + 1]);
-            out_len += 1;
-            i += 2;
-            continue;
-        }
-        if c == '$' && i + 1 < chars.len() {
-            if chars[i + 1].is_ascii_digit() {
-                // `$1`
-                let mut j = i + 1;
-                let mut n = 0u32;
-                while j < chars.len() && chars[j].is_ascii_digit() {
-                    n = n * 10 + chars[j].to_digit(10).unwrap_or(0);
-                    j += 1;
-                }
-                stops.push((n, out_len..out_len));
-                i = j;
-                continue;
-            }
-            if chars[i + 1] == '{' {
-                if let Some(close) = matching_brace(&chars, i + 1) {
-                    let inner: String = chars[i + 2..close].iter().collect();
-                    let (name, rest) = match inner.find([':', '|']) {
-                        Some(ix) => (&inner[..ix], &inner[ix..]),
-                        None => (inner.as_str(), ""),
-                    };
-                    let stop = name.parse::<u32>().ok();
-                    let default = if let Some(choices) = rest.strip_prefix('|') {
-                        choices
-                            .trim_end_matches('|')
-                            .split(',')
-                            .next()
-                            .unwrap_or("")
-                            .to_string()
-                    } else if let Some(text) = rest.strip_prefix(':') {
-                        // A placeholder may nest another snippet.
-                        plain(text).text
-                    } else if stop.is_none() {
-                        // A variable without a default inserts nothing.
-                        String::new()
-                    } else {
-                        String::new()
-                    };
-                    let start = out_len;
-                    let len = default.chars().count();
-                    out.push_str(&default);
-                    out_len += len;
-                    if let Some(n) = stop {
-                        stops.push((n, start..start + len));
-                    }
-                    i = close + 1;
-                    continue;
-                }
-            }
-            if chars[i + 1].is_ascii_alphabetic() || chars[i + 1] == '_' {
-                // `$TM_FILENAME`: a variable WEEP cannot fill.
-                let mut j = i + 1;
-                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
-                    j += 1;
-                }
-                i = j;
-                continue;
-            }
-        }
-        out.push(c);
-        out_len += 1;
-        i += 1;
+    let expansion = weep_text::snippet::parse(snippet).plain();
+    Plain {
+        select: expansion.first_stop(),
+        text: expansion.text,
     }
-    let select = stops
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .min_by_key(|(n, _)| *n)
-        .or_else(|| stops.iter().find(|(n, _)| *n == 0))
-        .map(|(_, r)| r.clone());
-    Plain { text: out, select }
-}
-
-fn matching_brace(chars: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    let mut i = open;
-    while i < chars.len() {
-        match chars[i] {
-            '\\' => i += 1,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
 }
 
 #[cfg(test)]

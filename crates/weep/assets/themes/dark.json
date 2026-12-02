@@ -35,6 +35,42 @@
     "banner.inline.background": "#FFFFFF16",
     "banner.inline.border": "#FFFFFF00",
     "banner.inline.text": "#E0E1E4",
+    "button.dangerous.background.default": "#D73251",
+    "button.dangerous.background.disabled": "#FFFFFF00",
+    "button.dangerous.background.hovered": "#C72C49",
+    "button.dangerous.background.pressed": "#B82D46",
+    "button.dangerous.border.default": "#D73251",
+    "button.dangerous.border.disabled": "#FFFFFF1B",
+    "button.dangerous.border.hovered": "#C72C49",
+    "button.dangerous.border.pressed": "#B82D46",
+    "button.dangerous.focusBorder": "#18191B",
+    "button.dangerous.focusOutline": "#D73251",
+    "button.dangerous.separator.default": "#FFFFFF43",
+    "button.dangerous.separator.disabled": "#FFFFFF21",
+    "button.dangerous.split.focusOutline": "#F87C88",
+    "button.dangerous.text.default": "#FFFFFF",
+    "button.dangerous.text.disabled": "#FFFFFF59",
+    "button.dangerous.text.hovered": "#FFFFFF",
+    "button.dangerous.text.pressed": "#FFFFFF",
+    "button.dangerous.text.hint": "#FFFFFFB1",
+    "button.positive.background.default": "#14835E",
+    "button.positive.background.disabled": "#FFFFFF00",
+    "button.positive.background.hovered": "#1E7857",
+    "button.positive.background.pressed": "#216F52",
+    "button.positive.border.default": "#14835E",
+    "button.positive.border.disabled": "#FFFFFF1B",
+    "button.positive.border.hovered": "#1E7857",
+    "button.positive.border.pressed": "#216F52",
+    "button.positive.focusBorder": "#18191B",
+    "button.positive.focusOutline": "#14835E",
+    "button.positive.separator.default": "#FFFFFF43",
+    "button.positive.separator.disabled": "#FFFFFF21",
+    "button.positive.split.focusOutline": "#69B090",
+    "button.positive.text.default": "#FFFFFF",
+    "button.positive.text.disabled": "#FFFFFF59",
+    "button.positive.text.hovered": "#FFFFFF",
+    "button.positive.text.pressed": "#FFFFFF",
+    "button.positive.text.hint": "#FFFFFFB1",
     "button.primary.background.default": "#0870E4",
     "button.primary.background.disabled": "#FFFFFF00",
     "button.primary.background.hovered": "#1868CB",
@@ -71,6 +107,42 @@
     "button.secondary.text.hovered": "#E0E1E4",
     "button.secondary.text.pressed": "#E0E1E4",
     "button.secondary.text.hint": "#FFFFFF85",
+    "button.warning.background.default": "#9F680C",
+    "button.warning.background.disabled": "#FFFFFF00",
+    "button.warning.background.hovered": "#916012",
+    "button.warning.background.pressed": "#865A15",
+    "button.warning.border.default": "#9F680C",
+    "button.warning.border.disabled": "#FFFFFF1B",
+    "button.warning.border.hovered": "#916012",
+    "button.warning.border.pressed": "#865A15",
+    "button.warning.focusBorder": "#18191B",
+    "button.warning.focusOutline": "#9F680C",
+    "button.warning.separator.default": "#FFFFFF43",
+    "button.warning.separator.disabled": "#FFFFFF21",
+    "button.warning.split.focusOutline": "#CD984D",
+    "button.warning.text.default": "#FFFFFF",
+    "button.warning.text.disabled": "#FFFFFF59",
+    "button.warning.text.hovered": "#FFFFFF",
+    "button.warning.text.pressed": "#FFFFFF",
+    "button.warning.text.hint": "#FFFFFFB1",
+    "button.ai.background.default": "#685AFB",
+    "button.ai.background.disabled": "#FFFFFF00",
+    "button.ai.background.hovered": "#604EF3",
+    "button.ai.background.pressed": "#594CDD",
+    "button.ai.border.default": "#685AFB",
+    "button.ai.border.disabled": "#FFFFFF1B",
+    "button.ai.border.hovered": "#604EF3",
+    "button.ai.border.pressed": "#594CDD",
+    "button.ai.focusBorder": "#18191B",
+    "button.ai.focusOutline": "#685AFB",
+    "button.ai.separator.default": "#FFFFFF43",
+    "button.ai.separator.disabled": "#FFFFFF21",
+    "button.ai.split.focusOutline": "#9599F9",
+    "button.ai.text.default": "#FFFFFF",
+    "button.ai.text.disabled": "#FFFFFF59",
+    "button.ai.text.hovered": "#FFFFFF",
+    "button.ai.text.pressed": "#FFFFFF",
+    "button.ai.text.hint": "#FFFFFFB1",
     "checkbox.icon.default": "#FFFFFF",
     "checkbox.icon.disabled": "#FFFFFF59",
     "checkbox.text.default": "#E0E1E4",
@@ -93,6 +165,9 @@
     "checkbox.on.focusOutline": "#0870E4",
     "completion.match.background": "#FFFFFF00",
     "completion.match.text": "#71A3EF",
+    "dragAndDrop.background": "#0870E426",
+    "dragAndDrop.border.default": "#0870E440",
+    "dragAndDrop.border.highlight": "#0870E4",
     "dropdown.background.default": "#FFFFFF16",
     "dropdown.background.disabled": "#FFFFFF00",
     "dropdown.background.hovered": "#FFFFFF16",
@@ -253,6 +328,10 @@
     "smartMode.background.enabled": "#2A7DEB",
     "smartMode.background.error": "#E1465E",
     "smartMode.border.loading": "#0870E440",
+    "scrollToBottom.gradient1.default": "#685AFB26",
+    "scrollToBottom.gradient1.hovered": "#685AFB33",
+    "scrollToBottom.gradient2.default": "#685AFB33",
+    "scrollToBottom.gradient2.hovered": "#685AFB4D",
     "notification.background.default": "#252629",
     "notification.background.unread": "#FFFFFF0B",
     "notification.text.primary": "#E0E1E4",
@@ -267,6 +346,7 @@
     "notification.moreButton.text.default": "#E0E1E4",
     "notification.moreButton.text.hovered": "#E0E1E4",
     "notification.moreButton.text.pressed": "#E0E1E4",
+    "parameterInfo.match.text": "#71A3EF",
     "popup.background": "#252629",
     "popup.border": "#FFFFFF21",
     "popup.text": "#E0E1E4",
@@ -333,6 +413,7 @@
     "highlight.resize.border.edge.hovered": "#090909",
     "highlight.resize.border.center.pressed": "#0870E4",
     "highlight.resize.border.edge.pressed": "#0870E40D",
+    "settings.modified.indicator": "#BD8128",
     "shadow.background.large": "#000000D9",
     "shadow.background.medium": "#000000D9",
     "shadow.background.small": "#00000040",
@@ -393,6 +474,41 @@
     "terminal.ansiColors.foreground.ansiRed": "#EB4056",
     "terminal.ansiColors.foreground.ansiWhite": "#C3C5C9",
     "terminal.ansiColors.foreground.ansiYellow": "#FAD075",
+    "tileButton.off.background.default": "#FFFFFF1B",
+    "tileButton.off.background.disabled": "#FFFFFF00",
+    "tileButton.off.background.hovered": "#FFFFFF16",
+    "tileButton.off.background.pressed": "#FFFFFF12",
+    "tileButton.off.border.default": "#FFFFFF00",
+    "tileButton.off.border.disabled": "#FFFFFF1B",
+    "tileButton.off.border.hovered": "#FFFFFF00",
+    "tileButton.off.border.pressed": "#FFFFFF00",
+    "tileButton.off.focusBorder": "#2A7DEB",
+    "tileButton.off.focusOutline": "#224271",
+    "tileButton.off.text.default": "#E0E1E4",
+    "tileButton.off.text.disabled": "#FFFFFF59",
+    "tileButton.off.text.hovered": "#E0E1E4",
+    "tileButton.off.text.pressed": "#E0E1E4",
+    "tileButton.off.text.hint.default": "#FFFFFF85",
+    "tileButton.off.text.hint.disabled": "#FFFFFF59",
+    "tileButton.on.background.default": "#0870E44D",
+    "tileButton.on.background.disabled": "#FFFFFF00",
+    "tileButton.on.background.hovered": "#0870E440",
+    "tileButton.on.background.pressed": "#0870E433",
+    "tileButton.on.border.default": "#2A7DEB",
+    "tileButton.on.border.disabled": "#FFFFFF1B",
+    "tileButton.on.border.hovered": "#2A7DEB",
+    "tileButton.on.border.pressed": "#2A7DEB",
+    "tileButton.on.focusBorder": "#18191B",
+    "tileButton.on.focusOutline": "#0870E4",
+    "tileButton.on.text.default": "#E0E1E4",
+    "tileButton.on.text.disabled": "#FFFFFF59",
+    "tileButton.on.text.hovered": "#E0E1E4",
+    "tileButton.on.text.pressed": "#E0E1E4",
+    "tileButton.on.text.shortcut.default": "#FFFFFF85",
+    "tileButton.on.text.shortcut.disabled": "#646B71",
+    "toast.background": "#FFFFFFB1",
+    "toast.border": "#FFFFFF00",
+    "toast.text": "#090909",
     "toggleButton.off.background.default": "#FFFFFF00",
     "toggleButton.off.background.disabled": "#FFFFFF00",
     "toggleButton.off.background.hovered": "#FFFFFF12",
@@ -697,6 +813,57 @@
     },
     "debug.currentFrame": {
       "backgroundColor": "#D7325133"
+    },
+    "diff.added.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#14835E80"
+      }
+    },
+    "diff.deleted.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#D7325180"
+      }
+    },
+    "diff.modified.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#0870E480"
+      }
+    },
+    "diff.conflict": {
+      "backgroundColor": "#9F680C80"
+    },
+    "diff.conflict.resolved": {
+      "backgroundColor": "#FFFFFF00",
+      "border": {
+        "color": "#9F680C80"
+      }
+    },
+    "editor.rename.current": {
+      "border": {
+        "color": "#2A7DEB"
+      }
+    },
+    "editor.rename.entries": {
+      "backgroundColor": "#234939"
+    },
+    "problem.warning.weak": {
+      "textDecoration": {
+        "color": "#646B71",
+        "style": "SOLID",
+        "type": "UNDERLINE",
+        "thickness": 2.0
+      },
+      "scrollbarMarkColor": "#5D636B"
+    },
+    "identifier.method.static": {
+      "foregroundColor": "#EBC88D",
+      "fontStyle": "ITALIC"
+    },
+    "string.formatItem": {
+      "foregroundColor": "#EBC88D"
     }
   }
 }

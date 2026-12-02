@@ -1,8 +1,18 @@
 //! Notifications: what WEEP would otherwise print to stderr (a save that
 //! failed, a file that could not be created) shown the way Fleet shows it,
-//! as a toast (`toast.*`) in the window's corner for a few seconds and as a
-//! row in the Notifications tool (`notification.*`) until cleared. Batch 7
-//! measures both; the geometry here is an estimate (`theme.rs::metrics`).
+//! as a toast under the toolbar's bell, in the popup's colours and the
+//! Notifications popup's width (M10 pass: Fleet's `toast.*` keys colour the
+//! `showShortcuts` pill, not this), and as a card in the Notifications popup
+//! until cleared. An error's toast stays until closed, as Fleet's did; the
+//! others leave after `TOAST_MS` (estimate).
+//!
+//! M10 forms (the search-forms lane, `notifications-fleet-fade-*`): a card
+//! is unread until the popup has been open `NOTIFICATION_READ_MS`: filled
+//! with `notification.background.unread` and a 4 px `icon.background.red`
+//! dot before its time ("17:08", `notification.text.secondary`); read, it
+//! has no fill and no dot, and the bell's count badge goes with it. The
+//! header's crossed bell is "Mute All Notifications": the toolbar's bell is
+//! then crossed too and no toast shows (WEEP keeps the cards).
 
 use crate::assets::icon;
 use crate::skin::{self, Cell, Skin};
@@ -12,6 +22,7 @@ use gpui::{
     EventEmitter, FontWeight, SharedString, Window,
 };
 use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -21,6 +32,9 @@ pub enum Level {
     #[allow(dead_code)]
     Warning,
     Error,
+    /// Something done, with Fleet's green check ("Checked out feature
+    /// successfully", the git probe's branch-11).
+    Success,
 }
 
 impl Level {
@@ -29,6 +43,7 @@ impl Level {
             Level::Info => "expui/status/info",
             Level::Warning => "expui/status/warning",
             Level::Error => "expui/status/error",
+            Level::Success => "expui/status/success",
         }
     }
 }
@@ -40,6 +55,29 @@ pub struct Notification {
     pub title: SharedString,
     pub message: Option<SharedString>,
     pub read: bool,
+    /// When it came (unix seconds): the card's time.
+    pub time: i64,
+    /// A link under the text ("Restore" after a branch's Delete, M10
+    /// branch-menu lane); a click runs it and the notification goes.
+    pub link: Option<NotificationLink>,
+}
+
+/// What a notification's link runs.
+pub type LinkFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A notification's link: its words and what it runs.
+#[derive(Clone)]
+pub struct NotificationLink {
+    pub label: SharedString,
+    pub run: LinkFn,
+}
+
+impl std::fmt::Debug for NotificationLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NotificationLink")
+            .field(&self.label)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +91,8 @@ pub struct Notifications {
     /// The ids still showing as toasts.
     toasts: Vec<u64>,
     next_id: u64,
+    /// "Mute All Notifications": no toasts (the popup's crossed bell).
+    muted: bool,
 }
 
 impl EventEmitter<NotificationsEvent> for Notifications {}
@@ -69,6 +109,7 @@ impl Notifications {
             items: Vec::new(),
             toasts: Vec::new(),
             next_id: 1,
+            muted: false,
         }
     }
 
@@ -90,18 +131,45 @@ impl Notifications {
                 title: title.into(),
                 message: message.map(Into::into),
                 read: false,
+                time: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64),
+                link: None,
             },
         );
-        self.toasts.push(id);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(TOAST_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| this.dismiss_toast(id, cx));
-        })
-        .detach();
+        if !self.muted {
+            self.toasts.push(id);
+        }
+        if level != Level::Error && !self.muted {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(TOAST_MS))
+                    .await;
+                let _ = this.update(cx, |this, cx| this.dismiss_toast(id, cx));
+            })
+            .detach();
+        }
         cx.emit(NotificationsEvent::Changed);
         cx.notify();
+        id
+    }
+
+    /// A notification with a link under its title (Fleet's "Deleted branch
+    /// 'x'" with "Restore", `fleet-shots/branch-menu/more-11`).
+    pub fn push_with_link(
+        &mut self,
+        level: Level,
+        title: impl Into<SharedString>,
+        link: (SharedString, LinkFn),
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.push(level, title, None, cx);
+        if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
+            n.link = Some(NotificationLink {
+                label: link.0,
+                run: link.1,
+            });
+        }
         id
     }
 
@@ -143,6 +211,25 @@ impl Notifications {
         self.items.is_empty()
     }
 
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// The mute as `layout.json` kept it (M10), before anything shows.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
+
+    /// The popup's crossed bell: mute (the toasts showing go) or unmute.
+    pub fn toggle_muted(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        if self.muted {
+            self.toasts.clear();
+        }
+        cx.emit(NotificationsEvent::Changed);
+        cx.notify();
+    }
+
     pub fn unread(&self) -> usize {
         self.items.iter().filter(|n| !n.read).count()
     }
@@ -151,39 +238,59 @@ impl Notifications {
         match level {
             Level::Info => theme.icon_secondary,
             Level::Warning => theme.warning,
-            Level::Error => theme.text_dangerous,
+            Level::Error => theme.icon_red,
+            Level::Success => theme.icon_green,
         }
     }
 
-    fn render_row(
-        &self,
+    /// A notification's content as Fleet lays it in a toast and in the
+    /// popup's cards (M10 pass): the level's 16 px icon on the first line,
+    /// 8 to the text; the title semibold, at most two lines; the message in
+    /// the same colour, at most three, on a box reaching 4 px left of and
+    /// above the text and 4 under it, to the content's right edge, that the
+    /// pointer washes (`notification.moreButton.background.hovered`). Lines
+    /// are 18 apart.
+    fn content(
         n: &Notification,
         theme: &Theme,
         m: &Metrics,
+        group: &'static str,
+        close: impl IntoElement,
+        title_reserve: f32,
         entity: &Entity<Notifications>,
-    ) -> impl IntoElement {
-        let id = n.id;
-        let entity = entity.clone();
+    ) -> gpui::Div {
+        let hovered = theme.notification_bg_unread;
+        // more-11: "Restore" in `link.text.default` at the title's left,
+        // its line 10.5 under the title's.
+        let link = n.link.clone().map(|link| {
+            let id = n.id;
+            div()
+                .id(ElementId::NamedInteger("notification-link".into(), id))
+                .mt(px(m.notification_link_gap))
+                .text_color(theme.link)
+                .cursor_pointer()
+                .child(link.label.clone())
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, window, cx| {
+                        (link.run)(window, cx);
+                        entity.update(cx, |n, cx| n.remove(id, cx));
+                    }
+                })
+        });
         div()
-            .id(ElementId::NamedInteger("notification".into(), id))
-            .group("notification")
             .w_full()
-            .p(px(m.notification_pad))
             .flex()
             .items_start()
             .gap(px(m.notification_icon_gap))
-            .border_b_1()
-            .border_color(theme.notification_separator)
-            .bg(if n.read {
-                theme.notification_bg
-            } else {
-                theme.notification_bg_unread
-            })
+            .line_height(px(m.notification_line))
+            .text_color(theme.notification_text)
             .child(
                 div()
                     .h(px(m.notification_line))
                     .flex()
                     .items_center()
+                    .flex_shrink_0()
                     .child(icon(
                         n.level.icon(),
                         m.icon_size,
@@ -196,51 +303,151 @@ impl Notifications {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .line_height(px(m.notification_line))
                     .child(
                         div()
-                            .text_color(theme.notification_text)
+                            .pr(px(title_reserve))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
                             .child(n.title.clone()),
                     )
                     .children(n.message.clone().map(|msg| {
                         div()
-                            .text_color(theme.notification_text_secondary)
+                            .ml(px(-m.notification_message_pad))
+                            .mt(px(-m.notification_message_pad))
+                            .p(px(m.notification_message_pad))
+                            .rounded(px(m.button_radius))
+                            .line_clamp(3)
+                            .group_hover(group, move |s| s.bg(hovered))
                             .child(msg)
-                    })),
+                    }))
+                    .children(link),
             )
-            .child(
-                div()
-                    .id(ElementId::NamedInteger("notification-close".into(), id))
-                    .size(px(m.icon_size))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(3. * m.zoom))
-                    .cursor_pointer()
-                    .invisible()
-                    .group_hover("notification", |s| s.visible())
-                    .hover(|s| s.bg(theme.ghost_hovered))
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.remove(id, cx));
-                    })
-                    .child(icon(
-                        "expui/general/closeSmall",
-                        m.icon_size,
-                        theme.icon_secondary,
-                    )),
-            )
+            .child(div().absolute().top(px(0.)).right(px(0.)).child(close))
     }
 
-    /// The toasts, stacked from the window's bottom-right corner, newest on
-    /// top.
-    pub fn render_toasts(&self, theme: &Theme, m: &Metrics, cx: &App) -> Option<impl IntoElement> {
+    fn close_button(
+        id: ElementId,
+        group: &'static str,
+        theme: &Theme,
+        m: &Metrics,
+        on: impl Fn(&mut App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(m.icon_size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3. * m.zoom))
+            .cursor_pointer()
+            .invisible()
+            .group_hover(group, |s| s.visible())
+            .hover(|s| s.bg(theme.ghost_hovered))
+            .on_click(move |_, _, cx| on(cx))
+            .child(icon(
+                "expui/general/close",
+                m.icon_size,
+                theme.popup_close_icon,
+            ))
+    }
+
+    /// A card in the Notifications popup (M10 pass): inset 6 from the popup's
+    /// sides and from the header's separator, radius 8 (estimate), the content
+    /// as in a toast. Unread, it is filled with `notification.background.unread`
+    /// (`#2E2F32` over the popup) and has the red dot; read, neither (M10
+    /// forms: the `#2C2D30` the probe pass saw was the fill fading out). The
+    /// time is at the right of the title's first line, 6 from the card's
+    /// edge, the dot's right edge 42 from it; on hover the close cross takes
+    /// their place (estimate).
+    fn render_row(
+        &self,
+        n: &Notification,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Notifications>,
+    ) -> impl IntoElement {
+        let id = n.id;
+        let removing = entity.clone();
+        let close = Self::close_button(
+            ElementId::NamedInteger("notification-close".into(), id),
+            "notification",
+            theme,
+            m,
+            move |cx| removing.update(cx, |this, cx| this.remove(id, cx)),
+        );
+        let offset = weep_history::local_offset(n.time);
+        // The time right-aligned, the dot at a column of its own (it stayed
+        // put under times of different widths).
+        let meta = |right: f32| {
+            div()
+                .absolute()
+                .top(px(m.notification_card_pad_top))
+                .right(px(right))
+                .h(px(m.notification_line))
+                .flex()
+                .items_center()
+                .group_hover("notification", |s| s.invisible())
+        };
+        let time = meta(m.notification_meta_right).child(
+            div()
+                .text_size(px(m.notification_time_font))
+                .text_color(theme.notification_text_secondary)
+                .child(SharedString::from(clock(n.time, offset))),
+        );
+        let dot = (!n.read).then(|| {
+            meta(m.notification_dot_right).child(
+                div()
+                    .size(px(m.notification_dot))
+                    .rounded_full()
+                    .bg(theme.icon_red),
+            )
+        });
+        div()
+            .id(ElementId::NamedInteger("notification".into(), id))
+            .group("notification")
+            .flex_shrink_0()
+            .relative()
+            .mx(px(m.notification_card_inset))
+            .mt(px(m.notification_card_inset))
+            .pl(px(m.notification_pad_x))
+            .pr(px(m.notification_pad_x))
+            .pt(px(m.notification_card_pad_top))
+            .pb(px(m.notification_pad_bottom))
+            .rounded(px(m.notification_radius))
+            .when(!n.read, |d| d.bg(theme.notification_bg_unread))
+            .child(
+                Self::content(
+                    n,
+                    theme,
+                    m,
+                    "notification",
+                    close,
+                    m.notification_meta_width,
+                    entity,
+                )
+                .relative(),
+            )
+            .child(time)
+            .children(dot)
+    }
+
+    /// The toasts, stacked down from under the toolbar's bell, the newest on
+    /// top (M10 pass, an error toast on Linux): flush with the toolbar's
+    /// bottom and with the Notifications popup's right edge and width, the
+    /// popup's fill, border, radius and shadow, 15 px over the content, 12 at
+    /// the sides, 9 under it; the close cross shows on hover.
+    pub fn render_toasts(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Notifications>,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
         if self.toasts.is_empty() {
             return None;
         }
         if Skin::current(cx) == Skin::Tui {
-            return Some(self.render_toasts_tui(theme, m, cx));
+            return Some(self.render_toasts_tui(theme, m, entity, cx));
         }
         let toasts: Vec<_> = self
             .toasts
@@ -248,17 +455,28 @@ impl Notifications {
             .rev()
             .filter_map(|id| self.items.iter().find(|n| n.id == *id))
             .map(|n| {
+                let id = n.id;
+                let dismissing = entity.clone();
+                let close = Self::close_button(
+                    ElementId::NamedInteger("toast-close".into(), id),
+                    "toast",
+                    theme,
+                    m,
+                    move |cx| dismissing.update(cx, |this, cx| this.dismiss_toast(id, cx)),
+                );
                 div()
-                    .w(px(m.toast_width))
-                    .p(px(m.toast_pad))
-                    .flex()
-                    .items_start()
-                    .gap(px(m.notification_icon_gap))
-                    .rounded(px(m.toast_radius))
+                    .id(ElementId::NamedInteger("toast".into(), id))
+                    .group("toast")
+                    .occlude()
+                    .w(px(m.notifications_width))
+                    .pl(px(m.notification_pad_x))
+                    .pr(px(m.notification_pad_x))
+                    .pt(px(m.notification_pad_top))
+                    .pb(px(m.notification_pad_bottom))
+                    .rounded(px(m.popup_radius))
                     .border_1()
-                    .border_color(theme.toast_border)
-                    .bg(theme.toast_bg)
-                    .text_color(theme.toast_text)
+                    .border_color(theme.popup_border)
+                    .bg(theme.popup_bg)
                     .shadow(vec![BoxShadow {
                         color: theme.shadow_medium,
                         offset: point(px(0.), px(m.popup_shadow_offset_y)),
@@ -266,41 +484,15 @@ impl Notifications {
                         spread_radius: px(0.),
                     }])
                     .child(
-                        div()
-                            .h(px(m.notification_line))
-                            .flex()
-                            .items_center()
-                            .child(icon(
-                                n.level.icon(),
-                                m.icon_size,
-                                Self::level_color(n.level, theme),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .line_height(px(m.notification_line))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(n.title.clone()),
-                            )
-                            .children(
-                                n.message
-                                    .clone()
-                                    .map(|msg| div().text_color(theme.text_secondary).child(msg)),
-                            ),
+                        Self::content(n, theme, m, "toast", close, m.icon_size, entity).relative(),
                     )
             })
             .collect();
         Some(
             div()
                 .absolute()
-                .right(px(m.toast_margin))
-                .bottom(px(m.toast_margin + m.status_bar_height))
+                .right(px(m.notifications_right))
+                .top(px(m.toolbar_height + m.notifications_top_gap))
                 .flex()
                 .flex_col()
                 .gap(px(m.toast_gap))
@@ -314,10 +506,22 @@ impl Notifications {
     /// The toasts in the tui skin: boxes stacked up from above the status
     /// bar at the window's right, on whole cells: a `▌` in the level's colour
     /// before the title, the message wrapped on the grid.
-    fn render_toasts_tui(&self, theme: &Theme, m: &Metrics, cx: &App) -> AnyElement {
+    fn render_toasts_tui(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        entity: &Entity<Notifications>,
+        cx: &App,
+    ) -> AnyElement {
         let cell = Cell::current(cx);
         let cols = ((m.toast_width / cell.w).round() as usize).max(16);
-        let toasts: Vec<(Level, SharedString, Vec<String>)> = self
+        type Toast = (
+            Level,
+            SharedString,
+            Vec<String>,
+            Option<(u64, NotificationLink)>,
+        );
+        let toasts: Vec<Toast> = self
             .toasts
             .iter()
             .rev()
@@ -328,9 +532,11 @@ impl Notifications {
                     .as_ref()
                     .map(|t| skin::wrap(t, cols.saturating_sub(5)))
                     .unwrap_or_default();
-                (n.level, n.title.clone(), lines)
+                let link = n.link.clone().map(|l| (n.id, l));
+                (n.level, n.title.clone(), lines, link)
             })
             .collect();
+        let entity = entity.clone();
         let theme = theme.clone();
         let m = *m;
         skin::with_window(move |window, _| {
@@ -338,10 +544,30 @@ impl Notifications {
             let win_cols = Cell::fit(viewport.width, cell.w);
             let win_rows = Cell::fit(viewport.height, cell.h);
             let cols = cols.min(win_cols.saturating_sub(2)).max(6);
-            let total: usize = toasts.iter().map(|(_, _, l)| 3 + l.len()).sum();
+            let total: usize = toasts
+                .iter()
+                .map(|(_, _, l, link)| 3 + l.len() + usize::from(link.is_some()))
+                .sum();
             let top = win_rows.saturating_sub(2 + total);
-            let boxes = toasts.into_iter().map(|(level, title, lines)| {
-                let rows = 3 + lines.len();
+            let boxes = toasts.into_iter().map(|(level, title, lines, link)| {
+                let rows = 3 + lines.len() + usize::from(link.is_some());
+                // The link on a row of its own under the text, in
+                // `link.text.default` (the branch menu's "Restore").
+                let link_row = link.map(|(id, link)| {
+                    let entity = entity.clone();
+                    div()
+                        .id(ElementId::NamedInteger("toast-link".into(), id))
+                        .h(px(cell.h))
+                        .pl(cell.cols(2))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .text_color(theme.link)
+                        .child(link.label.clone())
+                        .on_click(move |_, window, cx| {
+                            (link.run)(window, cx);
+                            entity.update(cx, |n, cx| n.remove(id, cx));
+                        })
+                });
                 let body = div()
                     .size_full()
                     .flex()
@@ -361,7 +587,7 @@ impl Notifications {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.toast_text)
+                                    .text_color(theme.popup_text)
                                     .child(title),
                             ),
                     )
@@ -373,6 +599,7 @@ impl Notifications {
                             .text_color(theme.text_secondary)
                             .child(SharedString::from(l))
                     }))
+                    .children(link_row)
                     .into_any_element();
                 skin::boxed(
                     cell,
@@ -381,7 +608,12 @@ impl Notifications {
                     Vec::new(),
                     Vec::new(),
                     body,
-                    theme.toast_bg,
+                    // M10: the popup's fill, as the Fleet skin's toasts
+                    // have: Fleet's `toast.background` is a tint
+                    // (`LightTint_69`), so what was under the toast showed
+                    // through it (and, laid on the island, it was too light
+                    // for the toast's text).
+                    theme.popup_bg,
                     theme.border,
                     &theme,
                     m,
@@ -405,6 +637,7 @@ impl Notifications {
             Level::Info => theme.icon_blue,
             Level::Warning => theme.warning,
             Level::Error => theme.text_dangerous,
+            Level::Success => theme.icon_green,
         }
     }
 
@@ -656,6 +889,49 @@ impl Notifications {
     }
 }
 
+/// The toolbar bell's count badge (M10 forms, `notifications-fleet-fade-bell`):
+/// a 14 px disc of `icon.background.blue` on the button's top edge, its right
+/// 1.5 past the button's, the count in `text.bright`.
+pub fn bell_badge(count: usize, theme: &Theme, m: &Metrics) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .right(px(-m.notification_badge_overhang))
+        .h(px(m.notification_badge))
+        .min_w(px(m.notification_badge))
+        .px(px(m.notification_badge / 7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.icon_blue)
+        .text_color(theme.text_bright)
+        .text_size(px(m.notification_badge_font))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(SharedString::from(badge_text(count)))
+}
+
+/// The badge's words: the count, "99+" past it (estimate).
+pub fn badge_text(count: usize) -> String {
+    if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    }
+}
+
+/// A card's time as Fleet prints it ("16:28"): the local hour and minute of
+/// `time` (unix seconds) at `offset` seconds east of UTC.
+pub fn clock(time: i64, offset: i32) -> String {
+    let local = time + offset as i64;
+    let minutes = local.div_euclid(60);
+    let (h, m) = (
+        minutes.div_euclid(60).rem_euclid(24),
+        minutes.rem_euclid(60),
+    );
+    format!("{h:02}:{m:02}")
+}
+
 /// A row with a line through its centre across its whole width.
 fn full_rule(cell: Cell, color: gpui::Hsla, m: Metrics) -> impl IntoElement {
     gpui::canvas(
@@ -704,10 +980,34 @@ impl Render for Notifications {
         div()
             .id("notifications-list")
             .size_full()
+            .pb(px(m.notification_card_inset))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .children(rows)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_print_as_fleets_cards() {
+        // 2026-01-01 16:28:59 UTC.
+        let t = 1_767_284_939;
+        assert_eq!(clock(t, 0), "16:28");
+        assert_eq!(clock(t, 3600), "17:28");
+        assert_eq!(clock(t, -17 * 3600), "23:28");
+        assert_eq!(clock(0, 0), "00:00");
+        assert_eq!(clock(-60, 0), "23:59");
+    }
+
+    #[test]
+    fn the_badge_counts() {
+        assert_eq!(badge_text(1), "1");
+        assert_eq!(badge_text(99), "99");
+        assert_eq!(badge_text(140), "99+");
     }
 }

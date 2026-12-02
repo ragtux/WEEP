@@ -23,6 +23,96 @@ use gpui::{
     Stateful, Window, WindowControlArea,
 };
 
+/// M10 (start-forms): the bar over the startup page, which has no workspace:
+/// the logo (not on macOS, as the workspace's bar), the system's controls
+/// (Windows' caption buttons, room for macOS's traffic lights and its drag
+/// area). Fleet's bar there keeps its menu, panel toggles, Tools, search,
+/// bell and settings (`f-startpage.png`); WEEP's would do nothing without a
+/// workspace, so it leaves them out.
+pub fn render_bare(
+    caption: bool,
+    traffic_lights: bool,
+    maximized: bool,
+    theme: &Theme,
+    m: &Metrics,
+) -> impl IntoElement {
+    let theme = theme.clone();
+    let m = *m;
+    skin::with_window(move |window, cx| {
+        let empty = traffic_lights.then(|| empty_part(window, cx));
+        let tui = Skin::current(cx) == Skin::Tui;
+        let height = if tui {
+            tui_height(window, cx)
+        } else {
+            px(m.toolbar_height)
+        };
+        div()
+            .id("toolbar")
+            .h(height)
+            .w_full()
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .items_center()
+            .pl(px(if traffic_lights {
+                crate::theme::metrics::TRAFFIC_LIGHTS_WIDTH
+            } else {
+                m.toolbar_pad_x
+            }))
+            .when(caption, |d| d.window_control_area(WindowControlArea::Drag))
+            .children(empty)
+            .when(!cfg!(target_os = "macos") && !tui, |d| {
+                d.child(
+                    div()
+                        .size(px(m.toolbar_button))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("noto/logo", m.logo_size, theme.icon_primary)),
+                )
+            })
+            .child(div().flex_1())
+            .when(caption, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .flex_shrink_0()
+                        .children([
+                            caption_button(
+                                "caption-minimize",
+                                "weep/caption-minimize",
+                                WindowControlArea::Min,
+                                &theme,
+                                &m,
+                            ),
+                            caption_button(
+                                "caption-maximize",
+                                if maximized {
+                                    "weep/caption-restore"
+                                } else {
+                                    "weep/caption-maximize"
+                                },
+                                WindowControlArea::Max,
+                                &theme,
+                                &m,
+                            ),
+                            caption_button(
+                                "caption-close",
+                                "weep/caption-close",
+                                WindowControlArea::Close,
+                                &theme,
+                                &m,
+                            ),
+                        ]),
+                )
+            })
+            .into_any_element()
+    })
+}
+
 /// A 28 px icon button with a hover wash: Fleet's ghost button.
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -70,8 +160,13 @@ pub struct ToolbarState {
     pub maximized: bool,
     /// Shortcut hints for the toggles' tooltips, as Fleet spells them.
     pub toggle_hints: [Option<SharedString>; 3],
-    /// Unread notifications: a dot on the bell (estimate: batch 7).
+    /// Unread notifications: Fleet's count badge on the bell (M10 forms).
     pub unread_notifications: usize,
+    /// "Mute All Notifications": the bell is crossed out (M10 forms).
+    pub notifications_muted: bool,
+    /// The Notifications popup is open: Fleet shows no tooltip on the bell
+    /// then, though the pointer stays on it (M10 merged-tree pass, `dialogs`).
+    pub notifications_open: bool,
     /// M7: the lightning button's state, and whether its card is open
     /// (the button then fills with the state's colour).
     pub smart: SmartIndicator,
@@ -483,8 +578,13 @@ fn render_fleet(
                 })
                 .tooltip(Tooltip::text("Smart Mode"))
                 .on_click(move |event, window, cx| on_smart(event.position(), window, cx))
+                // Fleet's bolt is filled while Smart Mode is on (M10 pass,
+                // `smart-fleet-main.png`) and an outline while it is off.
                 .child(icon(
-                    "expui/actions/lightning",
+                    match state.smart {
+                        SmartIndicator::Starting | SmartIndicator::On => "weep/lightning-filled",
+                        SmartIndicator::Off | SmartIndicator::Error => "expui/actions/lightning",
+                    },
                     m.icon_size,
                     if open && state.smart != SmartIndicator::Off {
                         theme.text_bright
@@ -506,21 +606,28 @@ fn render_fleet(
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(GotoEverything), cx)),
         )
         .child(
-            icon_button("notifications", "expui/toolwindows/notifications", theme, m)
-                .tooltip(Tooltip::text("Notifications"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleNotifications), cx))
-                .relative()
-                .when(state.unread_notifications > 0, |b| {
-                    b.child(
-                        div()
-                            .absolute()
-                            .top(px(5. * m.zoom))
-                            .right(px(5. * m.zoom))
-                            .size(px(6. * m.zoom))
-                            .rounded_full()
-                            .bg(theme.smart_mode_enabled),
-                    )
-                }),
+            icon_button(
+                "notifications",
+                if state.notifications_muted {
+                    "weep/notifications-off"
+                } else {
+                    "expui/toolwindows/notifications"
+                },
+                theme,
+                m,
+            )
+            .when(!state.notifications_open, |b| {
+                b.tooltip(Tooltip::text("Notifications"))
+            })
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleNotifications), cx))
+            .relative()
+            .when(state.unread_notifications > 0, |b| {
+                b.child(crate::notifications::bell_badge(
+                    state.unread_notifications,
+                    theme,
+                    m,
+                ))
+            }),
         )
         .child(
             icon_button("settings", "expui/general/settings", theme, m)
@@ -844,6 +951,8 @@ fn render_tui(
     let unread = state.unread_notifications;
     let bell = if unread > 0 {
         format!("●{unread}")
+    } else if state.notifications_muted {
+        "⊘".to_string()
     } else {
         "○".to_string()
     };
@@ -904,7 +1013,9 @@ fn render_tui(
                 } else {
                     mark
                 })
-                .tooltip(Tooltip::text("Notifications"))
+                .when(!state.notifications_open, |b| {
+                    b.tooltip(Tooltip::text("Notifications"))
+                })
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleNotifications), cx))
                 .child(bell),
         )

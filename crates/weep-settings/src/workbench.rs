@@ -82,13 +82,13 @@ impl Settings {
     }
 
     /// `restoreWorkspacesOnStartup`: "Reopen workspaces from the previous
-    /// session on Fleet startup". Default true (estimate).
+    /// session on Fleet startup". Default true (checked on Fleet's page, M10).
     pub fn restore_workspaces_on_startup(&self) -> bool {
         self.bool("restoreWorkspacesOnStartup").unwrap_or(true)
     }
 
     /// `showEmptyStateOnLastClosedWindow`: "Show startup page when closing
-    /// the last remaining workspace". Default true (estimate).
+    /// the last remaining workspace". Default true (checked on Fleet's page, M10).
     pub fn show_empty_state_on_last_closed_window(&self) -> bool {
         self.bool("showEmptyStateOnLastClosedWindow")
             .unwrap_or(true)

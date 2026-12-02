@@ -21,8 +21,8 @@ default. WEEP never writes Fleet's file, and picks up changes to either while ru
 
 `open-settings` shows Fleet's Settings pages as an editor tab. Choose **Global** to
 edit your WEEP settings or the project name to edit `.fleet/settings.json` in that
-workspace. A project can override auto save, editor tab visibility, scratch-file
-creation and Files tool settings. It inherits other values from Global. A mark beside
+workspace. Project settings include toolchains, auto save, editor tab visibility,
+scratch-file creation and Files tool settings. Unset values come from Global. A mark beside
 a control means the selected file sets its value. **Edit in settings.json** opens
 that scope's file.
 

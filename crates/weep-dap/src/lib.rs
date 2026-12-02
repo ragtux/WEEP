@@ -8,7 +8,10 @@
 //! `protocol` (the JSON both ways, 0-based lines to 1-based and back),
 //! `client` (the session: handshake, requests, events), `adapters` (where
 //! lldb-dap is, and the Rust formatters' `initCommands`), `eval` (Rust
-//! expressions through LLDB: what lldb-dap answers, the fallbacks).
+//! expressions through LLDB: what lldb-dap answers, the fallbacks),
+//! `stacks` (every thread's stack merged into a parallel-stacks tree),
+//! `step_filter` (LLDB's step-avoid regex for std and dependencies),
+//! `memory` (base64 and addresses for memory and disassembly).
 //!
 //! Lines and columns in this API are 0-based (WEEP's); the client converts
 //! to the protocol's 1-based ones (`linesStartAt1`).
@@ -16,11 +19,14 @@
 mod adapters;
 mod client;
 mod eval;
+pub mod memory;
 pub mod protocol;
 mod socket;
 pub mod transport;
 
-pub use adapters::{find_on_path, rust_init_commands, rust_init_commands_for};
+pub use adapters::{
+    find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in,
+};
 pub use client::Client;
 pub use eval::{clean_error, rust_path};
 pub use protocol::exception_filters;
@@ -58,7 +64,23 @@ pub struct LaunchRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     Launch(LaunchRequest),
-    Attach { pid: u32 },
+    Attach {
+        pid: u32,
+    },
+    /// lldb-dap's `waitFor`: attach to the next process started from
+    /// `program` (matched by its name), RustRover's "unstarted process".
+    AttachWait {
+        program: PathBuf,
+    },
+    /// A process under a gdb-remote server (`lldb-server gdbserver
+    /// host:port prog`, `gdbserver`, qemu's `-g`): lldb-dap's
+    /// `gdb-remote-hostname` and `gdb-remote-port`. `program` is the local
+    /// copy of the executable, for its symbols.
+    Remote {
+        program: Option<PathBuf>,
+        host: String,
+        port: u16,
+    },
 }
 
 /// A line breakpoint as sent with `setBreakpoints`.
@@ -71,14 +93,136 @@ pub struct SourceBreakpoint {
     pub hit_condition: Option<String>,
 }
 
-/// A function breakpoint as sent with `setFunctionBreakpoints`: lldb-dap
-/// matches `name` against a function's base name too (`rust_panic` binds
-/// `__rustc::rust_panic`).
+/// The function breakpoint name that stands for "break on a Rust panic":
+/// std's `rust_panic`, which every panic calls before it unwinds. With
+/// LLDB the client sets it as a regex breakpoint ([`RUST_PANIC_REGEX`]),
+/// whatever the toolchain names the symbol.
+pub const RUST_PANIC: &str = "rust_panic";
+
+/// The LLDB regex [`RUST_PANIC`] stands for: `rust_panic` as the whole
+/// name, a path's last segment (`__rustc::rust_panic`, Rust 1.9x's v0
+/// mangled std-internal symbol), or with a legacy mangling's hash
+/// (`std::panicking::rust_panic::h0123456789abcdef`).
+pub const RUST_PANIC_REGEX: &str = "(^|::)rust_panic(::h[0-9a-f]{16})?$";
+
+/// A function breakpoint as sent with `setFunctionBreakpoints`. lldb-dap
+/// looks `name` up as LLDB's `breakpoint set -n` does: a base name binds
+/// through debug info, or through a symbol LLDB can split (C++). A symbol
+/// without debug info and mangled the Rust v0 way (`__rustc::rust_panic`
+/// in a std built without debug info, as nixpkgs' rustc is) binds under
+/// neither name; [`RUST_PANIC`] is handled by the client (a regex).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FunctionBreakpoint {
     pub name: String,
     pub condition: Option<String>,
 }
+
+/// What a data breakpoint (watchpoint) stops on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DataAccess {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+impl DataAccess {
+    /// The protocol's name: `read`, `write`, `readWrite`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DataAccess::Read => "read",
+            DataAccess::Write => "write",
+            DataAccess::ReadWrite => "readWrite",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<DataAccess> {
+        match s {
+            "read" => Some(DataAccess::Read),
+            "write" => Some(DataAccess::Write),
+            "readWrite" => Some(DataAccess::ReadWrite),
+            _ => None,
+        }
+    }
+}
+
+/// The adapter's answer to `dataBreakpointInfo`: whether (and how) the
+/// variable can be watched.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DataBreakpointInfo {
+    /// What `setDataBreakpoints` takes; `None` when the variable cannot be
+    /// watched (`description` says why). lldb-dap's: `<hex address>/<size>`.
+    pub data_id: Option<String>,
+    /// lldb-dap's: "4 bytes at 7FFFFFFF71BC total".
+    pub description: String,
+    /// The access types offered; empty means the adapter did not say.
+    pub access_types: Vec<DataAccess>,
+    /// Whether the breakpoint can outlive the session (lldb-dap: never).
+    pub can_persist: bool,
+}
+
+/// A data breakpoint as sent with `setDataBreakpoints`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataBreakpoint {
+    /// A [`DataBreakpointInfo::data_id`].
+    pub data_id: String,
+    /// `None`: the adapter's default (lldb-dap: write).
+    pub access_type: Option<DataAccess>,
+    pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+}
+
+/// Bytes of the debuggee's memory (`readMemory`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// The address of the first byte of `data`.
+    pub address: u64,
+    pub data: Vec<u8>,
+    /// Bytes past `data` that could not be read (lldb-dap: the whole
+    /// request when its first byte is unmapped).
+    pub unreadable: u64,
+}
+
+/// One instruction of a `disassemble` answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Instruction {
+    pub address: u64,
+    /// The address as the adapter wrote it, a memory reference.
+    pub reference: String,
+    /// The instruction's bytes in hex ("48 89 b4 24"), when given.
+    pub bytes: Option<String>,
+    /// The instruction text (lldb-dap's carries a `; <symbol> at file`
+    /// comment on branches).
+    pub text: String,
+    /// The function the instruction belongs to, when the adapter says.
+    pub symbol: Option<String>,
+    /// The source file of the instruction: the adapter's `location`, or the
+    /// last one given (the protocol leaves it out when it repeats).
+    pub path: Option<PathBuf>,
+    /// The 0-based source line: the adapter's, or carried from the last
+    /// instruction that gave one (lldb-dap names the line only on the
+    /// first instruction of each line-table row).
+    pub line: Option<usize>,
+    /// Whether the adapter named `line` on this instruction (it starts a
+    /// row of the line table), rather than it being carried.
+    pub line_start: bool,
+    /// DAP's `presentationHint`: `invalid` for an address that holds none.
+    pub presentation_hint: Option<String>,
+}
+
+/// One thread's stack, for [`Client::all_stacks`] and [`parallel_stacks`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadStack {
+    pub thread: Thread,
+    /// Innermost first; empty when the adapter could not give them (the
+    /// thread exited meanwhile).
+    pub frames: Vec<StackFrame>,
+}
+
+mod stacks;
+pub use stacks::{parallel_stacks, GroupFrame, StackGroup};
+
+mod step_filter;
+pub use step_filter::{step_avoid_regex, STD_CRATES};
 
 /// One of the adapter's `exceptionBreakpointFilters` (lldb-dap's: C++,
 /// Objective-C and Swift catch and throw).
@@ -163,6 +307,15 @@ pub struct Scope {
     pub expensive: bool,
 }
 
+impl Scope {
+    /// lldb-dap's "Registers" scope: one child per register set ("General
+    /// Purpose Registers", "Floating Point Registers", ...), each listing
+    /// its registers with their values in hex.
+    pub fn is_registers(&self) -> bool {
+        self.name.contains("Register")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
     pub name: String,
@@ -223,6 +376,22 @@ pub enum Response {
         type_name: Option<String>,
         variables_reference: i64,
     },
+    /// [`Client::read_memory`].
+    ReadMemory(Memory),
+    /// [`Client::write_memory`]: how many bytes went in, when the adapter
+    /// says.
+    WriteMemory {
+        bytes_written: Option<u64>,
+    },
+    /// [`Client::disassemble`]: the instructions in address order.
+    Disassemble(Vec<Instruction>),
+    DataBreakpointInfo(DataBreakpointInfo),
+    /// The data breakpoints' verdicts, in the order sent (lldb-dap's carry
+    /// no id).
+    SetDataBreakpoints(Vec<Breakpoint>),
+    /// [`Client::all_stacks`]: every thread's stack, in the adapter's
+    /// thread order.
+    AllStacks(Vec<ThreadStack>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,6 +410,9 @@ pub enum Event {
     /// The configuration is done (breakpoints sent, `configurationDone`
     /// answered): the debuggee runs.
     Running,
+    /// The debuggee stopped. `reason` is the adapter's, but "entry" and
+    /// "pause" for lldb-dap's SIGSTOP of a `stopOnEntry` or a pause, and
+    /// "data breakpoint" for its watchpoint stop.
     Stopped {
         reason: String,
         thread_id: Option<i64>,

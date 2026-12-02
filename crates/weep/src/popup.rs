@@ -18,7 +18,9 @@ use gpui::{
 use std::path::PathBuf;
 
 /// Estimates until batch 6 runs (`docs/fleet-probe.md`).
-pub const PROMPT_WIDTH: f32 = 600.;
+// 679 wide and 64.5 from the top are Fleet's (the git probe's branch-04:
+// "a prompt under the toolbar like Fleet's other prompts", 300.5-979.5).
+pub const PROMPT_WIDTH: f32 = 679.;
 pub const PROMPT_TOP: f32 = 64.67;
 pub const PROMPT_ROW_HEIGHT: f32 = 24.;
 pub const PROMPT_FIELD_HEIGHT: f32 = 28.;
@@ -36,7 +38,28 @@ pub enum PromptKind {
     LineEndings,
     /// One of the recent clipboard texts, pasted into the active editor.
     PasteHistory,
+    /// A branch name, created from the branch `from` and checked out
+    /// (`git/new-branch`; Fleet's "Create branch and checkout", branch-04).
+    NewBranch { from: String },
+    /// M10: the folder of a toolchain of `kind` to add ("Add Rust
+    /// Toolchain..."; Fleet opens its file chooser, WEEP has none).
+    ToolchainFolder { kind: &'static str },
 }
+
+/// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
+/// (679 x 123, growing by 4 with the error row): the bold title's row, the
+/// 28 px field 7.5 in, the hint's 32 px row, then 12 px, or the error's
+/// 16 px row with its 12 px red circle.
+const BRANCH_PAD: f32 = 7.5;
+const BRANCH_TITLE_ROW: f32 = 24.;
+const BRANCH_TITLE_GAP: f32 = 12.;
+const BRANCH_TEXT_X: f32 = 9.;
+const BRANCH_HINT_ROW: f32 = 32.;
+const BRANCH_FOOT: f32 = 12.;
+const BRANCH_ERROR_ROW: f32 = 16.;
+const BRANCH_ERROR_ICON: f32 = 12.;
+const BRANCH_ERROR_ICON_X: f32 = 2.;
+const BRANCH_ERROR_TEXT_GAP: f32 = 7.;
 
 impl PromptKind {
     fn title(&self) -> &'static str {
@@ -46,6 +69,8 @@ impl PromptKind {
             PromptKind::NewFolder { .. } => "New Folder",
             PromptKind::LineEndings => "Line Endings",
             PromptKind::PasteHistory => "Paste from History",
+            PromptKind::NewBranch { .. } => "Create branch and checkout",
+            PromptKind::ToolchainFolder { .. } => "Add Toolchain",
         }
     }
 
@@ -54,6 +79,8 @@ impl PromptKind {
             PromptKind::NewFile { .. } => "File name",
             PromptKind::Rename { .. } => "New name",
             PromptKind::NewFolder { .. } => "Folder name",
+            PromptKind::NewBranch { .. } => "Enter branch name",
+            PromptKind::ToolchainFolder { .. } => "The toolchain's folder",
             _ => "",
         }
     }
@@ -61,7 +88,11 @@ impl PromptKind {
     fn has_field(&self) -> bool {
         matches!(
             self,
-            PromptKind::NewFile { .. } | PromptKind::Rename { .. } | PromptKind::NewFolder { .. }
+            PromptKind::NewFile { .. }
+                | PromptKind::Rename { .. }
+                | PromptKind::NewFolder { .. }
+                | PromptKind::NewBranch { .. }
+                | PromptKind::ToolchainFolder { .. }
         )
     }
 }
@@ -82,6 +113,9 @@ pub struct Prompt {
     /// The rows of a list prompt; a field prompt may show hints under the field.
     pub items: Vec<SharedString>,
     pub selected: usize,
+    /// What is wrong with what was entered, shown under the field while the
+    /// prompt stays open ("Branch 'feature' already exists").
+    pub error: Option<SharedString>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
@@ -124,6 +158,7 @@ impl Prompt {
             input,
             items,
             selected: 0,
+            error: None,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
@@ -142,6 +177,22 @@ impl Prompt {
             InputEvent::Submit { .. } => self.confirm(cx),
             InputEvent::Cancel => cx.emit(PromptEvent::Cancel),
             InputEvent::Changed | InputEvent::Tab { .. } => {}
+        }
+    }
+
+    pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
+    }
+
+    /// The secondary line under the field (Fleet's "Branch will be created
+    /// from 'main'").
+    fn hint(&self) -> Option<SharedString> {
+        match &self.kind {
+            PromptKind::NewBranch { from } => {
+                Some(format!("Branch will be created from '{from}'").into())
+            }
+            _ => None,
         }
     }
 
@@ -220,6 +271,10 @@ impl Render for Prompt {
         let close = entity.clone();
         let list_height =
             px(PROMPT_ROW_HEIGHT * m.zoom) * self.items.len().min(PROMPT_MAX_ROWS) as f32;
+        let branch = matches!(self.kind, PromptKind::NewBranch { .. });
+        let z = m.zoom;
+        let hint = self.hint();
+        let error = self.error.clone();
         deferred(
             div()
                 .id("prompt")
@@ -240,8 +295,13 @@ impl Render for Prompt {
                 .w(width)
                 .flex()
                 .flex_col()
-                .p(px(m.popup_pad))
-                .gap(px(m.popup_pad))
+                .map(|d| {
+                    if branch {
+                        d.p(px(BRANCH_PAD * z))
+                    } else {
+                        d.p(px(m.popup_pad)).gap(px(m.popup_pad))
+                    }
+                })
                 .rounded(px(m.popup_radius))
                 .border_1()
                 .border_color(theme.popup_border)
@@ -255,12 +315,23 @@ impl Render for Prompt {
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
                 }])
-                .child(
+                .child(if branch {
+                    div()
+                        .h(px(BRANCH_TITLE_ROW * z))
+                        .mb(px(BRANCH_TITLE_GAP * z))
+                        .flex_shrink_0()
+                        .pl(px(BRANCH_TEXT_X * z))
+                        .flex()
+                        .items_center()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.text_primary)
+                        .child(self.kind.title())
+                } else {
                     div()
                         .px(px(m.popup_row_pad_x))
                         .text_color(theme.text_secondary)
-                        .child(self.kind.title()),
-                )
+                        .child(self.kind.title())
+                })
                 .children(self.input.clone().map(|input| {
                     div()
                         .h(px(PROMPT_FIELD_HEIGHT * m.zoom))
@@ -272,23 +343,67 @@ impl Render for Prompt {
                         .bg(theme.input_bg)
                         .map(|d| {
                             if field_focused {
-                                // gpui paints a shadow under the whole box: fill the
-                                // field as the popup under it, so the outline shows outside.
-                                d.bg(theme.popup_bg.blend(theme.input_bg))
-                                    .border(crate::theme::device_line(window, m.input_focus_border))
+                                // The ring as a border outside the field's (a
+                                // 0-blur shadow paints nothing under wgpu).
+                                let border =
+                                    crate::theme::device_line(window, m.input_focus_border);
+                                d.relative()
+                                    .border(border)
                                     .border_color(theme.input_focus_border)
-                                    .shadow(vec![BoxShadow {
-                                        color: theme.input_focus_outline,
-                                        offset: point(px(0.), px(0.)),
-                                        blur_radius: px(0.),
-                                        spread_radius: px(m.focus_outline),
-                                    }])
+                                    .child(crate::dialog::focus_ring(
+                                        border,
+                                        m.focus_outline,
+                                        m.input_radius,
+                                        theme.input_focus_outline,
+                                    ))
                             } else {
                                 d.border(px(1.)).border_color(theme.input_border)
                             }
                         })
                         .child(div().flex_1().min_w_0().h_full().child(input))
                 }))
+                .children(hint.map(|hint| {
+                    div()
+                        .h(px(BRANCH_HINT_ROW * z))
+                        .flex_shrink_0()
+                        .pl(px(BRANCH_TEXT_X * z))
+                        .flex()
+                        .items_center()
+                        .text_color(theme.text_secondary)
+                        .child(hint)
+                }))
+                .when(branch, |d| match error {
+                    None => d.child(div().h(px(BRANCH_FOOT * z)).flex_shrink_0()),
+                    Some(error) => d.child(
+                        div()
+                            .h(px(BRANCH_ERROR_ROW * z))
+                            .flex_shrink_0()
+                            .pl(px(BRANCH_ERROR_ICON_X * z))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(BRANCH_ERROR_ICON * z))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(theme.icon_red)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(9. * z))
+                                    .line_height(px(BRANCH_ERROR_ICON * z))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(gpui::white())
+                                    .child("!"),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(BRANCH_ERROR_TEXT_GAP * z))
+                                    .text_color(theme.text_primary)
+                                    .child(error),
+                            ),
+                    ),
+                })
                 .when(!self.items.is_empty(), |d| {
                     d.child(
                         div().relative().h(list_height).child(
@@ -328,7 +443,27 @@ impl Prompt {
         let field_rows = usize::from(field.is_some());
         // The rule between the field and the rows.
         let rule = field.is_some() && visible > 0;
-        let rows = 2 + field_rows + usize::from(rule) + visible;
+        // The lines under the field: the hint, and what is wrong with the
+        // name entered (a red `!` before it, for Fleet's red circle).
+        let mut notes: Vec<gpui::AnyElement> = Vec::new();
+        let note = || div().h(px(cell.h)).flex_shrink_0().pl(cell.cols(2)).flex();
+        if let Some(hint) = self.hint() {
+            notes.push(
+                note()
+                    .text_color(theme.text_secondary)
+                    .child(hint)
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = self.error.clone() {
+            notes.push(
+                note()
+                    .child(div().text_color(theme.icon_red).child("! "))
+                    .child(div().text_color(theme.text_primary).child(error))
+                    .into_any_element(),
+            );
+        }
+        let rows = 2 + field_rows + usize::from(rule) + visible + notes.len();
         let entity = cx.entity();
         let items: Vec<gpui::AnyElement> = self
             .items
@@ -365,6 +500,7 @@ impl Prompt {
             .children(
                 field.map(|input| tui_input_row("›", focused, input, Vec::new(), &theme, cell)),
             )
+            .children(notes)
             .when(rule, |d| d.child(div().h(px(cell.h)).flex_shrink_0()))
             .child(
                 div()

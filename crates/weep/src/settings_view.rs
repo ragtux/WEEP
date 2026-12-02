@@ -14,15 +14,17 @@ use crate::git_tool::{checkbox_mark, CheckState};
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
-use crate::settings::{self, Scope};
-use crate::settings_schema::{option_label, values_equal, Item, Kind, SECTIONS};
+use crate::settings::{self, AppSettings, Scope};
+use crate::settings_schema::{
+    option_label, values_equal, Item, Kind, Section, SECTIONS, WORKSPACE_SECTIONS,
+};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{outward_stroke, Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
-    ElementId, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle, Hitbox, HitboxBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollAnchor, ScrollHandle,
-    ScrollWheelEvent, SharedString, StyledText, Window,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hitbox,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    ScrollAnchor, ScrollHandle, ScrollWheelEvent, SharedString, StyledText, Window,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -36,12 +38,35 @@ enum TreeRow {
     Group(usize, usize),
 }
 
+/// M10: what the page asks of its workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsViewEvent {
+    /// "Edit in settings.json" in the workspace scope: the workspace's file,
+    /// with the key in it (none: the link under the page list).
+    EditWorkspaceFile(Option<&'static str>),
+}
+
+/// M10: a toolchain kind present in the workspace, and the name of the
+/// toolchain in use ("Rust 1.95.0").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolchainRow {
+    pub kind: &'static str,
+    pub label: SharedString,
+}
+
+/// The workspace's toolchain rows, asked for at each frame.
+pub type ToolchainRows = Rc<dyn Fn(&App) -> Vec<ToolchainRow>>;
+
 pub struct SettingsView {
     search: Entity<TextInput>,
-    query: String,
-    root_name: SharedString,
+    /// M10: the workspace's folder, and the scope shown.
     root: PathBuf,
     scope: Scope,
+    toolchains: Option<ToolchainRows>,
+    /// The kinds of `toolchains` as last asked (`matches` reads them).
+    present_kinds: Vec<&'static str>,
+    query: String,
+    root_name: SharedString,
     selected: TreeRow,
     scroll_to: Option<TreeRow>,
     collapsed_sections: HashSet<usize>,
@@ -74,6 +99,8 @@ enum TuiBar {
     List = 1,
 }
 
+impl EventEmitter<SettingsViewEvent> for SettingsView {}
+
 impl Focusable for SettingsView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.search.read(cx).focus_handle(cx)
@@ -89,7 +116,12 @@ fn value_text(value: &Value) -> String {
 }
 
 impl SettingsView {
-    pub fn new(root_name: impl Into<SharedString>, root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root_name: impl Into<SharedString>,
+        root: PathBuf,
+        toolchains: Option<ToolchainRows>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| TextInput::new("Search", cx));
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Changed = event {
@@ -100,10 +132,12 @@ impl SettingsView {
         .detach();
         SettingsView {
             search,
-            query: String::new(),
-            root_name: root_name.into(),
             root,
             scope: Scope::Global,
+            toolchains,
+            present_kinds: Vec::new(),
+            query: String::new(),
+            root_name: root_name.into(),
             selected: TreeRow::Section(0),
             scroll_to: None,
             collapsed_sections: HashSet::new(),
@@ -125,48 +159,93 @@ impl SettingsView {
         self.scope
     }
 
-    fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+    /// M10: the scope's pages.
+    fn sections(&self) -> &'static [Section] {
+        Self::scope_sections(self.scope)
+    }
+
+    fn scope_sections(scope: Scope) -> &'static [Section] {
+        match scope {
+            Scope::Global => SECTIONS,
+            Scope::Project => WORKSPACE_SECTIONS,
+        }
+    }
+
+    /// M10: shows `scope`'s pages from their top.
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.scope == scope {
             return;
         }
         self.scope = scope;
         self.scroll_to = None;
+        self.collapsed_sections.clear();
+        self.tree_scroll.set_offset(point(px(0.), px(0.)));
+        // The fields hold the other scope's values.
         self.fields.clear();
         self.dropdown = None;
-        self.selected = TreeRow::Section(
-            (0..SECTIONS.len())
-                .find(|&s| self.section_count(s) > 0)
-                .unwrap_or(0),
-        );
+        self.selected = TreeRow::Section(0);
         self.content_scroll.set_offset(point(px(0.), px(0.)));
-        self.tree_scroll.set_offset(point(px(0.), px(0.)));
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
         cx.notify();
     }
 
-    fn current(&self, item: &Item, cx: &App) -> Value {
+    fn toolchain_rows(&self, cx: &App) -> Vec<ToolchainRow> {
+        self.toolchains.as_ref().map(|f| f(cx)).unwrap_or_default()
+    }
+
+    /// A key's value in the scope shown: the workspace's own, else what
+    /// applies there (the user's, else the default).
+    fn value_of(&self, item: &Item, cx: &App) -> Value {
         settings::scoped(&self.root, self.scope, cx)
             .get(item.key)
             .cloned()
             .unwrap_or_else(|| serde_json::from_str(item.default).unwrap_or(Value::Null))
     }
 
-    fn matches_scope(&self, item: &Item, scope: Scope) -> bool {
-        (scope == Scope::Global || settings::in_project_scope(item.key))
-            && (self.query.is_empty()
-                || item
-                    .label
-                    .to_lowercase()
-                    .contains(&self.query.to_lowercase()))
+    /// The modified mark: the scope's own file sets the key.
+    fn modified(&self, item: &Item, cx: &App) -> bool {
+        match self.scope {
+            Scope::Global => cx.global::<AppSettings>().settings.is_own(item.key),
+            Scope::Project => {
+                !matches!(item.kind, Kind::Toolchain(_))
+                    && settings::workspace_value(cx, &self.root, item.key).is_some()
+            }
+        }
+    }
+
+    /// "Edit in settings.json": WEEP's file (Global), else the workspace's.
+    fn edit_link(
+        &self,
+        key: Option<&'static str>,
+        cx: &Context<Self>,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+        let scope = self.scope;
+        let entity = cx.entity();
+        move |_, window, cx| match scope {
+            Scope::Global => window.dispatch_action(Box::new(EditSettingsFile), cx),
+            Scope::Project => entity.update(cx, |_, cx| {
+                cx.emit(SettingsViewEvent::EditWorkspaceFile(key))
+            }),
+        }
     }
 
     fn matches(&self, item: &Item) -> bool {
-        self.matches_scope(item, self.scope)
+        if let Kind::Toolchain(kind) = item.kind {
+            // A kind's row only while a file of it is in the workspace.
+            if !self.present_kinds.contains(&kind) {
+                return false;
+            }
+        }
+        self.query.is_empty()
+            || item
+                .label
+                .to_lowercase()
+                .contains(&self.query.to_lowercase())
     }
 
     fn group_count(&self, section: usize, group: usize) -> usize {
-        SECTIONS[section].groups[group]
+        self.sections()[section].groups[group]
             .items
             .iter()
             .filter(|i| self.matches(i))
@@ -174,18 +253,18 @@ impl SettingsView {
     }
 
     fn section_count(&self, section: usize) -> usize {
-        (0..SECTIONS[section].groups.len())
+        (0..self.sections()[section].groups.len())
             .map(|g| self.group_count(section, g))
             .sum()
     }
 
     fn search_count(&self, scope: Scope) -> Option<usize> {
         (!self.query.is_empty()).then(|| {
-            SECTIONS
+            Self::scope_sections(scope)
                 .iter()
                 .flat_map(|s| s.groups)
                 .flat_map(|g| g.items)
-                .filter(|item| self.matches_scope(item, scope))
+                .filter(|item| self.matches(item))
                 .count()
         })
     }
@@ -193,7 +272,7 @@ impl SettingsView {
     /// Scrolls to the group titled `title` (`terminal/select-default-profile`
     /// lands on Tools > Terminal).
     pub fn show_group(&mut self, title: &str, cx: &mut Context<Self>) {
-        for (s, section) in SECTIONS.iter().enumerate() {
+        for (s, section) in self.sections().iter().enumerate() {
             for (g, group) in section.groups.iter().enumerate() {
                 if group.title == Some(title) {
                     self.select(TreeRow::Group(s, g), cx);
@@ -227,7 +306,11 @@ impl SettingsView {
     }
 
     fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
-        settings::set_scoped(&self.root, self.scope, key, value, cx);
+        match self.scope {
+            Scope::Global => settings::set_value(key, value, cx),
+            // M10: into the workspace's `.fleet/settings.json`.
+            Scope::Project => settings::set_workspace_value(&self.root, key, Some(value), cx),
+        }
         cx.notify();
     }
 
@@ -235,7 +318,7 @@ impl SettingsView {
         if let Some(f) = self.fields.get(item.key) {
             return f.clone();
         }
-        let text = value_text(&self.current(item, cx));
+        let text = value_text(&self.value_of(item, cx));
         let scope = self.scope;
         let key = item.key;
         let kind = item.kind;
@@ -269,12 +352,15 @@ impl SettingsView {
     fn render_tree(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        for (s, section) in SECTIONS.iter().enumerate() {
+        for (s, section) in self.sections().iter().enumerate() {
             let count = self.section_count(s);
             if count == 0 {
                 continue;
             }
-            let titled = section.groups.iter().any(|g| g.title.is_some());
+            // M10: a titled group hidden (a toolchain kind not present)
+            // leaves no chevron.
+            let titled = (0..section.groups.len())
+                .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
@@ -328,9 +414,7 @@ impl SettingsView {
                     .items_center()
                     .cursor_pointer()
                     .text_color(theme.link)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(EditSettingsFile), cx)
-                    })
+                    .on_click(self.edit_link(None, cx))
                     .child("Edit in settings.json"),
             )
     }
@@ -460,8 +544,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let entity = cx.entity();
-        let value = self.current(item, cx);
-        let modified = settings::scoped(&self.root, self.scope, cx).is_own(item.key);
+        let value = self.value_of(item, cx);
+        let modified = self.modified(item, cx);
         let mark = modified.then(|| {
             div()
                 .absolute()
@@ -598,9 +682,44 @@ impl SettingsView {
                 ))
                 .text_color(theme.link)
                 .cursor_pointer()
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(EditSettingsFile), cx))
+                .on_click(self.edit_link(Some(item.key), cx))
                 .child("Edit in settings.json")
                 .into_any_element(),
+            // M10: the toolchain in use; a click opens the selector.
+            Kind::Toolchain(kind) => {
+                let label = self
+                    .toolchain_rows(cx)
+                    .into_iter()
+                    .find(|r| r.kind == kind)
+                    .map(|r| r.label)
+                    .unwrap_or_default();
+                div()
+                    .id(ElementId::Name(format!("settings-toolchain-{kind}").into()))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(m.settings_control_height))
+                    .px(px(m.settings_control_pad_x))
+                    .flex()
+                    .items_center()
+                    .rounded(px(m.button_radius))
+                    .border_1()
+                    .border_color(theme.dropdown_border)
+                    .bg(theme.dropdown_bg)
+                    .text_color(theme.dropdown_text)
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::actions::SelectToolchain), cx)
+                    })
+                    .child(div().flex_1().child(label))
+                    .child(icon(
+                        "expui/general/chevronDown",
+                        m.icon_size,
+                        theme.icon_secondary,
+                    ))
+                    .into_any_element()
+            }
         };
         let keymap = item.key == "keymap";
         div()
@@ -661,17 +780,21 @@ impl SettingsView {
         let anchor_for =
             |row| (target == Some(row)).then(|| ScrollAnchor::for_handle(scroll.clone()));
         let mut blocks: Vec<gpui::AnyElement> = Vec::new();
-        for (s, section) in SECTIONS.iter().enumerate() {
+        for (s, section) in self.sections().iter().enumerate() {
             if self.section_count(s) == 0 {
                 continue;
             }
             let mut card: Vec<gpui::AnyElement> = Vec::new();
+            // M10: the spacer goes between titled groups only; an untitled
+            // first group (the workspace's "Add toolchain") has none after
+            // it, as `offset_of` counts (`toolchains-settings-workspace-full.png`).
+            let mut titled_before = false;
             for (g, group) in section.groups.iter().enumerate() {
                 if self.group_count(s, g) == 0 {
                     continue;
                 }
                 if let Some(title) = group.title {
-                    if !card.is_empty() {
+                    if std::mem::replace(&mut titled_before, true) {
                         card.push(div().h(px(m.settings_group_spacer)).into_any_element());
                     }
                     card.push(
@@ -919,6 +1042,8 @@ impl Render for SettingsView {
         let theme = cx.global::<Theme>().clone();
         let m = cx.global::<Metrics>().for_controls(window.scale_factor());
         let focused = self.search.read(cx).is_focused(window);
+        // M10: the toolchain kinds in the workspace, for `matches`.
+        self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(&theme, &m, window, cx).into_any_element();
         }
@@ -930,6 +1055,9 @@ impl Render for SettingsView {
             .size_full()
             .flex()
             .justify_center()
+            // M10: in a pane narrower than the column, the column takes the
+            // pane less this inset at each side (`fixes/f01.png`, 528 px).
+            .px(px(m.settings_column_inset))
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
@@ -995,7 +1123,7 @@ impl Render for SettingsView {
                                             d.hover(|s| s.bg(theme.tab_bg_hovered))
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_scope(scope, cx)
+                                            this.set_scope(scope, cx)
                                         }))
                                         .child(crate::tool_tab::label(title, selected))
                                         .children(self.search_count(scope).map(|n| {
@@ -1054,6 +1182,16 @@ enum TuiLine {
 const TUI_TREE_COLS: usize = 24;
 /// A dropdown's or a field's width in cells.
 const TUI_VALUE_COLS: usize = 24;
+/// The search field's least width in cells (M10, estimate).
+const TUI_MIN_FIELD_COLS: usize = 12;
+
+/// The workspace chip's name in cells on row 0 of a view `cols` wide, the
+/// rest of the row taking `others` (the other chips, the name's padding and
+/// count): at most 20, giving way to the field down to 4.
+fn tui_name_cols(cols: usize, others: usize) -> usize {
+    cols.saturating_sub(3 + others + TUI_MIN_FIELD_COLS)
+        .clamp(4, 20)
+}
 
 /// `text` wrapped on words into lines of at most `width` chars.
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1103,7 +1241,7 @@ impl SettingsView {
     /// items and their descriptions wrapped to `width`.
     fn tui_lines(&self, width: usize) -> Vec<TuiLine> {
         let mut lines = Vec::new();
-        for (s, section) in SECTIONS.iter().enumerate() {
+        for (s, section) in self.sections().iter().enumerate() {
             if self.section_count(s) == 0 {
                 continue;
             }
@@ -1197,12 +1335,18 @@ impl SettingsView {
             Some(n) => format!(" Global {n} "),
             None => " Global ".to_string(),
         };
-        let name = fit(&self.root_name, 20);
-        let root = match self.search_count(Scope::Project) {
-            Some(n) => format!(" {name} {n} "),
-            None => format!(" {name} "),
-        };
         let plugins = " Plugins";
+        // M10: in a narrow pane the workspace's name gives way, so the field
+        // keeps `TUI_MIN_FIELD_COLS` (it went to nothing under the chips).
+        let root_count = self
+            .search_count(Scope::Project)
+            .map(|n| format!("{n} "))
+            .unwrap_or_default();
+        let name_cols = tui_name_cols(
+            cols,
+            Cell::text_cols(&global) + Cell::text_cols(plugins) + 2 + root_count.chars().count(),
+        );
+        let root = format!(" {} {root_count}", fit(&self.root_name, name_cols));
         let scope_cols =
             Cell::text_cols(&global) + Cell::text_cols(&root) + Cell::text_cols(plugins);
         let field_cols = cols.saturating_sub(scope_cols + 3);
@@ -1233,27 +1377,9 @@ impl SettingsView {
                     }),
             )
             .child(div().w(cell.cols(1)).flex_shrink_0())
-            .children(
-                [
-                    (Scope::Global, "global-scope", global),
-                    (Scope::Project, "project-scope", root),
-                ]
-                .into_iter()
-                .map(|(scope, id, label)| {
-                    div()
-                        .id(id)
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .text_color(theme.text_secondary)
-                        .when(self.scope == scope, |d| {
-                            d.bg(theme.tab_bg_selected_focused)
-                                .text_color(theme.tab_text_selected)
-                                .font_weight(FontWeight::BOLD)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.select_scope(scope, cx)))
-                        .child(SharedString::from(label))
-                }),
-            )
+            // M10: the scope shown is filled, the other is a click away.
+            .child(self.tui_scope(Scope::Global, global, theme, cx))
+            .child(self.tui_scope(Scope::Project, root, theme, cx))
             .child(div().flex_shrink_0().text_color(theme.link).child(plugins));
         // The page's scroll bar is the frame's right edge (`tui_edges`).
         let page_bar = {
@@ -1329,6 +1455,37 @@ impl SettingsView {
                     .child(content),
             )
             .child(page_bar)
+    }
+
+    /// M10: a scope in the tui scope row: filled while shown.
+    fn tui_scope(
+        &self,
+        scope: Scope,
+        text: String,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let shown = self.scope == scope;
+        let entity = cx.entity();
+        div()
+            .id(match scope {
+                Scope::Global => "settings-scope-global",
+                Scope::Project => "settings-scope-workspace",
+            })
+            .flex_shrink_0()
+            .cursor_pointer()
+            .map(|d| {
+                if shown {
+                    d.bg(theme.tab_bg_selected_focused)
+                        .text_color(theme.tab_text_selected)
+                        .font_weight(FontWeight::BOLD)
+                } else {
+                    d.text_color(theme.text_primary)
+                        .hover(|s| s.bg(theme.list_bg_hovered))
+                }
+            })
+            .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.set_scope(scope, cx)))
+            .child(SharedString::from(text))
     }
 
     /// A scroll bar in a one-cell column: the thumb in whole rows on the
@@ -1458,12 +1615,13 @@ impl SettingsView {
                     .into_any_element(),
             );
         };
-        for (s, section) in SECTIONS.iter().enumerate() {
+        for (s, section) in self.sections().iter().enumerate() {
             let count = self.section_count(s);
             if count == 0 {
                 continue;
             }
-            let titled = section.groups.iter().any(|g| g.title.is_some());
+            let titled = (0..section.groups.len())
+                .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
             let mark = if titled { "▾" } else { " " };
             push(
                 TreeRow::Section(s),
@@ -1527,7 +1685,7 @@ impl SettingsView {
                 TuiLine::Section(s) => row()
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.text_primary)
-                    .child(SECTIONS[s].title)
+                    .child(self.sections()[s].title)
                     .into_any_element(),
                 TuiLine::Group(_, _, title) => skin::section(
                     cell,
@@ -1588,8 +1746,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let entity = cx.entity();
-        let value = self.current(item, cx);
-        let modified = settings::scoped(&self.root, self.scope, cx).is_own(item.key);
+        let value = self.value_of(item, cx);
+        let modified = self.modified(item, cx);
         let indent = if item.indent { 2 } else { 0 };
         let key = item.key;
         let value_cols = TUI_VALUE_COLS.min(width / 2).max(8);
@@ -1679,13 +1837,40 @@ impl SettingsView {
                     .text_color(theme.link)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_bg_hovered))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(EditSettingsFile), cx)
-                    })
+                    .on_click(self.edit_link(Some(key), cx))
                     .child("Edit in settings.json")
                     .into_any_element(),
                 21,
             ),
+            // M10: `[ Rust 1.95.0 ▾ ]`, a click opens the selector.
+            Kind::Toolchain(kind) => {
+                let label = self
+                    .toolchain_rows(cx)
+                    .into_iter()
+                    .find(|r| r.kind == kind)
+                    .map(|r| r.label.to_string())
+                    .unwrap_or_default();
+                let text = fit(&label, value_cols - 6);
+                let pad = value_cols - 6 - text.chars().count();
+                (
+                    div()
+                        .id(ElementId::Name(format!("settings-toolchain-{kind}").into()))
+                        .w(cell.cols(value_cols))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_color(theme.dropdown_text)
+                        .hover(|s| s.bg(theme.list_bg_hovered))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::SelectToolchain), cx)
+                        })
+                        .child(SharedString::from(format!(
+                            "[ {text}{} ▾ ]",
+                            " ".repeat(pad)
+                        )))
+                        .into_any_element(),
+                    value_cols,
+                )
+            }
         };
         let extra = if keymap { 9 } else { 0 };
         let label_cols = Cell::text_cols(item.label);
@@ -1835,5 +2020,19 @@ impl SettingsView {
                     *m,
                 )),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workspace_name_gives_way_to_the_field() {
+        // " Global " and " Plugins" (16) and the name's padding (2).
+        assert_eq!(tui_name_cols(120, 18), 20);
+        // A 50-cell pane: 50 - 3 - 18 - 12 = 17 for the name.
+        assert_eq!(tui_name_cols(50, 18), 17);
+        assert_eq!(tui_name_cols(20, 18), 4);
     }
 }

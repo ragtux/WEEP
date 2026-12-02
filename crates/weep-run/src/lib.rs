@@ -13,6 +13,7 @@ pub mod cargo;
 pub mod config;
 pub mod process;
 pub mod source;
+pub mod testing;
 
 pub use config::{Command, RunConfig, RunFile};
 pub use process::{restore_sigchld, Event, LeftRuns, Run};

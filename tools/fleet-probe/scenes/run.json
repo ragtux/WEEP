@@ -676,15 +676,13 @@
   },
   "scans": [
     {
-      "name": "badge row (y=91)",
+      "name": "badge row (y=84, above the icon: at 91 the scan crossed the check's strokes)",
       "axis": "x",
-      "at": 91,
+      "at": 84,
       "from": 1150,
       "to": 1280,
       "edges": [
         "badge left",
-        "check",
-        "check",
         "badge right",
         "scrollbar",
         "island right"

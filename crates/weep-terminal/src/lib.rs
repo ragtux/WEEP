@@ -10,10 +10,12 @@
 
 pub mod colors;
 pub mod keys;
+pub mod pixels;
 pub mod profile;
 mod search;
 mod terminal;
 
+pub use pixels::Placement;
 pub use profile::Profile;
 pub use search::{lines_to_uncover, Cover, MatchSpan, SearchOptions, SearchStatus};
 pub use terminal::{

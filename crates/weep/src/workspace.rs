@@ -14,11 +14,21 @@ use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
+mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
+mod cargo; // M9: the cargo lane
 pub mod closing;
 mod debug;
+mod debug_tools; // M9: the dap lane
+pub(crate) mod empty_pane; // M10: the start-forms lane
+mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
+mod manifest; // M9: the crates lane
 mod runs;
 mod smart;
+mod snapshots; // M10: the history lane (local history, the Gallery tool)
+mod snippets; // M10: `insert-snippet`
 mod terminals;
+mod tests; // M9: the tests lane
+mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod workbench;
 use crate::dialog::{ConfirmDialog, DialogButton};
 use crate::diff_view::DiffView;
@@ -91,61 +101,88 @@ impl Side {
     }
 }
 
-/// The tools a panel can show, Fleet's names. Only Files has content yet; the
-/// others are M3 to M8 and show their name.
+/// The tools a panel can show, Fleet's names. The seven Fleet lacks are
+/// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
+/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output,
+/// Preview and Problems have no content yet and show their name. M10 adds
+/// Snapshots (`snapshots_tool.rs`) and Fleet's devkit Gallery (`gallery_tool.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Breakpoints,
     BuildOutput,
+    CallHierarchy,
+    Cargo,
+    Coverage,
     Debug,
     DebuggerConsole,
+    Disassembly,
     Files,
+    Gallery,
     Git,
     History,
+    Memory,
     Notifications,
+    ParallelStacks,
     Preview,
     Problems,
     Run,
     Search,
     Snapshots,
     Terminal,
+    Tests,
 }
 
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Breakpoints,
         Tool::BuildOutput,
+        Tool::CallHierarchy,
+        Tool::Cargo,
+        Tool::Coverage,
         Tool::Debug,
         Tool::DebuggerConsole,
+        Tool::Disassembly,
         Tool::Files,
+        Tool::Gallery,
         Tool::Git,
         Tool::History,
+        Tool::Memory,
         Tool::Notifications,
+        Tool::ParallelStacks,
         Tool::Preview,
         Tool::Problems,
         Tool::Run,
         Tool::Search,
         Tool::Snapshots,
         Tool::Terminal,
+        Tool::Tests,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tool::Breakpoints => "Breakpoints",
             Tool::BuildOutput => "Build Output",
+            Tool::CallHierarchy => "Call Hierarchy",
+            Tool::Cargo => "Cargo",
+            Tool::Coverage => "Coverage",
             Tool::Debug => "Debug",
             Tool::DebuggerConsole => "Debugger Console",
+            Tool::Disassembly => "Disassembly",
             Tool::Files => "Files",
+            Tool::Gallery => "Gallery",
             Tool::Git => "Git",
             Tool::History => "History",
+            Tool::Memory => "Memory",
             Tool::Notifications => "Notifications",
+            Tool::ParallelStacks => "Parallel Stacks",
             Tool::Preview => "Preview",
             Tool::Problems => "Problems",
             Tool::Run => "Run",
             Tool::Search => "Search",
             Tool::Snapshots => "Snapshots",
             Tool::Terminal => "Terminal",
+            Tool::Tests => "Tests",
         }
     }
 
@@ -153,18 +190,26 @@ impl Tool {
         match self {
             Tool::Breakpoints => "weep/breakpoint",
             Tool::BuildOutput => "expui/toolwindows/build",
+            Tool::CallHierarchy => "weep/hierarchy",
+            Tool::Cargo => "weep/cargo",
+            Tool::Coverage => "weep/coverage",
             Tool::Debug => "expui/run/debug",
             Tool::DebuggerConsole => "weep/console",
+            Tool::Disassembly => "weep/disassembly",
             Tool::Files => "expui/nodes/folder",
+            Tool::Gallery => "expui/general/layout",
             Tool::Git => "expui/toolwindows/vcs",
             Tool::History => "expui/general/history",
+            Tool::Memory => "weep/memory",
             Tool::Notifications => "expui/toolwindows/notifications",
+            Tool::ParallelStacks => "weep/stacks",
             Tool::Preview => "weep/preview",
             Tool::Problems => "expui/toolwindows/problems",
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
             Tool::Snapshots => "weep/snapshot",
             Tool::Terminal => "weep/terminal",
+            Tool::Tests => "weep/tests",
         }
     }
 }
@@ -455,6 +500,12 @@ impl Tab {
         self.editor().is_some_and(|e| e.read(cx).is_dirty(cx))
     }
 
+    /// M10: the file is gone from disk (Fleet strikes the title through).
+    fn is_gone(&self, cx: &App) -> bool {
+        self.editor()
+            .is_some_and(|e| e.read(cx).document.read(cx).is_gone())
+    }
+
     fn path(&self, cx: &App) -> Option<PathBuf> {
         self.editor().and_then(|e| e.read(cx).path(cx))
     }
@@ -475,6 +526,8 @@ struct Pane {
     find: Entity<FindBar>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
+    /// M10: the selected row of the empty pane's recent files.
+    recent_selected: usize,
     /// The previous tab and viewport geometry; a manual scroll leaves them unchanged.
     tab_strip: Rc<Cell<TabStripLayout>>,
 }
@@ -504,6 +557,7 @@ impl Pane {
             find,
             tui_grid: Rc::new(Cell::new((0, 0))),
             tab_strip: Default::default(),
+            recent_selected: 0,
         }
     }
 
@@ -661,6 +715,24 @@ fn tab_body(
         )
 }
 
+/// The status bar's crumbs for a file: its path in the workspace, folder
+/// by folder. M10: a file outside the workspace (a scratch file) shows its
+/// name alone, where the absolute path began "/ /" (the root's component
+/// printed as a crumb) and ran under the items on the right (estimate: Fleet
+/// with a file outside its workspace not seen).
+fn path_crumbs(path: &Path, root: &Path) -> Vec<String> {
+    match path.strip_prefix(root) {
+        Ok(rel) => rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect(),
+        Err(_) => path
+            .file_name()
+            .map(|n| vec![n.to_string_lossy().to_string()])
+            .unwrap_or_default(),
+    }
+}
+
 // ---- the workspace --------------------------------------------------------------
 
 pub struct Workspace {
@@ -723,6 +795,12 @@ pub struct Workspace {
     file_index: Arc<FileIndex>,
     /// The Notifications popup under the toolbar's bell is open.
     notifications_open: bool,
+    /// How many times it has opened: a read waits for the opening that set it.
+    notifications_opened: u64,
+    /// M10: the popup holds the focus while open (Escape closes it, as
+    /// Fleet's), and gives it back to what had it.
+    notifications_focus: FocusHandle,
+    notifications_return: Option<FocusHandle>,
     /// The terminals (M5), by the id their panel tab carries.
     terminals: Vec<(usize, Entity<TerminalView>)>,
     next_terminal: usize,
@@ -743,6 +821,16 @@ pub struct Workspace {
     debug_views: crate::debug_tool::DebugViews,
     /// M8 (agent E): the floating debug panel, quick evaluate, the attach dialog.
     debug_panel: Entity<crate::debug_panel::DebugPanel>,
+    /// M9: the Rust tools' views (`rust_tools.rs`), and each lane's own
+    /// state in the workspace (`docs/rust-tools.md`).
+    rust_tools: crate::rust_tools::RustTools,
+    tests: tests::TestsState,
+    cargo: cargo::CargoState,
+    manifest: manifest::ManifestState,
+    /// M10: the toolchains of the languages present, the choice, the list.
+    toolchains: toolchains::ToolchainsState,
+    /// M10: the Snapshots and Gallery tools' views (`workspace/snapshots.rs`).
+    history: snapshots::HistoryState,
     /// This workspace's window, for deferred focus changes.
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
@@ -817,6 +905,23 @@ impl Workspace {
         let repo = weep_git::Repo::discover(&root);
         let git_tool = cx.new(|cx| GitTool::new(repo.clone(), cx));
         let history_tool = cx.new(|cx| HistoryTool::new(repo.clone(), cx));
+        // M9: the Rust tools' views (`rust_tools.rs`); what they ask (a file
+        // opened, a menu) lands where the debugger tools' does.
+        let rust_tools = crate::rust_tools::RustTools::new(root.clone(), window, cx);
+        cx.subscribe_in(&rust_tools.tests, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.hierarchy, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.cargo, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.coverage, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.memory, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.disassembly, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.stacks, window, Self::on_debug_view_event)
+            .detach();
         // M8: the debugger tools' views; their file opens and menus land here.
         let debug_views = crate::debug_tool::DebugViews::new(root.clone(), window, cx);
         cx.subscribe_in(&debug_views.debug, window, Self::on_debug_view_event)
@@ -839,6 +944,9 @@ impl Workspace {
                 }));
             });
         }
+        let history = snapshots::HistoryState::new(cx);
+        // M10: the mute is kept with the workspace's layout.
+        let muted = Layout::load_notifications_muted(&root);
         let mut this = Workspace {
             branch: git_branch(&root).map(Into::into),
             repo,
@@ -864,7 +972,11 @@ impl Workspace {
             search_tool,
             git_tool,
             history_tool,
-            notifications: cx.new(|_| Notifications::new()),
+            notifications: cx.new(|_| {
+                let mut n = Notifications::new();
+                n.set_muted(muted);
+                n
+            }),
             goto: None,
             menu: None,
             dialog: None,
@@ -877,6 +989,9 @@ impl Workspace {
             goto_preview_hidden: layout.goto_preview_hidden,
             file_index: Arc::new(FileIndex::default()),
             notifications_open: false,
+            notifications_opened: 0,
+            notifications_focus: cx.focus_handle(),
+            notifications_return: None,
             terminals: Vec::new(),
             next_terminal: 0,
             runs: Vec::new(),
@@ -888,6 +1003,12 @@ impl Workspace {
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
+            rust_tools,
+            tests: Default::default(),
+            cargo: Default::default(),
+            manifest: Default::default(),
+            toolchains: Default::default(),
+            history,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
@@ -895,6 +1016,16 @@ impl Workspace {
         };
         this.window_opened(window, cx);
         this.init_workbench(window, cx);
+        // M9: each lane wires its own tools (`docs/rust-tools.md`).
+        this.init_tests(window, cx);
+        this.init_hierarchy(window, cx);
+        this.init_debug_tools(window, cx);
+        this.init_cargo(window, cx);
+        // M10: the chosen toolchains apply before a file opens (and so
+        // before a server or a run starts).
+        this.init_toolchains(cx);
+        // M10: local history.
+        this.init_history(window, cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
         // `launchTerminalOnOpen`: a shell in the bottom panel, the editor keeping the focus.
@@ -908,9 +1039,9 @@ impl Workspace {
         // `autoSave: "OnFocus"`: every dirty document is written when the
         // window loses the focus.
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active()
-                && this.project_settings(cx).auto_save() == AutoSave::OnFocus
-            {
+            // M10: the workspace's own `autoSave` wins.
+            let auto_save = crate::settings::for_root(cx, &this.root).auto_save();
+            if !window.is_window_active() && auto_save == AutoSave::OnFocus {
                 this.autosave(cx);
             }
         })
@@ -932,10 +1063,6 @@ impl Workspace {
 
     fn settings(cx: &App) -> &weep_settings::Settings {
         &cx.global::<AppSettings>().settings
-    }
-
-    fn project_settings<'a>(&self, cx: &'a App) -> &'a weep_settings::Settings {
-        settings::scoped(&self.root, settings::Scope::Project, cx)
     }
 
     fn layout(&self) -> Layout {
@@ -990,6 +1117,18 @@ impl Workspace {
         {
             return Some(doc.clone());
         }
+        // M10: past `localBigFileMinimumThreshold` the file is not read;
+        // its editor shows Fleet's empty state (`file_states.rs`).
+        if let Some(bytes) = Self::big_file_size(path, cx) {
+            let doc = cx.new(|cx| {
+                let settings = &cx.global::<AppSettings>().settings;
+                let mut doc = Document::new(Some(path.to_path_buf()), "", settings);
+                doc.set_too_big(Some(bytes));
+                doc
+            });
+            self.documents.push(doc.clone());
+            return Some(doc);
+        }
         let text = match std::fs::read(path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text,
@@ -1012,7 +1151,10 @@ impl Workspace {
             Document::new(Some(path.to_path_buf()), &text, settings)
         });
         self.documents.push(doc.clone());
+        self.diff_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
+        // M9: a Cargo.toml's completion and hints (the crates lane).
+        self.manifest_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1024,13 +1166,17 @@ impl Workspace {
             .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor()))
             .map(|e| e.read(cx).document.clone())
             .collect();
+        // A document no tab shows stays while it holds edits: a change
+        // reverted from the Changed Files tab edits the file's document
+        // and leaves it unsaved, as Fleet does (auto save writes it).
+        let kept = |d: &Entity<Document>| shown.contains(d) || d.read(cx).is_dirty();
         let gone: Vec<PathBuf> = self
             .documents
             .iter()
-            .filter(|d| !shown.contains(d))
+            .filter(|d| !kept(d))
             .filter_map(|d| d.read(cx).path.clone())
             .collect();
-        self.documents.retain(|d| shown.contains(d));
+        self.documents.retain(|d| kept(d));
         for path in gone {
             self.smart_document_closed(&path);
         }
@@ -1076,6 +1222,12 @@ impl Workspace {
                     shift,
                     alt,
                 } => this.run_icon_click(&editor, *config, *anchor, *shift, *alt, cx),
+                // M9: a gutter mark's click (the lsp lane answers it).
+                EditorEvent::GutterMark { mark, anchor } => {
+                    this.gutter_mark_clicked(&editor, mark, *anchor, cx)
+                }
+                // M10: the problems widget's sort menu.
+                EditorEvent::ProblemsSortMenu { at } => this.problems_sort_menu(&editor, *at, cx),
                 EditorEvent::CloseInterline
                 | EditorEvent::Completion { .. }
                 | EditorEvent::SignatureHelp
@@ -1083,8 +1235,11 @@ impl Workspace {
                 | EditorEvent::GoToDefinition { .. }
                 | EditorEvent::ProblemFixes(_)
                 | EditorEvent::ApplyProblemFix { .. }
+                | EditorEvent::QuickFixPreview { .. }
+                | EditorEvent::ApplyQuickFix { .. }
                 | EditorEvent::ResolveCompletion(_)
                 | EditorEvent::CodeVision { .. }
+                | EditorEvent::Rename(_)
                 | EditorEvent::Accepted { .. } => this.on_smart_editor_event(&editor, event, cx),
             }
             cx.notify()
@@ -1097,7 +1252,7 @@ impl Workspace {
     /// `autoSave`: `autoSave.delay` ms after the last edit, every dirty
     /// document is written.
     fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        let settings = self.project_settings(cx);
+        let settings = crate::settings::for_root(cx, &self.root); // M10
         if settings.auto_save() != AutoSave::AfterDelay {
             return;
         }
@@ -1124,12 +1279,14 @@ impl Workspace {
         self.clipboard_history.truncate(CLIPBOARD_HISTORY);
     }
 
-    /// `localBigFileMinimumThreshold`: a file this big asks before it opens.
-    fn is_big_file(path: &Path, cx: &App) -> bool {
+    /// `localBigFileMinimumThreshold`: a file this big is not read; its
+    /// size, when it is.
+    fn big_file_size(path: &Path, cx: &App) -> Option<u64> {
         let threshold = Self::settings(cx).local_big_file_minimum_threshold_mb();
         std::fs::metadata(path)
-            .map(|m| m.len() as f64 >= threshold * 1024. * 1024.)
-            .unwrap_or(false)
+            .ok()
+            .map(|m| m.len())
+            .filter(|len| *len as f64 >= threshold * 1024. * 1024.)
     }
 
     /// Opens `path` in the active split: in a preview tab (replacing the
@@ -1144,31 +1301,6 @@ impl Workspace {
             }
             self.panes[p].scroll.scroll_to_item(ix);
             self.after_activate(cx);
-            return;
-        }
-        if Self::is_big_file(&path, cx) {
-            // Fleet confirms before opening a file past the threshold.
-            let size_mb = std::fs::metadata(&path)
-                .map(|m| m.len() as f64 / 1024. / 1024.)
-                .unwrap_or(0.);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            self.confirm(
-                format!("{name} is {size_mb:.1} MB. Open it anyway?"),
-                Some("Large files open without highlighting.".into()),
-                vec![
-                    DialogButton::primary("Open"),
-                    DialogButton::secondary("Cancel"),
-                ],
-                cx,
-                move |this, choice, cx| {
-                    if choice == 0 {
-                        this.open_path_unchecked(path, preview, cx);
-                    }
-                },
-            );
             return;
         }
         self.open_path_unchecked(path, preview, cx);
@@ -1554,7 +1686,7 @@ impl Workspace {
     /// prompt for the name of a file in the Files tree's selected folder (the
     /// active file's folder, or the root).
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_settings(cx).create_scratch_on_new_file() {
+        if settings::for_root(cx, &self.root).create_scratch_on_new_file() {
             self.open_scratch(cx);
             self.focus_editor_now(window, cx);
             return;
@@ -1633,6 +1765,14 @@ impl Workspace {
             match event {
                 PromptEvent::Confirm { text, index } => {
                     let kind = prompt.read(cx).kind.clone();
+                    // Fleet's branch prompt stays open over a name that
+                    // exists and says so under the field (branch-09).
+                    if matches!(kind, PromptKind::NewBranch { .. }) {
+                        if let Some(error) = this.branch_name_error(text) {
+                            prompt.update(cx, |p, cx| p.set_error(error, cx));
+                            return;
+                        }
+                    }
                     this.prompt = None;
                     this.confirm_prompt(kind, text.clone(), *index, cx);
                 }
@@ -1719,6 +1859,11 @@ impl Workspace {
                     editor.update(cx, |e, cx| e.set_crlf(index == 1, cx));
                 }
             }
+            PromptKind::NewBranch { from } => {
+                self.create_branch(weep_git::sanitize_branch_name(&text), from, cx)
+            }
+            // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
+            PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),
@@ -1806,10 +1951,13 @@ impl Workspace {
 
     /// `goto/line`: the "Jump to" card.
     fn goto_line(&mut self, _: &GotoLine, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_editor().is_none() {
-            return;
-        }
-        let jump_to = cx.new(JumpTo::new);
+        // With no editor the card still opens and says so (Fleet's "Open a
+        // file to go to a line").
+        let file = self.active_editor().map(|editor| {
+            let document = editor.read(cx).document.read(cx);
+            (document.title(), document.buffer.line_count())
+        });
+        let jump_to = cx.new(|cx| JumpTo::new(file, cx));
         cx.subscribe(&jump_to, Self::on_jump_to_event).detach();
         jump_to.read(cx).focus_handle(cx).focus(window, cx);
         self.jump_to = Some(jump_to);
@@ -1830,6 +1978,8 @@ impl Workspace {
         }
         self.jump_to = None;
         if let (JumpToEvent::Jump(target), Some(editor)) = (event, self.active_editor().cloned()) {
+            // Fleet's `back` returns from a `goto/line` (M10 pass).
+            self.record_history(cx);
             editor.update(cx, |e, cx| {
                 let caret = e.cursor_position(cx);
                 let buffer = &e.document.read(cx).buffer;
@@ -1858,14 +2008,45 @@ impl Workspace {
         self.open_prompt(PromptKind::Rename { path }, &name, Vec::new(), window, cx);
     }
 
-    /// `files/delete`: Fleet removes the files at once, no dialog (ninth
-    /// pass); WEEP sends them to the system trash (every selected row when the
-    /// tree has the focus) and closes their tabs.
+    /// `files/delete`: Fleet removes a file at once, no dialog (ninth pass),
+    /// and asks first for a folder ("Delete Folder", M10 pass); WEEP sends
+    /// them to the system trash (every selected row when the tree has the
+    /// focus) and closes their tabs.
     fn delete_file(&mut self, _: &DeleteFile, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.target_files(window, cx);
-        for path in &paths {
-            self.delete_path(path, cx);
+        let folders = paths.iter().filter(|p| p.is_dir()).count();
+        if folders == 0 {
+            for path in &paths {
+                self.delete_path(path, cx);
+            }
+            return;
         }
+        let name = |p: &Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        // Fleet's words for one folder; several rows are WEEP's (estimate).
+        let (title, what) = match paths.as_slice() {
+            [one] => ("Delete Folder", format!("'{}'", name(one))),
+            _ => ("Delete", format!("{} items", paths.len())),
+        };
+        self.confirm(
+            title.into(),
+            Some(format!("Do you want to delete {what}? This action cannot be undone.").into()),
+            vec![
+                DialogButton::dangerous("Delete"),
+                DialogButton::secondary("Cancel"),
+            ],
+            cx,
+            move |this, choice, cx| {
+                if choice == 0 {
+                    for path in &paths {
+                        this.delete_path(path, cx);
+                    }
+                }
+            },
+        );
     }
 
     fn delete_path(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -2307,16 +2488,14 @@ impl Workspace {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
             return;
         }
-        // M8: a debugger tool already open stays in the panel the user put it in.
+        // M8: a debugger tool already open stays in the panel the user put
+        // it in; M9's tools too.
         let side = match tool {
-            Tool::Debug | Tool::Breakpoints | Tool::DebuggerConsole => self
-                .panels
-                .iter()
-                .position(|p| p.tools.iter().any(|t| t.tool == tool))
-                .map(|ix| Side::ALL[ix])
-                .unwrap_or(side),
-            _ => side,
-        };
+            Tool::Debug | Tool::Breakpoints | Tool::DebuggerConsole => self.side_showing(tool),
+            tool if crate::rust_tools::RustTools::has(tool) => self.side_showing(tool),
+            _ => None,
+        }
+        .unwrap_or(side);
         let panel = self.panel_mut(side);
         let ix = match panel.tools.iter().position(|t| t.tool == tool) {
             Some(ix) => ix,
@@ -2331,6 +2510,20 @@ impl Workspace {
         self.focus_tool_tab(side, ix, window, cx);
         self.save_layout();
         cx.notify();
+    }
+
+    /// The panel with a tab of `tool`, if any.
+    fn side_showing(&self, tool: Tool) -> Option<Side> {
+        self.panels
+            .iter()
+            .position(|p| p.tools.iter().any(|t| t.tool == tool))
+            .map(|ix| Side::ALL[ix])
+    }
+
+    /// A tool's jump-to-tool action: its tab (made in the tool's own panel,
+    /// `workbench::tool_side`, when there is none), shown and focused.
+    fn jump_to_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_tool(workbench::tool_side(tool), tool, window, cx);
     }
 
     fn popup_up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2422,6 +2615,7 @@ impl Workspace {
             };
         let title: SharedString = tab.title(cx).into();
         let dirty = tab.is_dirty(cx);
+        let gone = tab.is_gone(cx);
         let preview = tab.preview;
         let icon_path = tab.icon(cx);
         let path_text: SharedString = tab
@@ -2613,6 +2807,7 @@ impl Workspace {
                                 .flex_shrink_0()
                                 .whitespace_nowrap()
                                 .when(preview, |d| d.italic())
+                                .when(gone, |d| d.line_through())
                                 .child(title),
                         )
                         .child(gap());
@@ -2681,7 +2876,11 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .child(crate::tool_tab::label(title, selected).when(preview, |d| d.italic()))
+                    .child(
+                        crate::tool_tab::label(title, selected)
+                            .when(preview, |d| d.italic())
+                            .when(gone, |d| d.line_through()),
+                    )
                     .when(dirty, |d| {
                         d.child(
                             div()
@@ -2863,26 +3062,20 @@ impl Workspace {
                 TabView::Editor(editor) => {
                     let find = pane.find.read(cx);
                     // The tui skin's find bar is a command line under the
-                    // text (its rows end the body); Fleet's pushes the text down.
-                    let (pushed, under) =
-                        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
-                            let cell = crate::skin::Cell::current(cx);
-                            (false, cell.rows(find.tui_rows()))
-                        } else {
-                            (find.pushes(cx), px(0.))
-                        };
+                    // text (its rows end the body); Fleet's lies over the text, which
+                    // gains the bar's band above its first line (`Editor::top_inset`).
+                    let under = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+                        let cell = crate::skin::Cell::current(cx);
+                        cell.rows(find.tui_rows())
+                    } else {
+                        px(0.)
+                    };
                     let conflict = editor.read(cx).document.read(cx).conflict;
                     div()
                         .flex_1()
                         .min_h_0()
                         .relative()
-                        .child(
-                            div()
-                                .size_full()
-                                .when(pushed, |d| d.pt(px(m.find_bar_push)))
-                                .pb(under)
-                                .child(editor.clone()),
-                        )
+                        .child(div().size_full().pb(under).child(editor.clone()))
                         .child(pane.find.clone())
                         .when(conflict, |d| {
                             d.child(self.render_banner(editor.clone(), theme, m))
@@ -2896,32 +3089,11 @@ impl Workspace {
             None if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
                 self.render_tui_welcome(p, theme, cx)
             }
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(m.empty_panel_gap_title))
-                .child(
-                    div()
-                        .text_color(theme.text_primary)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("No recent files"),
-                )
-                .child(div().text_color(theme.text_secondary).child(
-                    match crate::keymap::hint_for(cx, "new-file") {
-                        // The chord as this platform's keymap spells it (Cmd+N on
-                        // a Mac, Ctrl+N elsewhere).
-                        Some(chord) => format!(
-                            "Select a file in the Files panel, or press {chord} for a new one"
-                        ),
-                        None => "Select a file in the Files panel".to_string(),
-                    },
-                )),
+            // M10: Fleet's tiles over the recent files, laid over the whole
+            // island (its column is placed from the island's top).
+            None => div().flex_1().min_h_0(),
         };
-        let show_tabs = self.project_settings(cx).editor_show_tabs()
+        let show_tabs = settings::for_root(cx, &self.root).editor_show_tabs()
             && !Self::settings(cx).editor_distraction_free_mode();
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
@@ -3005,6 +3177,9 @@ impl Workspace {
                 d.child(self.render_tab_row(p, theme, m, window, cx))
             })
             .child(body)
+            .when(pane.active_tab().is_none(), |d| {
+                d.relative().child(self.render_empty_pane(p, theme, m, cx))
+            })
             .into_any_element()
     }
 
@@ -3020,8 +3195,14 @@ impl Workspace {
     ) -> impl IntoElement {
         let panel = self.panel(side);
         let entity = cx.entity();
+        let panel_focused = panel.focus_handle.contains_focused(window, cx);
         let tabs = panel.tools.iter().enumerate().map(|(ix, tab)| {
             let selected = ix == panel.active;
+            let terminal_focused = tab.tool == Tool::Terminal
+                && self
+                    .terminal_view(tab.instance)
+                    .is_some_and(|v| v.read(cx).focus_handle(cx).is_focused(window));
+            let focused = selected && (panel_focused || terminal_focused);
             let entity = entity.clone();
             let menu_entity = cx.entity();
             let close_entity = cx.entity();
@@ -3063,9 +3244,25 @@ impl Workspace {
                     format!("panel-tab-{}", side.index()).into(),
                     ix as u64,
                 ))
+                .when(is_terminal, |d| d.mr(px(m.panel_tab_close_margin)))
+                .when(is_terminal && !cfg!(windows), |d| d.pr_0().gap_0())
+                .when(!is_terminal, |d| {
+                    d.mr(px(m.panel_tab_margin_right))
+                        .min_w(px(m.panel_tab_min_width))
+                        .justify_center()
+                })
+                .when(focused, |d| {
+                    d.bg(theme.tab_bg_selected_focused)
+                        .border_color(theme.tab_border_selected_focused)
+                })
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
                 .when_some(tooltip, |d, (title, detail)| {
-                    d.tooltip(Tooltip::with_detail(title, detail))
+                    // The terminal's on one line, as Fleet's (M10 editor forms).
+                    if is_terminal {
+                        d.tooltip(Tooltip::one_line(title, detail))
+                    } else {
+                        d.tooltip(Tooltip::with_detail(title, detail))
+                    }
                 })
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| {
@@ -3085,6 +3282,7 @@ impl Workspace {
                         div()
                             .size(px(m.icon_size))
                             .flex_shrink_0()
+                            .when(!cfg!(windows), |d| d.mr(px(m.panel_tab_icon_gap)))
                             .relative()
                             .child(icon(path, m.icon_size, theme.icon_secondary))
                             // M8 (batch 13): a green dot while it runs.
@@ -3126,6 +3324,22 @@ impl Workspace {
                             }),
                     )
                 })
+                // M10: a Search tab titled by its query has a magnifier
+                // before it (`search-tool-fleet-typed`).
+                .when(
+                    tab.tool == Tool::Search && label.as_ref() != Tool::Search.label(),
+                    |d| {
+                        d.child(div().flex_shrink_0().child(icon(
+                            "expui/general/search",
+                            m.icon_size,
+                            if selected {
+                                theme.tab_text_selected
+                            } else {
+                                theme.tab_text
+                            },
+                        )))
+                    },
+                )
                 .child(crate::tool_tab::label(label, selected))
                 .when(is_terminal, |d| {
                     d.child(
@@ -3138,7 +3352,14 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(3. * m.zoom))
                             .group("panel-tab-close")
-                            .hover(|s| s.bg(theme.ghost_hovered))
+                            // Fleet: no wash under the hovered cross, only the cross
+                            // brighter, and "Close Tab Ctrl+F4" under it (M10 editor forms).
+                            .map(|d| match crate::keymap::hint_for(cx, "close-tab") {
+                                Some(chord) => {
+                                    d.tooltip(Tooltip::with_shortcut("Close Tab", chord))
+                                }
+                                None => d.tooltip(Tooltip::text("Close Tab")),
+                            })
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 close_entity.update(cx, |this, cx| {
@@ -3177,6 +3398,7 @@ impl Workspace {
                         "panel-plus".into(),
                         side.index() as u64,
                     ))
+                    .ml(px(m.panel_tab_plus_gap - m.panel_tab_gap))
                     .size(px(m.panel_tab_height))
                     .flex_shrink_0()
                     .relative()
@@ -3209,6 +3431,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
+        let button_focused = panel.button_focus.is_focused(window);
         let entity = cx.entity();
         let anchor = panel.button_anchor.clone();
         let anchor_read = panel.button_anchor.clone();
@@ -3267,7 +3490,15 @@ impl Workspace {
                         .text_color(theme.dropdown_text)
                         .cursor_pointer()
                         .hover(|s| s.border_color(theme.dropdown_border_hovered))
-                        .focus(|s| s.border_color(theme.border_focused))
+                        .when(button_focused, |d| {
+                            d.border_color(theme.border_focused)
+                                .child(crate::dialog::focus_ring(
+                                    border,
+                                    m.focus_outline,
+                                    m.button_radius,
+                                    theme.focus_outline,
+                                ))
+                        })
                         .on_key_down(move |event, window, cx| {
                             if !event.keystroke.modifiers.modified()
                                 && matches!(
@@ -3345,6 +3576,9 @@ impl Workspace {
                 Tool::Search => self.search_tool.clone().into_any_element(),
                 Tool::Git => self.git_tool.clone().into_any_element(),
                 Tool::History => self.history_tool.clone().into_any_element(),
+                // M10: the history lane.
+                Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
+                Tool::Gallery => self.history.gallery.clone().into_any_element(),
                 Tool::Notifications => self.notifications_view().into_any_element(),
                 Tool::Terminal => match self.terminal_view(tab.instance) {
                     Some(view) => view.clone().into_any_element(),
@@ -3358,14 +3592,17 @@ impl Workspace {
                 Tool::Debug => self.debug_views.debug.clone().into_any_element(),
                 Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
                 Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
-                other => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.text_secondary)
-                    .child(other.label())
-                    .into_any_element(),
+                // M9's tools (`rust_tools.rs`); the rest show their name.
+                other => self.rust_tools.element(other).unwrap_or_else(|| {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text_secondary)
+                        .child(other.label())
+                        .into_any_element()
+                }),
             };
             if tui {
                 self.render_tui_panel(side, body, theme, m, window, cx)
@@ -3443,9 +3680,26 @@ impl Workspace {
                 .when(active, |d| d.font_weight(FontWeight::BOLD))
                 .child(text)
         };
-        let mut used = 2; // the corner and one cell of line before the first tab
+        // The tabs that fit, the active one always among them (it was
+        // dropped from a narrow strip with the rest; M10 walkthrough).
+        let widths: Vec<usize> = panel
+            .tools
+            .iter()
+            .map(|tab| {
+                let run = tab.tool == Tool::Run;
+                2 + self.tool_tab_label(*tab, cx).chars().count() + if run { 2 } else { 0 }
+            })
+            .collect();
+        let shown = tui_tabs_shown(
+            &widths,
+            panel.active,
+            cols.saturating_sub(5).saturating_sub(2),
+        );
         let mut strip: Vec<gpui::AnyElement> = Vec::new();
         for (ix, tab) in panel.tools.iter().enumerate() {
+            if !shown.contains(&ix) {
+                continue; // no room: it stays behind `+`, as Fleet clips them
+            }
             let active = ix == panel.active;
             let focused = active && panel_focused;
             let closable = matches!(tab.tool, Tool::Terminal | Tool::Run);
@@ -3465,11 +3719,6 @@ impl Workspace {
                     }
                 });
             let name = self.tool_tab_label(*tab, cx).to_string();
-            let width = 2 + name.chars().count() + if run.is_some() { 2 } else { 0 };
-            if used + width + 1 > cols.saturating_sub(5) && ix > 0 {
-                break; // no room: the rest stay behind `+`, as Fleet clips them
-            }
-            used += width + 1;
             let select = cx.entity();
             let menu = cx.entity();
             let close = cx.entity();
@@ -3562,6 +3811,8 @@ impl Workspace {
             Some(Tool::Search) => Some(self.search_tool.read(cx).tui_bars()),
             Some(Tool::Git) => Some(self.git_tool.read(cx).tui_bars()),
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
+            Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
+            Some(Tool::Gallery) => Some(self.history.gallery.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
                 .map(|v| v.read(cx).tui_bars()),
@@ -3569,7 +3820,9 @@ impl Workspace {
             Some(Tool::Debug) => Some(self.debug_views.debug.read(cx).tui_bars()),
             Some(Tool::Breakpoints) => Some(self.debug_views.breakpoints.read(cx).tui_bars()),
             Some(Tool::DebuggerConsole) => Some(self.debug_views.console.read(cx).tui_bars()),
-            _ => None,
+            // M9's tools.
+            Some(other) => self.rust_tools.tui_bars(other, cx),
+            None => None,
         };
         // A terminal's find bar is a command line under the grid; its rule
         // joins the frame (`├──┤`), as the editor's does.
@@ -4304,6 +4557,7 @@ impl Workspace {
         let mut right: Vec<SharedString> = Vec::new();
         if let Some(editor) = self.active_editor().cloned() {
             let nav_bar = Self::settings(cx).editor_show_nav_bar();
+            let carets = editor.update(cx, |e, cx| e.caret_count(cx));
             let (path, title, crlf, caret, language, chain) = editor.update(cx, |e, cx| {
                 (
                     e.path(cx),
@@ -4315,11 +4569,7 @@ impl Workspace {
                 )
             });
             if let Some(path) = &path {
-                let rel = path.strip_prefix(&self.root).unwrap_or(path.as_path());
-                crumbs.extend(
-                    rel.components()
-                        .map(|c| c.as_os_str().to_string_lossy().to_string().into()),
-                );
+                crumbs.extend(path_crumbs(path, &self.root).into_iter().map(Into::into));
             } else {
                 crumbs.push(title.into());
             }
@@ -4328,7 +4578,13 @@ impl Workspace {
             crumbs.extend(chain.into_iter().map(SharedString::from));
             // Fleet's order: line ending, caret, encoding, language (Windows probe).
             right.push(if crlf { "CRLF".into() } else { "LF".into() });
-            right.push(format!("{}:{}", caret.row + 1, caret.column + 1).into());
+            // M10: several carets show their count instead (the forms probe's
+            // `snippets-js-linked-tabstops.png`: "2 carets").
+            right.push(if carets > 1 {
+                format!("{carets} carets").into()
+            } else {
+                format!("{}:{}", caret.row + 1, caret.column + 1).into()
+            });
             // Only UTF-8 text opens (`document_for`), so the encoding is fixed.
             right.push("UTF-8".into());
             right.push(
@@ -4349,6 +4605,8 @@ impl Workspace {
                 .render_tui_status_bar(cell, cols, crumbs, right, theme, cx)
                 .into_any_element();
         }
+        let linter = self.linter_status(cx);
+        let toolchain = self.toolchain_status(cx);
         let sep = |theme: &Theme| {
             div()
                 .px(px(7. * m.zoom))
@@ -4379,23 +4637,63 @@ impl Workspace {
                         parts
                     })),
             )
-            .child(div().flex_1())
-            .child(div().flex().items_center().gap(px(m.status_gap)).children(
-                right.into_iter().enumerate().map(|(i, t)| {
-                    // The line ending opens `editor/change-line-endings`.
-                    let entity = entity.clone();
-                    div()
-                        .id(ElementId::NamedInteger("status".into(), i as u64))
-                        .when(i == 0, |d| {
-                            d.cursor_pointer().on_click(move |_, window, cx| {
+            // M10: the crumbs give way (clipped) to the items on the right,
+            // which keep their width; at least a gap between them.
+            .child(div().flex_1().min_w(px(m.status_gap)))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(m.status_gap))
+                    // M9: the linter's state, left of the line ending (the
+                    // lsp lane's `linter_status`; nothing while it has none).
+                    .children(linter.map(|status| {
+                        let entity = entity.clone();
+                        div()
+                            .id("status-linter")
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(status.tooltip))
+                            .on_click(move |event, window, cx| {
+                                let position = event.position();
                                 entity.update(cx, |this, cx| {
-                                    this.change_line_endings(&ChangeLineEndings, window, cx)
+                                    this.linter_status_clicked(position, window, cx)
                                 })
                             })
-                        })
-                        .child(t)
-                }),
-            ))
+                            .child(status.text)
+                    }))
+                    .children(right.into_iter().enumerate().map(|(i, t)| {
+                        // The line ending opens `editor/change-line-endings`.
+                        let entity = entity.clone();
+                        div()
+                            .id(ElementId::NamedInteger("status".into(), i as u64))
+                            .when(i == 0, |d| {
+                                d.cursor_pointer().on_click(move |_, window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.change_line_endings(&ChangeLineEndings, window, cx)
+                                    })
+                                })
+                            })
+                            .child(t)
+                    }))
+                    // M10: the toolchain in use at the right end, after the
+                    // language (the forms probe: "JavaScript Node.js
+                    // 24.22.3"), while a file of its language is in the
+                    // workspace (`workspace/toolchains.rs`).
+                    .children(toolchain.map(|status| {
+                        let entity = entity.clone();
+                        div()
+                            .id("status-toolchain")
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(status.tooltip))
+                            .on_click(move |_, window, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.toolchain_status_clicked(window, cx)
+                                })
+                            })
+                            .child(status.text)
+                    })),
+            )
             .into_any_element()
     }
 
@@ -4413,6 +4711,9 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let linter = self.linter_status(cx);
+        let toolchain = self.toolchain_status(cx);
+        let before_toolchain = linter.is_some() || !right.is_empty();
         let cells = |n: usize| px(n as f32 * cell.w);
         let seg = |text: String| {
             div()
@@ -4452,6 +4753,29 @@ impl Workspace {
                 }),
             ))
             .child(div().flex_1().min_w(cells(1)))
+            // M9: the linter's state as a segment before the others (the lsp
+            // lane's `linter_status`; nothing while it has none).
+            .children(linter.into_iter().flat_map(|status| {
+                let entity = entity.clone();
+                let has_right = !right.is_empty();
+                let item = div()
+                    .id("status-linter")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .on_click(move |event, window, cx| {
+                        let position = event.position();
+                        entity.update(cx, |this, cx| {
+                            this.linter_status_clicked(position, window, cx)
+                        })
+                    })
+                    .child(seg(format!(" {} ", status.text)));
+                let mut parts = vec![item.into_any_element()];
+                if has_right {
+                    parts.push(rule("│").into_any_element());
+                }
+                parts
+            }))
             .children(right.into_iter().enumerate().flat_map(|(i, t)| {
                 let entity = entity.clone();
                 let item = div()
@@ -4473,6 +4797,27 @@ impl Workspace {
                     .child(seg(format!(" {t} ")));
                 let mut parts = Vec::new();
                 if i > 0 {
+                    parts.push(rule("│").into_any_element());
+                }
+                parts.push(item.into_any_element());
+                parts
+            }))
+            // M10: the toolchain in use as the last segment, after the
+            // language (`workspace/toolchains.rs`; only while its language
+            // is here).
+            .children(toolchain.into_iter().flat_map(|status| {
+                let entity = entity.clone();
+                let item = div()
+                    .id("status-toolchain")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .on_click(move |_, window, cx| {
+                        entity.update(cx, |this, cx| this.toolchain_status_clicked(window, cx))
+                    })
+                    .child(seg(format!(" {} ", status.text)));
+                let mut parts = Vec::new();
+                if before_toolchain {
                     parts.push(rule("│").into_any_element());
                 }
                 parts.push(item.into_any_element());
@@ -4580,6 +4925,8 @@ impl Render for Workspace {
                 maximized: window.is_maximized(),
                 toggle_hints: workbench::toggle_hints(cx),
                 unread_notifications: self.notifications.read(cx).unread(),
+                notifications_muted: self.notifications.read(cx).muted(),
+                notifications_open: self.notifications_open,
                 smart,
                 smart_card_open,
             },
@@ -4642,8 +4989,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::git_file_history))
             .on_action(cx.listener(Self::git_history_jump_to_tool))
             .on_action(cx.listener(Self::git_toggle_blame))
+            .on_action(cx.listener(Self::git_fetch))
+            .on_action(cx.listener(Self::git_pull_and_push))
+            .on_action(cx.listener(Self::git_init))
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_pull))
+            .on_action(cx.listener(Self::git_new_branch))
+            .on_action(cx.listener(Self::git_branches))
             .on_action(cx.listener(Self::git_revert))
             .on_action(cx.listener(Self::git_show_diff))
             .on_action(cx.listener(Self::new_diff_tab))
@@ -4717,6 +5069,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_file_symbols))
             .on_action(cx.listener(Self::toggle_goto_preview))
             .on_action(cx.listener(Self::show_recent_workspaces))
+            .on_action(cx.listener(Self::insert_live_template))
             .on_action(cx.listener(Self::find_in_path))
             .on_action(cx.listener(Self::replace_in_path))
             .on_action(cx.listener(Self::search_jump_to_tool))
@@ -4749,6 +5102,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::optimize_imports))
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
+            // M9: each lane's own actions, registered in its own file.
+            .map(|d| tests::actions(d, cx))
+            .map(|d| smart::hierarchy::actions(d, cx))
+            .map(|d| smart::flycheck::actions(d, cx))
+            .map(|d| smart::marks::actions(d, cx))
+            .map(|d| debug_tools::actions(d, cx))
+            .map(|d| cargo::actions(d, cx))
+            .map(|d| toolchains::actions(d, cx))
+            // M10: the history lane.
+            .map(|d| snapshots::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {
                     let side = e.drag(cx).side;
@@ -4922,5 +5285,68 @@ mod tui_grid_tests {
         assert_eq!(r.x + r.w, 59);
         assert_eq!(l.x + l.w + 1, g.panes[0].x);
         assert_eq!(g.panes[0].x + g.panes[0].w + 1, r.x);
+    }
+}
+
+/// The tui panel strip's tabs that fit in `room` cells (each takes its
+/// width and one cell of line), in order: those from the first while they
+/// fit, and the active one always, in place of the last ones shown when it
+/// would not fit after them.
+fn tui_tabs_shown(widths: &[usize], active: usize, room: usize) -> Vec<usize> {
+    let mut shown = Vec::new();
+    let mut used = 0;
+    for (ix, w) in widths.iter().enumerate() {
+        if used + w + 1 > room && ix > 0 {
+            break;
+        }
+        used += w + 1;
+        shown.push(ix);
+    }
+    if active < widths.len() && !shown.contains(&active) {
+        let need = widths[active] + 1;
+        while used + need > room && shown.len() > 1 {
+            if let Some(last) = shown.pop() {
+                used -= widths[last] + 1;
+            }
+        }
+        shown.push(active);
+    }
+    shown
+}
+
+#[cfg(test)]
+mod crumb_tests {
+    use super::path_crumbs;
+    use std::path::Path;
+
+    #[test]
+    fn a_file_outside_the_workspace_shows_its_name() {
+        let root = Path::new("/w/fixture");
+        assert_eq!(
+            path_crumbs(Path::new("/w/fixture/src/main.rs"), root),
+            ["src", "main.rs"]
+        );
+        // M10: no crumb of the root's "/".
+        assert_eq!(
+            path_crumbs(Path::new("/home/u/.local/share/weep/scratch.rs"), root),
+            ["scratch.rs"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod tui_tab_tests {
+    use super::tui_tabs_shown;
+
+    #[test]
+    fn the_active_tab_stays_in_a_narrow_strip() {
+        // Files, Search, Git, History, Snapshots in 35 cells.
+        let widths = [7, 8, 5, 9, 11];
+        assert_eq!(tui_tabs_shown(&widths, 0, 35), vec![0, 1, 2, 3]);
+        assert_eq!(tui_tabs_shown(&widths, 4, 35), vec![0, 1, 2, 4]);
+        assert_eq!(tui_tabs_shown(&widths, 4, 100), vec![0, 1, 2, 3, 4]);
+        // The first tab is shown even when nothing fits.
+        assert_eq!(tui_tabs_shown(&widths, 0, 3), vec![0]);
+        assert_eq!(tui_tabs_shown(&widths, 2, 3), vec![0, 2]);
     }
 }

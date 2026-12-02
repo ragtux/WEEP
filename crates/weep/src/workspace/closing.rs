@@ -471,7 +471,7 @@ impl Workspace {
     /// when closing the last window quits the app.
     pub(super) fn close_window_command(&mut self, cx: &mut Context<Self>) {
         let request = close_request(self.has_unsaved(cx), self.asking);
-        let quits = LAST_WINDOW_QUITS && open_windows(cx).len() == 1;
+        let quits = closing_last_quits(cx) && open_windows(cx).len() == 1;
         if request == CloseRequest::Close && quits && Self::settings(cx).warn_before_quitting() {
             // Once this dialog has given the focus back: the next one may
             // take it.
@@ -650,6 +650,8 @@ impl Workspace {
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
         let mut documents = self.dirty_documents(cx);
         documents.retain(|d| self.unwritten.autosaves(*d, self.version_of(*d, cx)));
+        // M10: not while a name is being renamed in it (`smart/rename.rs`).
+        documents.retain(|d| !self.rename_holds_document(*d, cx));
         for document in self.documents.clone() {
             let id = document.entity_id();
             if documents.contains(&id) && document.update(cx, |d, cx| d.would_overwrite(cx)) {
@@ -658,6 +660,34 @@ impl Workspace {
             }
         }
         self.save_documents(&documents, cx);
+        self.autosave_unshown(cx);
+    }
+
+    /// The dirty documents no tab shows (a change reverted from the Changed
+    /// Files tab), written as they are; the next prune lets them go.
+    fn autosave_unshown(&mut self, cx: &mut Context<Self>) {
+        let shown = self.open_tabs(cx);
+        let unshown: Vec<Entity<Document>> = self
+            .documents
+            .iter()
+            .filter(|d| d.read(cx).is_dirty())
+            .filter(|d| !shown.iter().any(|t| t.document == Some(d.entity_id())))
+            .cloned()
+            .collect();
+        if unshown.is_empty() {
+            return;
+        }
+        let settings = Self::settings(cx).clone();
+        for document in unshown {
+            if document.update(cx, |d, cx| d.would_overwrite(cx)) {
+                continue;
+            }
+            if let Err(e) = document.update(cx, |d, cx| d.save(&[], &settings, cx)) {
+                self.notify_error("Save failed", format!("{e:#}"), cx);
+            }
+        }
+        self.refresh_git(cx);
+        self.files_changed(cx);
     }
 
     fn dirty_documents(&self, cx: &App) -> Vec<EntityId> {
@@ -690,8 +720,15 @@ impl Workspace {
 
 const SOME_UNSAVED: &str = "Some files have unsaved changes.";
 
-/// Whether closing the last window quits the app (gpui's default).
-const LAST_WINDOW_QUITS: bool = cfg!(not(target_os = "macos"));
+/// Whether closing the last workspace window now quits the app: the
+/// platform's default, unless the startup page takes its place or another
+/// window (a startup page) stays open (M10).
+fn closing_last_quits(cx: &App) -> bool {
+    use crate::start_page::{after_last, AfterLast, LAST_WINDOW_QUITS};
+    let show = Workspace::settings(cx).show_empty_state_on_last_closed_window();
+    let others = cx.windows().len().saturating_sub(1);
+    after_last(show, others, LAST_WINDOW_QUITS) == AfterLast::Quit
+}
 
 /// The app's open windows in the order they opened, and the quit dialog.
 /// A window leaves when it closes: something may keep its workspace alive.
@@ -702,6 +739,11 @@ struct OpenWindows {
     quit: Option<(WindowId, Vec<EntityId>)>,
     /// The closed windows' runs, for the quit to stop.
     left_runs: LeftRuns,
+    /// M10: the session was written as the last window closed (the quit
+    /// that follows finds no window to write).
+    session_saved: bool,
+    /// M10: where the last workspace window was, for the startup page.
+    last_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 impl Global for OpenWindows {}
@@ -713,7 +755,19 @@ pub fn init(cx: &mut App) {
     // Once the quit is certain: gpui calls this as the app ends, before it
     // lets go of the windows.
     cx.on_app_quit(|cx| {
+        // M10: the workspaces open now are the session
+        // `restoreWorkspacesOnStartup` reopens.
+        if !cx.global::<OpenWindows>().session_saved {
+            let roots: Vec<_> = open_windows(cx)
+                .iter()
+                .map(|(_, w)| w.read(cx).root.clone())
+                .collect();
+            crate::layout::Layout::save_session(&roots);
+        }
         for (_, workspace) in open_windows(cx) {
+            // The recent files shown since the last panel change (the
+            // empty pane lists them at the next opening).
+            workspace.read(cx).save_layout();
             workspace.read(cx).stop_runs(cx);
         }
         cx.global::<OpenWindows>().left_runs.stop();
@@ -740,6 +794,18 @@ impl Workspace {
             this.update(cx, |this, cx| this.should_close(cx))
                 .unwrap_or(true)
         });
+        // M10: a workspace is recent from its opening (Fleet's startup page
+        // lists it at once), and the startup page that may replace the
+        // window opens where it was.
+        self.save_layout();
+        let id = self.window.window_id();
+        cx.global_mut::<OpenWindows>().last_bounds = Some(window.bounds());
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            if window.window_handle().window_id() == id {
+                cx.global_mut::<OpenWindows>().last_bounds = Some(window.bounds());
+            }
+        })
+        .detach();
     }
 
     /// Stops every run of the Run tool still going, as its Stop does (debug
@@ -748,6 +814,8 @@ impl Workspace {
         for (_, run) in &self.runs {
             run.read(cx).stop_process();
         }
+        // M9: the Tests tool's run too.
+        self.rust_tools.tests.read(cx).stop_process();
     }
 }
 
@@ -758,8 +826,21 @@ fn window_closed(cx: &mut App, id: WindowId) {
     };
     let (_, workspace) = windows.remove(ix);
     let last = windows.is_empty();
+    // The closed window is gone from `cx.windows()` already.
+    let quits = last && {
+        use crate::start_page::{after_last, AfterLast, LAST_WINDOW_QUITS};
+        let show = Workspace::settings(cx).show_empty_state_on_last_closed_window();
+        after_last(show, cx.windows().len(), LAST_WINDOW_QUITS) == AfterLast::Quit
+    };
     if let Some(workspace) = workspace.upgrade() {
-        if last && LAST_WINDOW_QUITS {
+        workspace.read(cx).save_layout();
+        if quits {
+            // M10: the quit that follows finds no window: this one is the
+            // session.
+            crate::layout::Layout::save_session(&[workspace.read(cx).root.clone()]);
+            cx.global_mut::<OpenWindows>().session_saved = true;
+        }
+        if quits {
             workspace.read(cx).stop_runs(cx);
         } else {
             let left = cx.global::<OpenWindows>().left_runs.clone();
@@ -768,6 +849,9 @@ fn window_closed(cx: &mut App, id: WindowId) {
                     left.take(run);
                 }
             }
+            // M9: a test run is not left going as a run tab's is: its
+            // results had only this window's Tests tool to go to.
+            workspace.read(cx).rust_tools.tests.read(cx).stop_process();
         }
         workspace.update(cx, |this, cx| {
             // Whatever still runs for it writes nothing more.
@@ -778,6 +862,11 @@ fn window_closed(cx: &mut App, id: WindowId) {
     let quit = &cx.global::<OpenWindows>().quit;
     if quit.as_ref().is_some_and(|(host, _)| *host == id) {
         quit_cancelled(cx);
+    }
+    // M10: the startup page, a quit, or (macOS) nothing.
+    if last {
+        let bounds = cx.global::<OpenWindows>().last_bounds;
+        crate::start_page::last_workspace_closed(bounds, cx);
     }
 }
 

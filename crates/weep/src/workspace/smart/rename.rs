@@ -1,19 +1,26 @@
-//! `rename` (F2 in an editor): the server says what can be renamed, a field
-//! over the name takes the new one (`editor/rename.rs`), and Enter asks for
-//! the edit, which `apply_workspace_edit` checks and applies as any other.
+//! `rename` (F2 in an editor), in Fleet's form (M10, the rename-forms
+//! lane): the server says what can be renamed, the name is edited in the
+//! text itself (`editor/rename.rs`, `weep_text::Rename`), and Enter asks
+//! for the edit, which `apply_workspace_edit` checks and applies as any
+//! other.
 //!
 //! The edit is only good for the text the server had when `prepareRename`
-//! was asked, so the buffer stays as it is until the edit is applied: the
-//! new name is the field's alone, and nothing saves, undoes or sends it.
-//! The field goes as soon as the file's text or its server is another than
-//! then ([`ended`]). That is on top of the checks of the edit itself
-//! (`weep_lsp::stale`), which still has the moment `prepareRename` was
-//! asked at.
+//! was asked. So the typed name is never sent to it: while the rename runs,
+//! the document's changes stay with the editor ([`Workspace::rename_holds`]
+//! keeps `didChange` back, and nothing is asked about the file), autosave
+//! passes it by, and a save ends the rename first. Enter puts the old name
+//! back by undoing the rename's own steps, so the text is again the one
+//! the server has, under the same version: nothing is sent, and the
+//! rename's edit is checked (`weep_lsp::stale`) against the moment
+//! `prepareRename` was asked at, as before. The server's edit is then the
+//! rename's single undo step. The rename ends, the typed text kept, on
+//! Escape, a click or a caret outside the name, an edit outside it, the
+//! focus leaving the editor or another tab or split; its document's changes
+//! are then sent. It also ends when the server stops or the file is
+//! another to it ([`held_ended`]).
 
 use super::*;
-use crate::editor::name_edit::NameEdit;
-use crate::editor::rename::{RenameEvent, RenameField};
-use futures::channel::oneshot;
+use crate::editor::rename::RenameEvent;
 use gpui::{Global, Subscription, WeakEntity};
 use weep_lsp::lsp_types::request::DocumentHighlightRequest;
 
@@ -38,29 +45,30 @@ struct Target {
     asked: Moment,
 }
 
-/// The rename whose field is open.
+/// The rename running in an editor.
 struct Open {
     target: Target,
-    /// The name as it is.
+    document: Entity<Document>,
+    /// The name as it was.
     name: String,
-    field: Entity<RenameField>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
-/// The field open in any of the windows: there is only one.
-struct OpenField(WeakEntity<RenameField>);
+/// The editor a rename runs in, in any of the windows: there is only one.
+struct OpenRename(WeakEntity<EditorView>);
 
-impl Global for OpenField {}
+impl Global for OpenRename {}
 
 /// Why a rename ends without being done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
     /// Escape, a name that is empty or as it was, a click elsewhere, the
-    /// focus gone, or another rename.
+    /// focus gone, an edit outside the name, a save, or another rename.
     Left,
     /// Its editor is not the active one (another tab or split, or closed).
     Hidden,
-    /// The text changed: an edit, a reload, a save that formats.
+    /// The text is not the one asked about: a reload, an edit the rename
+    /// lost track of.
     Changed,
     /// The server stopped, or the file has moved and is another to it.
     NotServed,
@@ -91,7 +99,17 @@ fn ended(then: Sent, now: Option<Sent>, shown: bool) -> Option<Why> {
     }
 }
 
-/// Whether the answer to `prepareRename` opens the field: only the last
+/// [`ended`] while the rename runs: the buffer is ahead of the server by
+/// the typed name, which is held back, so only what the server has counts.
+fn held_ended(then: Sent, now: Option<Sent>, shown: bool) -> Option<Why> {
+    let now = now.map(|now| Sent {
+        current: true,
+        ..now
+    });
+    ended(then, now, shown)
+}
+
+/// Whether the answer to `prepareRename` starts the rename: only the last
 /// one's does (`newest`), with the text as it was (`ended`), and never from
 /// under a question or while the user is doing something else (`free`).
 fn opens(newest: bool, free: bool, ended: Option<Why>) -> Result<(), Why> {
@@ -141,17 +159,6 @@ fn prepared(
     (one_line(&buffer.slice(chars.clone())) && one_line(&name)).then_some((chars, name))
 }
 
-/// The char in the name that the field's caret starts at, when the name is
-/// not preselected: where the editor's is, else the name's end.
-fn caret_in(name: &Range<usize>, caret: usize, text: &str) -> usize {
-    let len = text.chars().count();
-    if len == name.len() && (name.start..=name.end).contains(&caret) {
-        caret - name.start
-    } else {
-        len
-    }
-}
-
 /// The symbol's other occurrences among those the server `found`: each
 /// once, in order, and only where the text is the name.
 fn others(
@@ -194,11 +201,35 @@ impl Workspace {
 
     fn rename_ended(&self, target: &Target, cx: &App) -> Option<Why> {
         let now = self.sent_text(&target.path, cx);
-        ended(
-            target.text,
-            now,
-            self.active_editor() == Some(&target.editor),
-        )
+        let shown = self.active_editor() == Some(&target.editor);
+        held_ended(target.text, now, shown)
+    }
+
+    /// Whether a rename runs on the file at `path`: its changes are kept
+    /// from the server meanwhile, and nothing is asked about it.
+    pub(super) fn rename_holds(&self, path: &Path) -> bool {
+        let open = self.smart.rename.open.as_ref();
+        open.is_some_and(|open| open.target.path == path)
+    }
+
+    /// Whether a rename runs on `document`: autosave passes it by.
+    pub(in crate::workspace) fn rename_holds_document(&self, document: EntityId, _: &App) -> bool {
+        let open = self.smart.rename.open.as_ref();
+        open.is_some_and(|open| open.document.entity_id() == document)
+    }
+
+    /// A save of `editor`'s document ends a rename in it first, the typed
+    /// text kept and sent, so what is written and formatted is the text
+    /// the server has.
+    pub(super) fn end_rename_for_save(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
+        let document = editor.read(cx).document.entity_id();
+        if self.rename_holds_document(document, cx) {
+            self.end_rename(Why::Left, cx);
+        }
     }
 
     /// `rename`: without a server for the file, the file's rename.
@@ -211,6 +242,10 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
+        // Fleet: F2 during a rename does nothing.
+        if editor.read(cx).is_renaming() {
+            return;
+        }
         // The position must be in the text the server has: an edit's event
         // may still be on its way.
         let document = editor.read(cx).document.clone();
@@ -265,7 +300,7 @@ impl Workspace {
         !self.window_closed && self.dialog.is_none() && (popup || in_editor)
     }
 
-    /// The answer to `prepareRename`: opens the field, when it still can.
+    /// The answer to `prepareRename`: starts the rename, when it still can.
     fn rename_prepared(
         &mut self,
         number: u64,
@@ -276,7 +311,9 @@ impl Workspace {
     ) {
         let newest = number == self.smart.rename.asked;
         let free = self.free_to_rename(&target.editor, window, cx);
-        if let Err(why) = opens(newest, free, self.rename_ended(&target, cx)) {
+        let now = self.sent_text(&target.path, cx);
+        let shown = self.active_editor() == Some(&target.editor);
+        if let Err(why) = opens(newest, free, ended(target.text, now, shown)) {
             self.tell_rename_ended(why, cx);
             return;
         }
@@ -293,28 +330,25 @@ impl Workspace {
         };
 
         self.end_rename(Why::Left, cx);
-        let preselect = Self::settings(cx).rename_select_on_rename();
-        let caret = (!preselect).then(|| caret_in(&chars, target.caret, &name));
-        let field = cx.new(|cx| RenameField::new(NameEdit::new(&name, caret), cx));
-        // One in another window goes.
-        let before = cx.try_global::<OpenField>().and_then(|f| f.0.upgrade());
-        if let Some(before) = before {
-            before.update(cx, |_, cx| cx.emit(RenameEvent::Left));
+        // One in another window ends.
+        let before = cx.try_global::<OpenRename>().and_then(|r| r.0.upgrade());
+        if let Some(before) = before.filter(|b| *b != target.editor) {
+            before.update(cx, |e, cx| e.leave_rename(cx));
         }
-        cx.set_global(OpenField(field.downgrade()));
+        cx.set_global(OpenRename(target.editor.downgrade()));
         // The answer may come once one of these is open.
         self.jump_to = None;
         self.goto = None;
         self.prompt = None;
         self.smart.list = None;
 
-        target
-            .editor
-            .update(cx, |e, cx| e.start_rename(field.clone(), chars.clone(), cx));
-        let handle = field.read(cx).focus_handle(cx);
+        let handle = target.editor.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+        let preselect = Self::settings(cx).rename_select_on_rename();
+        target.editor.update(cx, |e, cx| {
+            e.start_rename(chars.clone(), preselect, window, cx)
+        });
         let subscriptions = [
-            cx.subscribe(&field, Self::on_rename_event),
             cx.subscribe(&document, |this, _, _: &DocumentEvent, cx| {
                 this.check_rename(cx)
             }),
@@ -324,28 +358,43 @@ impl Workspace {
         ];
         self.smart.rename.open = Some(Open {
             target,
+            document,
             name,
-            field,
             _subscriptions: subscriptions,
         });
         self.request_rename_entries(chars, cx);
         cx.notify();
     }
 
-    fn on_rename_event(
+    /// What the editor of the running rename says.
+    pub(super) fn on_rename_event(
         &mut self,
-        field: Entity<RenameField>,
-        event: &RenameEvent,
+        editor: &Entity<EditorView>,
+        event: RenameEvent,
         cx: &mut Context<Self>,
     ) {
         let open = &self.smart.rename.open;
-        if open.as_ref().is_none_or(|open| open.field != field) {
+        if open
+            .as_ref()
+            .is_none_or(|open| open.target.editor != *editor)
+        {
             return;
         }
         match event {
-            RenameEvent::Edited => {}
             RenameEvent::Confirm => self.confirm_rename(cx),
-            RenameEvent::Cancel | RenameEvent::Left => self.end_rename(Why::Left, cx),
+            RenameEvent::Ended => self.end_rename(Why::Left, cx),
+            // Fleet opens its Settings tab (`rename-pill-mark-opens-settings.png`),
+            // which takes the focus, so the rename ends.
+            RenameEvent::OpenSettings => {
+                let window = self.window;
+                let workspace = cx.entity();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        workspace
+                            .update(cx, |this, cx| this.open_settings(&OpenSettings, window, cx))
+                    });
+                });
+            }
         }
     }
 
@@ -363,53 +412,55 @@ impl Workspace {
         }
     }
 
-    /// Takes the field away, with the name typed in it.
+    /// Ends the rename with the text as it is, which then goes to the
+    /// server.
     fn end_rename(&mut self, why: Why, cx: &mut Context<Self>) {
-        if let Some(open) = self.close_rename(cx) {
-            drop(open);
-            self.tell_rename_ended(why, cx);
-        }
-    }
-
-    /// Takes the field away. The focus goes back, if the field still has
-    /// it: what a click or a key moved it to keeps it.
-    fn close_rename(&mut self, cx: &mut Context<Self>) -> Option<Open> {
-        let open = self.smart.rename.open.take()?;
+        let Some(open) = self.smart.rename.open.take() else {
+            return;
+        };
         open.target.editor.update(cx, |e, cx| e.end_rename(cx));
-        let from = open.field.read(cx).focus_handle(cx);
-        let to = self.active_focus_handle(cx);
-        let window = self.window;
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| {
-                if from.is_focused(window) {
-                    to.focus(window, cx);
-                }
-            });
-        });
+        self.smart_document_changed(&open.document, cx);
+        self.tell_rename_ended(why, cx);
         cx.notify();
-        Some(open)
     }
 
-    /// Enter: asks for the rename's edit, for the text as it was all along.
+    /// Enter: the old name back, so the text is the one the server has,
+    /// then the rename's edit is asked for.
     fn confirm_rename(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.smart.rename.open else {
             return;
         };
         // Now, whatever events are still on their way.
-        let ended = self.rename_ended(&open.target, cx);
-        let new_name = match confirmed(&open.name, open.field.read(cx).text(), ended) {
-            Ok(new_name) => new_name,
-            Err(why) => return self.end_rename(why, cx),
-        };
-        let Some(Open { target, .. }) = self.close_rename(cx) else {
+        if let Some(why) = self.rename_ended(&open.target, cx) {
+            return self.end_rename(why, cx);
+        }
+        let Some(Open {
+            target,
+            document,
+            name,
+            ..
+        }) = self.smart.rename.open.take()
+        else {
             return;
+        };
+        let typed = target.editor.update(cx, |e, cx| e.restore_rename(cx));
+        // The same text as the server's: nothing is sent, its version stays.
+        self.smart_document_changed(&document, cx);
+        let Some(typed) = typed else {
+            return self.tell_rename_ended(Why::Changed, cx);
+        };
+        let now = self.sent_text(&target.path, cx);
+        let shown = self.active_editor() == Some(&target.editor);
+        let new_name = match confirmed(&name, &typed, ended(target.text, now, shown)) {
+            Ok(new_name) => new_name,
+            Err(why) => return self.tell_rename_ended(why, cx),
         };
         let Some(server) = self.server_for(&target.path) else {
             return self.tell_rename_ended(Why::NotServed, cx);
         };
         // A reply is dropped when no answer can come any more (the server
         // stopped, the file moved), and this with it.
-        let (answered, answer) = oneshot::channel::<()>();
+        let (answered, answer) = futures::channel::oneshot::channel::<()>();
         cx.spawn(async move |this, cx| {
             if answer.await.is_err() {
                 let _ = this.update(cx, |this, cx| {
@@ -454,9 +505,10 @@ impl Workspace {
     }
 
     /// Asks for the symbol's occurrences in the file, to show them while
-    /// its name at `chars` is being edited. Without an answer none are.
+    /// its name at `chars` is being edited (the pill counts them). Without
+    /// an answer none are.
     fn request_rename_entries(&mut self, chars: Range<usize>, _: &mut Context<Self>) {
-        let Some(Open { target, field, .. }) = &self.smart.rename.open else {
+        let Some(Open { target, .. }) = &self.smart.rename.open else {
             return;
         };
         let Some(server) = self.server_for(&target.path) else {
@@ -468,7 +520,8 @@ impl Workspace {
             return;
         }
         let enc = self.encoding_of(server);
-        let field = field.clone();
+        let editor = target.editor.clone();
+        let number = self.smart.rename.asked;
         let params = lsp::DocumentHighlightParams {
             text_document_position_params: lsp::TextDocumentPositionParams {
                 text_document: lsp::TextDocumentIdentifier {
@@ -481,25 +534,28 @@ impl Workspace {
         };
         self.request::<DocumentHighlightRequest>(server, params, move |this, answer, cx| {
             let open = this.smart.rename.open.as_ref();
-            let Some(open) = open.filter(|open| open.field == field) else {
+            let same = number == this.smart.rename.asked;
+            let Some(open) = open.filter(|open| same && open.target.editor == editor) else {
                 return;
             };
             if this.rename_ended(&open.target, cx).is_some() {
                 return;
             }
+            // The answer is about the text the server has, which is the one
+            // the rename started on: the typed name is not in it.
+            let mut servers = this.smart.servers.iter();
+            let Some(synced) = servers.find_map(|s| s.open.get(&open.target.path)) else {
+                return;
+            };
             let found = answer
                 .ok()
                 .and_then(|v| serde_json::from_value::<Option<Vec<lsp::DocumentHighlight>>>(v).ok())
                 .flatten()
                 .unwrap_or_default();
-            open.target.editor.update(cx, |e, cx| {
-                let buffer = &e.document.read(cx).buffer;
-                let text = buffer.text();
-                let index = LineIndex::new(&text);
-                let found = found.iter().map(|h| index.range(h.range, enc)).collect();
-                let others = others(found, &chars, buffer);
-                e.set_rename_entries(&field, others, cx);
-            });
+            let index = LineIndex::new(&synced.text);
+            let found = found.iter().map(|h| index.range(h.range, enc)).collect();
+            let others = others(found, &chars, &weep_text::Buffer::new(&synced.text));
+            editor.update(cx, |e, cx| e.set_rename_entries(others, cx));
         });
     }
 }
@@ -635,13 +691,24 @@ mod tests {
     }
 
     #[test]
-    fn the_caret_stays_where_it_is_in_the_name() {
-        assert_eq!(caret_in(&(4..9), 6, "größe"), 2);
-        assert_eq!(caret_in(&(4..9), 4, "größe"), 0);
-        assert_eq!(caret_in(&(4..9), 9, "größe"), 5);
-        assert_eq!(caret_in(&(4..9), 2, "größe"), 5);
-        // A placeholder that is not the text.
-        assert_eq!(caret_in(&(4..9), 6, "gross_"), 6);
+    fn while_held_only_what_the_server_has_counts() {
+        // The typed name is in the buffer and not sent: still the same.
+        let typed = Sent {
+            current: false,
+            ..THEN
+        };
+        assert_eq!(held_ended(THEN, Some(typed), true), None);
+        // Something else was sent, or the server is another.
+        let sent = Sent { version: 9, ..THEN };
+        assert_eq!(held_ended(THEN, Some(sent), true), Some(Why::Changed));
+        let reopened = Sent {
+            opened: 8,
+            version: 8,
+            ..THEN
+        };
+        assert_eq!(held_ended(THEN, Some(reopened), true), Some(Why::NotServed));
+        assert_eq!(held_ended(THEN, None, true), Some(Why::NotServed));
+        assert_eq!(held_ended(THEN, Some(THEN), false), Some(Why::Hidden));
     }
 
     #[test]

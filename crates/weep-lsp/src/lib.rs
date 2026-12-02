@@ -23,13 +23,33 @@
 //! - `lens`: code lenses as Fleet's code vision rows (runnables left out).
 //! - `inlay`: inlay hints as labels at char offsets.
 //! - `runnables`: rust-analyzer's runnables, the gutter's run icons.
+//! - `related`: a diagnostic's details (code and link, the check's or the
+//!   server's own, the compiler's rendered text, related spans as labels).
+//! - `flycheck`: rust-analyzer's check on save (`cargo check` or clippy):
+//!   run, cancel, clear, its settings, its progress as a status.
+//! - `expand`: a macro call's recursive expansion.
+//! - `hierarchy`: the call hierarchy (callers, callees, call sites) and the
+//!   recursion mark.
+//! - `impls`: the gutter's implemented and implementing marks, from the
+//!   outline and goto requests.
+//! - `editing`: rust-analyzer's join lines, move item, matching brace,
+//!   on-enter and external documentation.
+//! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
+//!   preview lays it out (M10).
 
 pub mod client;
+pub mod editing;
 pub mod edits;
+pub mod expand;
+pub mod flycheck;
+pub mod hierarchy;
+pub mod impls;
 pub mod inlay;
 pub mod lens;
 pub mod markup;
 pub mod position;
+pub mod preview;
+pub mod related;
 pub mod runnables;
 pub mod semantic;
 pub mod servers;
@@ -64,6 +84,9 @@ pub fn uri(path: &Path) -> Option<lsp_types::Url> {
 pub fn path(url: &lsp_types::Url) -> Option<PathBuf> {
     url.to_file_path().ok()
 }
+
+#[cfg(test)]
+mod live;
 
 #[cfg(test)]
 mod tests {

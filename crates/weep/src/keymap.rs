@@ -24,6 +24,11 @@ const TERMINAL: Option<&str> = Some("Terminal");
 /// Backspace and Delete for them would delete text anywhere else.
 const DEBUG_TOOL: Option<&str> = Some("DebugTool");
 const BREAKPOINTS_TOOL: Option<&str> = Some("BreakpointsTool");
+/// M10: the Search tool's own keys (its query history).
+const SEARCH_TOOL: Option<&str> = Some("SearchTool");
+/// M10: the open quick fixes popup in an editor (`editor/problems.rs`); its
+/// Ctrl+P is `goto/file` everywhere else.
+const QUICK_FIXES: Option<&str> = Some("QuickFixes");
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -92,8 +97,13 @@ action_table! {
     "git/toggle-blame" => GitToggleBlame, WORKSPACE;
     "git/push" => GitPush, WORKSPACE;
     "git/pull" => GitPull, WORKSPACE;
+    "git/new-branch" => GitNewBranch, WORKSPACE;
+    "git/branches" => GitBranches, WORKSPACE;
     "git/revert" => GitRevert, WORKSPACE;
     "git/interline-toolbar/show-diff" => GitShowDiff, WORKSPACE;
+    "git/fetch" => GitFetch, WORKSPACE;
+    "git/pull-and-push" => GitPullAndPush, WORKSPACE;
+    "git/init" => GitInit, WORKSPACE;
     "new-diff-tab-tool" => NewDiffTab, WORKSPACE;
     "diff/two-files" => DiffTwoFiles, WORKSPACE;
     "diff/with-clipboard" => DiffWithClipboard, WORKSPACE;
@@ -124,6 +134,8 @@ action_table! {
     "find-in-path" => FindInPath, WORKSPACE;
     "replace-in-path" | "search/replace" => ReplaceInPath, WORKSPACE;
     "search/jump-to-tool" | "search/new-tool" => SearchJumpToTool, WORKSPACE;
+    "go-to-prev-history-item" => GoToPrevHistoryItem, SEARCH_TOOL;
+    "go-to-next-history-item" => GoToNextHistoryItem, SEARCH_TOOL;
     "files/jump-to-tool" | "files/new-tool" => FilesJumpToTool, WORKSPACE;
     "goto/line" => GotoLine, WORKSPACE;
     "goto/everything" => GotoEverything, WORKSPACE;
@@ -183,6 +195,7 @@ action_table! {
     "rename" => RenameSymbol, EDITOR;
     "quick-fixes" => QuickFixes, EDITOR;
     "apply-primary-quick-fix" => ApplyPrimaryQuickFix, EDITOR;
+    "show-quick-fixes-preview" => ShowQuickFixesPreview, QUICK_FIXES;
     "reformat-code" => ReformatCode, EDITOR;
     "optimize-imports" => OptimizeImports, EDITOR;
     "back" => Back, WORKSPACE;
@@ -213,6 +226,52 @@ action_table! {
     "debug/console/jump-to-tool" => DebugConsoleJumpToTool, WORKSPACE;
     "debug/console/new-tool" => DebugConsoleNewTool, WORKSPACE;
     "debugger/attach-to-process" => DebuggerAttachToProcess, WORKSPACE;
+    // M9: the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"). Fleet's
+    // id where it has one (`run/test/show-comparison-failure`), else WEEP's
+    // own under `weep/`, which no Fleet id uses. None has a chord in the
+    // bundled keymap; a user's keymap.json may give one.
+    "weep/tests/jump-to-tool" => TestsJumpToTool, WORKSPACE;
+    "weep/tests/rerun-failed" => TestsRerunFailed, WORKSPACE;
+    "run/test/show-comparison-failure" => TestShowComparisonFailure, WORKSPACE;
+    "weep/call-hierarchy" => CallHierarchy, EDITOR;
+    "weep/call-hierarchy/jump-to-tool" => CallHierarchyJumpToTool, WORKSPACE;
+    "weep/expand-macro" => ExpandMacro, EDITOR;
+    "weep/go-to-implementations" => GoToImplementations, EDITOR;
+    "weep/linter/run" => LinterRun, WORKSPACE;
+    "weep/linter/cancel" => LinterCancel, WORKSPACE;
+    "weep/linter/use-check" => LinterUseCheck, WORKSPACE;
+    "weep/linter/use-clippy" => LinterUseClippy, WORKSPACE;
+    "weep/debug/memory/jump-to-tool" => DebugMemoryJumpToTool, WORKSPACE;
+    "weep/debug/disassembly/jump-to-tool" => DebugDisassemblyJumpToTool, WORKSPACE;
+    "weep/debug/parallel-stacks/jump-to-tool" => DebugParallelStacksJumpToTool, WORKSPACE;
+    "weep/debug/add-data-breakpoint" => DebugAddDataBreakpoint, WORKSPACE;
+    "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
+    "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
+    "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
+    "weep/coverage/run" => CoverageRun, WORKSPACE;
+    "weep/coverage/clear" => CoverageClear, WORKSPACE;
+    "weep/run/apply-fix" => RunApplyFix, WORKSPACE;
+    // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
+    "select-toolchain" => SelectToolchain, WORKSPACE;
+    // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
+    "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
+    "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
+    "jump-to-gallery-tool" => GalleryJumpToTool, WORKSPACE;
+    "new-gallery-tool" => NewGalleryTool, WORKSPACE;
+    // M10: snippets. `insert-snippet` expands the snippet whose prefix ends
+    // at the caret, as Tab does (the forms probe). It is Ctrl+N in Fleet's
+    // keymap, as `new-file` is; bound in the editor's context it goes first
+    // there, and with no prefix to expand the editor lets the chord fall
+    // through to New File. The placeholder ids have no chord in Fleet's
+    // keymap: Tab and Shift+Tab move through a session as the editor's keys.
+    "insert-snippet" => InsertSnippet, EDITOR;
+    // WEEP's own: a list of the file's snippets to pick from (the IDEs'
+    // Insert Live Template); Fleet has no such list. No chord.
+    "weep/insert-live-template" => InsertLiveTemplate, WORKSPACE;
+    "editor/next-placeholder" => NextPlaceholder, EDITOR;
+    "editor/previous-placeholder" => PreviousPlaceholder, EDITOR;
+    "editor/drop-placeholder" => DropPlaceholder, EDITOR;
 
     "arrow-up" => MoveUp, EDITOR;
     "arrow-down" => MoveDown, EDITOR;
@@ -347,7 +406,13 @@ pub fn action_title(id: &str) -> String {
         "git/history/jump-to-tool" => Some("History"),
         "git/history/new-tool" => Some("New History Tool"),
         "git/file-history" => Some("File History"),
+        "git/new-branch" => Some("Create New Branch..."),
+        "git/branches" => Some("Branches"),
         "git/interline-toolbar/show-diff" => Some("Show Diff"),
+        // The main menu's words for them (M10 git pass, menu-01).
+        "git/fetch" => Some("Fetch"),
+        "git/pull-and-push" => Some("Sync"),
+        "git/init" => Some("Create Git Repository..."),
         "new-diff-tab-tool" => Some("Changed Files"),
         "diff/two-files" => Some("Compare Two Files"),
         "diff/with-clipboard" => Some("Compare with Clipboard"),
@@ -384,7 +449,8 @@ pub fn action_title(id: &str) -> String {
         "go-to-declaration" => Some("Go to Declaration"),
         "go-to-type-declaration" => Some("Go to Type Declaration"),
         "find-usages" => Some("Find Usages"),
-        "rename" => Some("Rename..."),
+        // Fleet's Actions list: "Rename Symbol..." (M10 pass).
+        "rename" => Some("Rename Symbol..."),
         "quick-fixes" => Some("Quick Fixes..."),
         "apply-primary-quick-fix" => Some("Apply Primary Quick Fix"),
         "reformat-code" => Some("Reformat Code"),
@@ -421,6 +487,31 @@ pub fn action_title(id: &str) -> String {
         "debug/console/jump-to-tool" => Some("Jump to Debugger Console Tool"),
         "debug/console/new-tool" => Some("New Debugger Console Tool"),
         "debugger/attach-to-process" => Some("Attach to Process..."),
+        // M9: WEEP's own words (Fleet has none of these surfaces), the
+        // tools' rows in the form batch 13 settled ("Jump to X Tool").
+        "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
+        "weep/tests/rerun-failed" => Some("Rerun Failed Tests"),
+        // Estimate: IntelliJ's title (Fleet's unprobed).
+        "run/test/show-comparison-failure" => Some("Show Comparison Failure"),
+        "weep/call-hierarchy" => Some("Call Hierarchy"),
+        "weep/call-hierarchy/jump-to-tool" => Some("Jump to Call Hierarchy Tool"),
+        "weep/expand-macro" => Some("Expand Macro"),
+        "weep/go-to-implementations" => Some("Go to Implementations"),
+        "weep/linter/run" => Some("Run Linter"),
+        "weep/linter/cancel" => Some("Cancel Linter"),
+        "weep/linter/use-check" => Some("Lint with cargo check"),
+        "weep/linter/use-clippy" => Some("Lint with Clippy"),
+        "weep/debug/memory/jump-to-tool" => Some("Jump to Memory Tool"),
+        "weep/debug/disassembly/jump-to-tool" => Some("Jump to Disassembly Tool"),
+        "weep/debug/parallel-stacks/jump-to-tool" => Some("Jump to Parallel Stacks Tool"),
+        "weep/debug/add-data-breakpoint" => Some("Add Data Breakpoint"),
+        "weep/debug/show-in-memory" => Some("Show in Memory"),
+        "weep/cargo/jump-to-tool" => Some("Jump to Cargo Tool"),
+        "weep/cargo/refresh" => Some("Refresh Cargo Projects"),
+        "weep/coverage/jump-to-tool" => Some("Jump to Coverage Tool"),
+        "weep/coverage/run" => Some("Run with Coverage"),
+        "weep/coverage/clear" => Some("Clear Coverage"),
+        "weep/run/apply-fix" => Some("Apply Suggested Fix"),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -486,7 +577,8 @@ pub fn load(preset: &str) -> Keymap {
 }
 
 /// A chord in Fleet's tooltip spelling for this platform ("Ctrl+Shift+F" on
-/// Windows and Linux, "⇧⌘F" on macOS; a sequence as "Ctrl+Shift+G, Ctrl+Shift+A").
+/// Windows and Linux, "⇧⌘F" on macOS; a sequence as "Ctrl+Shift+G Ctrl+Shift+A",
+/// as Fleet's main menu and tooltips write it, M10 git pass).
 pub fn presentable(chord: &str) -> String {
     presentable_on(chord, Platform::current())
 }
@@ -500,9 +592,14 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
         .split_whitespace()
         .map(|chord| match platform {
             Platform::Mac => mac_chord(chord),
-            _ => chord
-                .split('-')
+            _ => fleet_order(chord)
+                .into_iter()
                 .map(|part| {
+                    // M10 (problems-forms pass): Fleet writes Return as
+                    // "Enter" ("Alt+Shift+Enter", `f-hover-err3.png`).
+                    if part.eq_ignore_ascii_case("return") {
+                        return "Enter".to_string();
+                    }
                     // Fleet's menu writes the key itself: "Ctrl+Shift+`",
                     // "Ctrl+." (eleventh pass), not the keymap's name for it.
                     if let Some(glyph) = punctuation(&part.to_ascii_lowercase()) {
@@ -520,7 +617,26 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
                 .replace("Cmd", "⌘"),
         })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(" ")
+}
+
+/// A chord's parts with the modifiers in Fleet's order, Ctrl, Alt, Shift,
+/// then the rest (Fleet shows "Alt+Shift+R", "Alt+Shift+F", "Ctrl+Shift+E"
+/// whatever order the keymap writes them in; M10, problems-forms pass).
+fn fleet_order(chord: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = chord.split('-').collect();
+    if parts.len() > 1 {
+        let key = parts.pop().unwrap_or_default();
+        let rank = |m: &str| match m.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => 0,
+            "alt" | "option" => 1,
+            "shift" => 2,
+            _ => 3,
+        };
+        parts.sort_by_key(|m| rank(m));
+        parts.push(key);
+    }
+    parts
 }
 
 /// The character a punctuation key's keymap name stands for.
@@ -633,6 +749,9 @@ impl Hints {
             map.entry(r.action.clone())
                 .or_insert_with(|| presentable(&r.chord));
         }
+        // M10: Fleet's Go to Action shows `insert-snippet`'s shortcut as Tab
+        // (the forms probe, `snippets-action-row-js.png`), not its Ctrl+N.
+        map.insert("insert-snippet".to_string(), presentable("tab"));
         Hints(map)
     }
 
@@ -702,6 +821,34 @@ mod tests {
         assert!(action_for("debug/restart").is_none());
     }
 
+    /// M9 (`docs/rust-tools.md`, decision 1): an id Fleet lacks is WEEP's
+    /// own under `weep/`; none of them is titled by its last segment alone.
+    #[test]
+    fn rust_tool_ids_are_fleets_or_weeps_own() {
+        let own: Vec<&str> = ACTION_IDS
+            .iter()
+            .copied()
+            .filter(|id| id.starts_with("weep/"))
+            .collect();
+        // M9's 21 and M10's `weep/insert-live-template`.
+        assert_eq!(own.len(), 22);
+        for id in &own {
+            assert!(action_for(id).is_some(), "{id}");
+            assert_ne!(action_title(id), "Jump to Tool", "{id}");
+        }
+        // Fleet's own id for the assert diff.
+        assert!(action_for("run/test/show-comparison-failure").is_some());
+        assert_eq!(
+            action_title("weep/tests/jump-to-tool"),
+            "Jump to Tests Tool"
+        );
+        // The three that read the caret need an editor focused.
+        assert!(is_editor_action("weep/call-hierarchy"));
+        assert!(is_editor_action("weep/expand-macro"));
+        assert!(is_editor_action("weep/go-to-implementations"));
+        assert!(!is_editor_action("weep/cargo/jump-to-tool"));
+    }
+
     #[test]
     fn chords_per_platform() {
         assert_eq!(
@@ -710,9 +857,13 @@ mod tests {
         );
         assert_eq!(
             presentable_on("ctrl-shift-g ctrl-shift-a", Platform::Linux),
-            "Ctrl+Shift+G, Ctrl+Shift+A"
+            "Ctrl+Shift+G Ctrl+Shift+A"
         );
         assert_eq!(presentable_on("alt-digit1", Platform::Windows), "Alt+1");
+        assert_eq!(
+            presentable_on("shift-alt-return", Platform::Linux),
+            "Alt+Shift+Enter"
+        );
         // The keys' own characters, as Fleet's terminal menu showed them
         // (WEEP's said "Ctrl+Shift+Graveaccent" on the screen).
         let linux = |chord| presentable_on(chord, Platform::Linux);
@@ -732,7 +883,7 @@ mod tests {
         assert_eq!(presentable_on("cmd-minus", Platform::Mac), "⌘-");
         assert_eq!(presentable_on("cmd--", Platform::Mac), "⌘-");
         assert_eq!(presentable_on("f4", Platform::Mac), "F4");
-        assert_eq!(presentable_on("cmd-k cmd-s", Platform::Mac), "⌘K, ⌘S");
+        assert_eq!(presentable_on("cmd-k cmd-s", Platform::Mac), "⌘K ⌘S");
         // The Run & Debug popup's buttons (batch 13: "Run ↩", "Debug ⌥↩").
         assert_eq!(presentable_on("enter", Platform::Mac), "↩");
         assert_eq!(presentable_on("alt-enter", Platform::Mac), "⌥↩");

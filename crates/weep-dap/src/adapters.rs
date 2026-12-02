@@ -5,8 +5,9 @@
 //! the launch's `initCommands`.
 
 use crate::AdapterCommand;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 impl AdapterCommand {
     pub fn find_lua_debug() -> Option<Self> {
@@ -84,12 +85,16 @@ impl AdapterCommand {
         }
     }
 
-    pub(crate) fn launch_arguments(&self, launch: &crate::LaunchRequest) -> serde_json::Value {
+    pub(crate) fn launch_arguments(
+        &self,
+        launch: &crate::LaunchRequest,
+        init: &[String],
+    ) -> serde_json::Value {
         match self.name.as_str() {
             "delve" | "js-debug" | "debugpy" | "lua" => {
                 crate::protocol::managed_launch(&self.name, launch, &self.program)
             }
-            _ => crate::protocol::launch_arguments(launch, &rust_init_commands()),
+            _ => crate::protocol::launch_arguments(launch, init),
         }
     }
 
@@ -223,19 +228,42 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 /// the toolchain's `lldb_lookup.py` (with `lldb_commands` on toolchains
 /// that still ship it) and, when the `rust-src` component is installed, a
 /// source map from the `/rustc/<commit>` paths in std's debug info to it.
-/// Empty without rustup's `rustc`, or for a toolchain without the files.
-/// Computed once per process.
+/// Empty without a `rustc` on `PATH` (rustup's or a distribution's: nixpkgs'
+/// sysroot in the nix store has the files and LLDB's Python loads them),
+/// or for a toolchain without the files. For WEEP's own folder: see
+/// [`rust_init_commands_in`].
 pub fn rust_init_commands() -> Vec<String> {
-    static COMMANDS: OnceLock<Vec<String>> = OnceLock::new();
-    COMMANDS
-        .get_or_init(|| {
-            let Some(sysroot) = rustc_line(&["--print", "sysroot"]).map(PathBuf::from) else {
-                return Vec::new();
-            };
-            let commit = rustc_commit();
+    let dir = std::env::current_dir().unwrap_or_default();
+    rust_init_commands_in(&dir)
+}
+
+/// [`rust_init_commands`] for a debuggee started in `dir`: the `rustc` of
+/// the toolchain chosen for the folder (M10, `weep-toolchain`), else the
+/// one on `PATH`. Computed once per toolchain and process.
+pub fn rust_init_commands_in(dir: &Path) -> Vec<String> {
+    static COMMANDS: Mutex<Option<HashMap<Vec<String>, Vec<String>>>> = Mutex::new(None);
+    let key = weep_toolchain::resolve(Path::new("rustc"), &[] as &[&str], dir).applied;
+    if let Some(found) = COMMANDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+    {
+        return found.clone();
+    }
+    let commands = match rustc_line(dir, &["--print", "sysroot"]).map(PathBuf::from) {
+        Some(sysroot) => {
+            let commit = rustc_commit(dir);
             rust_init_commands_for(&sysroot, commit.as_deref())
-        })
-        .clone()
+        }
+        None => Vec::new(),
+    };
+    COMMANDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key, commands.clone());
+    commands
 }
 
 /// [`rust_init_commands`] for a given sysroot and rustc commit hash.
@@ -267,10 +295,10 @@ fn quoted(path: &Path) -> String {
     format!("\"{}\"", path.display().to_string().replace('"', "\\\""))
 }
 
-fn rustc_output(args: &[&str]) -> Option<String> {
-    let mut cmd = std::process::Command::new("rustc");
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
+fn rustc_output(dir: &Path, args: &[&str]) -> Option<String> {
+    // M10: the rustc of the toolchain chosen for `dir`.
+    let mut cmd = weep_toolchain::command("rustc", args, dir);
+    cmd.stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -283,15 +311,15 @@ fn rustc_output(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn rustc_line(args: &[&str]) -> Option<String> {
-    let text = rustc_output(args)?;
+fn rustc_line(dir: &Path, args: &[&str]) -> Option<String> {
+    let text = rustc_output(dir, args)?;
     let line = text.lines().next()?.trim().to_string();
     (!line.is_empty()).then_some(line)
 }
 
 /// `commit-hash:` out of `rustc -vV`.
-fn rustc_commit() -> Option<String> {
-    let text = rustc_output(&["-vV"])?;
+fn rustc_commit(dir: &Path) -> Option<String> {
+    let text = rustc_output(dir, &["-vV"])?;
     commit_hash(&text)
 }
 

@@ -13,6 +13,9 @@
 //! documents' problems and the semantic tokens as their highlighting
 //! (`editor.semanticHighlighting`).
 
+pub(super) mod flycheck; // M9: the linter's state and control
+pub(super) mod hierarchy; // M9: call hierarchy
+pub(super) mod marks; // M9: gutter marks, related spans, macro expansion
 pub(super) mod runnables;
 
 use super::closing::FormatReply;
@@ -230,8 +233,15 @@ pub(super) struct SmartMode {
     /// after a newer one and must not replace it.
     lens_order: HashMap<PathBuf, (u64, u64)>,
     inlay: inlay::InlayRequests,
+    /// M9: the gutter marks' requests (`smart/marks.rs`).
+    marks: marks::MarkRequests,
     /// The inline rename.
     rename: rename::State,
+    /// M10: the actions behind the open quick fixes popup (Alt+Enter): its
+    /// editor, the server and each row's action (resolved once previewed).
+    quick_fix: Option<QuickFixActions>,
+    /// The server that prepared the tree, including calls in unopened files.
+    hierarchy_server: Option<usize>,
     list: Option<Entity<ListPopup>>,
     list_targets: Vec<(PathBuf, Range<usize>)>,
     /// The inline usages: the editor they are laid in and the panel.
@@ -257,7 +267,10 @@ impl SmartMode {
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
             inlay: Default::default(),
+            marks: Default::default(),
             rename: Default::default(),
+            quick_fix: None,
+            hierarchy_server: None,
             list: None,
             list_targets: Vec::new(),
             usages: None,
@@ -605,7 +618,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// M10: every server stopped and started again for the open documents
+    /// (a toolchain was chosen: the new one's server, cargo and rustc).
+    pub(super) fn restart_servers(&mut self, cx: &mut Context<Self>) {
+        if !self.smart.enabled {
+            return;
+        }
+        self.stop_servers(cx);
+        self.smart.failed.clear();
+        let docs = self.documents.clone();
+        for doc in docs {
+            self.smart_document_opened(&doc, cx);
+        }
+        self.smart_refresh_editors(cx);
+        cx.notify();
+    }
+
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
+        self.smart.hierarchy_server = None;
+        self.smart.quick_fix = None;
         let mut pending = Vec::new();
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();
@@ -647,7 +678,12 @@ impl Workspace {
     }
 
     /// The server for a language, started when there is none yet.
-    fn ensure_server(&mut self, language: &str, cx: &mut Context<Self>) -> Option<usize> {
+    fn ensure_server(
+        &mut self,
+        language: &str,
+        optional: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         if !self.smart.enabled {
             return None;
         }
@@ -658,15 +694,23 @@ impl Workspace {
         if let Some(ix) = self.smart.servers.iter().position(|s| s.family == family) {
             return Some(ix);
         }
-        let Some(command) = weep_lsp::servers::for_language(language) else {
-            self.smart.failed.insert(
-                family,
-                "Language server not found. Install it, then disable and enable Smart Mode.".into(),
-            );
-            cx.notify();
+        let Some(command) = weep_lsp::servers::for_language_in(language, &self.root) else {
+            if !optional {
+                self.smart.failed.insert(
+                    family,
+                    "Language server not found. Install it, then disable and enable Smart Mode."
+                        .into(),
+                );
+                cx.notify();
+            }
             return None;
         };
-        let config = config_from_settings(&command.name, Self::settings(cx).values());
+        // The workspace's own `.fleet/settings.json` over the user's (M10:
+        // the Cargo tool's feature keys are the workspace's).
+        let config = config_from_settings(
+            &command.name,
+            crate::settings::for_root(cx, &self.root).values(),
+        );
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &self.root, config, move || {
             let _ = tx.unbounded_send(());
@@ -744,6 +788,7 @@ impl Workspace {
                     self.request_run_icons(&path, cx);
                     self.request_semantic_tokens(&path, cx);
                     self.request_code_vision(&path, cx);
+                    self.request_gutter_marks(&path, cx);
                     self.request_inlay_hints(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
@@ -774,6 +819,12 @@ impl Workspace {
                 done,
             } => {
                 let server = &mut self.smart.servers[ix];
+                // M9: a check's progress is the linter's (`Client::flycheck`,
+                // `smart/flycheck.rs`), not the indexing the lightning shows.
+                if server.family == "rust-analyzer" && weep_lsp::flycheck::is_flycheck(&token) {
+                    cx.notify();
+                    return;
+                }
                 server.progress.retain(|p| p.0 != token);
                 if !done {
                     server.progress.push((token, title, message, percentage));
@@ -828,6 +879,7 @@ impl Workspace {
                 for path in paths {
                     self.request_run_icons(&path, cx);
                     self.request_code_vision(&path, cx);
+                    self.request_gutter_marks(&path, cx);
                 }
             }
             Event::RefreshInlayHints => {
@@ -940,7 +992,9 @@ impl Workspace {
             };
             (path, language, d.buffer.text(), d.buffer.version())
         };
-        let Some(ix) = self.ensure_server(language, cx) else {
+        // The crates service supplies Cargo.toml intelligence independently.
+        // Taplo can still format the manifest when installed.
+        let Some(ix) = self.ensure_server(language, super::manifest::is_manifest(&path), cx) else {
             return;
         };
         if self.smart.servers[ix].open.contains_key(&path) {
@@ -984,6 +1038,7 @@ impl Workspace {
             self.request_run_icons(&path, cx);
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
+            self.request_gutter_marks(&path, cx);
             self.request_inlay_hints(&path, cx);
         }
     }
@@ -1004,24 +1059,37 @@ impl Workspace {
         else {
             return;
         };
+        // M10: a name being renamed in the text stays with the editor until
+        // the rename ends (`smart/rename.rs`).
+        if self.rename_holds(&path) {
+            return;
+        }
         let server = &mut self.smart.servers[ix];
         let Some(synced) = server.open.get_mut(&path) else {
             return;
         };
         let incremental = incremental(server.client.capabilities());
-        let Some(params) = synced.change(
-            weep_lsp::uri(&path),
-            text,
-            buffer_version,
-            incremental.then(|| server.client.encoding()),
-            &mut self.smart.versions,
-        ) else {
-            return;
-        };
-        server.client.notify::<DidChangeTextDocument>(params);
+        if synced.buffer_version != buffer_version && synced.text == text {
+            // M10: the text the server has, again (a rename's typing undone
+            // on Enter): nothing to send, and its version stays the one a
+            // request was asked about.
+            synced.buffer_version = buffer_version;
+        } else {
+            let Some(params) = synced.change(
+                weep_lsp::uri(&path),
+                text,
+                buffer_version,
+                incremental.then(|| server.client.encoding()),
+                &mut self.smart.versions,
+            ) else {
+                return;
+            };
+            server.client.notify::<DidChangeTextDocument>(params);
+        }
         self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
+        self.request_gutter_marks(&path, cx);
         self.request_inlay_hints(&path, cx);
     }
 
@@ -1067,6 +1135,7 @@ impl Workspace {
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
         self.smart.inlay.forget(path);
+        self.smart.marks.forget(path);
     }
 
     /// A file or folder moved: the servers hear `didClose` for the open
@@ -1104,6 +1173,10 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) {
+        // M9: a Cargo.toml's view is set up by the crates lane.
+        if self.manifest_editor_created(editor, cx) {
+            return;
+        }
         let server = editor
             .read(cx)
             .path(cx)
@@ -1140,6 +1213,9 @@ impl Workspace {
         let Some(path) = weep_lsp::path(&params.uri) else {
             return;
         };
+        if super::manifest::is_manifest(&path) {
+            return;
+        }
         let Some(doc) = self.document_at(&path, cx) else {
             return;
         };
@@ -1151,22 +1227,32 @@ impl Workspace {
         // is read against the current text as an approximation.
         let buffer_version = synced.buffer_version;
         let index = LineIndex::new(&synced.text);
-        let problems: Vec<Problem> = params
-            .diagnostics
+        // M9: rust-analyzer's echo and macro-call hints are left out, and
+        // the related spans become labels (`smart/marks.rs`).
+        let (kept, labels) = marks::split_diagnostics(params.diagnostics, &params.uri, &index, enc);
+        let problems: Vec<Problem> = kept
             .into_iter()
-            .map(|d| {
-                let tags = d.tags.clone().unwrap_or_default();
-                Problem {
-                    range: index.range(d.range, enc),
-                    message: d.message.clone(),
-                    severity: severity_of(&d),
-                    unused: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
-                    deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
-                    diagnostic: Some(d),
-                }
-            })
+            .map(
+                |marks::Kept {
+                     diagnostic: d,
+                     range,
+                 }| {
+                    let tags = d.tags.clone().unwrap_or_default();
+                    Problem {
+                        range,
+                        message: d.message.clone(),
+                        severity: severity_of(&d),
+                        unused: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+                        deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
+                        diagnostic: Some(d),
+                    }
+                },
+            )
             .collect();
-        doc.update(cx, |d, cx| d.set_diagnostics(buffer_version, problems, cx));
+        doc.update(cx, |d, cx| {
+            d.set_diagnostics(buffer_version, problems, cx);
+            d.set_span_labels(buffer_version, labels, cx);
+        });
     }
 
     /// Asks for the file's semantic tokens 250 ms after the last change
@@ -1560,7 +1646,8 @@ impl Workspace {
         let path = editor.read(cx).path(cx)?;
         let server = self.server_for(&path)?;
         let s = &self.smart.servers[server];
-        if !s.ready || !s.open.contains_key(&path) {
+        // M10: nothing is asked about a text the server does not have yet.
+        if !s.ready || !s.open.contains_key(&path) || self.rename_holds(&path) {
             return None;
         }
         let enc = s.client.encoding();
@@ -1603,6 +1690,17 @@ impl Workspace {
             {
                 self.close_usages(cx);
             }
+            EditorEvent::Rename(event) => self.on_rename_event(editor, *event, cx),
+            // Manifest completions and diagnostic actions belong to the
+            // crates service even when Taplo is available for formatting.
+            EditorEvent::Accepted { .. }
+            | EditorEvent::ResolveCompletion(_)
+            | EditorEvent::ProblemFixes(_)
+            | EditorEvent::ApplyProblemFix { .. }
+            | EditorEvent::QuickFixPreview {
+                source: crate::editor::problems::FixSource::Problem(_),
+                ..
+            } if self.manifest_owns(editor) => {}
             EditorEvent::Completion { explicit } => self.request_completion(editor, *explicit, cx),
             EditorEvent::SignatureHelp => self.request_signature(editor, cx),
             // M8: while a debug session is stopped, the pointer's hover is the
@@ -1619,6 +1717,23 @@ impl Workspace {
                 self.goto_definition(editor, Some(*offset), false, cx)
             }
             EditorEvent::ProblemFixes(ix) => self.request_problem_fixes(editor, *ix, cx),
+            // M10: the quick fixes popup.
+            EditorEvent::QuickFixPreview { source, item } => {
+                self.preview_quick_fix(editor, *source, *item, cx)
+            }
+            EditorEvent::ApplyQuickFix { item } => {
+                let action = self
+                    .smart
+                    .quick_fix
+                    .as_ref()
+                    .filter(|(e, _, _)| e == editor)
+                    .and_then(|(_, server, actions)| {
+                        actions.get(*item).map(|a| (*server, a.clone()))
+                    });
+                if let Some((server, (asked, action))) = action {
+                    self.apply_action(server, asked, action, cx);
+                }
+            }
             EditorEvent::ApplyProblemFix { problem, fix } => {
                 let action = editor.read(cx).problem_fix(*problem, *fix);
                 if let (Some((asked, action)), Some(located)) =
@@ -1658,7 +1773,13 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.manifest_owns(editor) {
+            self.manifest_complete(editor, explicit, cx);
+            return;
+        }
         let Some(located) = self.locate(editor, None, cx) else {
+            // M10: no server: the file's snippets alone (`editor/snippet.rs`).
+            editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));
             return;
         };
         let enc = self.encoding_of(located.server);
@@ -1878,7 +1999,7 @@ impl Workspace {
     }
 
     /// Before a jump: the present becomes the newest history entry.
-    fn record_history(&mut self, cx: &mut App) {
+    pub(super) fn record_history(&mut self, cx: &mut App) {
         if let Some(position) = self.current_position(cx) {
             let keep = self.smart.history_ix.min(self.smart.history.len());
             self.smart.history.truncate(keep);
@@ -1939,6 +2060,10 @@ impl Workspace {
         let Some(located) = self.locate(editor, offset, cx) else {
             return;
         };
+        // Asked from the caret on the declaration itself, Fleet lists the
+        // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
+        let asked =
+            (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
         let params = lsp::GotoDefinitionParams {
             text_document_position_params: lsp::TextDocumentPositionParams {
                 text_document: lsp::TextDocumentIdentifier { uri: located.uri },
@@ -1971,6 +2096,12 @@ impl Workspace {
                     .collect(),
                 None => Vec::new(),
             };
+            if let (Some((uri, at)), [(target, range)]) = (&asked, targets.as_slice()) {
+                if target == uri && range.start <= *at && *at <= range.end {
+                    this.find_usages_at_caret(cx);
+                    return;
+                }
+            }
             let enc = this.encoding_of(server);
             this.open_targets(title, targets, enc, cx);
         };
@@ -2376,19 +2507,31 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(range) =
-            editor.update(cx, |e, cx| e.problems(cx).get(ix).map(|p| p.range.clone()))
-        else {
+        let Some(key) = editor.update(cx, |e, cx| {
+            crate::editor::smart::FixKey::of(&e.problems(cx), ix)
+        }) else {
             return;
         };
         let target = editor.clone();
+        // M10: every action at the problem, as Fleet's card and its chevron
+        // list them ("Rewrite as raw string", then "Extract into variable"...),
+        // the primary one first.
         self.request_code_actions(
             editor,
-            range,
-            Some(vec![lsp::CodeActionKind::QUICKFIX]),
-            move |_, _, asked, mut actions, cx| {
-                actions.retain(|a| !matches!(a, lsp::CodeActionOrCommand::CodeAction(a) if a.disabled.is_some()));
-                target.update(cx, |e, cx| e.set_fixes(ix, asked, actions, cx));
+            key.range.clone(),
+            None,
+            move |_, _, asked, actions, cx| {
+                let enabled: Vec<_> = actions
+                    .into_iter()
+                    .filter(|a| !matches!(a, lsp::CodeActionOrCommand::CodeAction(c) if c.disabled.is_some()))
+                    .collect();
+                let kinds: Vec<_> = enabled.iter().map(primary_kind).collect();
+                let actions: Vec<_> = crate::editor::problems::primary_first(&kinds)
+                    .into_iter()
+                    .map(|i| enabled[i].clone())
+                    .collect();
+                let titles = actions.iter().map(action_title).collect();
+                target.update(cx, |e, cx| e.set_server_fixes(key, titles, asked, actions, cx));
             },
             cx,
         );
@@ -2466,6 +2609,11 @@ impl Workspace {
     }
 
     pub(super) fn find_usages(&mut self, _: &FindUsages, _: &mut Window, cx: &mut Context<Self>) {
+        self.find_usages_at_caret(cx);
+    }
+
+    /// The usages of the symbol at the active editor's caret.
+    fn find_usages_at_caret(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
@@ -2519,19 +2667,27 @@ impl Workspace {
         );
     }
 
-    /// `quick-fixes` (Alt+Enter): the actions at the caret as a menu there.
-    pub(super) fn quick_fixes(
-        &mut self,
-        _: &QuickFixes,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// `quick-fixes` (Alt+Enter): the actions at the caret in Fleet's popup
+    /// under it, the problem there as its header (M10).
+    pub(super) fn quick_fixes(&mut self, _: &QuickFixes, _: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
         let range = editor.update(cx, |e, cx| e.selection_range(cx));
-        let at = editor.update(cx, |e, cx| e.caret_window_point(window, cx));
-        let focus = editor.read(cx).focus_handle(cx);
+        let caret = editor.update(cx, |e, cx| e.caret(cx));
+        let header = editor.update(cx, |e, cx| {
+            e.problems(cx)
+                .into_iter()
+                .filter(|p| p.range.start <= caret && caret <= p.range.end.max(p.range.start + 1))
+                .min_by_key(|p| match p.severity {
+                    Severity::Error => 0,
+                    Severity::Warning => 1,
+                    Severity::Weak => 2,
+                    Severity::Info => 3,
+                })
+                .map(|p| (p.severity, crate::editor::problems::one_line(&p.message)))
+        });
+        let target = editor.clone();
         self.request_code_actions(
             &editor,
             range,
@@ -2546,32 +2702,176 @@ impl Workspace {
                     );
                     return;
                 }
-                let ws = cx.entity();
-                let entries: Vec<MenuEntry> = actions
-                    .into_iter()
-                    .map(|action| match &action {
-                        lsp::CodeActionOrCommand::CodeAction(a) if a.disabled.is_some() => {
-                            MenuEntry::disabled(a.title.clone())
-                        }
-                        _ => {
-                            let title = match &action {
-                                lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
-                                lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
-                            };
-                            let (ws, asked) = (ws.clone(), asked.clone());
-                            MenuEntry::custom(title, move |_, cx| {
-                                let (asked, action) = (asked.clone(), action.clone());
-                                ws.update(cx, |this, cx| {
-                                    this.apply_action(server, asked, action, cx)
-                                });
-                            })
-                        }
+                let items: Vec<(String, bool)> = actions
+                    .iter()
+                    .map(|a| {
+                        let enabled = !matches!(a, lsp::CodeActionOrCommand::CodeAction(c) if c.disabled.is_some());
+                        (action_title(a), enabled)
                     })
                     .collect();
-                this.open_menu(entries, at, Some(focus), cx);
+                this.smart.quick_fix = Some((
+                    target.clone(),
+                    server,
+                    actions.into_iter().map(|a| (asked.clone(), a)).collect(),
+                ));
+                target.update(cx, |e, cx| {
+                    e.show_quick_fixes(
+                        header,
+                        items,
+                        crate::editor::problems::FixAnchor::Char(caret),
+                        crate::editor::problems::FixSource::Caret,
+                        cx,
+                    )
+                });
             },
             cx,
         );
+    }
+
+    /// The preview of a fix in the quick fixes popup: its edit of the
+    /// editor's document, resolved first when the server sent it without
+    /// one (`codeAction/resolve`), as `weep_lsp::preview` lays it out.
+    fn preview_quick_fix(
+        &mut self,
+        editor: &Entity<EditorView>,
+        source: crate::editor::problems::FixSource,
+        item: usize,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::editor::problems::FixSource;
+        let found = match source {
+            FixSource::Caret => self
+                .smart
+                .quick_fix
+                .as_ref()
+                .filter(|(e, _, _)| e == editor)
+                .and_then(|(_, server, actions)| actions.get(item).map(|a| (*server, a.clone()))),
+            FixSource::Problem(problem) => {
+                let action = editor.read(cx).problem_fix(problem, item);
+                action
+                    .zip(self.locate(editor, None, cx).map(|l| l.server))
+                    .map(|(a, server)| (server, a))
+            }
+        };
+        let Some((server, (asked, action))) = found else {
+            return;
+        };
+        let lsp::CodeActionOrCommand::CodeAction(action) = action else {
+            editor.update(cx, |e, cx| {
+                e.set_quick_fix_preview(source, item, Vec::new(), cx)
+            });
+            return;
+        };
+        if action.edit.is_some() || action.data.is_none() {
+            self.show_fix_preview(editor, server, source, item, &action, cx);
+            return;
+        }
+        let editor = editor.clone();
+        self.request::<CodeActionResolveRequest>(server, action, move |this, result, cx| {
+            let Ok(resolved) = result.and_then(|v| {
+                serde_json::from_value::<lsp::CodeAction>(v)
+                    .map_err(|e| ResponseError::new(0, e.to_string()))
+            }) else {
+                return;
+            };
+            // Applied later as resolved: no second request.
+            let stored = lsp::CodeActionOrCommand::CodeAction(resolved.clone());
+            match source {
+                FixSource::Caret => {
+                    let Some(slot) = this
+                        .smart
+                        .quick_fix
+                        .as_mut()
+                        .filter(|(e, s, _)| e == &editor && *s == server)
+                        .and_then(|(_, _, actions)| actions.get_mut(item))
+                        .filter(|(request, _)| request == &asked)
+                    else {
+                        return;
+                    };
+                    slot.1 = stored;
+                }
+                FixSource::Problem(problem) => {
+                    if !editor.update(cx, |e, _| {
+                        e.resolve_problem_fix(problem, item, &asked, stored)
+                    }) {
+                        return;
+                    }
+                }
+            }
+            this.show_fix_preview(&editor, server, source, item, &resolved, cx);
+        });
+    }
+
+    fn show_fix_preview(
+        &mut self,
+        editor: &Entity<EditorView>,
+        server: usize,
+        source: crate::editor::problems::FixSource,
+        item: usize,
+        action: &lsp::CodeAction,
+        cx: &mut Context<Self>,
+    ) {
+        let enc = self.encoding_of(server);
+        let settings = Self::settings(cx);
+        let options = weep_lsp::preview::Options {
+            context_lines: settings.quick_fixes_preview_context_lines(),
+            merge_deletes_inserts: settings.quick_fixes_preview_merge_deletes_inserts(),
+        };
+        let lines = editor.update(cx, |e, cx| {
+            let doc = e.document.read(cx);
+            let (Some(path), Some(edit)) = (doc.path.clone(), action.edit.as_ref()) else {
+                return Vec::new();
+            };
+            let text = doc.buffer.text();
+            weep_lsp::workspace_edit_files(edit)
+                .into_iter()
+                .find(|f| weep_lsp::path(&f.uri).as_deref() == Some(path.as_path()))
+                .map(|f| {
+                    let changes = weep_lsp::changes(&text, &f.edits, enc);
+                    weep_lsp::preview::preview(&text, &changes, options)
+                })
+                .unwrap_or_default()
+        });
+        editor.update(cx, |e, cx| e.set_quick_fix_preview(source, item, lines, cx));
+    }
+
+    /// M10: the problems widget's sliders menu, "Sort by: Line Number,
+    /// Severity" with a check at the current order.
+    pub(super) fn problems_sort_menu(
+        &mut self,
+        editor: &Entity<EditorView>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::editor::problems::{problem_sort, ProblemSort, ProblemSortSetting};
+        let current = problem_sort(cx);
+        let theme = cx.global::<Theme>().clone();
+        let row = |label: &str, sort: ProblemSort| {
+            let mut entry = MenuEntry::custom(label.to_string(), move |window, cx| {
+                cx.set_global(ProblemSortSetting(sort));
+                window.refresh();
+            });
+            if let MenuEntry::Item(item) = &mut entry {
+                let on = current == sort;
+                item.icon = Some(crate::menu::MenuIcon {
+                    path: "weep/check".into(),
+                    color: if on {
+                        theme.popup_text
+                    } else {
+                        gpui::transparent_black()
+                    },
+                    glyph: if on { "✓" } else { " " },
+                });
+            }
+            entry
+        };
+        let entries = vec![
+            MenuEntry::Header("Sort by".into()),
+            row("Line Number", ProblemSort::LineNumber),
+            row("Severity", ProblemSort::Severity),
+        ];
+        let focus = editor.read(cx).focus_handle(cx);
+        self.open_menu(entries, at, Some(focus), cx);
     }
 
     /// `apply-primary-quick-fix`: the preferred action, else the first quick fix.
@@ -2584,6 +2884,10 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
+        // M9: a Cargo.toml's fix is the crates lane's.
+        if self.manifest_primary_fix(&editor, cx) {
+            return;
+        }
         let range = editor.update(cx, |e, cx| e.selection_range(cx));
         self.request_code_actions(
             &editor,
@@ -2717,9 +3021,10 @@ impl Workspace {
     /// `save-file` through Smart Mode: `editor.formatOnSave` formats first
     /// when the file has a server, then the document writes itself.
     pub(super) fn save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        self.end_rename_for_save(editor, cx);
         let document = editor.read(cx).document.entity_id();
         self.unwritten.save_asked(document);
-        if Self::settings(cx).editor_format_on_save() {
+        if crate::settings::for_root(cx, &self.root).editor_format_on_save() {
             let e = editor.clone();
             let started = self.format_editor(
                 editor,
@@ -2749,6 +3054,7 @@ impl Workspace {
         if self.window_closed {
             return false;
         }
+        self.end_rename_for_save(editor, cx);
         match editor.update(cx, |e, cx| e.save(cx)) {
             Ok(()) => true,
             Err(e) => {
@@ -3292,5 +3598,34 @@ mod request_tests {
         assert_eq!(kept, "one\n");
         assert!(edited.is_ok());
         assert_eq!(text, "two\n");
+    }
+}
+
+/// The open quick fixes popup's editor, server and actions.
+type QuickFixActions = (
+    Entity<EditorView>,
+    usize,
+    Vec<(Moment, lsp::CodeActionOrCommand)>,
+);
+
+/// A code action's or command's title.
+fn action_title(a: &lsp::CodeActionOrCommand) -> String {
+    match a {
+        lsp::CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+        lsp::CodeActionOrCommand::Command(c) => c.title.clone(),
+    }
+}
+
+/// Whether an action is the server's preferred one and whether it is a
+/// quick fix (`editor::problems::primary_first`).
+fn primary_kind(a: &lsp::CodeActionOrCommand) -> (bool, bool) {
+    match a {
+        lsp::CodeActionOrCommand::CodeAction(a) => (
+            a.is_preferred == Some(true),
+            a.kind
+                .as_ref()
+                .is_some_and(|k| k.as_str().starts_with("quickfix")),
+        ),
+        lsp::CodeActionOrCommand::Command(_) => (false, false),
     }
 }

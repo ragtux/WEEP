@@ -375,14 +375,17 @@ impl UsagesPanel {
                         .into()
                 };
                 let hit = usage.hit.start.min(chars.len())..usage.hit.end.min(chars.len());
+                let washed = row_is_washed(&chars, &hit);
                 base.pl(px(m.usages_item_indent))
                     .text_color(theme.text_primary)
                     .child(div().child(part(0..hit.start)))
                     .child(
                         div()
                             .rounded(px(2. * m.zoom))
-                            .bg(theme.interline_match_bg)
-                            .text_color(theme.interline_match_text)
+                            .when(washed, |d| {
+                                d.bg(theme.interline_match_bg)
+                                    .text_color(theme.interline_match_text)
+                            })
                             .child(part(hit.clone())),
                     )
                     .child(div().child(part(hit.end..chars.len())))
@@ -793,5 +796,27 @@ impl Render for UsagesPanel {
                     .child(preview),
             )
             .into_any_element()
+    }
+}
+
+/// Whether a row's match gets the wash. Fleet leaves a row plain when the
+/// match is the row's whole text and runs on past it (an `impl` block from a
+/// code vision click, M10 pass, `lens-click-81.png`); a word in the line is
+/// washed.
+fn row_is_washed(line: &[char], hit: &Range<usize>) -> bool {
+    let first = line.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+    line.is_empty() || hit.start > first || hit.end < line.len()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_whole_row_match_is_left_plain() {
+        let line: Vec<char> = "    impl Shape for Square {".chars().collect();
+        assert!(!super::row_is_washed(&line, &(4..line.len())));
+        assert!(!super::row_is_washed(&line, &(0..line.len())));
+        assert!(super::row_is_washed(&line, &(9..14)));
+        assert!(super::row_is_washed(&line, &(4..8)));
+        assert!(super::row_is_washed(&[], &(0..0)));
     }
 }

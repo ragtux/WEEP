@@ -1,0 +1,40 @@
+{
+  "name": "find-selection",
+  "about": "M10 (M2's open list): whether Fleet's find bar shows an \"in selection\" toggle. Lines 13 to 22 of main.rs (impl Record) selected, Ctrl+F, then the query Record; Escape, a click away, Ctrl+F with no selection for the bar without it.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 1500], ["key", "enter"], ["wait", 2000],
+      ["key", "ctrl+home"], ["wait", 300],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"],
+      ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"],
+      ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"],
+      ["wait", 400], ["key", "ctrl+f"], ["wait", 1000], ["shot", "in-selection"],
+      ["type", "Record"], ["wait", 1200], ["shot", "in-selection-typed"],
+      ["key", "escape"], ["wait", 500], ["key", "escape"], ["wait", 300], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "no-selection"],
+      ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 1000],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
+      ["key", "ctrl+home"], ["wait", 300],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"],
+      ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"], ["key", "down"],
+      ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"],
+      ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"], ["key", "shift+down"],
+      ["wait", 400], ["key", "ctrl+f"], ["wait", 1000], ["shot", "in-selection"],
+      ["type", "Record"], ["wait", 1200], ["shot", "in-selection-typed"],
+      ["key", "escape"], ["wait", 500], ["key", "escape"], ["wait", 300], ["key", "ctrl+home"], ["wait", 300],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "no-selection"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "weep_args": ["{workspace}/src/main.rs"],
+  "scans": [],
+  "samples": []
+}

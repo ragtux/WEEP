@@ -1,11 +1,11 @@
 //! Fleet's `goto/line` (M7): a card in the Goto popup's frame titled "Jump
-//! to", a 28 px field and, for a bad value, "doesn't match the
-//! (+/-)line:(+/-)column pattern" under a dot (thirteenth pass). Nothing
-//! else of the card was measured: the spacing is the Goto frame's and the
-//! Run & Debug popup's, and the rest (the dot, the colours, when the error
-//! shows, the placeholder) is estimated, as is how a value is read past the
-//! pattern's text. `docs/fleet-probe.md` ("Jump to, built without Fleet")
-//! lists the estimates.
+//! to", a 28 px field with the placeholder "line : col" and under it a body
+//! that says in its middle what can be typed ("Go to line:column in
+//! `main.rs` from 1 to 37") or, once Enter met a bad value, "doesn't match
+//! the (+/-)line:(+/-)column pattern" after a disc. Measured in the M10
+//! pass (`docs/fleet-probe.md`, "M10 pass: Smart Mode"); how a value is read
+//! past the pattern's text stays an estimate ("Jump to, built without
+//! Fleet").
 //!
 //! Reading a value is plain functions, tested.
 
@@ -22,9 +22,10 @@ use gpui::{
 use weep_text::Point as TextPoint;
 
 const TITLE: &str = "Jump to";
-/// Estimate (Fleet's placeholder is unprobed).
-const PLACEHOLDER: &str = "Line:Column";
+const PLACEHOLDER: &str = "line : col";
 const BAD_VALUE: &str = "doesn't match the (+/-)line:(+/-)column pattern";
+const NO_FILE_HINT: &str = "Open a file to go to a line";
+const NO_FILE_ERROR: &str = "Can't perform 'go to line' \u{2014} no active file or editor";
 
 // ---- the value ---------------------------------------------------------------------
 
@@ -104,10 +105,46 @@ impl Target {
     }
 }
 
-/// The error under the field. An empty field has none, though Enter does
-/// nothing there either.
-fn error(text: &str) -> Option<&'static str> {
-    (!text.is_empty() && Target::parse(text).is_none()).then_some(BAD_VALUE)
+/// Whether Enter on this text is a failed jump. An empty field has no
+/// error, though Enter does nothing there either.
+fn is_bad(text: &str) -> bool {
+    !text.is_empty() && Target::parse(text).is_none()
+}
+
+/// The error for a value Enter could not use: Fleet names the value.
+fn bad_value(text: &str) -> String {
+    format!("{text} {BAD_VALUE}")
+}
+
+/// The words in the body's middle before any error: what can be typed for
+/// the file, or, with no editor to jump in, Fleet's "Open a file…"
+/// (M10 pass, the `smart` scene's run without a file).
+fn hint(file: Option<(&str, usize)>) -> String {
+    match file {
+        Some((file, lines)) => {
+            format!("Go to line:column in `{file}` from 1 to {}", lines.max(1))
+        }
+        None => NO_FILE_HINT.to_string(),
+    }
+}
+
+/// What Enter answers: a jump, an error to show, or nothing (an empty
+/// field). A bad value is named first; a good one with no editor to jump in
+/// gets Fleet's other error.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Jump(Target),
+    Error(String),
+    Nothing,
+}
+
+fn answer(text: &str, has_file: bool) -> Answer {
+    match Target::parse(text) {
+        Some(target) if has_file => Answer::Jump(target),
+        Some(_) => Answer::Error(NO_FILE_ERROR.to_string()),
+        None if is_bad(text) => Answer::Error(bad_value(text)),
+        None => Answer::Nothing,
+    }
 }
 
 // ---- the card ----------------------------------------------------------------------
@@ -122,6 +159,13 @@ pub enum JumpToEvent {
 pub struct JumpTo {
     input: Entity<TextInput>,
     focus_handle: FocusHandle,
+    /// The file's name and its number of lines, for the hint; none when no
+    /// editor is open.
+    file: Option<(String, usize)>,
+    /// Enter met a bad value: the error, which names that value, takes the
+    /// hint's place and stays as the text is changed, as in Fleet, until the
+    /// card closes.
+    failed: Option<SharedString>,
 }
 
 impl EventEmitter<JumpToEvent> for JumpTo {}
@@ -133,7 +177,7 @@ impl Focusable for JumpTo {
 }
 
 impl JumpTo {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(file: Option<(String, usize)>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(PLACEHOLDER, cx);
             // The card draws its own `›` cell in the tui skin.
@@ -144,12 +188,13 @@ impl JumpTo {
         JumpTo {
             input,
             focus_handle: cx.focus_handle(),
+            file,
+            failed: None,
         }
     }
 
     fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
-            // The error follows the text.
             InputEvent::Changed => cx.notify(),
             InputEvent::Submit { .. } => self.jump(cx),
             InputEvent::Cancel => cx.emit(JumpToEvent::Cancel),
@@ -157,10 +202,30 @@ impl JumpTo {
         }
     }
 
-    /// Enter: nothing happens on a bad or an empty value.
+    /// Enter: a good value jumps, a bad one shows the error, an empty one
+    /// does nothing.
     fn jump(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = Target::parse(self.input.read(cx).text()) {
-            cx.emit(JumpToEvent::Jump(target));
+        let text = self.input.read(cx).text().to_string();
+        match answer(&text, self.file.is_some()) {
+            Answer::Jump(target) => cx.emit(JumpToEvent::Jump(target)),
+            Answer::Error(error) => {
+                self.failed = Some(error.into());
+                cx.notify();
+            }
+            Answer::Nothing => {}
+        }
+    }
+
+    /// The body's line: the error after a failed Enter, else the hint.
+    fn message(&self) -> (bool, SharedString) {
+        if let Some(error) = &self.failed {
+            (true, error.clone())
+        } else {
+            let file = self
+                .file
+                .as_ref()
+                .map(|(name, lines)| (name.as_str(), *lines));
+            (false, hint(file).into())
         }
     }
 
@@ -184,9 +249,9 @@ impl Render for JumpTo {
         let width = px(m.goto_width).min(viewport.width - px(m.island_margin) * 2.);
         let left = (viewport.width - width) / 2.;
         let focused = self.input.read(cx).is_focused(window);
-        // The title's and the error's left edge: a Goto row's text.
+        // The title's left edge: a Goto row's text.
         let text_x = px(m.goto_pad + m.popup_row_pad_x - 1.);
-        let error = error(self.input.read(cx).text());
+        let (failed, message) = self.message();
         let close = cx.entity();
         deferred(
             div()
@@ -227,6 +292,7 @@ impl Render for JumpTo {
                         .flex()
                         .items_center()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_bright)
                         .child(TITLE),
                 )
                 .child(
@@ -244,28 +310,30 @@ impl Render for JumpTo {
                                 .child(div().flex_1().min_w_0().h_full().child(self.input.clone())),
                         ),
                 )
-                .children(error.map(|error| {
+                // The body: one line in its middle, the hint in
+                // `text.tertiary` or the error after a disc in the text's colour.
+                .child(
                     div()
+                        .h(px(m.jump_to_body_height))
+                        .pb(px(m.jump_to_body_lift))
                         .px(text_x)
-                        .pb(px(m.goto_bottom_pad))
                         .flex_shrink_0()
                         .flex()
-                        .flex_col()
-                        .text_color(theme.text_dangerous)
-                        .child(
-                            div()
-                                .size(px(m.tree_badge_dot))
-                                .rounded_full()
-                                .bg(theme.text_dangerous),
-                        )
-                        .child(
-                            div()
-                                .h(px(m.goto_row_pitch))
-                                .flex()
-                                .items_center()
-                                .child(div().min_w_0().truncate().child(error)),
-                        )
-                })),
+                        .items_center()
+                        .justify_center()
+                        .gap(px(m.jump_to_disc_gap))
+                        .when(!failed, |d| d.text_color(theme.text_tertiary))
+                        .when(failed, |d| {
+                            d.child(
+                                div()
+                                    .size(px(m.jump_to_disc))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(theme.popup_text),
+                            )
+                        })
+                        .child(div().min_w_0().truncate().child(message)),
+                ),
         )
         .into_any_element()
     }
@@ -284,7 +352,7 @@ impl JumpTo {
         let bg = theme.popup_goto_bg;
         let cols = tui_cols(m.goto_width, cell, window);
         let focused = self.input.read(cx).is_focused(window);
-        let error = error(self.input.read(cx).text());
+        let error = self.failed.clone();
         // The frame's two rows and the field, then the rule and the error.
         let rows = if error.is_some() { 5 } else { 3 };
         let rules = if error.is_some() { vec![2] } else { Vec::new() };
@@ -445,7 +513,7 @@ mod tests {
             .chain(&spaces)
         {
             assert_eq!(go(text), None, "{text:?}");
-            assert_eq!(error(text), Some(BAD_VALUE), "{text:?}");
+            assert!(is_bad(text), "{text:?}");
         }
     }
 
@@ -453,12 +521,39 @@ mod tests {
     fn the_error_shows_for_a_bad_value_only() {
         // Nothing to jump to, and nothing wrong yet.
         assert_eq!(go(""), None);
-        assert_eq!(error(""), None);
-        assert_eq!(error("29:5"), None);
-        assert_eq!(error("-3"), None);
+        assert!(!is_bad(""));
+        assert!(!is_bad("29:5"));
+        assert!(!is_bad("-3"));
+        assert!(is_bad("x"));
         assert_eq!(
-            error("x"),
-            Some("doesn't match the (+/-)line:(+/-)column pattern")
+            bad_value("12:x"),
+            "12:x doesn't match the (+/-)line:(+/-)column pattern"
+        );
+        assert_eq!(
+            hint(Some(("main.rs", 37))),
+            "Go to line:column in `main.rs` from 1 to 37"
+        );
+        assert_eq!(
+            hint(Some(("empty.txt", 0))),
+            "Go to line:column in `empty.txt` from 1 to 1"
+        );
+        assert_eq!(hint(None), "Open a file to go to a line");
+    }
+
+    #[test]
+    fn enter_jumps_names_a_bad_value_or_misses_the_file() {
+        assert!(matches!(answer("5:10", true), Answer::Jump(_)));
+        assert_eq!(answer("", true), Answer::Nothing);
+        assert_eq!(answer("", false), Answer::Nothing);
+        assert_eq!(
+            answer("12:x", true),
+            Answer::Error("12:x doesn't match the (+/-)line:(+/-)column pattern".into())
+        );
+        // With no editor a bad value is still named; a good one cannot be used.
+        assert_eq!(answer("12:x", false), answer("12:x", true));
+        assert_eq!(
+            answer("5:10", false),
+            Answer::Error("Can't perform 'go to line' \u{2014} no active file or editor".into())
         );
     }
 }

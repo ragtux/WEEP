@@ -1,0 +1,49 @@
+{
+  "name": "hunks",
+  "about": "M10 git pass: a file with three changes (a modified line, two added lines, a deleted line) in the Changed Files tab: the per-change checkbox in the new side's number column, the old side's revert arrow, the fold's wave; then the push dialog (the fixture is one commit ahead of a local bare origin). M10 diff forms: the changes' washes and changed words (scans), the old side's revert arrow hovered, then clicked: the added pair reverted in the document, left unsaved. The fixture is not make-fixture.py's: `make-conflicts.py hunks <dir>`.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "manual": [
+    "Make the fixture anew before each run: `python3 make-conflicts.py hunks $S/fx/hunks` (it also makes $S/fx/hunks-origin.git, the remote).",
+    "Fleet's Git tool lists the workspace's `.fleet/` (xprobe writes it) above main.rs, so main.rs is its second row; WEEP's first.",
+    "WEEP: run with `xprobe.py --hide cargo,rust-analyzer,rustup`, or its flycheck builds the fixture (which ignores nothing) and the card lists `target/` before main.rs, so the reverted shot shows no hunk."
+  ],
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["move", 138, 55], ["click"], ["wait", 1500],
+      ["move", 83, 208], ["click"], ["wait", 2500], ["move", 640, 795], ["wait", 500],
+      ["shot", "card"],
+      ["move", 800, 406], ["wait", 1500], ["shot", "revert-arrow-hover"],
+      ["move", 853, 406], ["wait", 1500], ["shot", "checkbox-hover"],
+      ["move", 326, 489], ["click"], ["wait", 1500], ["shot", "push-dialog"],
+      ["key", "escape"], ["wait", 500],
+      ["move", 800, 406], ["click"], ["wait", 2000], ["move", 640, 795], ["wait", 500],
+      ["shot", "reverted"]
+    ],
+    "weep": [
+      ["wait", 2000],
+      ["move", 138, 55], ["click"], ["wait", 1500],
+      ["move", 83, 183], ["click", "double"], ["wait", 2000], ["move", 640, 795], ["wait", 500],
+      ["shot", "card"],
+      ["move", 800, 406], ["wait", 1500], ["shot", "revert-arrow-hover"],
+      ["move", 853, 406], ["wait", 1500], ["shot", "checkbox-hover"],
+      ["move", 320, 482], ["click"], ["wait", 2000], ["shot", "push-dialog"],
+      ["key", "escape"], ["wait", 500],
+      ["move", 800, 406], ["click"], ["wait", 2000], ["move", 640, 795], ["wait", 500],
+      ["shot", "reverted"]
+    ]
+  },
+  "scans": [
+    {"name": "hunk checkbox column (x=853)", "axis": "y", "at": 853, "from": 240, "to": 270, "edges": ["checkbox top", "checkbox bottom"]},
+    {"name": "dialog column (x=640)", "axis": "y", "at": 640, "from": 62, "to": 240, "edges": ["dialog top", "dialog bottom (Fleet: under its check box row)"]},
+    {"name": "modified row above its glyphs (y=243)", "axis": "x", "at": 243, "from": 376, "to": 1272, "edges": ["old wash left", "old word left", "old word right", "old wash right", "separator", "new wash left", "new word left", "new word right", "new wash right"]},
+    {"name": "new side's washes (x=1200)", "axis": "y", "at": 1200, "from": 230, "to": 680, "edges": ["modified top", "modified bottom", "added top", "added bottom", "deleted top", "deleted bottom"]}
+  ],
+  "samples": [
+    {"name": "added wash, new side", "at": [1100, 418], "key": "diff.added"},
+    {"name": "modified wash, new side", "at": [1200, 245], "key": "diff.modified"},
+    {"name": "changed words, new side", "at": [1000, 243], "key": "diff.modified.word"}
+  ]
+}

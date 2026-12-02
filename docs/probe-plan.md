@@ -46,7 +46,8 @@ measurements each milestone needs.
 
 ## Machine constraints and synthetic input
 
-Two machines run the probes. On **Windows 11** (3840 × 2160 at 150 %,
+Three machines run the probes; the Linux one runs them unattended and is the one to use for
+M10's pass (below, "Linux, headless"). On **Windows 11** (3840 × 2160 at 150 %,
 Fleet unpacked from the Windows zip) everything is in one script,
 `tools/fleet-probe/winprobe.py`, and needs no setup beyond Python with
 Pillow: it finds the editor's window by process id, sets the *client* area
@@ -61,6 +62,98 @@ toolbar's top edge. Two things to know: Fleet's Trust dialog is dismissed
 by Escape (Smart Mode stays off), and WEEP must be built with
 `CARGO_TARGET_DIR` on a local disk when the repo is on a network share
 (`WEEP_EXE` tells the driver where the binary is).
+
+### Linux, headless: `xprobe.py` (built 2026-12-02)
+
+Both editors run on a virtual X display of their own (Xvfb with openbox), so a probe needs no
+screen, no permission and no care for the desktop, and several go at once. The whole method:
+
+```sh
+cd <repo>                                            # NixOS: the gpui libraries come from nix-shell
+nix-shell --run 'cargo build --release -p weep'      # once
+S=<your scratch folder>; F=$S/fx/probe-fixture-with-a-deliberately-long-workspace-name
+P="python3 tools/fleet-probe/xprobe.py --scratch $S/x --display 81"
+python3 tools/fleet-probe/make-fixture.py $F && $P run tools/fleet-probe/scenes/find.json fleet $F $S/out
+python3 tools/fleet-probe/make-fixture.py $F && nix-shell --run "$P run tools/fleet-probe/scenes/find.json weep $F $S/out"
+nix-shell -p python3Packages.pillow --run "python3 tools/fleet-probe/compare.py \
+  tools/fleet-probe/scenes/find.json $S/out/find-fleet-find.png $S/out/find-weep-find.png"
+```
+
+- **One display number per run** (`--display N`, never 0 or 1; a lane takes its own numbers and
+  its own `--scratch`). Runs on different numbers go at once, two Fleets included: each
+  display has its own Fleet home, and Fleet is a single instance per home only. A run takes
+  about 15 s for WEEP and 25 s for Fleet plus the scene's waits.
+- **Scale 2, zoom 1.0.** The window is the scene's `size` in logical pixels at
+  `--scale` device pixels each (default 2: 2560 x 1600 for 1280 x 800), so an edge reads to
+  half a logical pixel as on the Mac's Retina shots, without Fleet's `zoomLevel` 2.0 (which
+  earlier Linux passes used, and which halves what fits in the window and leaves `zoomLevel`
+  no longer free for a scene to set). The scale goes to WEEP as `GPUI_X11_SCALE_FACTOR` and
+  to Fleet's JVM as `-Dsun.java2d.uiScale`; neither takes it from the display (`Xft.dpi` set
+  with `xrdb` did nothing on Xvfb). Software rendering on both sides: WEEP through lavapipe,
+  Fleet through Skia's raster backend (its OpenGL one fails on Xvfb and it falls back by
+  itself; the log shows one `RenderException` per window).
+- **The fixture is made anew before every run**: WEEP's rust-analyzer and a trusted Fleet's
+  leave `target/` and `Cargo.lock` in it, which then show in the other editor's tree.
+- **Fleet's profile.** Fleet runs inside bubblewrap with a scratch folder mounted over the
+  home and over `XDG_RUNTIME_DIR`, in its own pid namespace and (unless `--online`) a network
+  namespace with loopback only. So nothing reaches the real `~/.config/JetBrains`,
+  `~/.cache/JetBrains`, `~/.java` or `~/.cargo` (all four turn up in the scratch home
+  instead), stopping the run stops every process Fleet started, and Fleet neither downloads
+  nor sends its automatic exception reports. Fleet works without the network: the log has
+  only a failed fetch of `JetBrainsResourceMapping.json`.
+- **What Fleet needs from the real profile**, copied read-only on a display's first run
+  (450 MB, kept between runs in `<scratch>/d<N>/fleet-home/.cache`): `language_server/`
+  (the bundled rust-analyzer 2025-01-28, which is Smart Mode for Rust), `download-api/`
+  (the same as archives, the terminal's shell integration, the embedded browser) and
+  `fleet-jcef-*`. And one config file, made new for every run with the rest of the config
+  folder: `localStorage/license-agreement-submission.0.json`, the user's own acceptance.
+  Without it Fleet opens on "Choose Your Region" and the licence agreement, which a probe
+  does not answer (`XPROBE_VIRGIN=1` shows that first start). No login is asked for.
+  What is not on the disk is gone: `fleet-backend-252.16528` (the IntelliJ backend behind
+  Smart Mode for Kotlin, Java and the other backend languages) answers 403 from
+  plugins.jetbrains.com in the user's own log and was never downloaded.
+- **Trust and Smart Mode.** A new profile shows "Trust and Open Folder in Smart Mode?" on
+  the workspace. The scenes press Escape (Preview: Smart Mode off). With `--trust` the driver
+  writes what "Trust and Open" would (the folder in `localStorage/trusted/`, under a host id
+  it also writes), no dialog shows and **Smart Mode for Rust comes up**: the lightning turns
+  blue, code vision, inlay hints, run icons and diagnostics show, rust-analyzer reports
+  `health: ok`. It is quiet only 40 s after the window (it indexes the standard library), so
+  a Smart Mode scene waits that long before its first shot. Two things the driver does for
+  it: `RUST_SRC_PATH` from the `rust-analyzer` wrapper on PATH (a nixpkgs rustc has no
+  `rust-src`; without it Fleet's toast says "can't load standard library"), and
+  `rust-analyzer.procMacro.enable: false` in the workspace's `.fleet/settings.json` for the
+  run, as `macprobe.py` (so Fleet counts no derived implementations in its code vision where
+  WEEP, with the toolchain's own rust-analyzer, does).
+- **Fleet on Linux is not Fleet on Windows in two places** the comparisons will meet: its
+  toolbar ends in three window buttons (minimise, maximise, close), which
+  moves the toolbar's right icons left, and the island's right edge sits 8 px from the
+  window's, where Windows measured 6 (WEEP has 6). The window also has a 1 device px border.
+- **Chords** are sent as the scene writes them: Fleet's keymap has the same chord on Windows
+  and Linux for every action WEEP binds (`git/revert` alone is bound on Windows only; the
+  driver says so when a scene sends it). `steps.fleet_linux` / `steps.weep_linux` override.
+- **Function keys** go by keycode: asked for the keysym `F2`, xdotool held Alt for it on
+  these displays (the server's keymap carries a VT switch on the key's upper levels), so
+  both editors got Alt+F2 and did nothing. `xprobe.py` now sends F1 to F12 as evdev
+  keycodes, with the chord's own modifiers. Fleet's Goto and Actions lists need 1.5 to 3 s after typing before
+  Enter, and its Jump to card a second (Enter sooner reads the old value and the card
+  keeps "doesn't match…").
+- **`--hide cargo,rustc`** gives the editor a PATH without those programs (one folder of
+  links to the rest). Fleet's rust-analyzer is its own copy in the scratch home's cache.
+- **Step by step**, for finding a scene's coordinates: `$P open fleet $F`, then `$P key
+  ctrl+k`, `$P type main.rs`, `$P move 640 400`, `$P click`, `$P shot $S/out/look.png`
+  (read the png; logical px = device px / 2), `$P close`. Always `close`: it stops the
+  editor and the display. A stand-in `xdg-open` records in `<scratch>/d<N>/xdg-open.log`;
+  each program's output is in `<scratch>/d<N>/{fleet,weep,xvfb,openbox}.log`, Fleet's own log
+  in `fleet-home/.cache/JetBrains/Fleet/log/fleet.log`.
+- First results (2026-12-02, `editor` and `find` on both): every frame edge of `editor`
+  (toolbar, islands, tab row, tree rows, current line, status bar) within 1 px and all five
+  colour samples equal; off are the two scans that run through text (`tab row`, `root row`:
+  glyph gaps count as runs at scale 2), Fleet's lightning under the x=1000 column and the
+  2 px of the right margin. `find`: the same state in all five shots; Fleet's field sits those
+  2 px left, and its focused field has a halo (`#224271`, 86 to 89 and 116 to 118 down x=1000)
+  that WEEP's does not show.
+
+### KDE on the desktop (superseded by the above; kept for the record)
 
 On **KDE Plasma 6.6 on Wayland**, NVIDIA, no `xdotool`, `ydotool` or `wtype`
 installed, three routes to drive the windows exist (checked 2026-11-01):
@@ -203,7 +296,13 @@ keystroke spelling.
   a check lists Fleet icons the roadmap's current milestone needs that have
   no mapping.
 
-### H. Input driver: `winprobe.py` (Windows, built); `drive.sh` and `kwin.js` (KDE)
+### H. Input driver: `winprobe.py` (Windows, built), `macprobe.py` (macOS, built), `xprobe.py` (Linux, built)
+
+On Linux `xprobe.py` plays the same scene files on a virtual display ("Linux, headless"
+above): `xdotool` for keys, text and the pointer (XTEST, on the run's own display), `import`
+for shots, the same steps (`key`, `type`, `move`, `click`, `drag`, `hover`, `wheel`,
+`mousedown`, `mouseup`, `wait`, `shot`, `pixel`, `maximize`, `restore`, `weep-settings`), `run`
+for a scene and `open` / one step / `close` from a shell. The KDE route below was never built.
 
 On Windows one script does the window placement and the input, with the
 same step vocabulary the scene files use (`key`, `type`, `move`, `click`,
@@ -250,6 +349,56 @@ Each batch produces rows in `fleet-probe.md`, constants in
 | 11 | Run and problems | M6 | Run gutter icons, run popup, build output tool, problems widget colours and layout, file status badge states. | Scene: `scenes/run.json`, run on both editors 2026-11-02 (twelfth pass). |
 | 12 | Smart Mode | M7 | Completion popup rows and documentation pane, parameter info, quick-fix menu, code vision line, lightning states. | Scene: `scenes/smart.json`, run on WEEP and played into the open Fleet with `attach` 2026-11-03 (thirteenth pass: the lightning, the completion popup, the documentation pane, the parameter card and the Smart Mode card measured; the declaration, usages and diagnostics shots still to catch after the Jump-to prompt derailed the run). |
 | 13 | Debugger | M8 | Gutter breakpoint (enabled, disabled, hovered), the execution line, the Debug tool's frames, variables (one expanded) and watches, the Debugger Console's output and an evaluated expression, the Breakpoints tool, the floating debug panel and its tooltips, quick evaluate and the value on hover, the attach dialog. | Scene: `scenes/debug.json` (written 2026-11-04, not run yet: its coordinates are estimates to correct from the first shots; the fixture's `misc/debuggee.rs` and its `debug fixture` cargo row are what it stops in). |
+
+## Probing the IDEs (phase 2)
+
+Phase 2 of the roadmap takes features from the other JetBrains IDEs. They
+are probed for what a feature does, never for how it looks: WEEP's looks
+stay Fleet's (the roadmap's rule 6). The method is the RustRover probe's
+(`../rust-rover-probe/`, its `reports/00-synthesis.md` and
+`live/README.md`), made general.
+
+- **Where.** Outside this repo: `../jetbrains-probe/<ide>/`, and
+  `../jetbrains-probe/platform/` for what they share, each laid out as the
+  RustRover one: `reports/`, `raw/`, `scripts/`, `live/`, `help/`. The
+  installs are Toolbox's (`~/.local/share/JetBrains/Toolbox/apps/<ide>`).
+  JetBrains' help pages and screenshots of the IDEs are their copyrighted
+  material: read them there, copy no text or image into this repo.
+- **Clean room.** As for RustRover: descriptors, message bundles, keymaps,
+  schemes, shipped scripts and config files are read; no class file is.
+- **Step 0, the platform diff.** Before any one IDE: what the installs
+  share. Done 2026-12-02 as a static pass over ten installs (eight on
+  build 263): every XML descriptor in every jar, compared id by id for
+  plugins, tool windows, actions and groups, status bar items, settings
+  pages, run configuration and breakpoint types, Search Everywhere,
+  languages, inspections, and the servers and adapters the IDEs plug into
+  the platform's own LSP and DAP clients. Each id is "in all eight", "in
+  most", "in some" or "one IDE's own". The report is
+  `../jetbrains-probe/platform/reports/00-platform-diff.md`, the tables
+  `raw/diff-*.tsv`, and `scripts/extract.py` then `diff.py` regenerate
+  them (run again when PhpStorm or RubyMine is installed). What all share
+  is the common layer's task list (M12); what one has alone is its pack's
+  rung 6. Left of step 0: ids are not yet matched to their labels, what
+  is registered in code (the Run, Debug, Find, Services and Build tool
+  windows, the main toolbar, menu contents, every default) needs the live
+  pass, and the platform's 1,276 common actions are not yet held against
+  Fleet's ids and WEEP's own.
+- **Static pass, then live pass**, per IDE. Live on a hidden virtual display
+  with a scratch profile, never the user's desktop or profile; `strace` for
+  the command lines the IDE starts. Where the two disagree the live pass
+  wins. Each claim is tagged read, observed, inferred or recalled.
+- **The report sorts by cost to WEEP**, not by the IDE's menus: tier 1 is
+  presentation over data WEEP's server, adapter or the language's tools
+  already give, tier 2 is native work that stands alone, tier 3 needs the
+  IDE's engine and is out.
+- **Then the open side is checked on this machine**: that the server has the
+  request, the adapter the capability, the test runner the output, in the
+  versions installed. The probe's columns about them are general knowledge
+  until then.
+- **Fleet first.** For each feature the probe turns up, look in
+  `tools/fleet-probe/out/actions.txt` and `settings.txt` before naming
+  anything: Fleet 1.48 has ids and keys for several languages WEEP has not
+  reached.
 
 ## What the probes cannot settle
 

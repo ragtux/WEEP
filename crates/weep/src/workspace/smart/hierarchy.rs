@@ -1,0 +1,157 @@
+//! Call hierarchy in the workspace (M9, the lsp lane; `docs/rust-tools.md`):
+//! `weep/call-hierarchy` asks the server about the function at the caret
+//! (`textDocument/prepareCallHierarchy`) and shows its callers in the Call
+//! Hierarchy tool (`hierarchy_tool.rs`, `self.rust_tools.hierarchy`); each
+//! node the tool opens is asked for here (`callHierarchy/incomingCalls` or
+//! `outgoingCalls`, through `weep_lsp::hierarchy`), and a row's click opens
+//! its call site.
+
+use super::*;
+use crate::hierarchy_tool::{Direction, HierarchyEvent};
+use weep_lsp::hierarchy::{self as h, CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls};
+
+/// The call hierarchy's actions on the workspace's root.
+pub(in crate::workspace) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
+    d.on_action(cx.listener(Workspace::call_hierarchy))
+        .on_action(cx.listener(Workspace::call_hierarchy_jump_to_tool))
+}
+
+impl Workspace {
+    pub(in crate::workspace) fn init_hierarchy(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tool = self.rust_tools.hierarchy.clone();
+        cx.subscribe(
+            &tool,
+            |this, tool, event: &HierarchyEvent, cx| match event {
+                HierarchyEvent::Load {
+                    node,
+                    item,
+                    direction,
+                } => {
+                    let generation = tool.read(cx).generation;
+                    this.load_calls(tool, generation, *node, (**item).clone(), *direction, cx);
+                }
+                HierarchyEvent::Open(path, range) => {
+                    let enc = this
+                        .hierarchy_server()
+                        .map(|ix| this.encoding_of(ix))
+                        .unwrap_or_default();
+                    let (chars, _) = this.target_range(path, *range, enc, cx);
+                    this.record_history(cx);
+                    this.goto_position(path.clone(), chars, cx);
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// The server that produced this tree also owns its opaque item data.
+    fn hierarchy_server(&self) -> Option<usize> {
+        self.smart
+            .hierarchy_server
+            .filter(|&ix| self.smart.servers.get(ix).is_some_and(|s| s.ready))
+    }
+
+    fn load_calls(
+        &mut self,
+        tool: Entity<crate::hierarchy_tool::HierarchyTool>,
+        generation: u64,
+        node: usize,
+        item: h::Item,
+        direction: Direction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.hierarchy_server() else {
+            tool.update(cx, |t, cx| t.loaded(generation, node, None, cx));
+            return;
+        };
+        let reply = move |_: &mut Workspace,
+                          result: Result<Value, ResponseError>,
+                          cx: &mut Context<Workspace>| {
+            let calls = result.ok().map(|v| match direction {
+                Direction::Callers => h::incoming(&v),
+                Direction::Callees => h::outgoing(&v),
+            });
+            tool.update(cx, |t, cx| t.loaded(generation, node, calls, cx));
+        };
+        match direction {
+            Direction::Callers => {
+                self.request::<CallHierarchyIncomingCalls>(server, h::incoming_params(&item), reply)
+            }
+            Direction::Callees => {
+                self.request::<CallHierarchyOutgoingCalls>(server, h::outgoing_params(&item), reply)
+            }
+        }
+    }
+
+    /// `weep/call-hierarchy`: the callers of the function at the active
+    /// editor's caret, in the tool.
+    fn call_hierarchy(&mut self, _: &CallHierarchy, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            self.jump_to_tool(Tool::CallHierarchy, window, cx);
+            return;
+        };
+        let Some(located) = self.locate(&editor, None, cx) else {
+            self.jump_to_tool(Tool::CallHierarchy, window, cx);
+            return;
+        };
+        let server = located.server;
+        if !self.smart.servers[server]
+            .client
+            .capabilities()
+            .is_some_and(h::provided)
+        {
+            self.notify(
+                Level::Info,
+                "Call Hierarchy",
+                Some("The language server does not provide a call hierarchy".into()),
+                cx,
+            );
+            return;
+        }
+        self.request::<h::CallHierarchyPrepare>(
+            server,
+            h::prepare_params(located.uri, located.position),
+            move |this, result, cx| {
+                let items = result.map(|v| h::items(&v)).unwrap_or_default();
+                let Some(item) = items.into_iter().next() else {
+                    this.notify(
+                        Level::Info,
+                        "Call Hierarchy",
+                        Some("No function at the caret".into()),
+                        cx,
+                    );
+                    return;
+                };
+                this.smart.hierarchy_server = Some(server);
+                let tool = this.rust_tools.hierarchy.clone();
+                tool.update(cx, |t, cx| t.show(item, Direction::Callers, cx));
+                this.jump_to_tool_later(Tool::CallHierarchy, cx);
+            },
+        );
+    }
+
+    /// Shows `tool` after the current update (an answer has no window).
+    fn jump_to_tool_later(&self, tool: Tool, cx: &mut Context<Self>) {
+        let window = self.window;
+        let ws = cx.entity();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                ws.update(cx, |this, cx| this.jump_to_tool(tool, window, cx));
+            });
+        });
+    }
+
+    /// `weep/call-hierarchy/jump-to-tool`.
+    fn call_hierarchy_jump_to_tool(
+        &mut self,
+        _: &CallHierarchyJumpToTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_to_tool(Tool::CallHierarchy, window, cx);
+    }
+}

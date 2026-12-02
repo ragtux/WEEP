@@ -133,6 +133,8 @@ pub struct TextAttributes {
     pub italic: bool,
     pub decoration: Option<Decoration>,
     pub scrollbar_mark: Option<Color>,
+    /// `border.color`: a frame around the text.
+    pub border: Option<Color>,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +160,14 @@ struct RawAttributes {
     decoration: Option<RawDecoration>,
     #[serde(rename = "scrollbarMarkColor")]
     scrollbar_mark: Option<String>,
+    border: Option<RawBorder>,
+}
+
+/// `"border": {"color": …}` (`snippet`, `editor.rename.current`, the diff's
+/// `*.withBorder`).
+#[derive(Deserialize)]
+struct RawBorder {
+    color: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +301,10 @@ impl Theme {
                         .is_some_and(|s| s.eq_ignore_ascii_case("italic")),
                     decoration,
                     scrollbar_mark: opt(&a.scrollbar_mark)?,
+                    border: match &a.border {
+                        Some(b) => opt(&b.color)?,
+                        None => None,
+                    },
                 })
             })();
             match entry {
@@ -419,6 +433,18 @@ mod tests {
         let err = t.attributes("problem.error").unwrap().decoration.unwrap();
         assert_eq!(err.kind, Some(DecorationType::Underline));
         assert_eq!(err.thickness, Some(2.0));
+    }
+
+    #[test]
+    fn border_attribute() {
+        let t = Theme::parse(
+            r##"{ "palette": { "A": "#2A7DEB" },
+                 "textAttributes": { "snippet.selected": { "border": { "color": "A" } } } }"##,
+        )
+        .unwrap();
+        let a = t.attributes("snippet.selected").unwrap();
+        assert_eq!(a.border, Some(Color::rgb(0x2A, 0x7D, 0xEB)));
+        assert_eq!(a.background, None);
     }
 
     #[test]

@@ -16,6 +16,15 @@
 //! width with a hanging indent ([`wrap_hanging`]); a command line does not,
 //! it is cut at the body's right padding (Fleet cut both the `cargo build`
 //! line and the adapter's at 896 on a 904 island edge).
+//!
+//! M9 (the cargo lane): a `cargo` row that compiles runs with cargo's JSON
+//! messages (`weep_cargo::messages::with_json_messages`). The tool shows
+//! each diagnostic's rendered text where cargo would have printed it, hides
+//! the other JSON lines, and under a diagnostic with a machine-applicable
+//! suggestion adds a row "Apply fix: <the help's text>" in the link colour.
+//! A click on it (or `weep/run/apply-fix`, the first one not applied) asks
+//! the workspace to apply it ([`RunViewEvent::ApplyFix`]); the row then
+//! says how that went. The header keeps the command line as configured.
 
 use crate::assets::icon;
 use crate::debugger::{DebugSession, RunLineKind};
@@ -27,9 +36,12 @@ use crate::tooltip::Tooltip;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
-    div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Render,
-    ScrollHandle, SharedString, Subscription, Task, Window,
+    div, prelude::*, px, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, Render, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use weep_cargo::messages::{self as cargo_messages, Fix, Message as CargoMessage};
 use weep_run::{Command, Event, Run};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +50,54 @@ pub enum RunViewEvent {
     Exited(Option<i32>),
     /// M8: Rerun on a debug session's tab: the workspace restarts it.
     DebugRestart(Entity<DebugSession>),
+    /// M9: apply a compiler's suggested fix (the workspace edits the files
+    /// and answers with [`RunView::fix_done`]).
+    ApplyFix(FixRequest),
+}
+
+/// A fix the tool asks the workspace to apply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixRequest {
+    pub fix: Fix,
+    /// The cargo workspace's root, which rustc's file names are relative to.
+    pub root: PathBuf,
+    /// The fix's number in the tab, for [`RunView::fix_done`].
+    pub index: usize,
+    pub view: WeakEntity<RunView>,
+}
+
+/// Where a fix stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixState {
+    Offered,
+    Applying,
+    Applied,
+    /// Not applied, and why.
+    Refused(String),
+}
+
+/// A machine-applicable suggestion the output offers.
+struct OfferedFix {
+    fix: Fix,
+    root: PathBuf,
+    state: FixState,
+}
+
+/// A line of the output: text (stderr's marked), or a fix's row.
+#[derive(Clone, Debug, PartialEq)]
+enum OutLine {
+    Text(SharedString, bool),
+    Fix(usize),
+}
+
+/// The text of a fix's row.
+pub fn fix_row_text(message: &str, state: &FixState) -> String {
+    match state {
+        FixState::Offered => format!("Apply fix: {message}"),
+        FixState::Applying => format!("Applying fix: {message}"),
+        FixState::Applied => format!("Fix applied: {message}"),
+        FixState::Refused(why) => format!("Fix not applied: {why}"),
+    }
 }
 
 /// One row of the tool's text.
@@ -45,6 +105,8 @@ pub enum RunViewEvent {
 struct Row {
     kind: RunLineKind,
     text: SharedString,
+    /// M9: the row offers fix `n` (or says how it went).
+    fix: Option<usize>,
 }
 
 pub struct RunView {
@@ -54,8 +116,17 @@ pub struct RunView {
     kind: String,
     command: Command,
     run: Option<Run>,
-    /// The output, stderr's lines marked.
-    lines: Vec<(SharedString, bool)>,
+    /// The output, stderr's lines marked, and the fixes' rows.
+    lines: Vec<OutLine>,
+    /// M9: the run prints cargo's JSON messages.
+    json: bool,
+    /// M9: the fixes the output offers.
+    fixes: Vec<OfferedFix>,
+    /// M9: rendered diagnostics already shown (a lib and its tests report
+    /// the same warning).
+    seen_diagnostics: HashSet<String>,
+    /// M9: each package manifest's workspace root.
+    roots: HashMap<PathBuf, PathBuf>,
     exit: Option<Option<i32>>,
     error: Option<String>,
     focus_handle: FocusHandle,
@@ -91,6 +162,10 @@ impl RunView {
             command,
             run: None,
             lines: Vec::new(),
+            json: false,
+            fixes: Vec::new(),
+            seen_diagnostics: HashSet::new(),
+            roots: HashMap::new(),
             exit: None,
             error: None,
             focus_handle: cx.focus_handle(),
@@ -120,6 +195,10 @@ impl RunView {
             command: Command::shell("", std::path::Path::new(".")),
             run: None,
             lines: Vec::new(),
+            json: false,
+            fixes: Vec::new(),
+            seen_diagnostics: HashSet::new(),
+            roots: HashMap::new(),
             exit: None,
             error: None,
             focus_handle: cx.focus_handle(),
@@ -142,7 +221,7 @@ impl RunView {
         self.stop_process();
         self.run = None;
         self._pump = None;
-        self.lines.clear();
+        self.clear_output();
         self.exit = None;
         self.error = None;
         self._debug_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
@@ -190,7 +269,7 @@ impl RunView {
         if let Some(command) = command {
             self.command = command;
         }
-        self.lines.clear();
+        self.clear_output();
         self.exit = None;
         self.error = None;
         self.start(cx);
@@ -227,26 +306,132 @@ impl RunView {
                 .map(|l| Row {
                     kind: l.kind,
                     text: l.text.clone(),
+                    fix: None,
                 })
                 .collect();
         }
         let mut rows = vec![Row {
             kind: RunLineKind::Command,
             text: self.command.display.clone().into(),
+            fix: None,
         }];
         rows.extend(self.error.iter().map(|e| Row {
             kind: RunLineKind::Stderr,
             text: format!("Could not start: {e}").into(),
+            fix: None,
         }));
-        rows.extend(self.lines.iter().map(|(text, err)| Row {
-            kind: if *err {
-                RunLineKind::Stderr
-            } else {
-                RunLineKind::Stdout
+        rows.extend(self.lines.iter().map(|line| match line {
+            OutLine::Text(text, err) => Row {
+                kind: if *err {
+                    RunLineKind::Stderr
+                } else {
+                    RunLineKind::Stdout
+                },
+                text: text.clone(),
+                fix: None,
             },
-            text: text.clone(),
+            OutLine::Fix(ix) => {
+                let f = &self.fixes[*ix];
+                Row {
+                    kind: RunLineKind::Stdout,
+                    text: fix_row_text(&f.fix.message, &f.state).into(),
+                    fix: Some(*ix),
+                }
+            }
         }));
         rows
+    }
+
+    fn clear_output(&mut self) {
+        self.lines.clear();
+        self.fixes.clear();
+        self.seen_diagnostics.clear();
+    }
+
+    /// M9: a line of stdout under cargo's JSON messages: a diagnostic's
+    /// text and its fixes' rows, nothing for cargo's other messages, the
+    /// line itself for a program's own output.
+    fn json_line(&mut self, line: String) {
+        match cargo_messages::parse_line(&line) {
+            CargoMessage::Compiler(m) => {
+                let d = &m.diagnostic;
+                let Some(rendered) = d.rendered.as_ref() else {
+                    return;
+                };
+                if !self.seen_diagnostics.insert(rendered.clone()) {
+                    return;
+                }
+                let text = cargo_messages::strip_ansi(rendered);
+                for l in text.trim_end_matches('\n').split('\n') {
+                    self.lines.push(OutLine::Text(l.to_string().into(), true));
+                }
+                let root = self
+                    .roots
+                    .entry(m.manifest_path.clone())
+                    .or_insert_with(|| cargo_messages::workspace_root_of(&m.manifest_path))
+                    .clone();
+                for fix in d.machine_applicable_fixes() {
+                    self.lines.push(OutLine::Fix(self.fixes.len()));
+                    self.fixes.push(OfferedFix {
+                        fix,
+                        root: root.clone(),
+                        state: FixState::Offered,
+                    });
+                }
+            }
+            CargoMessage::Text(text) => self.lines.push(OutLine::Text(text.into(), false)),
+            _ => {}
+        }
+    }
+
+    /// M9: asks the workspace to apply fix `ix` (a click on its row).
+    fn request_fix(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(f) = self.fixes.get_mut(ix) else {
+            return;
+        };
+        if f.state != FixState::Offered {
+            return;
+        }
+        f.state = FixState::Applying;
+        let request = FixRequest {
+            fix: f.fix.clone(),
+            root: f.root.clone(),
+            index: ix,
+            view: cx.entity().downgrade(),
+        };
+        cx.emit(RunViewEvent::ApplyFix(request));
+        cx.notify();
+    }
+
+    /// M9: `weep/run/apply-fix`: the first fix the output still offers.
+    /// Whether there was one.
+    pub fn apply_first_fix(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.fixes.iter().position(|f| f.state == FixState::Offered) else {
+            return false;
+        };
+        self.request_fix(ix, cx);
+        true
+    }
+
+    /// M9: the workspace's answer to [`RunViewEvent::ApplyFix`].
+    pub fn fix_done(&mut self, index: usize, result: Result<(), String>, cx: &mut Context<Self>) {
+        if let Some(f) = self.fixes.get_mut(index) {
+            f.state = match result {
+                Ok(()) => FixState::Applied,
+                Err(why) => FixState::Refused(why),
+            };
+            cx.notify();
+        }
+    }
+
+    /// M9: a fix row's colour: the link while offered.
+    fn fix_color(&self, ix: usize, theme: &Theme) -> Hsla {
+        match self.fixes.get(ix).map(|f| &f.state) {
+            Some(FixState::Offered) => theme.link,
+            Some(FixState::Applied) => theme.text_positive,
+            Some(FixState::Refused(_)) => theme.text_dangerous,
+            _ => theme.text_secondary,
+        }
     }
 
     /// A row's colour: command lines in `text.secondary`, stderr in the
@@ -266,7 +451,16 @@ impl RunView {
         let wake = move || {
             let _ = tx.unbounded_send(());
         };
-        match Run::spawn(&self.command, wake) {
+        // M9: a cargo build prints its JSON messages, for the fixes.
+        let mut command = self.command.clone();
+        self.json = false;
+        if self.kind == "cargo" {
+            if let Some(args) = cargo_messages::with_json_messages(&command.args) {
+                command.args = args;
+                self.json = true;
+            }
+        }
+        match Run::spawn(&command, wake) {
             Ok(run) => {
                 self.run = Some(run);
                 self._pump = Some(Self::pump(rx, cx));
@@ -304,8 +498,9 @@ impl RunView {
         let mut go_on = true;
         for event in events {
             match event {
-                Event::Line(line) => self.lines.push((line.into(), false)),
-                Event::Stderr(line) => self.lines.push((line.into(), true)),
+                Event::Line(line) if self.json => self.json_line(line),
+                Event::Line(line) => self.lines.push(OutLine::Text(line.into(), false)),
+                Event::Stderr(line) => self.lines.push(OutLine::Text(line.into(), true)),
                 Event::Exited(code) => {
                     self.exit = Some(code);
                     cx.emit(RunViewEvent::Exited(code));
@@ -476,6 +671,15 @@ impl Render for RunView {
                 );
             }
             after_command = command;
+            // M9: a fix's row, cut at the padding, a click applying it.
+            if let Some(fix) = row.fix {
+                body.push(
+                    self.fix_row(fix, row.text, &theme, cx)
+                        .w_full()
+                        .into_any_element(),
+                );
+                continue;
+            }
             let color = Self::row_color(row.kind, &theme);
             // Each row cut at the body's right padding.
             let line = |text: SharedString| {
@@ -526,6 +730,34 @@ impl Render for RunView {
 }
 
 impl RunView {
+    /// M9: a fix's row in either skin: its text in [`RunView::fix_color`],
+    /// clickable while the fix is offered.
+    fn fix_row(
+        &self,
+        fix: usize,
+        text: SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let offered = self
+            .fixes
+            .get(fix)
+            .is_some_and(|f| f.state == FixState::Offered);
+        div()
+            .id(ElementId::NamedInteger("run-fix".into(), fix as u64))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_color(self.fix_color(fix, theme))
+            .child(text)
+            .when(offered, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme.ghost_hovered))
+                    .tooltip(Tooltip::text("Apply the compiler's suggestion"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.request_fix(fix, cx)))
+            })
+    }
+
     /// The tool in the tui skin: row 1 is the command line in the secondary
     /// colour with `[ ▶ Rerun ] [ ■ Stop ]` at its right end, a rule with
     /// the state set in (`running`, `exit 0`), then the output on the grid.
@@ -607,7 +839,7 @@ impl RunView {
         let rows_all: Vec<Row> = rows_all
             .into_iter()
             .flat_map(|row| {
-                if row.kind == RunLineKind::Command || cols == 0 {
+                if row.kind == RunLineKind::Command || cols == 0 || row.fix.is_some() {
                     return vec![row];
                 }
                 wrap_hanging(&row.text, cols)
@@ -615,6 +847,7 @@ impl RunView {
                     .map(|text| Row {
                         kind: row.kind,
                         text: text.into(),
+                        fix: None,
                     })
                     .collect()
             })
@@ -626,6 +859,12 @@ impl RunView {
         let rows: Vec<gpui::AnyElement> = rows_all
             .into_iter()
             .map(|row| {
+                if let Some(fix) = row.fix {
+                    return self
+                        .fix_row(fix, row.text, &theme, cx)
+                        .h(px(cell.h))
+                        .into_any_element();
+                }
                 div()
                     .h(px(cell.h))
                     .flex_shrink_0()

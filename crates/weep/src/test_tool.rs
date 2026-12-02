@@ -1,0 +1,2022 @@
+//! The Tests tool (M9, the tests lane; `docs/rust-tools.md`): a test run's
+//! results as a tree, fed by `weep_run::testing`. Fleet has no such tool:
+//! its form is WEEP's own, built from pieces measured elsewhere (the tree's
+//! rows and washes, the Breakpoints tool's title row, the Debug tool's
+//! toolbar buttons and splitter, the run tool's output text), and every
+//! arrangement of them here is an estimate (`docs/fleet-probe.md`, M9).
+//!
+//! - A title row: the counts by state (`9 failed` in the danger colour,
+//!   `9 passed`, `1 ignored`), the tests done of those known, the time; at
+//!   its right the buttons: Rerun, Rerun Failed, Stop, previous and next
+//!   failed test, Show Difference, Debug.
+//! - Under it a line that fills as tests end while the run goes on.
+//! - The tree: the run's row (the configuration's name), then package
+//!   (left out when there is one), test binary, modules, tests; each with
+//!   its state's icon and its time at the row's right.
+//! - Beside the tree (under it in a narrow panel) the selected row's text
+//!   in the run tool's font: a test's captured output (not while it runs),
+//!   the outputs under a module, the whole run's console for the run's row.
+//!
+//! The view owns the run's process (`weep_run::Run`), its parser and the
+//! [`TestTree`], which lives as long as the same configuration is run
+//! again, so the expanded rows and the selection, kept by node id, stay.
+//! After a run of cargo's tests through the helper a second, silent
+//! process lists the tests (`--list`), which gives each its place in the
+//! source for the jump. A run whose binaries refuse the JSON flags starts
+//! over in the text format.
+//!
+//! Keys, while the tool has the focus (read from the key events: the tool
+//! binds nothing): arrows move and fold, Enter jumps to a test (where it
+//! failed, else where it stands) or folds a group, Home and End.
+//!
+//! What a row shows, what the header says and where the keys go are plain
+//! functions, tested below.
+
+use crate::assets::icon;
+use crate::empty_state::EmptyState;
+use crate::git_tool::tui_list;
+use crate::run_tool::wrap_hanging;
+use crate::rust_tools::{ToolEvent, ToolShell};
+use crate::settings::AppSettings;
+use crate::skin::{self, Cell, RowScroll, Skin};
+use crate::theme::{Metrics, Theme};
+use crate::tooltip::Tooltip;
+use futures::channel::mpsc::{unbounded, UnboundedReceiver};
+use futures::StreamExt;
+use gpui::{
+    div, prelude::*, px, relative, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle,
+    Focusable, Hsla, KeyDownEvent, Render, ScrollHandle, SharedString, Task, Window,
+};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use weep_run::testing::{
+    failure, BinaryKind, Comparison, Counts, FailedTest, NodeId, NodeKind, Parser, Reporting,
+    Rerun, State, Stream, TestEvent, TestPlan, TestTree, Tool as TestRunner,
+};
+use weep_run::{Command, Event, Run, RunConfig};
+
+/// The tree's share of the tool's width beside the output (estimate).
+const TREE_SHARE: f32 = 0.4;
+/// Narrower than this many pixels at zoom 1 (cells in the tui skin), the
+/// output goes under the tree (estimate).
+const STACK_BELOW: f32 = 560.;
+const TUI_STACK_BELOW: usize = 64;
+
+/// What the tool asks of the workspace besides [`ToolEvent`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum TestToolEvent {
+    /// Open the file at the 1-based line and column.
+    Jump {
+        path: PathBuf,
+        line: u32,
+        column: u32,
+    },
+    /// `run/test/show-comparison-failure` for the selected test.
+    Compare,
+    /// Debug this configuration (one test of the run). Boxed: a
+    /// configuration is far larger than the other variants.
+    Debug(Box<RunConfig>),
+}
+
+// ---- the plain part ----------------------------------------------------------
+
+/// One row of the tree as shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: NodeId,
+    pub depth: usize,
+    /// `None` for a test; else whether its children are shown.
+    pub expanded: Option<bool>,
+    pub name: String,
+    pub state: State,
+    pub time: Option<Duration>,
+}
+
+/// The rows to show: the run's own row named `title`, and under it the
+/// tree without the rows inside a collapsed one. A single package's row
+/// is left out: its binaries stand right under the run.
+pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> Vec<Row> {
+    fn walk(
+        tree: &TestTree,
+        id: NodeId,
+        depth: usize,
+        collapsed: &HashSet<NodeId>,
+        out: &mut Vec<Row>,
+    ) {
+        let node = tree.node(id);
+        let test = node.kind == NodeKind::Test;
+        let open = !collapsed.contains(&id);
+        out.push(Row {
+            id,
+            depth,
+            expanded: (!test).then_some(open),
+            name: node.name.clone(),
+            state: node.state,
+            time: tree.duration(id),
+        });
+        if !test && open {
+            for child in tree.children(id) {
+                walk(tree, *child, depth + 1, collapsed, out);
+            }
+        }
+    }
+    let root = tree.root();
+    let open = !collapsed.contains(&root);
+    let empty = tree.counts().total() == 0;
+    let mut out = vec![Row {
+        id: root,
+        depth: 0,
+        expanded: Some(open),
+        name: title.to_string(),
+        // An empty tree's counts say "passed" of nothing.
+        state: if empty {
+            State::Queued
+        } else {
+            tree.node(root).state
+        },
+        time: tree.duration(root),
+    }];
+    if !open {
+        return out;
+    }
+    let top = tree.children(root);
+    let lone_package = top.len() == 1 && tree.node(top[0]).kind == NodeKind::Package;
+    let top = if lone_package {
+        tree.children(top[0])
+    } else {
+        top
+    };
+    for child in top {
+        walk(tree, *child, 1, collapsed, &mut out);
+    }
+    out
+}
+
+/// A time as a row shows it: `0 ms`, `12 ms`, `1.25 s`, `2 m 05 s`.
+pub fn format_duration(time: Duration) -> String {
+    let ms = time.as_millis();
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else if ms < 60_000 {
+        format!("{:.2} s", time.as_secs_f64())
+    } else {
+        let secs = time.as_secs();
+        format!("{} m {:02} s", secs / 60, secs % 60)
+    }
+}
+
+/// How a part of the header reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Bad,
+    Good,
+    Dim,
+}
+
+/// The header's counts, the states that have tests only: `9 failed`,
+/// `9 passed`, `1 ignored`, `2 stopped`.
+pub fn summary(counts: &Counts) -> Vec<(String, Tone)> {
+    [
+        (counts.failed, "failed", Tone::Bad),
+        (counts.passed, "passed", Tone::Good),
+        (counts.ignored, "ignored", Tone::Dim),
+        (counts.stopped, "stopped", Tone::Dim),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, word, tone)| (format!("{n} {word}"), tone))
+    .collect()
+}
+
+/// The tests that reached an end, of those the run has: what the tree
+/// knows, or what the binaries announced when that is more.
+pub fn progress(counts: &Counts, announced: usize) -> (usize, usize) {
+    let done = counts.done();
+    (done, counts.total().max(announced).max(done))
+}
+
+/// The header's last words: `12 of 19 tests`, `19 tests`, with the time.
+pub fn totals(counts: &Counts, announced: usize, running: bool, time: Option<Duration>) -> String {
+    let (done, total) = progress(counts, announced);
+    let tests = |n: usize| if n == 1 { "test" } else { "tests" };
+    let mut text = if running {
+        format!("{done} of {total} {}", tests(total))
+    } else {
+        format!("{total} {}", tests(total))
+    };
+    if let Some(time) = time {
+        text.push_str(", ");
+        // A running clock in tenths, not in milliseconds.
+        if running {
+            text.push_str(&format!("{:.1} s", time.as_secs_f64()));
+        } else {
+            text.push_str(&format_duration(time));
+        }
+    }
+    text
+}
+
+/// The row `delta` rows from the selected one, kept inside the list; the
+/// first row when nothing is selected.
+pub fn moved(rows: &[Row], selected: Option<NodeId>, delta: isize) -> Option<NodeId> {
+    if rows.is_empty() {
+        return None;
+    }
+    let at = rows.iter().position(|r| Some(r.id) == selected);
+    let to = match at {
+        Some(at) => (at as isize + delta).clamp(0, rows.len() as isize - 1),
+        None => 0,
+    };
+    rows.get(to.max(0) as usize).map(|r| r.id)
+}
+
+/// The next failed test after the selected row (before it, going back),
+/// around the end; `tests` are the tree's tests in row order.
+pub fn next_failed(
+    tests: &[(NodeId, State)],
+    selected: Option<NodeId>,
+    forward: bool,
+) -> Option<NodeId> {
+    let n = tests.len();
+    let at = tests.iter().position(|(id, _)| Some(*id) == selected);
+    let order: Vec<usize> = match (at, forward) {
+        (Some(at), true) => (1..=n).map(|d| (at + d) % n).collect(),
+        (Some(at), false) => (1..=n).map(|d| (at + n - d) % n).collect(),
+        (None, true) => (0..n).collect(),
+        (None, false) => (0..n).rev().collect(),
+    };
+    order
+        .into_iter()
+        .map(|ix| tests[ix])
+        .find(|(_, state)| *state == State::Failed)
+        .map(|(id, _)| id)
+}
+
+/// How a line of the output pane reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutKind {
+    Plain,
+    /// The tool's own words, a test's name over its output.
+    Dim,
+    /// stderr of the run's console.
+    Error,
+}
+
+/// What the output pane shows for a node: a test's state in words where
+/// it has no result, its output, libtest's note; for a group the outputs
+/// of the tests under it, each under its name.
+pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
+    let node = tree.node(id);
+    let Some(test) = &node.test else {
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = tree.children(id).iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let node = tree.node(id);
+            match &node.test {
+                Some(test) if node.state != State::Running && !test.output.is_empty() => {
+                    out.push((test.full_name.clone(), OutKind::Dim));
+                    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+                    out.push((String::new(), OutKind::Plain));
+                }
+                Some(_) => {}
+                None => stack.extend(tree.children(id).iter().rev()),
+            }
+        }
+        if out.is_empty() {
+            out.push(("No output".to_string(), OutKind::Dim));
+        }
+        return out;
+    };
+    let words = match node.state {
+        // The output there is the last run's until the result comes.
+        State::Running => return vec![("Running".to_string(), OutKind::Dim)],
+        State::Queued => Some("Not run yet".to_string()),
+        State::Stopped => Some("The run ended before the test did".to_string()),
+        State::Ignored => Some(match &test.message {
+            Some(why) => format!("Ignored: {why}"),
+            None => "Ignored".to_string(),
+        }),
+        State::Passed | State::Failed => None,
+    };
+    let mut out: Vec<(String, OutKind)> = words.into_iter().map(|w| (w, OutKind::Dim)).collect();
+    if let Some(bench) = &test.bench {
+        out.push((
+            format!("{:.2} ns/iter (+/- {:.2})", bench.median, bench.deviation),
+            OutKind::Plain,
+        ));
+    }
+    out.extend(test.output.lines().map(|l| (l.to_string(), OutKind::Plain)));
+    if node.state != State::Ignored {
+        out.extend(test.message.iter().map(|m| (m.clone(), OutKind::Dim)));
+    }
+    if out.is_empty() {
+        out.push(("No output".to_string(), OutKind::Dim));
+    }
+    out
+}
+
+/// The configuration that debugs one test of the run whose own command
+/// is `origin`: `cargo test` narrowed to the test's package, target and
+/// exact name, which the debugger builds and launches. `None` where no
+/// executable is left to launch (a doctest) or the run is not cargo's
+/// own tests.
+pub fn debug_config(origin: &Command, test: &FailedTest) -> Option<RunConfig> {
+    if matches!(test.kind, BinaryKind::Doc | BinaryKind::Unknown) || test.package.is_none() {
+        return None;
+    }
+    let plan = TestPlan::new(origin, &Default::default())?;
+    if plan.tool != TestRunner::Test {
+        return None;
+    }
+    let one = plan.rerun_failed(std::slice::from_ref(test))?.source;
+    Some(RunConfig {
+        name: format!("test {}", test.name),
+        kind: "cargo".into(),
+        program: None,
+        args: Vec::new(),
+        cargo_args: one.args,
+        working_dir: Some(one.cwd.to_string_lossy().into_owned()),
+        environment: one.env.into_iter().collect(),
+        environment_file: None,
+        depends_on: Vec::new(),
+        allow_parallel_run: false,
+        rest: Default::default(),
+        line: None,
+    })
+}
+
+/// The two sides as a diff shows them: strings as their text, anything
+/// else as printed.
+pub fn comparison_texts(comparison: &Comparison) -> (String, String) {
+    match (
+        failure::unquoted(&comparison.left),
+        failure::unquoted(&comparison.right),
+    ) {
+        (Some(left), Some(right)) => (left, right),
+        _ => (comparison.left.clone(), comparison.right.clone()),
+    }
+}
+
+// ---- the view ----------------------------------------------------------------
+
+/// A process of the tool with the parser of its lines.
+struct Proc {
+    run: Run,
+    parser: Parser,
+    _pump: Task<()>,
+}
+
+/// The run the tool shows.
+struct Session {
+    /// The configuration's name: the run's row.
+    name: String,
+    /// The configuration's own command, before `weep.tests.runner`.
+    origin: Command,
+    /// The whole configuration's run.
+    base: TestPlan,
+    /// What runs now: `base`, its failed tests, or its text fallback.
+    plan: TestPlan,
+}
+
+pub struct TestTool {
+    shell: ToolShell,
+    tree: TestTree,
+    session: Option<Session>,
+    run: Option<Proc>,
+    /// The silent `--list` after a run.
+    lister: Option<Proc>,
+    /// The run's console: the lines that are no events, stderr's marked.
+    console: Vec<(SharedString, bool)>,
+    /// The process ended with this code (`None` inside: a signal).
+    exit: Option<Option<i32>>,
+    error: Option<String>,
+    /// Stop was pressed.
+    stopping: bool,
+    /// The run fell back to the text format already.
+    fell_back: bool,
+    started: Option<Instant>,
+    elapsed: Option<Duration>,
+    /// Tests the binaries said they run.
+    announced: usize,
+    selected: Option<NodeId>,
+    collapsed: HashSet<NodeId>,
+    /// Bring the selected row into view at the next frame.
+    reveal: bool,
+    tree_scroll: ScrollHandle,
+    out_scroll: ScrollHandle,
+    tui_tree_scroll: RowScroll,
+    tui_out_scroll: RowScroll,
+    /// The tool's and the output pane's widths as last laid out.
+    width: Rc<std::cell::Cell<f32>>,
+    out_width: Rc<std::cell::Cell<f32>>,
+    _clock: Option<Task<()>>,
+}
+
+impl EventEmitter<ToolEvent> for TestTool {}
+impl EventEmitter<TestToolEvent> for TestTool {}
+
+impl Focusable for TestTool {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.shell.focus_handle()
+    }
+}
+
+impl Drop for TestTool {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The tool with nothing to show.
+fn nothing() -> EmptyState {
+    EmptyState {
+        icon: "weep/tests",
+        glyph: "✓",
+        title: "Tests",
+        description: "Run a test configuration or a test's run icon to see the results here",
+        button: None,
+    }
+}
+
+impl TestTool {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The tests do not outlive WEEP.
+        cx.on_app_quit(|this: &mut Self, _| {
+            this.kill();
+            async {}
+        })
+        .detach();
+        TestTool {
+            shell: ToolShell::new(cx),
+            tree: TestTree::new(),
+            session: None,
+            run: None,
+            lister: None,
+            console: Vec::new(),
+            exit: None,
+            error: None,
+            stopping: false,
+            fell_back: false,
+            started: None,
+            elapsed: None,
+            announced: 0,
+            selected: None,
+            collapsed: HashSet::new(),
+            reveal: false,
+            tree_scroll: ScrollHandle::new(),
+            out_scroll: ScrollHandle::new(),
+            tui_tree_scroll: RowScroll::default(),
+            tui_out_scroll: RowScroll::default(),
+            width: Default::default(),
+            out_width: Default::default(),
+            _clock: None,
+        }
+    }
+
+    /// The focus, the tui grid and the tui scroll bars (`rust_tools.rs`).
+    pub fn shell(&self) -> &ToolShell {
+        &self.shell
+    }
+
+    fn kill(&self) {
+        for process in self.run.iter().chain(self.lister.iter()) {
+            process.run.kill();
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.run.as_ref().is_some_and(|p| !p.run.exited())
+    }
+
+    /// Ends the run's processes without a word, as the app quits or the
+    /// tool's window closes (`workspace/closing.rs`; a run tab's
+    /// `stop_process`).
+    pub fn stop_process(&self) {
+        self.kill();
+    }
+
+    /// Runs configuration `name`: `origin` is its own command and `plan`
+    /// what starts for it. The same name again keeps the tree, and with
+    /// it the rows' ids; another configuration starts a new one.
+    pub fn start(&mut self, name: String, origin: Command, plan: TestPlan, cx: &mut Context<Self>) {
+        let same = self.session.as_ref().is_some_and(|s| s.name == name);
+        if !same {
+            self.tree = TestTree::new();
+            self.selected = None;
+            self.collapsed.clear();
+        }
+        self.session = Some(Session {
+            name,
+            origin,
+            base: plan.clone(),
+            plan,
+        });
+        self.fell_back = false;
+        self.begin(Rerun::All, cx);
+    }
+
+    /// The whole configuration again.
+    pub fn rerun(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        session.plan = session.base.clone();
+        self.fell_back = false;
+        self.begin(Rerun::All, cx);
+    }
+
+    /// `weep/tests/rerun-failed`: the last run's failed tests only.
+    pub fn rerun_failed(&mut self, cx: &mut Context<Self>) {
+        let failed = self.tree.failed();
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        // From the plan that last ran, which may be the text fallback.
+        let from = if self.fell_back {
+            session.base.human()
+        } else {
+            session.base.clone()
+        };
+        let Some(plan) = from.rerun_failed(&failed) else {
+            return;
+        };
+        session.plan = plan;
+        self.begin(Rerun::Failed, cx);
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.running() {
+            self.stopping = true;
+            self.kill();
+            cx.notify();
+        }
+    }
+
+    /// Whether there is anything to rerun, and failed tests among it.
+    pub fn can_rerun(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn can_rerun_failed(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.base.tool != TestRunner::Bench)
+            && !self.running()
+            && self.tree.counts().failed > 0
+    }
+
+    /// The failed comparison to show for `run/test/show-comparison-failure`:
+    /// the selected test's, else the first failed test's that has one;
+    /// with the test's name.
+    pub fn comparison(&self) -> Option<(String, Comparison)> {
+        let of = |id: NodeId| {
+            let comparison = self.tree.failure(id)?.comparison?;
+            let name = self.tree.node(id).test.as_ref()?.full_name.clone();
+            Some((name, comparison))
+        };
+        self.selected
+            .and_then(of)
+            .or_else(|| self.tree.tests().into_iter().find_map(of))
+    }
+
+    /// The selected test as a configuration to debug.
+    fn debug_selected(&self) -> Option<RunConfig> {
+        let id = self.selected?;
+        let node = self.tree.node(id);
+        let binary = &self.tree.binary_of(id)?.info;
+        let test = FailedTest {
+            package: binary.package.clone(),
+            binary: binary.name.clone(),
+            kind: binary.kind,
+            name: node.test.as_ref()?.full_name.clone(),
+        };
+        debug_config(&self.session.as_ref()?.origin, &test)
+    }
+
+    fn begin(&mut self, rerun: Rerun, cx: &mut Context<Self>) {
+        self.kill();
+        self.run = None;
+        self.lister = None;
+        self.console.clear();
+        self.exit = None;
+        self.error = None;
+        self.stopping = false;
+        self.announced = 0;
+        self.elapsed = None;
+        self.started = Some(Instant::now());
+        self.tui_out_scroll.reset();
+        let Some(plan) = self.session.as_ref().map(|s| s.plan.clone()) else {
+            return;
+        };
+        self.tree.begin_run(rerun);
+        self.console
+            .push((plan.source.display.clone().into(), false));
+        match self.spawn(&plan, false, cx) {
+            Ok(process) => {
+                self.run = Some(process);
+                self._clock = Some(cx.spawn(async move |this, cx| loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let running = this.update(cx, |view, cx| {
+                        cx.notify();
+                        view.running()
+                    });
+                    if !matches!(running, Ok(true)) {
+                        break;
+                    }
+                }));
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.exit = Some(None);
+                self.elapsed = Some(Duration::ZERO);
+                self.tree.finish_run(false);
+            }
+        }
+        if self.selected.is_none() {
+            self.selected = Some(self.tree.root());
+        }
+        cx.notify();
+    }
+
+    fn spawn(
+        &self,
+        plan: &TestPlan,
+        listing: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Proc, String> {
+        let (tx, rx) = unbounded::<()>();
+        let run = Run::spawn(&plan.command, move || {
+            let _ = tx.unbounded_send(());
+        })?;
+        Ok(Proc {
+            run,
+            parser: plan.parser(),
+            _pump: Self::pump(rx, listing, cx),
+        })
+    }
+
+    /// Drains a process's events whenever its threads wake the view.
+    fn pump(mut rx: UnboundedReceiver<()>, listing: bool, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                let go_on = this.update(cx, |view, cx| view.drain(listing, cx));
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn drain(&mut self, listing: bool, cx: &mut Context<Self>) -> bool {
+        let slot = if listing {
+            &mut self.lister
+        } else {
+            &mut self.run
+        };
+        let Some(process) = slot else {
+            return false;
+        };
+        let lines = process.run.poll();
+        if lines.is_empty() {
+            return true;
+        }
+        let mut events = Vec::new();
+        let mut exit = None;
+        for line in lines {
+            match line {
+                Event::Line(line) => events.extend(process.parser.feed(Stream::Stdout, &line)),
+                Event::Stderr(line) => events.extend(process.parser.feed(Stream::Stderr, &line)),
+                Event::Exited(code) => {
+                    events.extend(process.parser.finish());
+                    exit = Some(code);
+                }
+            }
+        }
+        for event in events {
+            match event {
+                // A listing's own lines are nobody's to read.
+                TestEvent::Text { .. } if listing => {}
+                TestEvent::Text { stream, line } => {
+                    self.console.push((line.into(), stream == Stream::Stderr))
+                }
+                event => {
+                    if let TestEvent::SuiteStarted { test_count, .. } = &event {
+                        self.announced += test_count;
+                    }
+                    self.tree.apply(&event);
+                }
+            }
+        }
+        if let Some(code) = exit {
+            if listing {
+                self.lister = None;
+            } else {
+                self.ended(code, cx);
+            }
+        }
+        cx.notify();
+        exit.is_none()
+    }
+
+    /// The run's process ended.
+    fn ended(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+        self.tree.finish_run(!self.stopping);
+        self.exit = Some(code);
+        self.elapsed = self.started.map(|s| s.elapsed());
+        let Some((plan, base)) = self
+            .session
+            .as_ref()
+            .map(|s| (s.plan.clone(), s.base.clone()))
+        else {
+            return;
+        };
+        // The binaries would not speak JSON: the same run as text.
+        if self.tree.json_refused()
+            && !self.fell_back
+            && !self.stopping
+            && plan.reporting == Reporting::Json
+        {
+            self.fell_back = true;
+            if let Some(session) = &mut self.session {
+                session.plan = plan.human();
+            }
+            let mut console = std::mem::take(&mut self.console);
+            self.begin(Rerun::All, cx);
+            console.push((
+                "The test binaries refused libtest's JSON flags; running again in the text format."
+                    .into(),
+                false,
+            ));
+            console.push((SharedString::default(), false));
+            console.append(&mut self.console);
+            self.console = console;
+            return;
+        }
+        // Where each test stands, for the jump.
+        if plan == base && !self.stopping && self.tree.build_ok() == Some(true) {
+            if let Some(list) = base.list() {
+                self.lister = self.spawn(&list, true, cx).ok();
+            }
+        }
+        // A finished run with failures shows the first of them.
+        let root = self.tree.root();
+        let gone = self
+            .selected
+            .is_some_and(|id| id != root && self.tree.find(&self.tree.key(id)).is_none());
+        if self.selected.is_none() || self.selected == Some(root) || gone {
+            self.selected = next_failed(&self.test_states(), None, true).or(Some(root));
+            self.reveal = true;
+        }
+    }
+
+    fn test_states(&self) -> Vec<(NodeId, State)> {
+        self.tree
+            .tests()
+            .into_iter()
+            .map(|id| (id, self.tree.node(id).state))
+            .collect()
+    }
+
+    fn title(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        tree_rows(&self.tree, &self.title(), &self.collapsed)
+    }
+
+    fn time(&self) -> Option<Duration> {
+        if self.running() {
+            self.started.map(|s| s.elapsed())
+        } else {
+            self.elapsed
+        }
+    }
+
+    fn select(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self.out_scroll = ScrollHandle::new();
+            self.tui_out_scroll.reset();
+        }
+        self.reveal = true;
+        cx.notify();
+    }
+
+    fn toggle(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+        cx.notify();
+    }
+
+    /// Enter and the double click: a test's place, a group's fold.
+    fn open(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.tree.node(id).kind != NodeKind::Test {
+            self.toggle(id, cx);
+            return;
+        }
+        if let Some((path, line, column)) = self.tree.jump(id) {
+            cx.emit(TestToolEvent::Jump { path, line, column });
+        }
+    }
+
+    fn click(&mut self, id: NodeId, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell.focus_handle().focus(window, cx);
+        self.select(id, cx);
+        if count == 2 {
+            self.open(id, cx);
+        }
+    }
+
+    /// Selects a test wherever it is, its rows unfolded above it.
+    fn show(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let mut at = self.tree.node(id).parent;
+        while let Some(up) = at {
+            self.collapsed.remove(&up);
+            at = self.tree.node(up).parent;
+        }
+        self.select(id, cx);
+    }
+
+    fn go_failed(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(id) = next_failed(&self.test_states(), self.selected, forward) {
+            self.show(id, cx);
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        let m = &keys.modifiers;
+        if m.control || m.alt || m.platform || m.function {
+            return;
+        }
+        let rows = self.rows();
+        let Some(selected) = self.selected.or(rows.first().map(|r| r.id)) else {
+            return;
+        };
+        let row = rows.iter().find(|r| r.id == selected);
+        let to = |delta: isize| moved(&rows, Some(selected), delta);
+        match keys.key.as_str() {
+            "up" => self.select(to(-1).unwrap_or(selected), cx),
+            "down" => self.select(to(1).unwrap_or(selected), cx),
+            "pageup" => self.select(to(-10).unwrap_or(selected), cx),
+            "pagedown" => self.select(to(10).unwrap_or(selected), cx),
+            "home" => self.select(to(isize::MIN / 2).unwrap_or(selected), cx),
+            "end" => self.select(to(isize::MAX / 2).unwrap_or(selected), cx),
+            "left" => match row.and_then(|r| r.expanded) {
+                Some(true) => self.toggle(selected, cx),
+                // A test or a folded group: up to its parent's row.
+                _ => {
+                    let parent = (0..rows.len())
+                        .rev()
+                        .skip_while(|ix| rows[*ix].id != selected)
+                        .find(|ix| row.is_some_and(|r| rows[*ix].depth < r.depth));
+                    if let Some(ix) = parent {
+                        self.select(rows[ix].id, cx);
+                    }
+                }
+            },
+            "right" => match row.and_then(|r| r.expanded) {
+                Some(false) => self.toggle(selected, cx),
+                Some(true) => self.select(to(1).unwrap_or(selected), cx),
+                None => {}
+            },
+            "enter" => self.open(selected, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The output pane's lines for the selected row.
+    fn output(&self) -> Vec<(SharedString, OutKind)> {
+        let root = self.tree.root();
+        match self.selected {
+            Some(id) if id != root => node_output(&self.tree, id)
+                .into_iter()
+                .map(|(text, kind)| (text.into(), kind))
+                .collect(),
+            _ => {
+                let mut lines: Vec<(SharedString, OutKind)> = Vec::new();
+                for (ix, (text, err)) in self.console.iter().enumerate() {
+                    let kind = match (ix, err) {
+                        // The command line, as the run tool shows its own.
+                        (0, _) => OutKind::Dim,
+                        (_, true) => OutKind::Error,
+                        (_, false) => OutKind::Plain,
+                    };
+                    lines.push((text.clone(), kind));
+                }
+                if let Some(error) = &self.error {
+                    lines.push((format!("Could not start: {error}").into(), OutKind::Error));
+                }
+                lines
+            }
+        }
+    }
+
+    /// How the run stands, in a word, for the tui rule.
+    fn state_word(&self, theme: &Theme) -> (String, Hsla) {
+        if self.running() {
+            return ("running".into(), theme.text_secondary);
+        }
+        if self.error.is_some() {
+            return ("could not start".into(), theme.text_dangerous);
+        }
+        match (self.stopping, self.exit) {
+            (true, Some(_)) => ("stopped".into(), theme.text_dangerous),
+            (_, Some(Some(0))) => ("passed".into(), theme.text_positive),
+            (_, Some(Some(_))) if self.tree.counts().failed > 0 => {
+                ("failed".into(), theme.text_dangerous)
+            }
+            (_, Some(Some(code))) => (format!("exit {code}"), theme.text_dangerous),
+            (_, Some(None)) => ("killed".into(), theme.text_dangerous),
+            (_, None) => (String::new(), theme.text_secondary),
+        }
+    }
+}
+
+/// The toolbar's buttons, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Rerun,
+    RerunFailed,
+    Stop,
+    Previous,
+    Next,
+    Compare,
+    Debug,
+}
+
+impl Button {
+    const ALL: [Button; 7] = [
+        Button::Rerun,
+        Button::RerunFailed,
+        Button::Stop,
+        Button::Previous,
+        Button::Next,
+        Button::Compare,
+        Button::Debug,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Button::Rerun => "tests-rerun",
+            Button::RerunFailed => "tests-rerun-failed",
+            Button::Stop => "tests-stop",
+            Button::Previous => "tests-previous",
+            Button::Next => "tests-next",
+            Button::Compare => "tests-compare",
+            Button::Debug => "tests-debug",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Button::Rerun => "Rerun",
+            Button::RerunFailed => "Rerun Failed Tests",
+            Button::Stop => "Stop",
+            Button::Previous => "Previous Failed Test",
+            Button::Next => "Next Failed Test",
+            Button::Compare => "Show Difference",
+            Button::Debug => "Debug Test",
+        }
+    }
+
+    /// The icon and its colour when the button is on.
+    fn icon(self, theme: &Theme) -> (&'static str, Hsla) {
+        match self {
+            Button::Rerun => ("expui/run/rerun", theme.icon_primary),
+            Button::RerunFailed => ("expui/run/rerun", theme.icon_red),
+            Button::Stop => ("expui/run/stop", theme.icon_red),
+            Button::Previous => ("weep/arrow-up", theme.icon_primary),
+            Button::Next => ("weep/arrow-down", theme.icon_primary),
+            Button::Compare => ("weep/diff", theme.icon_primary),
+            Button::Debug => ("expui/run/debug", theme.icon_primary),
+        }
+    }
+
+    /// The tui skin's label.
+    fn label(self) -> &'static str {
+        match self {
+            Button::Rerun => "▶ Rerun",
+            Button::RerunFailed => "▶ Failed",
+            Button::Stop => "■ Stop",
+            Button::Previous => "↑",
+            Button::Next => "↓",
+            Button::Compare => "± Diff",
+            Button::Debug => "● Debug",
+        }
+    }
+}
+
+impl TestTool {
+    fn enabled(&self, button: Button) -> bool {
+        let failed = self.tree.counts().failed > 0;
+        match button {
+            Button::Rerun => self.can_rerun(),
+            Button::RerunFailed => self.can_rerun_failed(),
+            Button::Stop => self.running(),
+            Button::Previous | Button::Next => failed,
+            Button::Compare => self
+                .selected
+                .and_then(|id| self.tree.failure(id))
+                .is_some_and(|f| f.comparison.is_some()),
+            Button::Debug => self.debug_selected().is_some(),
+        }
+    }
+
+    fn press(&mut self, button: Button, cx: &mut Context<Self>) {
+        if !self.enabled(button) {
+            return;
+        }
+        match button {
+            Button::Rerun => self.rerun(cx),
+            Button::RerunFailed => self.rerun_failed(cx),
+            Button::Stop => self.stop(cx),
+            Button::Previous => self.go_failed(false, cx),
+            Button::Next => self.go_failed(true, cx),
+            Button::Compare => cx.emit(TestToolEvent::Compare),
+            Button::Debug => {
+                if let Some(config) = self.debug_selected() {
+                    cx.emit(TestToolEvent::Debug(Box::new(config)));
+                }
+            }
+        }
+    }
+}
+
+/// A state's icon and colour (the Fleet skin): a check, a cross, a ring
+/// for what has not run. Estimates all.
+fn state_icon(state: State, theme: &Theme) -> (&'static str, Hsla) {
+    match state {
+        // gpui paints an icon as a one-colour mask, so expui's filled
+        // status discs would lose their marks: the marks alone.
+        State::Passed => ("weep/check", theme.icon_green),
+        State::Failed => ("expui/general/close", theme.icon_red),
+        State::Running => ("expui/general/refresh", theme.icon_blue),
+        State::Ignored => ("expui/general/hide", theme.icon_secondary),
+        State::Queued => ("weep/circle", theme.icon_secondary),
+        State::Stopped => ("expui/run/stop", theme.icon_secondary),
+    }
+}
+
+/// A state's glyph and colour (the tui skin).
+fn state_glyph(state: State, theme: &Theme) -> (&'static str, Hsla) {
+    match state {
+        State::Passed => ("✓", theme.text_positive),
+        State::Failed => ("×", theme.text_dangerous),
+        State::Running => ("●", theme.link),
+        State::Ignored => ("○", theme.text_secondary),
+        State::Queued => ("·", theme.text_secondary),
+        State::Stopped => ("■", theme.text_secondary),
+    }
+}
+
+fn tone_color(tone: Tone, theme: &Theme) -> Hsla {
+    match tone {
+        Tone::Bad => theme.text_dangerous,
+        Tone::Good => theme.text_positive,
+        Tone::Dim => theme.text_secondary,
+    }
+}
+
+fn out_color(kind: OutKind, theme: &Theme) -> Hsla {
+    match kind {
+        OutKind::Plain => theme.text_primary,
+        OutKind::Dim => theme.text_secondary,
+        // The run tool's stderr.
+        OutKind::Error => theme.terminal_fg[1],
+    }
+}
+
+/// Measures its parent's width into `width` while painting.
+fn measure_width(width: &Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    let width = width.clone();
+    gpui::canvas(
+        move |bounds, window, _| {
+            let w = f32::from(bounds.size.width);
+            if (width.get() - w).abs() > 0.01 {
+                width.set(w);
+                skin::redraw(window);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+impl Render for TestTool {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = self
+            .shell
+            .root("TestTool", cx)
+            .on_key_down(cx.listener(Self::key));
+        if self.session.is_none() {
+            let empty = self.shell.empty(nothing(), cx);
+            return root.child(empty);
+        }
+        let rows = self.rows();
+        if self.selected.is_none() {
+            self.selected = rows.first().map(|r| r.id);
+        }
+        let body = if Skin::current(cx) == Skin::Tui {
+            self.render_tui(rows, window, cx)
+        } else {
+            self.render_fleet(rows, window, cx)
+        };
+        root.child(body)
+    }
+}
+
+impl TestTool {
+    fn render_fleet(
+        &mut self,
+        rows: Vec<Row>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let focused = self.shell.focus_handle().is_focused(window);
+        let entity = cx.entity();
+        let running = self.running();
+        let counts = self.tree.counts();
+
+        // The title row: the Breakpoints tool's, with the Debug tool's
+        // toolbar buttons at its right.
+        let mut words: Vec<AnyElement> = Vec::new();
+        for (text, tone) in summary(&counts) {
+            words.push(
+                div()
+                    .mr(px(m.debug_toolbar_gap))
+                    .text_color(tone_color(tone, &theme))
+                    .child(SharedString::from(text))
+                    .into_any_element(),
+            );
+        }
+        words.push(
+            div()
+                .text_color(theme.text_secondary)
+                .child(SharedString::from(totals(
+                    &counts,
+                    self.announced,
+                    running,
+                    self.time(),
+                )))
+                .into_any_element(),
+        );
+        let buttons: Vec<AnyElement> = Button::ALL
+            .into_iter()
+            .map(|button| {
+                let on = self.enabled(button);
+                let (path, color) = button.icon(&theme);
+                let press = entity.clone();
+                div()
+                    .id(button.id())
+                    .size(px(m.debug_toolbar_button))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(m.button_radius))
+                    .tooltip(Tooltip::text(button.tooltip()))
+                    .when(on, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .on_click(move |_, _, cx| {
+                                press.update(cx, |this, cx| this.press(button, cx));
+                            })
+                    })
+                    .child(icon(
+                        path,
+                        m.icon_size,
+                        if on { color } else { theme.text_disabled },
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let header = div()
+            .flex_shrink_0()
+            .mt(px(m.breakpoints_top))
+            .mx(px(m.panel_pad_x))
+            .h(px(m.breakpoints_header))
+            .pl(px(m.debug_row_pad))
+            .pr(px(m.debug_row_pad))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .text_size(px(m.ui_font_size))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .children(words),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .gap(px(m.debug_toolbar_gap))
+                    .children(buttons),
+            );
+
+        // The Debug tool's splitter as the line the run fills.
+        let (done, total) = progress(&counts, self.announced);
+        let share = if total == 0 {
+            0.
+        } else {
+            done as f32 / total as f32
+        };
+        let bar = div()
+            .flex_shrink_0()
+            .h(px(m.debug_splitter))
+            .mx(px(m.panel_pad_x))
+            .bg(theme.background_primary)
+            .when(running, |d| {
+                d.child(div().h_full().w(relative(share)).bg(if counts.failed > 0 {
+                    theme.icon_red
+                } else {
+                    theme.icon_green
+                }))
+            });
+
+        if self.reveal {
+            self.reveal = false;
+            if let Some(ix) = rows.iter().position(|r| Some(r.id) == self.selected) {
+                self.tree_scroll.scroll_to_item(ix);
+            }
+        }
+        let selected_id = self.selected;
+        let tree_rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let selected = Some(row.id) == selected_id;
+                let id = row.id;
+                let click = entity.clone();
+                let fold = entity.clone();
+                let chevron = div()
+                    .id(ElementId::NamedInteger("tests-fold".into(), ix as u64))
+                    .size(px(m.icon_size))
+                    .flex_shrink_0()
+                    .when_some(row.expanded, |d, open| {
+                        d.child(icon(
+                            if open {
+                                "expui/general/chevronDown"
+                            } else {
+                                "expui/general/chevronRight"
+                            },
+                            m.icon_size,
+                            theme.icon_primary,
+                        ))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            fold.update(cx, |this, cx| this.toggle(id, cx));
+                        })
+                    });
+                let (path, color) = state_icon(row.state, &theme);
+                div()
+                    .id(ElementId::NamedInteger("tests-row".into(), ix as u64))
+                    .h(px(m.tree_row_height))
+                    .flex_shrink_0()
+                    .py(px(m.tree_row_inset))
+                    .on_click(move |e, window, cx| {
+                        let count = e.click_count();
+                        click.update(cx, |this, cx| this.click(id, count, window, cx));
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .pl(px(m.debug_row_pad + row.depth as f32 * m.tree_indent))
+                            .pr(px(m.debug_row_pad))
+                            .flex()
+                            .items_center()
+                            .gap(px(m.debug_chevron_gap))
+                            .rounded(px(m.tree_row_radius))
+                            .cursor_pointer()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .when(selected && focused, |d| d.bg(theme.list_bg_focused))
+                            .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
+                            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                            .child(chevron)
+                            .child(icon(path, m.icon_size, color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.list_text)
+                                    .child(SharedString::from(row.name)),
+                            )
+                            .when_some(row.time, |d, time| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(theme.list_text_secondary)
+                                        .child(SharedString::from(format_duration(time))),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let zoom = m.zoom.max(0.01);
+        let stacked = self.width.get() > 0. && self.width.get() / zoom < STACK_BELOW;
+        let tree = div()
+            .id("tests-tree")
+            .min_w_0()
+            .min_h_0()
+            .px(px(m.panel_pad_x))
+            .pt(px(m.debug_splitter_gap))
+            .overflow_y_scroll()
+            .track_scroll(&self.tree_scroll)
+            .flex()
+            .flex_col()
+            .text_size(px(m.ui_font_size))
+            .children(tree_rows)
+            .map(|d| {
+                if stacked {
+                    d.h(relative(0.5)).flex_shrink_0()
+                } else {
+                    d.w(relative(TREE_SHARE)).flex_shrink_0().h_full()
+                }
+            });
+
+        // The output: the run tool's text and wrap.
+        let (font_size, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
+        let advance = {
+            let text = cx.text_system();
+            let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
+            text.advance(id, px(font_size), 'W')
+                .map(|s| f32::from(s.width))
+                .unwrap_or(font_size * 0.6)
+        };
+        let room = self.out_width.get() - 2. * m.run_tool_pad_x;
+        let cols =
+            (room > 0. && advance > 0.).then(|| (((room + 0.5) / advance).floor() as usize).max(1));
+        let mut lines: Vec<AnyElement> = Vec::new();
+        for (text, kind) in self.output() {
+            let color = out_color(kind, &theme);
+            let line = |text: SharedString| {
+                div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_h(px(line_height))
+                    .overflow_hidden()
+                    .text_color(color)
+                    .whitespace_nowrap()
+                    .child(text)
+                    .into_any_element()
+            };
+            match cols {
+                Some(cols) => lines.extend(
+                    wrap_hanging(&text, cols)
+                        .into_iter()
+                        .map(|row| line(row.into())),
+                ),
+                None => lines.push(line(text)),
+            }
+        }
+        let output = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .child(measure_width(&self.out_width))
+            .child(
+                div()
+                    .id("tests-output")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.out_scroll)
+                    .px(px(m.run_tool_pad_x))
+                    .py(px(m.debug_splitter_gap))
+                    .flex()
+                    .flex_col()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(font_size))
+                    .line_height(px(line_height))
+                    .children(lines),
+            );
+        let splitter = div().flex_shrink_0().bg(theme.background_primary).map(|d| {
+            if stacked {
+                d.h(px(m.debug_splitter)).mx(px(m.panel_pad_x))
+            } else {
+                d.w(px(m.debug_splitter)).my(px(m.debug_splitter_gap))
+            }
+        });
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(measure_width(&self.width))
+            .child(header)
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(stacked, |d| d.flex_col())
+                    .child(tree)
+                    .child(splitter)
+                    .child(output),
+            )
+            .into_any_element()
+    }
+
+    /// The tool in the tui skin: row 1 the tests done and the time with the
+    /// buttons at its right end, a rule with the run's state and the
+    /// counts set in, then the tree and
+    /// the output as two lists with a line between them (the output under
+    /// the tree on a narrow grid).
+    fn render_tui(
+        &mut self,
+        rows: Vec<Row>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let cell = Cell::current(cx);
+        let (cols, grid_rows) = self.shell.tui_grid();
+        let bars = self.shell.tui_bars();
+        let focused = self.shell.focus_handle().is_focused(window);
+        let entity = cx.entity();
+        let running = self.running();
+        let counts = self.tree.counts();
+        let gap = || div().w(px(cell.w)).flex_shrink_0();
+
+        // Row 1: the tests done and the time, the buttons at its right.
+        let mut header = div()
+            .h(px(cell.h))
+            .w(cell.cols(cols))
+            .flex_shrink_0()
+            .flex()
+            .whitespace_nowrap()
+            .child(gap())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(theme.text_secondary)
+                    .child(SharedString::from(totals(
+                        &counts,
+                        self.announced,
+                        running,
+                        self.time(),
+                    ))),
+            );
+        for button in Button::ALL {
+            let on = self.enabled(button);
+            let press = entity.clone();
+            header = header.child(gap()).child(
+                skin::button(button.id(), button.label(), false, &theme, cell)
+                    .when(!on, |d| d.text_color(theme.text_disabled))
+                    .on_click(move |_, _, cx| {
+                        press.update(cx, |this, cx| this.press(button, cx));
+                    }),
+            );
+        }
+        // The rule: the run's state, then the counts.
+        let (state, state_color) = self.state_word(&theme);
+        let mut strip: Vec<AnyElement> = Vec::new();
+        if !state.is_empty() {
+            strip.push(skin::title(state, state_color));
+        }
+        strip.extend(
+            summary(&counts)
+                .into_iter()
+                .map(|(text, tone)| skin::title(text, tone_color(tone, &theme))),
+        );
+        let rule = skin::section(cell, cols, strip, theme.border, theme.island_background, m);
+
+        let body_rows = grid_rows.saturating_sub(2);
+        let stacked = cols < TUI_STACK_BELOW;
+        let (tree_cols, tree_visible, out_cols, out_visible) = if stacked {
+            let top = body_rows / 2;
+            (cols, top, cols, body_rows.saturating_sub(top + 1))
+        } else {
+            let left = ((cols as f32 * TREE_SHARE) as usize).clamp(20.min(cols), cols);
+            (left, body_rows, cols.saturating_sub(left + 1), body_rows)
+        };
+
+        // The tree.
+        let total = rows.len();
+        if self.reveal {
+            self.reveal = false;
+            let at = rows.iter().position(|r| Some(r.id) == self.selected);
+            crate::file_tree::reveal_rows(&mut self.tui_tree_scroll, at, total, tree_visible);
+        }
+        self.tui_tree_scroll.top = self
+            .tui_tree_scroll
+            .top
+            .min(total.saturating_sub(tree_visible));
+        let top = self.tui_tree_scroll.top;
+        let selected_id = self.selected;
+        let tree_rows: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .skip(top)
+            .take(tree_visible)
+            .map(|(at, row)| {
+                let selected = Some(row.id) == selected_id;
+                let id = row.id;
+                let click = entity.clone();
+                let fold = entity.clone();
+                let (glyph, color) = state_glyph(row.state, &theme);
+                let time = row.time.map(format_duration).unwrap_or_default();
+                let indent = 1 + 2 * row.depth;
+                let room = tree_cols.saturating_sub(indent + 4 + Cell::text_cols(&time) + 2);
+                let name = skin::fit_text(&row.name, room);
+                let chevron = match row.expanded {
+                    Some(true) => "▾",
+                    Some(false) => "▸",
+                    None => "",
+                };
+                div()
+                    .id(ElementId::NamedInteger(
+                        "tests-row".into(),
+                        (at - top) as u64,
+                    ))
+                    .h(px(cell.h))
+                    .w(cell.cols(tree_cols))
+                    .flex_shrink_0()
+                    .flex()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .when(selected && focused, |d| d.bg(theme.list_bg_focused))
+                    .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                    .on_click(move |e, window, cx| {
+                        let count = e.click_count();
+                        click.update(cx, |this, cx| this.click(id, count, window, cx));
+                    })
+                    .child(div().w(cell.cols(indent)).flex_shrink_0())
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger(
+                                "tests-fold".into(),
+                                (at - top) as u64,
+                            ))
+                            .w(cell.cols(2))
+                            .flex_shrink_0()
+                            .text_color(theme.text_secondary)
+                            .child(chevron)
+                            .when(row.expanded.is_some(), |d| {
+                                d.on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    fold.update(cx, |this, cx| this.toggle(id, cx));
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(cell.cols(2))
+                            .flex_shrink_0()
+                            .text_color(color)
+                            .child(glyph),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.list_text)
+                            .child(SharedString::from(name)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_color(theme.list_text_secondary)
+                            .child(SharedString::from(time)),
+                    )
+                    .child(gap())
+                    .into_any_element()
+            })
+            .collect();
+        let tree = tui_list(
+            "tests-tree",
+            &entity,
+            |this: &mut TestTool| &mut this.tui_tree_scroll,
+            top,
+            total,
+            tree_cols,
+            tree_visible,
+            div()
+                .flex()
+                .flex_col()
+                .children(tree_rows)
+                .into_any_element(),
+            cell,
+            &bars,
+        );
+
+        // The output, wrapped on its columns as the run tool wraps.
+        let text_cols = out_cols.saturating_sub(2);
+        let lines: Vec<(SharedString, OutKind)> = self
+            .output()
+            .into_iter()
+            .flat_map(|(text, kind)| {
+                if text_cols == 0 {
+                    return vec![(text, kind)];
+                }
+                wrap_hanging(&text, text_cols)
+                    .into_iter()
+                    .map(|row| (SharedString::from(row), kind))
+                    .collect()
+            })
+            .collect();
+        let out_total = lines.len();
+        self.tui_out_scroll.top = self
+            .tui_out_scroll
+            .top
+            .min(out_total.saturating_sub(out_visible));
+        let out_top = self.tui_out_scroll.top;
+        let out_rows: Vec<AnyElement> = lines
+            .into_iter()
+            .skip(out_top)
+            .take(out_visible)
+            .map(|(text, kind)| {
+                div()
+                    .h(px(cell.h))
+                    .w(cell.cols(out_cols))
+                    .flex_shrink_0()
+                    .flex()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(out_color(kind, &theme))
+                    .child(gap())
+                    .child(text)
+                    .into_any_element()
+            })
+            .collect();
+        let output = tui_list(
+            "tests-output",
+            &entity,
+            |this: &mut TestTool| &mut this.tui_out_scroll,
+            out_top,
+            out_total,
+            out_cols,
+            out_visible,
+            div()
+                .flex()
+                .flex_col()
+                .children(out_rows)
+                .into_any_element(),
+            cell,
+            &bars,
+        );
+        let body = if stacked {
+            div()
+                .flex()
+                .flex_col()
+                .child(tree)
+                .child(skin::rule(cell, cols, theme.border, m))
+                .child(output)
+        } else {
+            div()
+                .flex()
+                .child(tree)
+                .child(skin::vrule(cell, body_rows, theme.border, m))
+                .child(output)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(rule)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weep_run::testing::{Binary, Outcome};
+
+    fn binary(package: &str, name: &str, kind: BinaryKind) -> TestEvent {
+        TestEvent::Binary {
+            binary: match (package, kind) {
+                ("fx-a", BinaryKind::Lib) => 0,
+                ("fx-a", _) => 1,
+                _ => 2,
+            },
+            info: Binary {
+                package: Some(package.into()),
+                manifest_dir: None,
+                name: name.into(),
+                kind,
+                executable: None,
+            },
+        }
+    }
+
+    fn finished(binary: usize, name: &str, outcome: Outcome, output: &str) -> TestEvent {
+        TestEvent::Finished {
+            binary,
+            name: name.into(),
+            outcome,
+            duration: Some(Duration::from_millis(12)),
+            output: (!output.is_empty()).then(|| output.to_string()),
+            message: None,
+        }
+    }
+
+    /// One package: a lib with a module and a doctest.
+    fn tree() -> TestTree {
+        let mut tree = TestTree::new();
+        tree.begin_run(Rerun::All);
+        tree.apply(&binary("fx-a", "fx_a", BinaryKind::Lib));
+        tree.apply(&finished(0, "tests::passes", Outcome::Passed, "hello\n"));
+        tree.apply(&finished(
+            0,
+            "tests::fails",
+            Outcome::Failed,
+            "\nthread 'tests::fails' (1) panicked at src/lib.rs:3:5:\nassertion `left == right` failed\n  left: \"a\\nb\"\n right: \"a\\nc\"\n",
+        ));
+        tree.apply(&finished(0, "top", Outcome::Failed, "boom\n"));
+        tree.apply(&binary("fx-a", "fx_a", BinaryKind::Doc));
+        tree.apply(&finished(
+            1,
+            "src/lib.rs - add (line 3)",
+            Outcome::Passed,
+            "",
+        ));
+        tree.finish_run(true);
+        tree
+    }
+
+    fn shown(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                let mark = match r.expanded {
+                    Some(true) => "v ",
+                    Some(false) => "> ",
+                    None => "",
+                };
+                format!("{}{mark}{} {:?}", "  ".repeat(r.depth), r.name, r.state)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_rows_are_the_run_and_its_tree_without_a_lone_package() {
+        let tree = tree();
+        let rows = tree_rows(&tree, "cargo test", &HashSet::new());
+        assert_eq!(
+            shown(&rows),
+            [
+                "v cargo test Failed",
+                "  v fx_a Failed",
+                "    v tests Failed",
+                "      fails Failed",
+                "      passes Passed",
+                "    top Failed",
+                "  v fx_a (doc-tests) Passed",
+                "    add (line 3) Passed",
+            ]
+        );
+        assert_eq!(rows[0].id, tree.root());
+        assert_eq!(rows[3].time, Some(Duration::from_millis(12)));
+        // Collapsed rows hide what is under them, and say so.
+        let collapsed: HashSet<NodeId> = [rows[2].id, rows[6].id].into();
+        assert_eq!(
+            shown(&tree_rows(&tree, "cargo test", &collapsed)),
+            [
+                "v cargo test Failed",
+                "  v fx_a Failed",
+                "    > tests Failed",
+                "    top Failed",
+                "  > fx_a (doc-tests) Passed",
+            ]
+        );
+        let collapsed: HashSet<NodeId> = [tree.root()].into();
+        assert_eq!(
+            shown(&tree_rows(&tree, "cargo test", &collapsed)),
+            ["> cargo test Failed"]
+        );
+    }
+
+    #[test]
+    fn two_packages_keep_their_rows_and_an_empty_tree_waits() {
+        let mut tree = tree();
+        tree.begin_run(Rerun::Partial);
+        tree.apply(&binary("fx-b", "fx_b", BinaryKind::Lib));
+        tree.apply(&finished(2, "b_ok", Outcome::Passed, ""));
+        tree.finish_run(true);
+        let rows = shown(&tree_rows(&tree, "all", &HashSet::new()));
+        assert_eq!(rows[1], "  v fx-a Failed");
+        assert_eq!(rows[2], "    v fx_a Failed");
+        assert_eq!(rows[rows.len() - 3], "  v fx-b Passed");
+
+        let rows = tree_rows(&TestTree::new(), "all", &HashSet::new());
+        assert_eq!(shown(&rows), ["v all Queued"]);
+    }
+
+    #[test]
+    fn times_read_in_their_unit() {
+        let ms = Duration::from_millis;
+        assert_eq!(format_duration(Duration::from_micros(300)), "0 ms");
+        assert_eq!(format_duration(ms(12)), "12 ms");
+        assert_eq!(format_duration(ms(999)), "999 ms");
+        assert_eq!(format_duration(ms(1250)), "1.25 s");
+        assert_eq!(format_duration(ms(125_000)), "2 m 05 s");
+    }
+
+    #[test]
+    fn the_header_counts_what_there_is() {
+        let counts = tree().counts();
+        assert_eq!(
+            summary(&counts),
+            [
+                ("2 failed".to_string(), Tone::Bad),
+                ("2 passed".to_string(), Tone::Good)
+            ]
+        );
+        assert_eq!(summary(&Counts::default()), []);
+        let time = Some(Duration::from_millis(1250));
+        assert_eq!(totals(&counts, 0, false, time), "4 tests, 1.25 s");
+        // While it runs: those done of those announced.
+        let running = Counts {
+            passed: 3,
+            running: 2,
+            ..Counts::default()
+        };
+        assert_eq!(progress(&running, 19), (3, 19));
+        assert_eq!(progress(&running, 0), (3, 5));
+        assert_eq!(totals(&running, 19, true, time), "3 of 19 tests, 1.2 s");
+        let one = Counts {
+            passed: 1,
+            ..Counts::default()
+        };
+        assert_eq!(totals(&one, 1, false, None), "1 test");
+    }
+
+    #[test]
+    fn the_selection_moves_inside_the_rows() {
+        let tree = tree();
+        let rows = tree_rows(&tree, "t", &HashSet::new());
+        let id = |ix: usize| Some(rows[ix].id);
+        assert_eq!(moved(&rows, None, 1), id(0));
+        assert_eq!(moved(&rows, id(0), 1), id(1));
+        assert_eq!(moved(&rows, id(0), -1), id(0));
+        assert_eq!(moved(&rows, id(6), 10), id(7));
+        assert_eq!(moved(&rows, id(3), isize::MIN / 2), id(0));
+        assert_eq!(moved(&[], None, 1), None);
+    }
+
+    #[test]
+    fn the_failed_tests_are_gone_through_in_order_and_around() {
+        let tree = tree();
+        let tests: Vec<(NodeId, State)> = tree
+            .tests()
+            .into_iter()
+            .map(|id| (id, tree.node(id).state))
+            .collect();
+        let name = |id: Option<NodeId>| id.map(|id| tree.node(id).name.clone());
+        let first = next_failed(&tests, None, true);
+        assert_eq!(name(first).as_deref(), Some("fails"));
+        let second = next_failed(&tests, first, true);
+        assert_eq!(name(second).as_deref(), Some("top"));
+        assert_eq!(next_failed(&tests, second, true), first);
+        assert_eq!(next_failed(&tests, first, false), second);
+        assert_eq!(
+            name(next_failed(&tests, None, false)).as_deref(),
+            Some("top")
+        );
+        // From a row that is no test: from the start.
+        assert_eq!(next_failed(&tests, Some(tree.root()), true), first);
+        let passed: Vec<(NodeId, State)> = tests
+            .iter()
+            .filter(|(_, s)| *s == State::Passed)
+            .copied()
+            .collect();
+        assert_eq!(next_failed(&passed, None, true), None);
+        assert_eq!(next_failed(&[], None, true), None);
+    }
+
+    #[test]
+    fn the_output_is_the_tests_or_the_groups() {
+        let mut tree = tree();
+        let rows = tree_rows(&tree, "t", &HashSet::new());
+        let texts = |tree: &TestTree, id: NodeId| -> Vec<String> {
+            node_output(tree, id).into_iter().map(|(t, _)| t).collect()
+        };
+        assert_eq!(texts(&tree, rows[4].id), ["hello"]);
+        assert_eq!(texts(&tree, rows[7].id), ["No output"]);
+        // A module: its tests' outputs under their names.
+        let module = node_output(&tree, rows[2].id);
+        assert_eq!(module[0], ("tests::fails".to_string(), OutKind::Dim));
+        assert!(module.contains(&("tests::passes".to_string(), OutKind::Dim)));
+        assert!(module.contains(&("hello".to_string(), OutKind::Plain)));
+        assert_eq!(texts(&tree, rows[6].id), ["No output"]);
+
+        // While a test runs again its last output is not shown.
+        tree.begin_run(Rerun::Partial);
+        tree.apply(&binary("fx-a", "fx_a", BinaryKind::Lib));
+        tree.apply(&TestEvent::Started {
+            binary: 0,
+            name: "tests::passes".into(),
+        });
+        assert_eq!(texts(&tree, rows[4].id), ["Running"]);
+        assert!(!node_output(&tree, rows[2].id).contains(&("hello".to_string(), OutKind::Plain)));
+        tree.apply(&TestEvent::Finished {
+            binary: 0,
+            name: "tests::passes".into(),
+            outcome: Outcome::Ignored,
+            duration: None,
+            output: None,
+            message: Some("too slow".into()),
+        });
+        tree.finish_run(false);
+        assert_eq!(texts(&tree, rows[4].id), ["Ignored: too slow"]);
+    }
+
+    #[test]
+    fn a_strings_comparison_is_shown_as_text() {
+        let tree = tree();
+        let rows = tree_rows(&tree, "t", &HashSet::new());
+        let comparison = tree.failure(rows[3].id).unwrap().comparison.unwrap();
+        assert_eq!(
+            comparison_texts(&comparison),
+            ("a\nb".to_string(), "a\nc".to_string())
+        );
+        let numbers = Comparison {
+            kind: weep_run::testing::Assertion::Eq,
+            left: "3".into(),
+            right: "\"3\"".into(),
+            message: None,
+        };
+        assert_eq!(
+            comparison_texts(&numbers),
+            ("3".to_string(), "\"3\"".to_string())
+        );
+    }
+
+    #[test]
+    fn one_test_becomes_a_configuration_to_debug() {
+        let origin = Command {
+            program: "cargo".into(),
+            args: ["test", "--workspace", "--features", "x", "old"]
+                .map(String::from)
+                .to_vec(),
+            cwd: PathBuf::from("/w"),
+            env: vec![("A".into(), "1".into())],
+            display: String::new(),
+        };
+        let test = |kind: BinaryKind, binary: &str| FailedTest {
+            package: Some("fx-a".into()),
+            binary: binary.into(),
+            kind,
+            name: "tests::fails".into(),
+        };
+        let config = debug_config(&origin, &test(BinaryKind::Lib, "fx_a")).unwrap();
+        assert_eq!(config.kind, "cargo");
+        assert_eq!(config.name, "test tests::fails");
+        assert_eq!(
+            config.cargo_args,
+            [
+                "test",
+                "--features",
+                "x",
+                "-p",
+                "fx-a",
+                "--lib",
+                "--",
+                "tests::fails",
+                "--exact"
+            ]
+        );
+        assert_eq!(config.working_dir.as_deref(), Some("/w"));
+        assert_eq!(config.environment.get("A").map(String::as_str), Some("1"));
+        // What the debugger launches is the one target the row names.
+        assert!(weep_run::cargo::debugs_its_target(&config.cargo_args));
+        let integ = debug_config(&origin, &test(BinaryKind::Test, "integ")).unwrap();
+        assert!(integ.cargo_args.contains(&"integ".to_string()));
+        assert!(weep_run::cargo::debugs_its_target(&integ.cargo_args));
+        // rustdoc runs a doctest; nextest's run is not cargo's.
+        assert_eq!(debug_config(&origin, &test(BinaryKind::Doc, "fx_a")), None);
+        let nextest = Command {
+            args: ["nextest", "run"].map(String::from).to_vec(),
+            ..origin.clone()
+        };
+        assert_eq!(debug_config(&nextest, &test(BinaryKind::Lib, "fx_a")), None);
+    }
+}

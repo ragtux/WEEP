@@ -9,21 +9,24 @@
 use super::closing::Asking;
 use super::*;
 use crate::actions::{
-    DiffTwoFiles, DiffWithClipboard, GitCommitJumpToTool, GitFileHistory, GitHistoryJumpToTool,
-    GitPull, GitPush, GitRevert, GitShowDiff, GitToggleBlame, NewDiffTab, OpenInSplit, SplitRight,
+    DiffTwoFiles, DiffWithClipboard, GitBranches, GitCommitJumpToTool, GitFileHistory,
+    GitHistoryJumpToTool, GitNewBranch, GitPull, GitPush, GitRevert, GitShowDiff, GitToggleBlame,
+    NewDiffTab, OpenInSplit, SplitRight,
 };
 use crate::dialog::{ConfirmDialog, DialogButton, DialogEvent};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
+use crate::document::DocumentEvent;
 use crate::editor::EditorView;
-use crate::git_tool::{GitFilter, GitToolEvent, HistoryChip, HistoryToolEvent};
+use crate::git_tool::{GitToolEvent, HistoryToolEvent};
 use crate::goto::{GotoEvent, GotoMode, GotoPanel, GotoSources, GotoTarget};
 use crate::keymap::{action_for, hint_for, is_editor_action};
 use crate::menu::{ContextMenu, MenuEntry, MenuEvent, MenuItem};
 use crate::notifications::{Level, Notifications};
 use crate::search_tool::{SearchTool, SearchToolEvent};
 use crate::settings_view::SettingsView;
-use gpui::{deferred, Action, BoxShadow, FontWeight};
+use gpui::{deferred, Action, BoxShadow};
 use gpui::{AnyElement, ClipboardItem, FocusHandle};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
@@ -45,7 +48,7 @@ pub(super) fn toggle_hints(cx: &App) -> [Option<SharedString>; 3] {
 /// Fleet's fresh window puts Files, Search, Git and History on the left;
 /// the run-time tools below; the rest on the right (estimate). M8 (batch
 /// 13): the Debug tool opens in the right panel, Breakpoints beside it; the
-/// Debugger Console below, by the session's run tab.
+/// Debugger Console below, by the session's run tab. M9's tools: see the arm.
 pub(super) fn tool_side(tool: Tool) -> Side {
     match tool {
         Tool::Files | Tool::Search | Tool::Git | Tool::History | Tool::Snapshots => Side::Left,
@@ -54,6 +57,14 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         }
         Tool::Debug | Tool::Breakpoints => Side::Right,
         Tool::Notifications | Tool::Preview => Side::Right,
+        // M10: the devkit's Gallery tool, below where its banners have the
+        // window's width (estimate: Fleet's place unseen).
+        Tool::Gallery => Side::Bottom,
+        // M9 (estimates, Fleet has none of these): what a run fills below,
+        // by the run tools; what describes the code or the stopped program
+        // on the right, by the Debug tool.
+        Tool::Tests | Tool::Memory | Tool::Disassembly => Side::Bottom,
+        Tool::CallHierarchy | Tool::Cargo | Tool::Coverage | Tool::ParallelStacks => Side::Right,
     }
 }
 
@@ -89,9 +100,16 @@ impl Workspace {
 
     /// Wires the M3 entities once the workspace exists.
     pub(super) fn init_workbench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // M10: the Notifications popup closes when the focus leaves it.
+        cx.on_focus_out(&self.notifications_focus, window, |this, _, window, cx| {
+            this.notifications_blurred(window, cx)
+        })
+        .detach();
         let search_tool = self.search_tool.clone();
         cx.subscribe_in(&search_tool, window, Self::on_search_tool_event)
             .detach();
+        // The Search tab's title is the query (M10).
+        cx.observe(&search_tool, |_, _, cx| cx.notify()).detach();
         let git_tool = self.git_tool.clone();
         cx.subscribe_in(
             &git_tool,
@@ -103,7 +121,22 @@ impl Workspace {
                 }
                 GitToolEvent::Diff(path) => this.open_changed_files(Some(path.clone()), cx),
                 GitToolEvent::Push => this.git_push(&GitPush, window, cx),
-                GitToolEvent::Filter(at) => this.show_git_filter(*at, cx),
+                GitToolEvent::Options(at) => this.show_git_options(*at, cx),
+                GitToolEvent::Pull { then_push: false } => this.git_pull(&GitPull, window, cx),
+                // "Pull & Push" (tool-02): one after the other, off the main thread.
+                GitToolEvent::Pull { then_push: true } => this.run_git(
+                    "Pull & Push",
+                    |repo| {
+                        let pulled = repo.pull()?;
+                        let pushed = repo.push()?;
+                        Ok([pulled, pushed]
+                            .into_iter()
+                            .filter(|r| !r.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n"))
+                    },
+                    cx,
+                ),
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
             },
         )
@@ -127,13 +160,15 @@ impl Workspace {
     /// Rebuilds the file list for `goto/file` on the background executor.
     pub(super) fn reindex(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let exclude = self.project_settings(cx).files_exclude();
+        let exclude = crate::settings::for_root(cx, &root).files_exclude(); // M10
         cx.spawn(async move |this, cx| {
             let index = cx
                 .background_spawn(async move { FileIndex::build(&root, &exclude) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.file_index = Arc::new(index);
+                // M10: a language's toolchain shows once a file of it is here.
+                this.toolchains_indexed(cx);
                 cx.notify();
             });
         })
@@ -218,6 +253,27 @@ impl Workspace {
         self.confirm_holding(asking, Vec::new(), title, message, buttons, cx, on);
     }
 
+    /// `confirm` with Fleet's "Do not ask again" check box: `on` also gets
+    /// whether it was ticked.
+    pub(super) fn confirm_checked(
+        &mut self,
+        title: String,
+        message: Option<SharedString>,
+        buttons: Vec<DialogButton>,
+        cx: &mut Context<Self>,
+        on: impl FnOnce(&mut Workspace, usize, bool, &mut Context<Workspace>) + 'static,
+    ) {
+        self.confirm(title, message, buttons, cx, |_, _, _| {});
+        let Some(dialog) = self.dialog.clone() else {
+            return;
+        };
+        dialog.update(cx, |d, cx| d.set_check("Do not ask again", cx));
+        self.dialog_callback = Some(Box::new(move |this, ix, cx| {
+            let checked = dialog.read(cx).checked();
+            on(this, ix, checked, cx)
+        }));
+    }
+
     /// `confirm`, with nothing but the answer writing `documents` while the
     /// dialog is open (`workspace/closing.rs`).
     #[allow(clippy::too_many_arguments)]
@@ -282,6 +338,11 @@ impl Workspace {
             return;
         }
         let menu = cx.new(|cx| ContextMenu::new(entries, position, return_focus, cx));
+        self.show_menu(menu, cx);
+    }
+
+    /// Shows a menu made elsewhere (a filter menu, `git_forms.rs`).
+    pub(super) fn show_menu(&mut self, menu: Entity<ContextMenu>, cx: &mut Context<Self>) {
         cx.set_global(crate::tooltip::MenuShown(true));
         cx.subscribe(&menu, |this, menu, _: &MenuEvent, cx| {
             // Activated or dismissed: the menu goes either way.
@@ -293,8 +354,17 @@ impl Workspace {
         })
         .detach();
         let handle = menu.read(cx).focus_handle(cx);
-        self.menu = Some(menu);
-        self.focus_later(handle, cx);
+        // A menu this one replaces is no view to go back to.
+        let replaced = self.menu.as_ref().map(|m| m.read(cx).focus_handle(cx));
+        self.menu = Some(menu.clone());
+        let window = self.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let before = window.focused(cx).filter(|f| Some(f) != replaced.as_ref());
+                menu.update(cx, |menu, _| menu.return_focus_or(before));
+                handle.focus(window, cx);
+            });
+        });
         cx.notify();
     }
 
@@ -342,10 +412,13 @@ impl Workspace {
             ],
             cx,
         );
+        // A folder's menu has Find in Files and no Open in Split (ninth pass,
+        // seen again on Linux in the M10 pass).
         if is_dir {
             entries.extend(Self::entries(&["Find in Files...=find-in-path"], cx));
+        } else {
+            entries.extend(MenuEntry::labelled("Open in Split", "open-in-split", cx));
         }
-        entries.extend(MenuEntry::labelled("Open in Split", "open-in-split", cx));
         entries.push(Self::open_in_submenu(cx));
         entries.extend(Self::entries(
             &["-", "Rename...=files/rename", "Delete...=files/delete", "-"],
@@ -540,7 +613,13 @@ impl Workspace {
                 match &self.panes[p].tabs[ix].view {
                     TabView::Diff(view) => {
                         let view = view.clone();
-                        view.update(cx, |v, cx| v.refresh(cx));
+                        let texts = self.document_texts(cx);
+                        view.update(cx, |v, cx| {
+                            if v.is_changed_files() {
+                                v.set_documents(texts, cx);
+                            }
+                            v.refresh(cx)
+                        });
                     }
                     TabView::Editor(editor) if editor.read(cx).blame_shown() => {
                         if let Some(path) = editor.read(cx).path(cx) {
@@ -556,7 +635,12 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (branch, statuses, hunks, blame_lines) = cx
                 .background_spawn(async move {
-                    let branch = repo.branch();
+                    // A stopped merge or rebase names the tag ("Merging",
+                    // "Rebasing feature": the git probe's merge-01, rebase-01).
+                    let branch = repo
+                        .merge_state()
+                        .map(|state| state.tag())
+                        .or_else(|| repo.branch());
                     let statuses = repo.status();
                     let hunks: Vec<Vec<weep_git::Hunk>> = doc_paths
                         .iter()
@@ -576,6 +660,15 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // M10: the files git holds unmerged draw their marker blocks.
+                let conflicted: Vec<bool> = docs
+                    .iter()
+                    .map(|(_, path)| {
+                        statuses
+                            .as_ref()
+                            .is_ok_and(|s| s.get(path) == Some(&weep_git::Status::Conflict))
+                    })
+                    .collect();
                 let branch = branch.map(SharedString::from);
                 if branch != this.branch {
                     this.branch = branch;
@@ -587,8 +680,11 @@ impl Workspace {
                         .update(cx, |tree, cx| tree.set_statuses(statuses, cx)),
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
-                for ((doc, _), hunks) in docs.into_iter().zip(hunks) {
-                    doc.update(cx, |d, cx| d.set_hunks(hunks, cx));
+                for (((doc, _), hunks), conflicted) in docs.into_iter().zip(hunks).zip(conflicted) {
+                    doc.update(cx, |d, cx| {
+                        d.set_hunks(hunks, cx);
+                        d.set_merge_conflict(conflicted, cx);
+                    });
                 }
                 for ((editor, _), blame) in blames.into_iter().zip(blame_lines) {
                     editor.update(cx, |e, cx| e.set_blame(blame, cx));
@@ -643,19 +739,8 @@ impl Workspace {
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
-    fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
-        cx.subscribe(&view, |this, _, event: &DiffViewEvent, cx| match event {
-            DiffViewEvent::Changed => {
-                this.refresh_git(cx);
-                this.files_changed(cx);
-            }
-            DiffViewEvent::Open(path) => this.open_path(path.clone(), false, cx),
-            DiffViewEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
-            DiffViewEvent::ContextMenu { position, text } => {
-                this.diff_copy_menu(*position, text.clone(), cx)
-            }
-        })
-        .detach();
+    pub(super) fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
+        self.wire_diff_view(&view, cx);
         let p = self.active_pane;
         let pane = &mut self.panes[p];
         pane.tabs.push(Tab {
@@ -666,6 +751,159 @@ impl Workspace {
         pane.scroll.scroll_to_item(pane.tabs.len() - 1);
         self.focus_later(view.read(cx).focus_handle(cx), cx);
         self.after_activate(cx);
+    }
+
+    /// M10: a diff view in place of tab `ix` of split `p` (a snapshot's tab
+    /// read again), shown when `show`.
+    pub(super) fn replace_diff_tab(
+        &mut self,
+        p: usize,
+        ix: usize,
+        view: Entity<DiffView>,
+        show: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.wire_diff_view(&view, cx);
+        let Some(tab) = self.panes.get_mut(p).and_then(|pane| pane.tabs.get_mut(ix)) else {
+            return;
+        };
+        tab.view = TabView::Diff(view.clone());
+        if show {
+            self.active_pane = p;
+            self.panes[p].active = Some(ix);
+            self.panes[p].scroll.scroll_to_item(ix);
+            self.focus_later(view.read(cx).focus_handle(cx), cx);
+            self.after_activate(cx);
+        }
+        cx.notify();
+    }
+
+    /// What a diff tab's view asks of the workspace.
+    fn wire_diff_view(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
+        let view = view.clone();
+        // A conflicted card asks whether the work tree's file has unsaved
+        // edits in an editor before it writes over the file.
+        let workspace = cx.entity().downgrade();
+        view.update(cx, |v, _| {
+            v.set_open_documents(Rc::new(move |path, cx| {
+                let workspace = workspace.upgrade()?;
+                let workspace = workspace.read(cx);
+                workspace
+                    .documents
+                    .iter()
+                    .find(|d| d.read(cx).path.as_deref() == Some(path))
+                    .cloned()
+            }))
+        });
+        cx.subscribe(&view, |this, view, event: &DiffViewEvent, cx| match event {
+            DiffViewEvent::Changed => {
+                this.refresh_git(cx);
+                this.files_changed(cx);
+            }
+            DiffViewEvent::Open(path) => {
+                // The pencil had the focus in the diff's tab, which is now
+                // behind the editor's: the keys go to the editor (seen on a
+                // screen: nothing typed arrived, nor any chord).
+                this.open_path(path.clone(), false, cx);
+                this.focus_active_editor(cx);
+            }
+            DiffViewEvent::Revert(entry) => this.revert_entries(vec![entry.clone()], cx),
+            DiffViewEvent::RevertChange { path, shown, text } => {
+                this.revert_change_in_document(&view, path, shown, text, cx)
+            }
+            DiffViewEvent::Failed { title, message } => {
+                this.notify_error(title, message.clone(), cx)
+            }
+            DiffViewEvent::MergeMenu {
+                position,
+                card,
+                side,
+            } => {
+                let card = *card;
+                let entries = view
+                    .read(cx)
+                    .merge_menu(card, *side)
+                    .into_iter()
+                    .map(|(label, enabled, act)| {
+                        if !enabled {
+                            return MenuEntry::disabled(label);
+                        }
+                        let view = view.clone();
+                        MenuEntry::custom(label, move |_, cx| {
+                            view.update(cx, |v, cx| v.merge_act(card, act, cx))
+                        })
+                    })
+                    .collect();
+                this.open_menu(entries, *position, None, cx);
+            }
+            DiffViewEvent::ContextMenu { position, text } => {
+                this.diff_copy_menu(*position, text.clone(), cx)
+            }
+            DiffViewEvent::EditorMenu { editor, position } => {
+                this.editor_context_menu(editor, *position, cx)
+            }
+        })
+        .detach();
+    }
+
+    /// A change's "»" in the Changed Files tab: the file's document takes
+    /// the reverted text in one edit (one undo step) and is left unsaved,
+    /// with no dialog, as Fleet does (the git probe's hunk-05); a file no
+    /// tab shows gets a document of its own, kept while it holds the edit.
+    /// A document that holds another text than the card was built from is
+    /// left alone, and the card follows it.
+    fn revert_change_in_document(
+        &mut self,
+        view: &Entity<DiffView>,
+        path: &Path,
+        shown: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.document_for(path, cx) else {
+            return;
+        };
+        let editable = {
+            let d = doc.read(cx);
+            !d.is_read_only() && d.too_big().is_none()
+        };
+        let same = doc.read(cx).buffer.text() == shown.replace("\r\n", "\n");
+        if editable && same {
+            doc.update(cx, |d, cx| d.edit(cx, |buffer| buffer.set_text(text)));
+        }
+        let now = doc.read(cx).buffer.text();
+        let path = path.to_path_buf();
+        view.update(cx, |v, cx| v.set_document(path, Some(now), cx));
+    }
+
+    /// The Changed Files tab follows `doc`'s edits (a card shows the open
+    /// document's text, as Fleet's does).
+    pub(super) fn diff_follow_document(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
+            if !matches!(event, DocumentEvent::Changed) {
+                return;
+            }
+            let Some((_, _, view)) = this.changed_files_tab(cx) else {
+                return;
+            };
+            let Some(path) = doc.read(cx).path.clone() else {
+                return;
+            };
+            let text = doc.read(cx).buffer.text();
+            view.update(cx, |v, cx| v.set_document(path, Some(text), cx));
+        })
+        .detach();
+    }
+
+    /// The open documents' texts, by path, for the Changed Files tab.
+    fn document_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
+        self.documents
+            .iter()
+            .filter_map(|d| {
+                let d = d.read(cx);
+                Some((d.path.clone()?, d.buffer.text()))
+            })
+            .collect()
     }
 
     /// The diff's one-row menu (ninth pass): "Copy Ctrl+C" with the row's text.
@@ -681,6 +919,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })),
             icon: None,
+            extra: Default::default(),
         });
         self.open_menu(vec![entry], position, None, cx);
     }
@@ -790,17 +1029,22 @@ impl Workspace {
             self.run_git("Push", |repo| repo.push(), cx);
             return;
         }
-        let label = self.git_tool.read(cx).push_label();
-        self.confirm(
-            format!("{label}?"),
-            None,
+        // Fleet's dialog (M10 git pass): "Git Push" over the question, Push
+        // as a dangerous button.
+        let question = self.git_tool.read(cx).push_question();
+        self.confirm_checked(
+            "Git Push".into(),
+            Some(question.into()),
             vec![
-                DialogButton::primary("Push"),
+                DialogButton::dangerous("Push"),
                 DialogButton::secondary("Cancel"),
             ],
             cx,
-            |this, choice, cx| {
+            |this, choice, never_ask, cx| {
                 if choice == 0 {
+                    if never_ask {
+                        crate::settings::set_value("git.push.confirm", false.into(), cx);
+                    }
                     this.run_git("Push", |repo| repo.push(), cx);
                 }
             },
@@ -814,7 +1058,7 @@ impl Workspace {
 
     /// Runs a git command off the main thread, then shows its report as a
     /// notification and in the Git tool, and reads git again.
-    fn run_git(
+    pub(super) fn run_git(
         &mut self,
         what: &'static str,
         op: impl FnOnce(&weep_git::Repo) -> anyhow::Result<String> + Send + 'static,
@@ -864,8 +1108,10 @@ impl Workspace {
         self.revert_entries(entries, cx);
     }
 
-    /// Reverts the entries, asking first when `git.revert.confirm` is on
-    /// (the dialog's wording is an estimate).
+    /// Reverts the entries, asking first when `git.revert.confirm` is on:
+    /// Fleet's "Git Revert" dialog for one file (M10 pass) with its "Do not
+    /// ask again" check box (M10 forms: ticked and confirmed, it turns
+    /// `git.revert.confirm` off), the wording for several an estimate.
     pub(super) fn revert_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
         if entries.is_empty() {
             return;
@@ -874,26 +1120,29 @@ impl Workspace {
             self.do_revert(entries, cx);
             return;
         }
-        let title = if entries.len() == 1 {
+        let question = if entries.len() == 1 {
             let name = entries[0]
                 .path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            format!("Revert changes in {name}?")
+            format!("`{name}`")
         } else {
-            format!("Revert changes in {} files?", entries.len())
+            format!("{} files", entries.len())
         };
-        self.confirm(
-            title,
-            Some("Uncommitted changes will be lost.".into()),
+        self.confirm_checked(
+            "Git Revert".into(),
+            Some(format!("Do you want to revert changes in {question}?").into()),
             vec![
                 DialogButton::dangerous("Revert"),
                 DialogButton::secondary("Cancel"),
             ],
             cx,
-            move |this, choice, cx| {
+            move |this, choice, never_ask, cx| {
                 if choice == 0 {
+                    if never_ask {
+                        crate::settings::set_value("git.revert.confirm", false.into(), cx);
+                    }
                     this.do_revert(entries, cx);
                 }
             },
@@ -938,99 +1187,52 @@ impl Workspace {
         handle.focus(window, cx);
     }
 
-    /// The Git tool's filter button: which changed files the list shows
-    /// (estimate; the ninth pass did not open it).
-    fn show_git_filter(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let current = self.git_tool.read(cx).filter;
-        let entries = GitFilter::ALL
-            .iter()
-            .map(|&filter| {
-                let label = if filter == current {
-                    format!("● {}", filter.label())
-                } else {
-                    format!("   {}", filter.label())
-                };
-                let tool = self.git_tool.clone();
-                MenuEntry::custom(label, move |_, cx| {
-                    tool.update(cx, |t, cx| t.set_filter(filter, cx));
-                })
-            })
-            .collect();
-        self.open_menu(entries, at, None, cx);
-    }
-
-    /// The History tool's chips (estimate): the branch chip lists the local
-    /// branches, the scope chip the repository and the active file, the
-    /// author chip "all users" and every author listed.
-    fn show_history_chip(
-        &mut self,
-        which: HistoryChip,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(repo) = self.repo.clone() else {
-            return;
+    /// The Git tool's options button (M10 diff forms, Fleet's tool-01,
+    /// -03, -04): a secondary "Group by" header, "Directory" and, under a
+    /// separator, "Amend Commit", each with a check while on. Fleet keeps
+    /// the menu open after a click; WEEP's menu closes (a gap).
+    fn show_git_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (grouped, amend) = {
+            let options = &self.git_tool.read(cx).options;
+            (options.group_by_directory, options.amend)
         };
-        let tool = self.history_tool.clone();
-        let entries: Vec<MenuEntry> = match which {
-            HistoryChip::Branch => repo
-                .branches()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|b| {
-                    let tool = tool.clone();
-                    let name = b.name.clone();
-                    let label = if b.current {
-                        format!("● {}", b.name)
-                    } else {
-                        format!("   {}", b.name)
-                    };
-                    MenuEntry::custom(label, move |_, cx| {
-                        let chosen = Some(name.clone());
-                        tool.update(cx, |t, cx| t.set_branch(chosen, cx));
-                    })
-                })
-                .collect(),
-            HistoryChip::Scope => {
-                let repo_name = repo
-                    .root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let all = tool.clone();
-                let mut entries = vec![MenuEntry::custom(repo_name, move |_, cx| {
-                    all.update(cx, |t, cx| t.set_file(None, cx));
-                })];
-                if let Some(file) = self.target_file(window, cx) {
-                    let name = file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let tool = tool.clone();
-                    entries.push(MenuEntry::custom(name, move |_, cx| {
-                        let file = Some(file.clone());
-                        tool.update(cx, |t, cx| t.set_file(file, cx));
-                    }));
-                }
-                entries
-            }
-            HistoryChip::Author => {
-                let all = tool.clone();
-                let mut entries = vec![MenuEntry::custom("all users", move |_, cx| {
-                    all.update(cx, |t, cx| t.set_author(None, cx));
-                })];
-                for author in tool.read(cx).authors() {
-                    let tool = tool.clone();
-                    let name = author.clone();
-                    entries.push(MenuEntry::custom(author, move |_, cx| {
-                        let author = Some(name.clone());
-                        tool.update(cx, |t, cx| t.set_author(author, cx));
-                    }));
-                }
-                entries
-            }
+        let theme = cx.global::<crate::theme::Theme>().clone();
+        // A check before a row that is on, the same room left blank when
+        // off, so the labels line up (tool-03).
+        let check = |on: bool| crate::menu::MenuIcon {
+            path: "weep/check".into(),
+            color: if on {
+                theme.icon_primary
+            } else {
+                gpui::transparent_black()
+            },
+            glyph: if on { "✓" } else { " " },
         };
+        let row = |label: &'static str, on: bool, f: Box<dyn Fn(&mut App)>| {
+            let mut entry = MenuEntry::custom(label, move |_, cx| f(cx));
+            if let MenuEntry::Item(item) = &mut entry {
+                item.icon = Some(check(on));
+            }
+            entry
+        };
+        let tool = self.git_tool.clone();
+        let group = row(
+            "Directory",
+            grouped,
+            Box::new(move |cx| tool.update(cx, |t, cx| t.set_group_by_directory(!grouped, cx))),
+        );
+        let tool = self.git_tool.clone();
+        let amend_row = row(
+            "Amend Commit",
+            amend,
+            Box::new(move |cx| tool.update(cx, |t, cx| t.set_amend(!amend, cx))),
+        );
+        let entries = vec![
+            MenuEntry::disabled("Group by"),
+            group,
+            MenuEntry::Separator,
+            amend_row,
+        ];
         self.open_menu(entries, at, None, cx);
     }
 
@@ -1058,9 +1260,9 @@ impl Workspace {
         self.choose_tool(tool_side(Tool::History), Tool::History, window, cx);
     }
 
-    /// The branch tag's menu (ninth pass): "Create New Branch..." (later),
-    /// then every local branch, the current one with a dot and its counts
-    /// against the upstream; a row checks its branch out.
+    /// The branch tag's menu (ninth pass): "+ Create New Branch..."
+    /// (`git/new-branch`), then every local branch, the current one with a
+    /// dot and its counts against the upstream; a row checks its branch out.
     pub(super) fn show_branches(
         &mut self,
         at: Point<Pixels>,
@@ -1075,38 +1277,145 @@ impl Workspace {
         self.branches_menu(position, cx);
     }
 
-    /// The branches menu at a position: the Git tool's branch chip opens it
-    /// too (estimate).
+    /// The branches menu at a position (the Git tool's branch chip opens it
+    /// too): Fleet's rows, `workspace/branch_menu.rs`. While a merge or a
+    /// rebase is stopped the menu is one row, "Resolve Conflicts..."
+    /// (merge-13).
     fn branches_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let mut entries = vec![MenuEntry::disabled("Create New Branch...")];
-        match repo.branches() {
-            Ok(branches) => {
-                for b in branches {
-                    let label = match (b.current, b.upstream) {
-                        (true, Some(u)) => format!("● {} ↑{} ↓{}", b.name, u.ahead, u.behind),
-                        (true, None) => format!("● {}", b.name),
-                        (false, _) => format!("   {}", b.name),
-                    };
-                    let repo = repo.clone();
-                    let name = b.name.clone();
-                    let weak = cx.weak_entity();
-                    entries.push(MenuEntry::custom(label, move |_, cx| {
-                        if let Err(e) = repo.checkout(&name) {
-                            eprintln!("weep: {e:#}");
-                        }
-                        let _ = weak.update(cx, |this, cx| {
-                            this.refresh_git(cx);
-                            this.files_changed(cx);
-                        });
-                    }));
-                }
-            }
-            Err(e) => eprintln!("weep: {e:#}"),
+        if repo.operation().is_some() {
+            let weak = cx.weak_entity();
+            let entry = MenuEntry::custom("Resolve Conflicts...", move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.resolve_conflicts(window, cx));
+            });
+            self.open_menu(vec![entry], position, None, cx);
+            return;
         }
-        self.open_menu(entries, position, None, cx);
+        self.branch_tag_menu(position, cx);
+    }
+
+    /// Fleet's toast after a checkout (branch-11): a green check, "Checked
+    /// out feature successfully" over git's own line.
+    pub(super) fn report_checkout(
+        &mut self,
+        name: &str,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(report) => {
+                self.branch = Some(name.to_string().into());
+                self.notify(
+                    Level::Success,
+                    format!("Checked out {name} successfully"),
+                    Some(report).filter(|r| !r.is_empty()),
+                    cx,
+                );
+            }
+            Err(e) => self.notify_error("Cannot check out branch", git_sentence(&e), cx),
+        }
+        self.refresh_git(cx);
+        self.files_changed(cx);
+    }
+
+    /// The Merging tag's "Resolve Conflicts...": the Git tool with its
+    /// commit field focused, its "Resolve conflicts" rows in view, as
+    /// Fleet's row opens it (merge-editor shots `tag-01`, `tag-02`; Fleet
+    /// opened a second Git tab for it, WEEP selects its one Git tool).
+    fn resolve_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_commit_jump_to_tool(&GitCommitJumpToTool, window, cx);
+    }
+
+    /// `git/new-branch`, the branch menu's "Create New Branch...": Fleet's
+    /// prompt "Create branch and checkout" (branch-04).
+    pub(super) fn git_new_branch(
+        &mut self,
+        _: &GitNewBranch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            self.notify_error(
+                "Cannot create branch",
+                "This folder is not in a Git repository".to_string(),
+                cx,
+            );
+            return;
+        };
+        let from = repo.branch().unwrap_or_else(|| "HEAD".to_string());
+        self.open_prompt(PromptKind::NewBranch { from }, "", Vec::new(), window, cx);
+    }
+
+    /// `git/branches`: the branch tag's menu, under the toolbar's middle
+    /// when no click says where the tag is.
+    pub(super) fn git_branches(
+        &mut self,
+        _: &GitBranches,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = *cx.global::<Metrics>();
+        let middle = window.viewport_size().width / 2.;
+        let position = point(
+            middle - px(m.branch_menu_offset_x),
+            px(m.toolbar_height + m.branch_menu_gap),
+        );
+        self.branches_menu(position, cx);
+    }
+
+    /// What keeps the branch prompt open: nothing typed, or a name that
+    /// exists ("Branch 'feature' already exists", branch-09). A name git
+    /// would refuse is not an error in Fleet: it is made into one git
+    /// takes ("bad name.." became `bad_name_`, branch-07).
+    pub(super) fn branch_name_error(&self, typed: &str) -> Option<String> {
+        let repo = self.repo.as_ref()?;
+        let name = weep_git::sanitize_branch_name(typed);
+        if name.is_empty() {
+            // Fleet's answer to an empty field was not shot; the prompt
+            // stays as it is.
+            return Some("Enter branch name".to_string());
+        }
+        repo.branch_exists(&name)
+            .then(|| format!("Branch '{name}' already exists"))
+    }
+
+    /// The prompt's name made a branch from the current one and checked
+    /// out; Fleet's toast follows ("Checked out f successfully" over
+    /// "Switched to a new branch 'f'"). What git still refuses is a
+    /// notification with its sentence. Made from another branch than the
+    /// current one ("New Branch from 'x'", M10 branch-menu lane), it starts
+    /// at that branch.
+    pub(super) fn create_branch(&mut self, name: String, from: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        let other = repo.branch().is_some_and(|b| b != from) && repo.branch_exists(&from);
+        cx.spawn(async move |this, cx| {
+            let made = name.clone();
+            let result = cx
+                .background_spawn(async move {
+                    if other {
+                        repo.create_branch_from(&made, &from)
+                    } else {
+                        repo.create_branch(&made)
+                    }
+                    .map_err(|e| format!("{e:#}"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(report) => this.report_checkout(&name, Ok(report), cx),
+                Err(e) => {
+                    this.notify_error("Cannot create branch", git_sentence(&e), cx);
+                    this.refresh_git(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// `git.autoFetch`: a `git fetch` every `git.fetchInterval` minutes, off
@@ -1154,6 +1463,8 @@ impl Workspace {
         self.auto_fetch(cx);
         let mut changed = false;
         for doc in self.documents.clone() {
+            // M10: gone from disk or back, writable or not (`file_states.rs`).
+            changed |= doc.update(cx, |d, cx| d.check_file(cx));
             if doc.read(cx).disk_changed() {
                 doc.update(cx, |d, cx| d.note_disk_change(cx));
                 changed = true;
@@ -1382,9 +1693,9 @@ impl Workspace {
         entries
     }
 
-    /// The main menu (batch 7): Fleet's nine submenus. Run and Git hold a
-    /// greyed row until M4 and M6.
-    fn main_menu(cx: &App) -> Vec<MenuEntry> {
+    /// The main menu (batch 7): Fleet's nine submenus; Git's rows are the
+    /// M10 git pass's (`git_forms.rs`).
+    fn main_menu(&self, cx: &App) -> Vec<MenuEntry> {
         vec![
             MenuEntry::submenu(
                 "File",
@@ -1527,7 +1838,7 @@ impl Workspace {
                 ));
                 run
             }),
-            MenuEntry::submenu("Git", Self::git_menu(cx)),
+            MenuEntry::submenu("Git", self.main_git_menu(cx)),
             MenuEntry::submenu(
                 "Window",
                 Self::entries(
@@ -1612,7 +1923,7 @@ impl Workspace {
 
     fn goto_sources(&mut self, cx: &mut Context<Self>) -> GotoSources {
         let (show_shortcuts, symbols_first, exclude, search_big_files) = {
-            let s = self.project_settings(cx);
+            let s = crate::settings::for_root(cx, &self.root);
             (
                 s.goto_panel_show_shortcuts(),
                 s.ff_preview_file_symbols_in_goto(),
@@ -1669,6 +1980,7 @@ impl Workspace {
             tools: Tool::ALL.to_vec(),
             active_tools,
             workspaces: Layout::recent_workspaces(),
+            snippets: self.snippet_sources(cx),
             preview_hidden: self.goto_preview_hidden,
             show_shortcuts,
             symbols_first,
@@ -1704,7 +2016,9 @@ impl Workspace {
             return;
         }
         let use_selection = Self::settings(cx).editor_use_selection_for_search();
-        let initial = if use_selection && mode != GotoMode::Workspaces {
+        // A snippet takes the selection as `TM_SELECTED_TEXT`, not as a query.
+        let initial = if use_selection && mode != GotoMode::Workspaces && mode != GotoMode::Snippets
+        {
             self.active_editor()
                 .cloned()
                 .map(|e| e.update(cx, |e, cx| e.selected_text(cx)))
@@ -1895,6 +2209,7 @@ impl Workspace {
                 self.focus_editor_now(window, cx);
                 crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx);
             }
+            GotoTarget::Snippet(snippet) => self.insert_chosen_snippet(&snippet, window, cx),
         }
     }
 
@@ -2135,7 +2450,7 @@ impl Workspace {
             )
         };
         let focus = window.focused(cx);
-        let entries = Self::main_menu(cx);
+        let entries = self.main_menu(cx);
         self.open_menu(entries, position, focus, cx);
     }
     /// `open-settings`: the Settings tool as a tab in the active split (one
@@ -2157,7 +2472,26 @@ impl Workspace {
             }
         }
         let root_name = self.file_tree.read(cx).root_name();
-        let view = cx.new(|cx| SettingsView::new(root_name, self.root.clone(), cx));
+        // M10: the workspace scope's toolchain rows come from this
+        // workspace, asked at each frame; its links open its file.
+        let rows: crate::settings_view::ToolchainRows = {
+            let this = cx.weak_entity();
+            std::rc::Rc::new(move |cx: &App| {
+                this.upgrade()
+                    .map(|w| w.read(cx).toolchain_rows(cx))
+                    .unwrap_or_default()
+            })
+        };
+        let root = self.root.clone();
+        let view = cx.new(|cx| SettingsView::new(root_name, root, Some(rows), cx));
+        cx.subscribe(
+            &view,
+            |this, _, event: &crate::settings_view::SettingsViewEvent, cx| {
+                let crate::settings_view::SettingsViewEvent::EditWorkspaceFile(key) = event;
+                this.edit_workspace_settings(*key, cx);
+            },
+        )
+        .detach();
         let p = self.active_pane;
         let pane = &mut self.panes[p];
         pane.tabs.push(Tab {
@@ -2170,18 +2504,72 @@ impl Workspace {
         self.after_activate(cx);
     }
     /// `notifications/toggle`: Fleet's Notifications popup under the toolbar's
-    /// bell (batch 7); opening it reads everything.
+    /// bell (batch 7); what it shows reads once it has been open
+    /// `NOTIFICATION_READ_MS` (M10 forms: the cards' fill, their dots and the
+    /// bell's badge go then, not on opening).
+    ///
+    /// M10: as Fleet's (`fixes/f10-bell.png` to `f16.png`), the open popup
+    /// holds the focus: Escape closes it and the focus goes back where it
+    /// was; a click anywhere else, the bell included, only closes it. WEEP
+    /// also closes it when another popup takes the focus (Fleet ignores
+    /// Goto's chord while it is open).
     pub(super) fn toggle_notifications(
         &mut self,
         _: &ToggleNotifications,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.notifications_open = !self.notifications_open;
         if self.notifications_open {
-            self.notifications.update(cx, |n, cx| n.mark_all_read(cx));
+            self.close_notifications(window, cx);
+            return;
+        }
+        self.notifications_open = true;
+        {
+            self.notifications_return = window.focused(cx);
+            self.notifications_focus.focus(window, cx);
+            self.notifications_opened += 1;
+            let opened = self.notifications_opened;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(
+                        crate::theme::metrics::NOTIFICATION_READ_MS,
+                    ))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.notifications_open && this.notifications_opened == opened {
+                        this.notifications.update(cx, |n, cx| n.mark_all_read(cx));
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
+    }
+
+    /// Closes the Notifications popup, the focus going back to what had it
+    /// when it opened (or the editor) unless it has already moved on.
+    pub(super) fn close_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.notifications_open {
+            return;
+        }
+        self.notifications_open = false;
+        let back = self.notifications_return.take();
+        if self.notifications_focus.is_focused(window) {
+            match back {
+                Some(handle) => handle.focus(window, cx),
+                None => self.focus_editor_now(window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The focus left the open popup for something else (another popup, a
+    /// click that focused a view): it closes.
+    pub(super) fn notifications_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notifications_open && !self.notifications_focus.contains_focused(window, cx) {
+            self.notifications_return = None;
+            self.close_notifications(window, cx);
+        }
     }
 
     /// The Notifications popup: a 32 px header (title, two icon buttons), a
@@ -2213,15 +2601,42 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(m.notifications_icon_gap))
-            .child(
+            // Regular weight, as Fleet's (M10 pass).
+            .child(div().flex_1().child("Notifications"))
+            // M10 forms: the crossed bell mutes and unmutes.
+            .child({
+                let notifications = self.notifications.clone();
+                let root = self.root.clone();
+                let muted = self.notifications.read(cx).muted();
                 div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Notifications"),
-            )
+                    .id("notifications-mute")
+                    .size(px(m.goto_icon_button))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(m.button_radius))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.ghost_hovered))
+                    .tooltip(crate::tooltip::Tooltip::text(if muted {
+                        "Unmute All Notifications"
+                    } else {
+                        "Mute All Notifications"
+                    }))
+                    .on_click(move |_, _, cx| {
+                        notifications.update(cx, |n, cx| n.toggle_muted(cx));
+                        // M10: kept across a restart.
+                        let muted = notifications.read(cx).muted();
+                        crate::layout::Layout::save_notifications_muted(&root, muted);
+                    })
+                    .child(icon(
+                        "weep/notifications-off",
+                        m.icon_size,
+                        theme.icon_primary,
+                    ))
+            })
             .child(icon_button(
                 "notifications-settings",
-                "expui/general/settings",
+                "weep/sliders-outline",
                 || Box::new(OpenSettings),
             ))
             .child(icon_button(
@@ -2244,7 +2659,8 @@ impl Workspace {
                 .child(self.notifications.clone())
                 .into_any_element()
         };
-        deferred(
+        notifications_backdrop(
+            &self.notifications_focus,
             div()
                 .id("notifications-popup")
                 .occlude()
@@ -2267,19 +2683,16 @@ impl Workspace {
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
                 }])
-                .on_mouse_down_out(|_, window, cx| {
-                    window.dispatch_action(Box::new(ToggleNotifications), cx)
-                })
                 .child(header)
                 .child(div().h(px(1.)).flex_shrink_0().bg(theme.popup_separator))
                 .child(body),
         )
-        .into_any_element()
     }
     /// The Notifications popup in the tui skin: a box under the toolbar's
     /// mark, its right frame a cell in from the window's right edge.
     fn render_notifications_popup_tui(&self, theme: &Theme, m: &Metrics) -> AnyElement {
         let notifications = self.notifications.clone();
+        let focus = self.notifications_focus.clone();
         let theme = theme.clone();
         let m = *m;
         crate::skin::with_window(move |window, cx| {
@@ -2301,19 +2714,16 @@ impl Workspace {
                 &theme,
                 &m,
             );
-            deferred(
+            notifications_backdrop(
+                &focus,
                 popup
                     .id("notifications-popup")
                     .occlude()
                     .absolute()
                     .left(cell.cols(win_cols.saturating_sub(cols + 2)))
                     .top(cell.rows(top_rows))
-                    .text_color(theme.popup_text)
-                    .on_mouse_down_out(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleNotifications), cx)
-                    }),
+                    .text_color(theme.popup_text),
             )
-            .into_any_element()
         })
         .into_any_element()
     }
@@ -2325,62 +2735,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.notifications.update(cx, |n, cx| n.clear(cx));
-    }
-
-    /// `local-history/make-snapshot`: a copy of the active file under WEEP's
-    /// `local-history/` folder, named by the time.
-    pub(super) fn make_snapshot(
-        &mut self,
-        _: &MakeSnapshot,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(editor) = self.active_editor().cloned() else {
-            return;
-        };
-        let Some(path) = editor.read(cx).path(cx) else {
-            return;
-        };
-        let Some(dir) = weep_settings::weep_config_dir() else {
-            return;
-        };
-        let flat: String = path
-            .display()
-            .to_string()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '.' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let folder = dir.join("local-history").join(flat);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let target = folder.join(format!("{stamp}-{name}"));
-        let text = editor.read(cx).document.read(cx).buffer.text_for_file();
-        let result = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&target, text));
-        match result {
-            Ok(()) => self.notify(
-                Level::Info,
-                "Snapshot saved",
-                Some(target.display().to_string()),
-                cx,
-            ),
-            Err(e) => self.notify_error(
-                "Cannot save snapshot",
-                format!("{}: {e}", target.display()),
-                cx,
-            ),
-        }
     }
 
     // ---- the Search tool's events ------------------------------------------------------
@@ -2493,13 +2847,19 @@ impl Workspace {
             out.push(popup.clone().into_any_element());
         }
         out.extend(self.smart_overlays(theme, m, self_entity.clone()));
+        out.extend(self.toolchain_overlays()); // M10: the toolchain list
         if let Some(menu) = &self.menu {
             out.push(menu.clone().into_any_element());
         }
         if let Some(dialog) = &self.dialog {
             out.push(dialog.clone().into_any_element());
         }
-        if let Some(toasts) = self.notifications.read(cx).render_toasts(theme, m, cx) {
+        let notifications = self.notifications.clone();
+        if let Some(toasts) =
+            self.notifications
+                .read(cx)
+                .render_toasts(theme, m, &notifications, cx)
+        {
             out.push(toasts.into_any_element());
         }
         if self.notifications_open {
@@ -2514,6 +2874,38 @@ impl Workspace {
     pub(super) fn notifications_view(&self) -> Entity<Notifications> {
         self.notifications.clone()
     }
+}
+
+/// M10: the open Notifications popup over a window-wide backdrop that takes
+/// any click outside it and only closes the popup (Fleet's: a click on the
+/// bell or on the toolbar's search icon closed it and did nothing else,
+/// `fixes/f12-bell-twice.png`, `f16.png`); the popup holds `focus`, where
+/// Escape closes it.
+fn notifications_backdrop(focus: &FocusHandle, popup: impl IntoElement) -> AnyElement {
+    deferred(
+        div()
+            .id("notifications-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .track_focus(focus)
+            .key_context("Popup")
+            .on_action(|_: &crate::actions::PopupCancel, window, cx| {
+                window.dispatch_action(Box::new(ToggleNotifications), cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(ToggleNotifications), cx)
+            })
+            .on_mouse_down(MouseButton::Right, |_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(ToggleNotifications), cx)
+            })
+            .child(popup),
+    )
+    .into_any_element()
 }
 
 /// Debug builds: `WEEP_DEBUG_TOOLTIPS=1` pins a one-line and a two-line
@@ -2545,4 +2937,22 @@ fn debug_tooltips() -> Option<AnyElement> {
 #[cfg(not(debug_assertions))]
 fn debug_tooltips() -> Option<AnyElement> {
     None
+}
+
+/// What git said, without the command line `weep-git` puts before it and
+/// without git's "error:" or "fatal:" (a notification reads as a sentence).
+fn git_sentence(error: &str) -> String {
+    let text = error
+        .rsplit("fatal: ")
+        .next()
+        .unwrap_or(error)
+        .rsplit("error: ")
+        .next()
+        .unwrap_or(error)
+        .trim();
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => error.to_string(),
+    }
 }
