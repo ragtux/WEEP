@@ -790,9 +790,11 @@ configurations.
   the redo's), and a line coming back after a move-line was undone first is
   found by its text in what the undo or redo put in (`breakpoints::Removed`).
 
-Left for later: Rust's
-value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
-(the two lldb tests above); adapters for other languages (none installed here, and Fleet's
+Rust's value formatters and the panic breakpoint under nixpkgs' lldb-dap on
+Linux were fixed in M9 (an LLDB regex breakpoint in place of the function
+breakpoint; with lldb-dap 21.1.8 all 19 of `weep-dap`'s lldb tests pass).
+
+Left for later: adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
 ### M9 Rust tools (L; the first of phase 2; built 2026-12-01 and 02, not against Fleet)
