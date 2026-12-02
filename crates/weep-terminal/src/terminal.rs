@@ -3,6 +3,7 @@
 //! it writes keys, reads a [`Snapshot`] to paint, scrolls, selects, and
 //! drains Alacritty's events (title, bell, exit) into plain fields.
 
+use crate::mouse::{MouseEvent, MouseMode, MouseReporter};
 use crate::pixels::{self, Placement};
 use crate::profile::Profile;
 use crate::search::{lines_to_uncover, Cover, MatchSpan, Search, SearchOptions, SearchStatus};
@@ -191,8 +192,6 @@ pub struct Modes {
     /// The wheel sends arrow keys to a full-screen program.
     pub alternate_scroll: bool,
     pub mouse: bool,
-    /// Mouse reports in SGR form (1006).
-    pub sgr_mouse: bool,
 }
 
 impl Modes {
@@ -205,7 +204,6 @@ impl Modes {
             focus_in_out: mode.contains(TermMode::FOCUS_IN_OUT),
             alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
             mouse: mode.intersects(TermMode::MOUSE_MODE),
-            sgr_mouse: mode.contains(TermMode::SGR_MOUSE),
         }
     }
 }
@@ -254,6 +252,8 @@ pub struct Terminal {
     pid: Option<u32>,
     /// The find bar's query and its matches, while it has one.
     search: Option<Search>,
+    /// The mouse reports' memory: buttons down, the cell last sent.
+    reporter: MouseReporter,
     /// What the find bar hides of the grid, which a step scrolls a match
     /// out from under.
     cover: Cover,
@@ -350,6 +350,7 @@ impl Terminal {
             output: false,
             pid,
             search: None,
+            reporter: MouseReporter::default(),
             cover: Cover::default(),
             line_px: 0.,
             view_px: 0.,
@@ -576,6 +577,32 @@ impl Terminal {
 
     pub fn modes(&self) -> Modes {
         Modes::from(*self.term.lock().mode())
+    }
+
+    /// The mouse mode the program set (none: the mouse selects and scrolls).
+    pub fn mouse_mode(&self) -> MouseMode {
+        MouseMode::from(*self.term.lock().mode())
+    }
+
+    /// Sends a mouse event to the program as its mouse mode spells it;
+    /// false when nothing was sent (no mode, a release whose press was
+    /// not reported, motion within the cell last reported). The display
+    /// stays where it is.
+    pub fn report_mouse(&mut self, event: MouseEvent) -> bool {
+        let mode = self.mouse_mode();
+        match self.reporter.report(event, mode) {
+            Some(bytes) => {
+                self.notifier.notify(bytes);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A press reported to the program is still down: its motion and its
+    /// release are the program's too.
+    pub fn mouse_held(&self) -> bool {
+        self.reporter.holding()
     }
 
     /// The window gained or lost the focus (programs that asked are told).
@@ -926,6 +953,116 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// A program that sets `modes` (as `printf` spells them) and prints
+    /// the first `bytes` it reads through `cat -v`, then turns them off.
+    #[cfg(unix)]
+    fn mouse_program(modes: &str, bytes: usize) -> Terminal {
+        let off = modes.replace('h', "l");
+        let profile = Profile::new(
+            "probe",
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!(
+                    "stty raw -echo; printf '{modes}'; head -c {bytes} | cat -v; \
+                     printf '{off}\\r\\nweep-end\\r\\n'; sleep 5"
+                ),
+            ],
+        );
+        let size = Size {
+            cols: 80,
+            rows: 10,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let mut terminal = Terminal::spawn(
+            &profile,
+            None,
+            size,
+            100,
+            CursorShape::Block,
+            Arc::new(|| {}),
+        )
+        .expect("spawn");
+        let start = std::time::Instant::now();
+        while !terminal.mouse_mode().reports()
+            && start.elapsed() < std::time::Duration::from_secs(20)
+        {
+            terminal.pump();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        terminal
+    }
+
+    #[cfg(unix)]
+    fn mouse_at(action: crate::mouse::MouseAction, row: usize, col: usize) -> MouseEvent {
+        MouseEvent {
+            action,
+            row,
+            col,
+            mods: crate::keys::Modifiers::default(),
+        }
+    }
+
+    /// What `mouse_program` printed, once it turned its modes off.
+    #[cfg(unix)]
+    fn mouse_read(terminal: &mut Terminal) -> Vec<String> {
+        let snap = wait_for(terminal, |s| {
+            (0..s.rows).any(|r| s.row_text(r) == "weep-end")
+        });
+        (0..snap.rows).map(|r| snap.row_text(r)).collect()
+    }
+
+    /// A program that asked for SGR drag reports (1002, 1006) reads a
+    /// press, one motion per new cell, the release and a wheel notch, in
+    /// its own terminal.
+    #[cfg(unix)]
+    #[test]
+    fn reports_the_mouse_to_a_program() {
+        use crate::mouse::{Button, Encoding, MouseAction, Tracking};
+        let mut terminal = mouse_program("\\033[?1002h\\033[?1006h", 38);
+        let mode = terminal.mouse_mode();
+        assert_eq!(mode.tracking, Tracking::Drag);
+        assert_eq!(mode.encoding, Encoding::Sgr);
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Press(Button::Left), 1, 2)));
+        assert!(terminal.mouse_held());
+        assert!(!terminal.report_mouse(mouse_at(MouseAction::Move(None), 1, 2)));
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Move(None), 1, 3)));
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Release(Button::Left), 1, 3)));
+        assert!(!terminal.mouse_held());
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Press(Button::WheelUp), 1, 3)));
+        let text = mouse_read(&mut terminal);
+        assert!(
+            text.iter()
+                .any(|t| t == "^[[<0;3;2M^[[<32;4;2M^[[<0;4;2m^[[<64;4;2M"),
+            "{text:?}"
+        );
+        // The program turned the mode off: the mouse is the terminal's again.
+        assert!(!terminal.mouse_mode().reports());
+        assert!(!terminal.report_mouse(mouse_at(MouseAction::Press(Button::Left), 0, 0)));
+    }
+
+    /// 1000 without an encoding: the legacy bytes, a release as button 3,
+    /// no motion, the wheel down as 65.
+    #[cfg(unix)]
+    #[test]
+    fn reports_clicks_in_the_legacy_bytes() {
+        use crate::mouse::{Button, Encoding, MouseAction, Tracking};
+        let mut terminal = mouse_program("\\033[?1000h", 18);
+        let mode = terminal.mouse_mode();
+        assert_eq!(mode.tracking, Tracking::Click);
+        assert_eq!(mode.encoding, Encoding::Legacy);
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Press(Button::Left), 1, 2)));
+        assert!(!terminal.report_mouse(mouse_at(MouseAction::Move(None), 1, 5)));
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Release(Button::Left), 1, 2)));
+        assert!(terminal.report_mouse(mouse_at(MouseAction::Press(Button::WheelDown), 1, 2)));
+        let text = mouse_read(&mut terminal);
+        assert!(
+            text.iter().any(|t| t == "^[[M #\"^[[M##\"^[[Ma#\""),
+            "{text:?}"
+        );
     }
 
     /// A debug adapter's `runInTerminal`: a program with its own

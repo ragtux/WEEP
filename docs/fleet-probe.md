@@ -3779,3 +3779,32 @@ Also ported in this lane, from `6f2d98f`: a breakpoint whose line an undo delete
 the redo (`breakpoints::Removed`, tested in the store's plain style). No Fleet pass: Fleet's
 debugger cannot run here, and the behaviour has no form of its own (the gutter's breakpoint as
 M10 drew it).
+
+## Ported leftovers: terminal-port (2026-12-02, Linux, `xprobe.py` displays 110 and 210, scale 2)
+
+**Mouse reporting** (ported from `roadmap-leftovers` 7f4f8ea; the wheel part of it was
+superseded by M10's `keys::wheel_report`, now folded into the one encoder,
+`weep_terminal::mouse`). A script in the fixture set the modes, read the terminal's bytes for
+a few seconds with `cat` and printed them through `cat -v`; the same clicks, drags and
+notches went to Fleet and to WEEP (cells 1-based, column;row):
+
+| what | Fleet (zsh) | WEEP |
+|---|---|---|
+| a click, 1002 + 1006 | `<0;3;5M` `<0;3;5m` | `<0;3;4M` `<0;3;4m` (y 600 is a row edge; Fleet's rows hit about 1 px higher) |
+| a drag, 1002 + 1006 | the press and the release only (`<0;3;5M` `<0;10;7m`), no motion | the press, `<32;..M` on every new cell, the release (xterm's 1002) |
+| 1003 + 1006, the pointer moved over three cells | nothing | `<35;3;4M` `<35;5;4M` `<35;8;5M` |
+| the right button with a mode on | Fleet's terminal menu, nothing reported | the same: WEEP's menu, nothing reported |
+| Ctrl+click | `<16;18;5M`/`m` | `<16;18;4M`/`m` |
+| Shift+click, Ctrl+Shift+click | reported with Shift's bit (`<4;..`, `<20;..`) | not reported: Shift keeps the mouse WEEP's, a selection (xterm's and Alacritty's rule, kept on the lane brief's word; a difference left open) |
+| the wheel, 1000 (legacy) | one `ESC [ M a` (65) for four notches up, down, up, up | one report a notch, 64 up and 65 down (as M10 decided) |
+| the wheel, 1000 + 1006, and on the alternate screen | nothing | one report a notch |
+| 1000 + 1005 (UTF-8), a click | the legacy bytes (cells under 95) | the same |
+| xterm's 9 (X10) alone | nothing | nothing (Alacritty's parser drops 9) |
+| no mode: a drag, the wheel | a selection, the view scrolls | the same (`nomode-drag`, copy on selection unchanged) |
+
+Alt+click was not seen on either side (openbox takes Alt with the left button). On WEEP's
+screen: nvim with `mouse=a` took a click, a drag as a visual selection and two notches in the
+Fleet skin, and a drag in the tui skin; the middle button was not driven. Fleet's wheel
+reports look broken (one report, always 65), and its 1002/1003 send no motion: WEEP follows
+xterm there, as programs that ask for drags (a visual selection in vim, tmux's panes) need
+them. Estimates: Shift's rule, motion reports, the wheel buttons.

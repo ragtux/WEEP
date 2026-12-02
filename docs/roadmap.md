@@ -453,12 +453,18 @@ program that ignores its terminal closing can run on, past a quit too.
   Escape, the menu's Find row, the editor's own bar, and the tui skin's
   command line. A step now keeps the current match clear of the bar, which
   had hidden one in the grid's top-right corner.
+- Done later (2026-12-02, ported from `roadmap-leftovers`): mouse reporting
+  to a full-screen program that set xterm's 1000, 1002 or 1003, in the
+  legacy, UTF-8 (1005) or SGR (1006) bytes, the wheel one report a notch
+  through the same encoder (`weep_terminal::mouse`), cells from the pixel
+  placement; Shift keeps the mouse WEEP's, the right button opens WEEP's
+  menu as Fleet's does (`docs/fleet-probe.md`, "Ported leftovers:
+  terminal-port").
 
 Left for later: paths and URLs
 painted as links, pixel scrolling (Fleet shows a part row at the bottom
 after a wheel notch; the amount per notch was not pinned down), the caret's
-blink (no shot caught Fleet's caret), mouse reporting to full-screen
-programs, an audible bell, the tooltip on one line with an ellipsis, the
+blink (no shot caught Fleet's caret), an audible bell, the tooltip on one line with an ellipsis, the
 cross's hover colour, Fleet's profile chooser popup (WEEP shows a menu), the
 keys without an effect in WEEP (`terminal.fontHinting`, `fontSmoothing`,
 `TypeAheadLatency`, `enableTypeAheadInTerminal`, `shellIntegration`,

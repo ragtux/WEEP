@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use weep_settings::CaretShape;
 use weep_terminal::keys::{self, KeyModes};
+use weep_terminal::mouse::{self, Button, MouseAction};
 use weep_terminal::{
     Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
 };
@@ -364,9 +365,75 @@ impl TerminalView {
         terminal.cell_at(x, y, f32::from(self.cell.0))
     }
 
+    /// A program asked for the mouse and Shift is not held (Shift keeps the
+    /// mouse WEEP's: a selection, the menu, the scrollback; xterm and
+    /// Alacritty do the same).
+    fn reporting(&self, modifiers: &gpui::Modifiers) -> bool {
+        !modifiers.shift
+            && self
+                .terminal
+                .as_ref()
+                .is_some_and(|t| t.mouse_mode().reports())
+    }
+
+    /// Reports `action` at a window position, on the screen's nearest cell
+    /// (a part row of the scrollback above the screen is its first row).
+    fn report(
+        &mut self,
+        action: MouseAction,
+        position: Point<Pixels>,
+        modifiers: &gpui::Modifiers,
+    ) {
+        let (row, col, _) = self.cell_at(position);
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let size = terminal.size();
+        terminal.report_mouse(mouse::MouseEvent {
+            action,
+            row: (row.max(0) as usize).min(size.rows.saturating_sub(1)),
+            col: col.min(size.cols.saturating_sub(1)),
+            mods: keys::Modifiers {
+                shift: modifiers.shift,
+                control: modifiers.control,
+                alt: modifiers.alt,
+            },
+        });
+    }
+
+    /// Wheel notches to a program that asked for the mouse: one report a
+    /// notch at the pointer's cell (Fleet's, M10 leftovers).
+    fn report_wheel(&mut self, event: &ScrollWheelEvent) {
+        let notches = match event.delta {
+            ScrollDelta::Lines(l) => l.y / gpui_wheel_lines(),
+            ScrollDelta::Pixels(p) => f32::from(p.y) / f32::from(self.cell.1),
+        };
+        let n = if notches.abs() < 1. {
+            notches.signum()
+        } else {
+            notches.round()
+        } as i32;
+        let button = if n > 0 {
+            Button::WheelUp
+        } else {
+            Button::WheelDown
+        };
+        for _ in 0..n.unsigned_abs() {
+            self.report(MouseAction::Press(button), event.position, &event.modifiers);
+        }
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
+        }
+        if self.reporting(&event.modifiers) {
+            // The program takes the left and middle presses; the right
+            // button stays WEEP's menu, as Fleet's does with a mode on.
+            if let Some(button) = report_button(event.button) {
+                self.report(MouseAction::Press(button), event.position, &event.modifiers);
+                return;
+            }
         }
         match event.button {
             MouseButton::Left => {
@@ -388,8 +455,19 @@ impl TerminalView {
         }
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.dragging || event.pressed_button != Some(MouseButton::Left) {
+    /// `hovered`: the pointer is over the grid; motion with no reported
+    /// button down is reported only there.
+    fn mouse_move(&mut self, event: &MouseMoveEvent, hovered: bool, cx: &mut Context<Self>) {
+        if !self.dragging {
+            let held = self.terminal.as_ref().is_some_and(Terminal::mouse_held);
+            // A reported press's drag goes to the program wherever the
+            // pointer goes (on the nearest cell), Shift or not.
+            if held || (hovered && self.reporting(&event.modifiers)) {
+                self.report(MouseAction::Move(None), event.position, &event.modifiers);
+            }
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
         if let Some(terminal) = &self.terminal {
@@ -400,7 +478,18 @@ impl TerminalView {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left || !self.dragging {
+        if !self.dragging {
+            // Sent only when its press was reported.
+            if let Some(button) = report_button(event.button) {
+                self.report(
+                    MouseAction::Release(button),
+                    event.position,
+                    &event.modifiers,
+                );
+            }
+            return;
+        }
+        if event.button != MouseButton::Left {
             return;
         }
         self.dragging = false;
@@ -422,6 +511,10 @@ impl TerminalView {
     }
 
     fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reporting(&event.modifiers) {
+            self.report_wheel(event);
+            return;
+        }
         let Some(terminal) = &self.terminal else {
             return;
         };
@@ -442,16 +535,11 @@ impl TerminalView {
             return;
         }
         let modes = terminal.modes();
-        if modes.alt_screen && modes.alternate_scroll {
-            // A full-screen program gets the wheel as arrow keys, as xterm sends it.
-            let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-            let bytes: Vec<u8> = key
-                .iter()
-                .copied()
-                .cycle()
-                .take(key.len() * lines.unsigned_abs() as usize)
-                .collect();
-            terminal.write(bytes);
+        if modes.alt_screen && modes.alternate_scroll && !event.modifiers.shift {
+            // A full-screen program without a mouse mode gets the wheel as
+            // arrow keys (1007) as the cursor-key mode spells them, as xterm
+            // sends it.
+            terminal.write(mouse::alternate_scroll(lines, modes.app_cursor));
         } else {
             terminal.scroll_lines(lines);
         }
@@ -460,39 +548,14 @@ impl TerminalView {
 
     /// Fleet's wheel: `TERMINAL_WHEEL_LINE_PX` a line gpui reports (30 px a
     /// notch on Linux), the view stopping between rows. A full-screen
-    /// program gets a report a notch when it asked for the mouse, else
-    /// nothing (Fleet sends `less` no arrows; M10 leftovers).
+    /// program that did not ask for the mouse (or with Shift held) gets
+    /// nothing (Fleet sends `less` no arrows; M10 leftovers); one that asked
+    /// had its reports in `scroll_wheel`.
     fn scroll_wheel_pixels(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
         let Some(terminal) = &self.terminal else {
             return;
         };
-        let modes = terminal.modes();
-        if modes.alt_screen || modes.mouse {
-            if !modes.mouse {
-                return;
-            }
-            let notches = match event.delta {
-                ScrollDelta::Lines(l) => l.y / gpui_wheel_lines(),
-                ScrollDelta::Pixels(p) => f32::from(p.y) / f32::from(self.cell.1),
-            };
-            let n = if notches.abs() < 1. {
-                notches.signum()
-            } else {
-                notches.round()
-            } as i32;
-            let (row, col, _) = self.cell_at(event.position);
-            let row = (row.max(0) as usize).min(terminal.size().rows.saturating_sub(1));
-            if let Some(report) = keys::wheel_report(n > 0, row, col, modes.sgr_mouse) {
-                let bytes: Vec<u8> = report
-                    .iter()
-                    .copied()
-                    .cycle()
-                    .take(report.len() * n.unsigned_abs() as usize)
-                    .collect();
-                if !bytes.is_empty() {
-                    terminal.write(bytes);
-                }
-            }
+        if terminal.modes().alt_screen {
             return;
         }
         let delta = match event.delta {
@@ -1463,10 +1526,12 @@ impl Element for TerminalElement {
                 view.update(cx, |v, cx| v.mouse_down(event, window, cx));
             }
         });
+        let hitbox = prepaint.hitbox.clone();
         let view = self.view.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                view.update(cx, |v, cx| v.mouse_move(event, window, cx));
+                let hovered = hitbox.is_hovered(window);
+                view.update(cx, |v, cx| v.mouse_move(event, hovered, cx));
             }
         });
         let view = self.view.clone();
@@ -1483,6 +1548,17 @@ impl Element for TerminalElement {
                 cx.stop_propagation();
             }
         });
+    }
+}
+
+/// The buttons a program is told about. Not the right one: Fleet opens
+/// its terminal menu on a right click with a mouse mode on and reports
+/// nothing (terminal-port lane, `mouse-fleet-sgr-right`).
+fn report_button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Middle => Some(Button::Middle),
+        _ => None,
     }
 }
 

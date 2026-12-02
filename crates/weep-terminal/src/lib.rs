@@ -2,7 +2,9 @@
 //! into, through `alacritty_terminal` (the parser, the grid, the scrollback
 //! and the selection are Alacritty's). The app paints the grid from a
 //! [`Snapshot`] and sends keys through [`keys::encode`]; the find bar searches
-//! the screen and the scrollback through [`Terminal::search`].
+//! the screen and the scrollback through [`Terminal::search`]; the mouse goes
+//! to a program that asked for it through [`Terminal::report_mouse`] (see
+//! [`mouse`]).
 //!
 //! Fleet's settings are the API's vocabulary: `terminal.profiles` rows are
 //! [`Profile`]s (Fleet's `Profile(name, program, args)`), `terminal.lineCapacity`
@@ -10,6 +12,7 @@
 
 pub mod colors;
 pub mod keys;
+pub mod mouse;
 pub mod pixels;
 pub mod profile;
 mod search;
