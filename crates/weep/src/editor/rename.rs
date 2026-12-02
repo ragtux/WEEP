@@ -256,6 +256,21 @@ impl EditorView {
         }
     }
 
+    /// Select All during a rename: the name, the one caret on it (estimate:
+    /// Fleet's form not seen; a text field's Select All takes its text).
+    fn rename_select_all(&mut self, cx: &mut Context<Self>) {
+        if !self.live_rename(cx) {
+            return;
+        }
+        let Some(name) = self.rename.as_ref().map(|r| r.text.name()) else {
+            return;
+        };
+        let doc = self.document.read(cx);
+        self.cursor.clear_extra();
+        self.cursor.select(&doc.buffer, name.start, name.end);
+        cx.notify();
+    }
+
     /// Enter: the rename is asked for, or ends when the name is the old one.
     fn rename_enter(&mut self, cx: &mut Context<Self>) {
         if !self.live_rename(cx) {
@@ -329,6 +344,12 @@ impl EditorView {
         .capture_action(cx.listener(|this, _: &Cancel, _, cx| {
             cx.stop_propagation();
             this.rename_escape(cx);
+        }))
+        // Select All takes the name, as a field's would: the whole document
+        // selected and typed over ended the rename with the file replaced.
+        .capture_action(cx.listener(|this, _: &SelectAll, _, cx| {
+            cx.stop_propagation();
+            this.rename_select_all(cx);
         }))
         .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
             if e.button == MouseButton::Left && this.rename_mark_click(e.position, cx) {
