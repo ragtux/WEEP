@@ -3913,7 +3913,7 @@ What Fleet does show, and WEEP now does:
 | layouts | "Show Preview on the Right", "Show Preview Below" (the text above, the preview under it), "Show Preview Only" | the three; `toggle-split-preview` (Alt+P, ⌥⌘P from Fleet's keymap) hides the preview and shows it again in the layout it had (Fleet: Below, hidden, Below again) |
 | layout button | under the status badge at the tab body's top right: the layout's 16 px icon in `text.tertiary` (#FFFFFF59); the pointer on it draws a 31 × 31 box, 1 device px `border` (#FFFFFF21), radius 4, on the island's colour; with the preview hidden it opens leftwards into a 79 × 31 group of three 24 px cells (Below, Only, Right), padded 3.5, the cell under the pointer lit (`text.primary`); right edge 15.5 in from the body's, top 40.5 under it (14.5 under the badge's box); tooltips "Show Preview Below", "Show Preview Only", "Show Preview on the Right", each with `Alt+P` | the same sizes and words (`MD_LAYOUT_*`); a click on the shown layout's cell hides the preview, any other shows that layout. Icons: expui `splitHorizontally`, `splitVertically` and WEEP's own `weep/preview-only` (a picture frame; Fleet's is filled). The colour keys are read off the values (several keys share them): an estimate of which key |
 | status badge | at the island's top right, over the preview when it is on the right; the find bar (Ctrl+F) opens over the text half, the badge stays up | the badge (and the problems widget it opens) moves to the preview's top right (`EditorView::set_status_beside`); the find bar is laid inside the text half |
-| text half | Fleet soft-wraps a Markdown editor | not ported: WEEP's editor wraps by `editor.softWrapEnabled` alone (left) |
+| text half | Fleet soft-wraps a Markdown editor | WEEP's editor wrapped by `editor.softWrapEnabled` alone (settled: "Leftover gaps: editor-gaps") |
 
 The edits, read back from disk after each pass (`markdown/*` chords from Fleet's keymap: Ctrl+B,
 Ctrl+I, Ctrl+Shift+S, Ctrl+Shift+C, Ctrl+Shift+U):
@@ -4094,4 +4094,38 @@ nobody could see. Now: the find bar and its replace and occurrence actions do no
 active editor shows its preview alone, and a hidden editor that gets the focus hands it to its
 preview at once (`Workspace::keep_focus_off_hidden_text`). Seen: Ctrl+F, typing, a switch to
 another tab and back with typing: no find bar, no edit, no modified dot; Alt+P back to the text.
+
+### Markdown soft-wraps, whatever the setting
+
+Fleet, the same files, the setting changed live (it applies live: `wrap.txt` wrapped as soon as
+it was set true) and then set false before Fleet started:
+
+| `editor.softWrapEnabled` | `.md` (preview shown) | `.md` (preview hidden, Alt+P) | `wrap.txt`, `src/long.rs` |
+|---|---|---|---|
+| unset | wraps | wraps | do not wrap |
+| `true` | wraps | wraps | wrap |
+| `false` | wraps | wraps | do not wrap |
+
+So Markdown wraps always, preview or not, and no key turns it off: Fleet's settings list
+(`tools/fleet-probe/out/settings.txt`) has `editor.softWrapEnabled` and
+`editor.guideToSoftWrapBy` alone, and the Markdown plugin's documentation lists two keys
+(`markdown.preview.scroll.on.editor.selection`, `markdown.code.fence.editor.highlighting`), no
+wrap; there is no language override in Fleet's documented settings. WEEP now wraps a Markdown
+editor whatever the key says (`editor::always_wraps`, by the document's language, not the file
+name; tested), in both skins; plain text and Rust follow the key as before. Seen: `sample.md`
+and `long.md` wrap at the half's width beside the preview and at the body's width without it.
+
+The wrap's form, measured on the same files: Fleet breaks after a blank where one is in reach
+(`src/long.rs`: the row ends `sixth_value +`, the next starts `seventh_value`); a blank that
+would cross the edge starts the next row (`wrap.txt`, `long.md`: rows of 15 words end at the
+edge and the next begins with the blank before `word15`); a run with no blank breaks at the edge
+(`[link](https://example.org/page)` / `.`; `~~` / `strike~~`). WEEP's `wrap_points` already
+breaks so. **Continuation rows are indented to the line's own indentation** (the indented code
+block in `long.md` and the string in `src/long.rs`: every row at the line's 4 or 8 columns; a
+list item `- word…`: its rows at column 0, the line's indentation, not under the text after
+`- `); WEEP's start at column 0. Not built: every row's x would shift by its line's indent, which
+`editor/inlay.rs`'s map does not hold today (a segment is a char range at x 0), and the element's
+caret, selection, click, hint, guide and scrollbar code each reads a row's x from it; done
+properly it is the map carrying an x offset per segment and every one of those reading it, with
+the wrap width reduced by the indent. Left (estimate of size: the map and the element's row code).
 

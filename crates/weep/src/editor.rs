@@ -326,7 +326,24 @@ struct ViewOptions {
     coverage: bool,
 }
 
+/// Whether a file in `language` soft-wraps whatever `editor.softWrapEnabled`
+/// says. Fleet 1.48 wraps a Markdown editor with the key unset, false or
+/// true, with its preview shown or hidden, and has no key for it (none in its
+/// settings list or the Markdown plugin's documentation); plain text and
+/// Rust wrap only with the key on (docs/fleet-probe.md, "Leftover gaps:
+/// editor-gaps").
+fn always_wraps(language: Option<Language>) -> bool {
+    language == Some(Language::Markdown)
+}
+
 impl ViewOptions {
+    /// `settings`, with the wrap a file of `language` always has.
+    fn for_file(settings: &Settings, language: Option<Language>) -> ViewOptions {
+        let mut options = ViewOptions::from(settings);
+        options.soft_wrap |= always_wraps(language);
+        options
+    }
+
     fn from(settings: &Settings) -> ViewOptions {
         ViewOptions {
             active_line: settings.editor_active_line_highlight_enabled(),
@@ -1079,7 +1096,8 @@ impl EditorView {
             cx.notify();
         })
         .detach();
-        let options = ViewOptions::from(&cx.global::<AppSettings>().settings);
+        let language = document.read(cx).language;
+        let options = ViewOptions::for_file(&cx.global::<AppSettings>().settings, language);
         // M8: breakpoints and the execution point repaint the gutter.
         if let Some(store) = BreakpointStore::try_global(cx) {
             cx.observe(&store, |_, _, cx| cx.notify()).detach();
@@ -5395,10 +5413,14 @@ impl Element for EditorElement {
         // M10: a file's view follows its workspace's settings (its
         // `.fleet/settings.json` over the user's).
         let path = self.editor.read(cx).path(cx);
-        let mut options = ViewOptions::from(match &path {
-            Some(path) => crate::settings::for_path(cx, path),
-            None => &cx.global::<AppSettings>().settings,
-        });
+        let language = self.editor.read(cx).language(cx);
+        let mut options = ViewOptions::for_file(
+            match &path {
+                Some(path) => crate::settings::for_path(cx, path),
+                None => &cx.global::<AppSettings>().settings,
+            },
+            language,
+        );
         if self.editor.read(cx).bare {
             options.file_status = false;
             options.scrollbar_marks = false;
@@ -7770,6 +7792,16 @@ fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_wraps_whatever_the_setting_says() {
+        let off = Settings::default();
+        assert!(!off.editor_soft_wrap_enabled());
+        assert!(ViewOptions::for_file(&off, Some(Language::Markdown)).soft_wrap);
+        assert!(!ViewOptions::for_file(&off, Some(Language::Rust)).soft_wrap);
+        assert!(!ViewOptions::for_file(&off, None).soft_wrap);
+        assert!(!always_wraps(Some(Language::Toml)) && !always_wraps(Some(Language::Json)));
+    }
 
     #[test]
     fn wrap_breaks_like_fleet() {

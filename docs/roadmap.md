@@ -1147,8 +1147,9 @@ written up in `docs/fleet-probe.md`, "M10 forms: editor-probe"). The usages
 panel's "open in tool" mark, the problems badge's stacked form,
 `rename.autoRenameOnTyping`, Fleet's frozen wrap during a rename, the conflict
 result as an editor in the tui skin, a Compare tool (the Compare rows and
-Clone... are greyed), the scroll-to-bottom button Fleet does not show, the soft wrap's break
-and indent, the Search tool's match fill (`#6C4B18`, no key gives it), and
+Clone... are greyed), the scroll-to-bottom button Fleet does not show, the soft wrap's
+continuation indent (its break is Fleet's; Markdown wraps always, as Fleet's does:
+`docs/fleet-probe.md`, "Leftover gaps: editor-gaps"), the Search tool's match fill (`#6C4B18`, no key gives it), and
 the open list of the walk. M8's estimates wait for a Fleet debugger.
 
 **Ported after M10.** The Markdown preview beside a `.md` file's editor, in
