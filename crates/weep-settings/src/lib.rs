@@ -350,7 +350,7 @@ impl Settings {
 
     /// `editor.lineSpacing`: "the distance between the baselines is calculated
     /// as font size multiplied by the given number". None means Fleet's
-    /// default, which the probe measured as 22 px at 13 px.
+    /// default of 1.7 (22 px at a 13 px font size).
     pub fn editor_line_spacing(&self) -> Option<f32> {
         self.f64("editor.lineSpacing").map(|v| v as f32)
     }

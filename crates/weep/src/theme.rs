@@ -30,8 +30,9 @@ pub mod metrics {
     pub const TOOLBAR_GAP: f32 = 4.;
     /// Window edge to the logo's 24 px box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
-    /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
-    pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
+    /// Extra space after the logo, before the row of 28 px controls begins.
+    pub const TOOLBAR_LOGO_MARGIN: f32 = 2.;
+    pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 5.;
     pub const LOGO_SIZE: f32 = 24.;
     pub const ICON_SIZE: f32 = 16.;
     /// Windows caption buttons drawn into the toolbar: each 46.67 wide, the
@@ -96,12 +97,11 @@ pub mod metrics {
     /// arrives behind the scrolled view (estimate, as are its size and inset).
     pub const SCROLL_TO_BOTTOM_SIZE: f32 = 28.;
     pub const SCROLL_TO_BOTTOM_MARGIN: f32 = 12.;
-    /// An empty panel: a 24 px icon, 20, the 16 px title on a 20 line, 6, the
+    /// An empty panel: a 24 px icon, 20, the tool title on a 20 px line, 6, the
     /// 13 px description on a 16 line, 10, a 24 px button; left-aligned in a box
     /// inset 15 % of the island's width, vertically centred (batch 2).
     pub const EMPTY_PANEL_ICON: f32 = 24.;
     pub const EMPTY_PANEL_GAP_ICON: f32 = 20.;
-    pub const EMPTY_PANEL_TITLE_SIZE: f32 = 16.;
     pub const EMPTY_PANEL_TITLE_LINE: f32 = 20.;
     pub const EMPTY_PANEL_GAP_TITLE: f32 = 6.;
     pub const EMPTY_PANEL_TEXT_LINE: f32 = 16.;
@@ -148,9 +148,9 @@ pub mod metrics {
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
-    pub const EDITOR_TAB_RADIUS: f32 = 6.;
-    /// The selected tab's border is 2 device px at 1.5, i.e. 1.33 logical (Windows probe).
-    pub const EDITOR_TAB_BORDER: f32 = 4. / 3.;
+    pub const EDITOR_TAB_RADIUS: f32 = 2.;
+    /// One pixel at 100%, snapped to the monitor's device scale.
+    pub const EDITOR_TAB_BORDER: f32 = 1.;
     /// Inside the tab, after its 1.33 border: 4, icon 16, 5, title, 1, close 16, 2
     /// (Windows probe, glyph extents: the selected tab is 93.3 wide around a 47.3
     /// px title, its close glyph 0.7 after the title's ink).
@@ -174,17 +174,14 @@ pub mod metrics {
     pub const GUTTER_NUMBER_RIGHT: f32 = 36.;
     pub const GUTTER_WIDTH: f32 = 62.;
     pub const GUTTER_NUMBER_LEFT: f32 = 12.;
-    pub const EDITOR_FONT_SIZE: f32 = 13.;
-    /// 33 device px at 1.5 (Windows probe); 60 at 2.76 (KDE probe) agrees with 22.
-    pub const EDITOR_LINE_HEIGHT: f32 = 22.;
     /// Lines of empty space the editor scrolls past its end: Fleet's thumb for a
     /// 38-line file in a 696 px view was 523 px, which fits 4 lines (Windows probe).
     pub const EDITOR_OVERSCROLL_LINES: f32 = 4.;
     pub const CARET_WIDTH: f32 = 2.;
-    /// Batch 5: each selected row is its own rounded rectangle; an empty
-    /// selected row shows a short stub at the text start.
+    /// Corners along the outline of selected text. Selecting a line break
+    /// on an empty row leaves a narrow strip between its neighbors.
     pub const SELECTION_RADIUS: f32 = 3.33;
-    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 3.33;
+    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 4.;
     /// The identifier-under-caret box is 0.67 in from the line's top and bottom
     /// with about 2 px of rounding (batch 5).
     pub const OCCURRENCE_INSET: f32 = 0.67;
@@ -632,20 +629,22 @@ pub mod metrics {
     pub const STATUS_PAD_RIGHT: f32 = 4.;
     pub const STATUS_GAP: f32 = 12.;
     /// A popup (the `+` tool chooser, batch 2): 1 px border, 6 px padding, a 24 px
-    /// search field, 6, a separator, 6, 28 px rows with an 8 px left pad, a 16 px
-    /// icon and a 4 px gap. Width 166, height capped at 316.67 (estimate: fixed).
+    /// search field, 6, a separator, 6, then rows with an 8 px left pad, a 16 px
+    /// icon and a 4 px gap. At 110% each row is 32 px and the popup is 345 px tall.
     pub const POPUP_RADIUS: f32 = 6.;
     pub const POPUP_PAD: f32 = 6.;
     pub const POPUP_FIELD_HEIGHT: f32 = 24.;
-    pub const POPUP_ROW_HEIGHT: f32 = 28.;
+    pub const POPUP_ROW_HEIGHT: f32 = 29.;
     pub const POPUP_ROW_PAD_X: f32 = 8.;
     pub const POPUP_ROW_ICON_GAP: f32 = 4.;
     pub const POPUP_ROW_RADIUS: f32 = 4.;
     pub const POPUP_WIDTH: f32 = 166.;
-    pub const POPUP_MAX_HEIGHT: f32 = 316.67;
+    pub const POPUP_MAX_HEIGHT: f32 = 314.;
     /// The popup opens 2 px below the tab row, its left edge on the `+` glyph's
     /// left edge, 8 px into the 28 px box (batch 2: popup at 233.3, glyph at 234).
     pub const POPUP_OFFSET_Y: f32 = 2.;
+    /// Four physical pixels from the Open Tool button at 110% zoom.
+    pub const BUTTON_MENU_GAP: f32 = 3.67;
     pub const POPUP_OFFSET_X: f32 = 8.;
     /// Estimate for the popup's shadow (batch 2: about 8 px, heavier below).
     pub const POPUP_SHADOW_BLUR: f32 = 8.;
@@ -992,7 +991,10 @@ macro_rules! scaled_metrics {
 
         impl Metrics {
             pub fn at(zoom: f32) -> Metrics {
-                Metrics { zoom, $($field: metrics::$konst * zoom,)* }
+                let mut m = Metrics { zoom, $($field: metrics::$konst * zoom,)* };
+                // Fleet's Files list has a 26 px pitch at 100% and 28 px at 110%.
+                m.tree_row_height = m.tree_row_height.floor();
+                m
             }
         }
     };
@@ -1003,6 +1005,7 @@ scaled_metrics!(
     toolbar_button = TOOLBAR_BUTTON,
     toolbar_gap = TOOLBAR_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
+    toolbar_logo_margin = TOOLBAR_LOGO_MARGIN,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
     logo_size = LOGO_SIZE,
     icon_size = ICON_SIZE,
@@ -1034,7 +1037,6 @@ scaled_metrics!(
     scroll_to_bottom_margin = SCROLL_TO_BOTTOM_MARGIN,
     empty_panel_icon = EMPTY_PANEL_ICON,
     empty_panel_gap_icon = EMPTY_PANEL_GAP_ICON,
-    empty_panel_title_size = EMPTY_PANEL_TITLE_SIZE,
     empty_panel_title_line = EMPTY_PANEL_TITLE_LINE,
     empty_panel_gap_title = EMPTY_PANEL_GAP_TITLE,
     empty_panel_text_line = EMPTY_PANEL_TEXT_LINE,
@@ -1073,8 +1075,6 @@ scaled_metrics!(
     gutter_number_right = GUTTER_NUMBER_RIGHT,
     gutter_width = GUTTER_WIDTH,
     gutter_number_left = GUTTER_NUMBER_LEFT,
-    editor_font_size = EDITOR_FONT_SIZE,
-    editor_line_height = EDITOR_LINE_HEIGHT,
     caret_width = CARET_WIDTH,
     selection_radius = SELECTION_RADIUS,
     selection_empty_line_width = SELECTION_EMPTY_LINE_WIDTH,
@@ -1324,6 +1324,7 @@ scaled_metrics!(
     popup_row_radius = POPUP_ROW_RADIUS,
     popup_width = POPUP_WIDTH,
     popup_max_height = POPUP_MAX_HEIGHT,
+    button_menu_gap = BUTTON_MENU_GAP,
     popup_offset_y = POPUP_OFFSET_Y,
     popup_offset_x = POPUP_OFFSET_X,
     popup_shadow_blur = POPUP_SHADOW_BLUR,
@@ -1515,14 +1516,12 @@ impl Metrics {
         self
     }
 
-    /// The editor's text metrics for the settings: `editor.fontSize` times the
-    /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
+    /// Round the baseline distance after applying the configured spacing and zoom.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
         let font_size = settings.editor_font_size() * self.zoom;
-        let line_height = match settings.editor_line_spacing() {
-            Some(spacing) => (font_size * spacing).round(),
-            None => (font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE).round(),
-        };
+        let line_height = (font_size * settings.editor_line_spacing().unwrap_or(1.7))
+            .round()
+            .max(1.);
         (font_size, line_height)
     }
 
@@ -1829,6 +1828,7 @@ pub struct Theme {
     // button.primary.*, button.secondary.*, toggleButton.on.*
     pub button_primary_bg: Hsla,
     pub button_primary_bg_hovered: Hsla,
+    pub button_primary_bg_pressed: Hsla,
     pub button_primary_text: Hsla,
     pub button_secondary_bg: Hsla,
     pub button_secondary_bg_hovered: Hsla,
@@ -1893,10 +1893,12 @@ pub struct Theme {
     // button.dangerous.*
     pub button_dangerous_bg: Hsla,
     pub button_dangerous_bg_hovered: Hsla,
+    pub button_dangerous_bg_pressed: Hsla,
     pub button_dangerous_text: Hsla,
     // dropdown.*, checkbox.* (the Settings tool's controls)
     pub dropdown_bg: Hsla,
     pub dropdown_border: Hsla,
+    pub dropdown_border_hovered: Hsla,
     pub dropdown_text: Hsla,
     pub checkbox_on_bg: Hsla,
     pub checkbox_off_bg: Hsla,
@@ -2367,6 +2369,10 @@ impl Theme {
                 Color::rgb(0x18, 0x68, 0xCB),
             ),
             button_primary_text: c("button.primary.text.default", Color::rgb(0xFF, 0xFF, 0xFF)),
+            button_primary_bg_pressed: c(
+                "button.primary.background.pressed",
+                Color::rgb(0x1D, 0x61, 0xBA),
+            ),
             button_secondary_bg: c(
                 "button.secondary.background.default",
                 text_primary.with_alpha(0x21),
@@ -2470,12 +2476,17 @@ impl Theme {
                 "button.dangerous.background.hovered",
                 Color::rgb(0xB3, 0x45, 0x45),
             ),
+            button_dangerous_bg_pressed: c(
+                "button.dangerous.background.pressed",
+                Color::rgb(0xB3, 0x45, 0x45),
+            ),
             button_dangerous_text: c(
                 "button.dangerous.text.default",
                 Color::rgb(0xFF, 0xFF, 0xFF),
             ),
             dropdown_bg: c("dropdown.background.default", text_primary.with_alpha(0x16)),
             dropdown_border: c("dropdown.border.default", Color::rgb(0x3E, 0x41, 0x47)),
+            dropdown_border_hovered: c("dropdown.border.hovered", Color::rgb(0x4C, 0x51, 0x57)),
             dropdown_text: c("dropdown.text.default", text_primary),
             checkbox_on_bg: c(
                 "checkbox.on.background.default",
@@ -2529,6 +2540,20 @@ pub fn device_line(window: &Window, width: f32) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_tree_and_editor_pitch_at_common_zooms() {
+        let defaults = weep_settings::Settings::parse(r#"{"editor.fontSize":15}"#).unwrap();
+        let explicit =
+            weep_settings::Settings::parse(r#"{"editor.fontSize":15,"editor.lineSpacing":1.7}"#)
+                .unwrap();
+        for (zoom, tree, editor) in [(1., 26., 26.), (1.1, 28., 28.), (1.2, 31., 31.)] {
+            let m = Metrics::at(zoom);
+            assert_eq!(m.tree_row_height, tree);
+            assert_eq!(m.editor_text(&defaults).1, editor);
+            assert_eq!(m.editor_text(&explicit), m.editor_text(&defaults));
+        }
+    }
 
     #[test]
     fn control_dimensions_follow_zoom_and_monitor_scale() {

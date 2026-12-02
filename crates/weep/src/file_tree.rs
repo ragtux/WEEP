@@ -16,7 +16,7 @@
 use crate::actions::{
     TreeDown, TreeExtendDown, TreeExtendUp, TreeLeft, TreeOpen, TreeRight, TreeSelect, TreeUp,
 };
-use crate::assets::{file_icon, icon};
+use crate::assets::{file_icon, file_type_icon, icon};
 use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::settings::{self, Scope};
@@ -96,7 +96,7 @@ impl Render for DragGhost {
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_size(px(m.ui_font_size))
             .text_color(theme.list_text)
-            .child(icon(self.icon, m.icon_size, theme.icon_secondary))
+            .child(file_type_icon(self.icon, m.icon_size, &theme))
             .child(self.title.clone())
             .into_any_element()
     }
@@ -1137,11 +1137,7 @@ impl FileTree {
                                         .when(not_renaming, |d| folder_arrow(d, entity))
                                         .child(icon(chevron, m.icon_size, theme.icon_secondary))
                                 } else {
-                                    d.child(icon(
-                                        file_icon(&first),
-                                        m.icon_size,
-                                        theme.icon_secondary,
-                                    ))
+                                    d.child(file_type_icon(ghost_icon, m.icon_size, theme))
                                 }
                             }),
                     )

@@ -790,7 +790,7 @@ impl SettingsView {
         self.page(-1., cx);
     }
 
-    /// The open dropdown's list, hung under its control (ninth pass).
+    /// The open dropdown follows its control as the settings page scrolls.
     fn render_options(
         &self,
         item: &'static Item,
@@ -823,6 +823,7 @@ impl SettingsView {
                 .when(chosen, |d| d.bg(theme.list_bg_focused))
                 .hover(|s| s.bg(theme.list_bg_hovered))
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     entity.update(cx, |this, cx| {
                         if let Ok(v) = serde_json::from_str::<Value>(json) {
                             this.set(key, v, cx);
@@ -833,14 +834,22 @@ impl SettingsView {
                 })
                 .child(*label)
         });
-        deferred(
+        let trigger_bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
+        let outside = trigger_bounds.clone();
+        let border = px(m.control_border);
+        let overhang = px(m.settings_options_overhang);
+        let gap = px(m.settings_options_gap);
+        let height = px(2.
+            + 2. * m.settings_options_pad
+            + 4.
+            + options.len() as f32 * m.settings_option_wash
+            + options.len().saturating_sub(1) as f32 * m.settings_option_gap);
+        crate::menu_placement::overlay(
             div()
                 .id("settings-dropdown")
                 .occlude()
-                .absolute()
-                .left(px(-m.settings_options_overhang))
-                .right(px(-m.settings_options_overhang))
-                .top(px(m.settings_control_height + m.settings_options_gap))
+                .size_full()
+                .overflow_y_scroll()
                 .pt(px(m.settings_options_pad))
                 .pb(px(m.settings_options_pad + 4.))
                 .px(px(m.settings_options_pad_x))
@@ -857,13 +866,30 @@ impl SettingsView {
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
                 }])
-                .on_mouse_down_out(move |_, _, cx| {
+                .on_mouse_down_out(move |event, _, cx| {
+                    if outside.get().contains(&event.position) {
+                        return;
+                    }
                     close.update(cx, |this, cx| {
                         this.dropdown = None;
                         cx.notify();
                     })
                 })
                 .children(rows),
+            move |trigger, viewport| {
+                let trigger = trigger.dilate(border);
+                trigger_bounds.set(trigger);
+                let trigger = Bounds::new(
+                    point(trigger.left() - overhang, trigger.top()),
+                    gpui::size(trigger.size.width + 2. * overhang, trigger.size.height),
+                );
+                crate::menu_placement::dropdown(
+                    trigger,
+                    gpui::size(trigger.size.width, height),
+                    viewport,
+                    gap,
+                )
+            },
         )
     }
 }

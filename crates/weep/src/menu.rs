@@ -19,7 +19,8 @@ use std::rc::Rc;
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, Pixels, Point, SharedString, Size, Subscription, TextRun, Window,
+    FontWeight, Hsla, Pixels, Point, ScrollHandle, ScrollWheelEvent, SharedString, Size,
+    Subscription, TextRun, WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -169,10 +170,9 @@ pub struct ContextMenu {
     /// Where the last frame put the menu, for placing a submenu and for
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
-    is_submenu: bool,
-    /// A submenu's parent menu, which gets the keys back when the submenu
-    /// closes from the keyboard.
-    parent_focus: Option<FocusHandle>,
+    scroll: ScrollHandle,
+    /// The parent and its opener row, also used to restore keyboard focus.
+    parent: Option<(WeakEntity<ContextMenu>, usize)>,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -199,8 +199,8 @@ impl ContextMenu {
             return_focus,
             child: None,
             laid: Bounds::default(),
-            is_submenu: false,
-            parent_focus: None,
+            scroll: ScrollHandle::new(),
+            parent: None,
         }
     }
 
@@ -228,6 +228,7 @@ impl ContextMenu {
             (Some(p), false) => (p + rows.len() - 1) % rows.len(),
         };
         self.selected = Some(rows[next]);
+        self.scroll.scroll_to_item(rows[next]);
         self.close_child(cx);
         cx.notify();
     }
@@ -254,6 +255,9 @@ impl ContextMenu {
                 if let Some((_, child, _)) = &self.child {
                     child.update(cx, |c, cx| {
                         c.selected = c.selectable_indices().first().copied();
+                        if let Some(first) = c.selected {
+                            c.scroll.scroll_to_item(first);
+                        }
                         cx.notify();
                     });
                     let handle = child.read(cx).focus_handle.clone();
@@ -264,7 +268,7 @@ impl ContextMenu {
     }
     /// Left closes a submenu and goes back to its parent.
     fn left(&mut self, _: &PopupLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_submenu {
+        if self.parent.is_some() {
             self.dismiss(window, cx);
         }
     }
@@ -277,12 +281,12 @@ impl ContextMenu {
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_child(cx);
-        if !self.is_submenu {
+        if self.parent.is_none() {
             self.restore_focus(window, cx);
         } else if self.focus_handle.is_focused(window) {
             // Left or Escape: the parent hears the keys again.
-            if let Some(parent) = &self.parent_focus {
-                parent.focus(window, cx);
+            if let Some(parent) = self.parent.as_ref().and_then(|(p, _)| p.upgrade()) {
+                parent.read(cx).focus_handle.clone().focus(window, cx);
             }
         }
         cx.emit(MenuEvent::Dismissed);
@@ -313,6 +317,13 @@ impl ContextMenu {
         }
     }
 
+    fn scroll_rows(&mut self, _: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.child.is_some() {
+            self.close_child(cx);
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
     /// Opens row `ix`'s submenu beside it (its top at the row's top, its
     /// left where this menu ends).
     fn open_child(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -325,28 +336,11 @@ impl ContextMenu {
             return;
         };
         let entries: Vec<MenuEntry> = entries.iter().map(MenuEntry::clone_entry).collect();
-        let m = *cx.global::<Metrics>();
-        let position = if Skin::current(cx) == Skin::Tui {
-            // The submenu's first row beside this row, its frame on this
-            // menu's right frame column.
-            let cell = Cell::current(cx);
-            point(
-                self.laid.origin.x + self.laid.size.width - px(cell.w),
-                self.laid.origin.y + cell.rows(ix),
-            )
-        } else {
-            let row_top = self.laid.origin.y + px(m.popup_pad) + self.offset_of(ix, &m);
-            point(
-                self.laid.origin.x + self.laid.size.width - px(m.popup_pad),
-                row_top - px(m.popup_pad),
-            )
-        };
         let return_focus = self.return_focus.clone();
-        let parent_focus = self.focus_handle.clone();
+        let parent = cx.weak_entity();
         let child = cx.new(|cx| {
-            let mut menu = ContextMenu::new(entries, position, return_focus, cx);
-            menu.is_submenu = true;
-            menu.parent_focus = Some(parent_focus);
+            let mut menu = ContextMenu::new(entries, Point::default(), return_focus, cx);
+            menu.parent = Some((parent, ix));
             menu
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
@@ -376,7 +370,40 @@ impl ContextMenu {
 
     /// The menu's height at the current metrics, to keep it inside the window.
     fn height(&self, m: &Metrics) -> Pixels {
-        px(2. * m.popup_pad) + self.offset_of(self.entries.len(), m)
+        px(2. * (m.popup_pad + 1.)) + self.offset_of(self.entries.len(), m)
+    }
+
+    fn placement(
+        &self,
+        desired: Size<Pixels>,
+        viewport: Size<Pixels>,
+        margin: Pixels,
+        cell: Option<Cell>,
+        m: &Metrics,
+        cx: &App,
+    ) -> Bounds<Pixels> {
+        let parent = self.parent.as_ref().and_then(|(menu, ix)| {
+            let menu = menu.upgrade()?;
+            let menu = menu.read(cx);
+            let row_offset = menu
+                .scroll
+                .bounds_for_item(*ix)
+                .map(|row| row.top() - menu.scroll.bounds().top())
+                .unwrap_or_else(|| match cell {
+                    Some(cell) => cell.rows(*ix),
+                    None => menu.offset_of(*ix, m),
+                });
+            Some((menu.laid, row_offset + menu.scroll.offset().y))
+        });
+        let overlap = cell.map(|c| px(c.w)).unwrap_or(px(1.));
+        let mut bounds = place_menu(self.position, desired, viewport, margin, parent, overlap);
+        if let Some(cell) = cell {
+            bounds.origin = point(
+                skin::floor_to(bounds.left(), cell.w),
+                skin::floor_to(bounds.top(), cell.h),
+            );
+        }
+        bounds
     }
 
     /// Whether `position` falls on this menu or any open submenu.
@@ -433,8 +460,43 @@ impl ContextMenu {
             };
             widest = widest.max(w);
         }
-        widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad)
+        widest + px(2. * (m.menu_row_pad_x + m.popup_pad + 1.))
     }
+}
+
+fn place_menu(
+    pointer: Point<Pixels>,
+    desired: Size<Pixels>,
+    viewport: Size<Pixels>,
+    margin: Pixels,
+    parent: Option<(Bounds<Pixels>, Pixels)>,
+    overlap: Pixels,
+) -> Bounds<Pixels> {
+    let mx = margin.min(viewport.width / 2.);
+    let my = margin.min(viewport.height / 2.);
+    let width = desired.width.min(viewport.width - mx * 2.);
+    let height = desired.height.min(viewport.height - my * 2.);
+    let origin = if let Some((parent, offset)) = parent {
+        let right = parent.right() - overlap;
+        let left_edge = parent.left() + overlap;
+        let room_right = viewport.width - mx - right;
+        let room_left = left_edge - mx;
+        let x = if width <= room_right || room_right >= room_left {
+            right
+        } else {
+            left_edge - width
+        };
+        point(x, parent.top() + offset)
+    } else {
+        pointer
+    };
+    Bounds::new(
+        point(
+            origin.x.min(viewport.width - width - mx).max(mx),
+            origin.y.min(viewport.height - height - my).max(my),
+        ),
+        Size { width, height },
+    )
 }
 
 impl Render for ContextMenu {
@@ -451,20 +513,7 @@ impl Render for ContextMenu {
             .max(px(m.menu_min_width));
         let height = self.height(&m);
         let margin = px(m.island_margin);
-        let left = self
-            .position
-            .x
-            .min(viewport.width - width - margin)
-            .max(margin);
-        let top = self
-            .position
-            .y
-            .min(viewport.height - height - margin)
-            .max(margin);
-        self.laid = Bounds {
-            origin: point(left, top),
-            size: Size { width, height },
-        };
+        self.laid = self.placement(Size { width, height }, viewport, margin, None, &m, cx);
         let rows = self
             .entries
             .iter()
@@ -554,11 +603,13 @@ impl Render for ContextMenu {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap(px(m.popup_row_icon_gap))
                                 .children(row_icon.map(|i| icon(&i.path, m.icon_size, i.color)))
-                                .child(label),
+                                .child(div().truncate().child(label)),
                         )
                         .children(shortcut.map(|s| {
                             div()
@@ -602,9 +653,10 @@ impl Render for ContextMenu {
             })
             .occlude()
             .absolute()
-            .left(left)
-            .top(top)
-            .w(width)
+            .left(self.laid.left())
+            .top(self.laid.top())
+            .w(self.laid.size.width)
+            .h(self.laid.size.height)
             .flex()
             .flex_col()
             .p(px(m.popup_pad))
@@ -622,7 +674,17 @@ impl Render for ContextMenu {
                 blur_radius: px(m.popup_shadow_blur),
                 spread_radius: px(0.),
             }])
-            .children(rows);
+            .child(
+                div()
+                    .id("menu-rows")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .on_scroll_wheel(cx.listener(Self::scroll_rows))
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            );
         // The box in window coordinates, and an open submenu beside it (a
         // child of the box would be placed against the box's origin).
         deferred(
@@ -668,28 +730,18 @@ impl ContextMenu {
             .unwrap_or(0)
             .max(12);
         let viewport = window.viewport_size();
-        let max_cols = Cell::fit(viewport.width, cell.w).max(4);
-        let max_rows = Cell::fit(viewport.height, cell.h).max(3);
+        let max_cols = Cell::fit(viewport.width, cell.w);
+        let max_rows = Cell::fit(viewport.height, cell.h);
         let cols = (inner + 2).min(max_cols);
         let rows = (self.entries.len() + 2).min(max_rows);
         let (width, height) = (cell.cols(cols), cell.rows(rows));
-        let left = skin::floor_to(
-            self.position.x.min(viewport.width - width).max(px(0.)),
-            cell.w,
-        );
-        let top = skin::floor_to(
-            self.position.y.min(viewport.height - height).max(px(0.)),
-            cell.h,
-        );
-        self.laid = Bounds {
-            origin: point(left, top),
-            size: Size { width, height },
-        };
+        self.laid = self.placement(Size { width, height }, viewport, px(0.), Some(cell), &m, cx);
+        let scrolls = rows < self.entries.len() + 2;
         let rules: Vec<usize> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e, MenuEntry::Separator))
+            .filter(|(_, e)| !scrolls && matches!(e, MenuEntry::Separator))
             .map(|(ix, _)| ix + 1)
             .collect();
         let rows_el: Vec<AnyElement> = self
@@ -699,7 +751,13 @@ impl ContextMenu {
             .map(|(ix, entry)| {
                 let (label, shortcut, enabled, submenu, row_icon) = match entry {
                     MenuEntry::Separator => {
-                        return div().h(px(cell.h)).flex_shrink_0().into_any_element();
+                        return div()
+                            .h(px(cell.h))
+                            .flex_shrink_0()
+                            .when(scrolls, |d| {
+                                d.child(skin::rule(cell, cols.saturating_sub(2), theme.border, m))
+                            })
+                            .into_any_element();
                     }
                     // A dim row of its own, never selected.
                     MenuEntry::Hint(text) => {
@@ -800,9 +858,13 @@ impl ContextMenu {
             })
             .collect();
         let body = div()
+            .id("menu-rows")
             .size_full()
             .flex()
             .flex_col()
+            .overflow_y_scroll()
+            .on_scroll_wheel(cx.listener(Self::scroll_rows))
+            .track_scroll(&self.scroll)
             .children(rows_el)
             .into_any_element();
         let close = entity.clone();
@@ -841,8 +903,8 @@ impl ContextMenu {
         })
         .occlude()
         .absolute()
-        .left(left)
-        .top(top)
+        .left(self.laid.left())
+        .top(self.laid.top())
         .text_color(theme.popup_text);
         // The box in window coordinates, and an open submenu beside it.
         deferred(
@@ -861,6 +923,56 @@ impl ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tall_context_menu_and_its_children_fit_the_viewport() {
+        let viewport = gpui::size(px(500.), px(320.));
+        let desired = gpui::size(px(160.), px(700.));
+        let menu = place_menu(
+            point(px(495.), px(298.)),
+            desired,
+            viewport,
+            px(4.),
+            None,
+            px(1.),
+        );
+        assert_eq!(
+            menu,
+            Bounds::from_corners(point(px(336.), px(4.)), point(px(496.), px(316.)))
+        );
+        let child = place_menu(
+            Point::default(),
+            gpui::size(px(140.), px(80.)),
+            viewport,
+            px(4.),
+            Some((menu, px(270.))),
+            px(1.),
+        );
+        assert_eq!(child.right(), menu.left() + px(1.));
+        assert_eq!(child.bottom(), px(316.));
+        let wide = place_menu(
+            Point::default(),
+            gpui::size(px(900.), px(80.)),
+            viewport,
+            px(4.),
+            Some((menu, px(20.))),
+            px(1.),
+        );
+        assert_eq!(
+            (wide.left(), wide.right(), wide.top()),
+            (px(4.), px(496.), px(24.))
+        );
+        let parent = Bounds::new(point(px(4.), px(4.)), gpui::size(px(90.), px(60.)));
+        let right = place_menu(
+            Point::default(),
+            gpui::size(px(80.), px(40.)),
+            viewport,
+            px(4.),
+            Some((parent, px(16.))),
+            px(1.),
+        );
+        assert_eq!(right.origin, point(px(93.), px(20.)));
+    }
 
     #[test]
     fn a_hint_closes_a_menu_unselected() {

@@ -1300,7 +1300,6 @@ impl GotoPanel {
                         if selected {
                             d.bg(theme.tab_bg_selected_focused)
                                 .border_color(theme.tab_border_selected_focused)
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.tab_text_selected)
                         } else {
                             d.border_color(gpui::transparent_black())
@@ -1314,7 +1313,7 @@ impl GotoPanel {
                             this.focus_handle(cx).focus(window, cx);
                         })
                     })
-                    .child(tab.label())
+                    .child(crate::tool_tab::label(tab.label().into(), selected))
             }))
             .child(div().flex_1())
             .child(

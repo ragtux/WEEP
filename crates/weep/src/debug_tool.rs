@@ -1866,25 +1866,18 @@ impl DebugTool {
             .collect();
         let add = entity.clone();
         // Batch 13: a `button.secondary` 24 tall, its label 8 in each side.
-        let add_watch = div()
-            .id("debug-add-watch")
-            .h(px(m.button_height))
-            .mr(px(m.debug_add_watch_right))
-            .px(px(m.debug_add_watch_pad_x))
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .whitespace_nowrap()
-            .rounded(px(m.button_radius))
-            .bg(theme.button_secondary_bg)
-            .text_color(theme.button_secondary_text)
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-            .active(|s| s.bg(theme.button_secondary_bg_pressed))
-            .on_click(move |_, window, cx| {
-                add.update(cx, |this, cx| this.start_editing(Editing::New, window, cx));
-            })
-            .child("Add Watch");
+        let add_watch = crate::dialog::button_surface(
+            "debug-add-watch",
+            crate::dialog::ButtonKind::Secondary,
+            theme,
+            m,
+        )
+        .mr(px(m.debug_add_watch_right))
+        .px(px(m.debug_add_watch_pad_x))
+        .on_click(move |_, window, cx| {
+            add.update(cx, |this, cx| this.start_editing(Editing::New, window, cx));
+        })
+        .child("Add Watch");
         let menu = entity.clone();
         div()
             .size_full()

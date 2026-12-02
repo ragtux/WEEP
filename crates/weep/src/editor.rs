@@ -17,6 +17,7 @@ pub mod debug; // M8: quick evaluate (agent E)
 mod inlay;
 pub mod name_edit;
 pub mod rename;
+mod selection;
 pub mod smart;
 
 use crate::actions::*;
@@ -4874,6 +4875,8 @@ enum BoxKind {
 struct FoldedMarkLayout {
     at: usize,
     mark: ShapedLine,
+    tail_start: usize,
+    tail_line: DisplayLine,
     tail: ShapedLine,
 }
 
@@ -5057,7 +5060,8 @@ impl Element for EditorElement {
         }
         let settings = cx.global::<AppSettings>().settings.clone();
         let lh = px(tm.line_height);
-        let focused = self.editor.read(cx).focus_handle.is_focused(window);
+        let focused =
+            self.editor.read(cx).focus_handle.is_focused(window) && window.is_window_active();
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -5255,9 +5259,17 @@ impl Element for EditorElement {
             let first_display = map.row_at(scroll_y);
             let last_display = (map.row_at(scroll_y + bounds.size.height) + 1).min(total_rows);
             let (first_row, _) = map.at(first_display);
+            // A selection crossing the viewport keeps its joins with the rows
+            // just outside it, including while scrolling by part of a row.
+            let overscan =
+                usize::from(tm.cell.is_none() && selections.iter().any(|(s, _)| !s.is_empty()));
+            let layout_start = first_display.saturating_sub(overscan);
+            let layout_end = (last_display + overscan).min(total_rows);
             let doc_folds: Vec<Fold> = doc.folds().to_vec();
             // Spans are sorted by start; walk them once for the visible window.
-            let first_byte = doc.buffer.line_to_byte(first_row.min(line_count - 1));
+            let first_byte = doc
+                .buffer
+                .line_to_byte(map.at(layout_start).0.min(line_count - 1));
             let spans = doc.spans().to_vec();
             let mut span_ix = spans.partition_point(|s| s.range.end <= first_byte);
             // The boxes: occurrences, the bracket pair and the find matches, as
@@ -5309,9 +5321,9 @@ impl Element for EditorElement {
             let current_block = analysis::current_block(&doc.buffer, cursor.row);
             let tab_width = doc.buffer.indent.width;
             let mut shaped_rows: Vec<(usize, LineSpans)> = Vec::new();
-            let mut d = first_display;
+            let mut d = layout_start;
             let mut row_cache: Option<(usize, String)> = None;
-            while d < last_display {
+            while d < layout_end {
                 if map.is_gap(d) {
                     // An interline block's rows: its view lies over them.
                     d += 1;
@@ -5400,6 +5412,8 @@ impl Element for EditorElement {
                     FoldedMarkLayout {
                         at: line.text.len(),
                         mark,
+                        tail_start: end_line_start + tail_col,
+                        tail_line,
                         tail,
                     }
                 });
@@ -5779,7 +5793,7 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
-            for (laid, (line_start, line_end)) in prepaint.rows.iter().zip(buffer_rows) {
+            for laid in &prepaint.rows {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
                 let row_text_x = if laid.continuation {
                     text_x + px(tm.wrap_indent)
@@ -5910,41 +5924,34 @@ impl Element for EditorElement {
                             .corner_radii(Corners::all(radius)),
                         );
                     }
-                    // The selections on this row: each its own rounded rectangle
-                    // ending at the row's last character; an empty row shows a short stub.
-                    for (sel, _) in &prepaint.selections {
-                        let chars = line_start..line_end;
-                        let sel = inlay::selection_on_row(&sel.range(), &chars, laid.continues);
-                        let Some(sel) = sel else {
-                            continue;
-                        };
-                        let bytes = laid.line.selected_bytes(&sel);
-                        let x0 = laid.shaped.x_for_index(bytes.start);
-                        let mut x1 = laid.shaped.x_for_index(bytes.end);
-                        if sel.after && laid.folded.is_none() {
-                            // The selection runs past the line break: one character
-                            // cell more, or a short stub on an empty row.
-                            x1 += if line_end == line_start {
-                                px(tm.selection_empty_line_width)
-                            } else {
-                                prepaint.space_width
-                            };
-                        }
-                        let color = if prepaint.focused {
-                            theme.selection_focused
-                        } else {
-                            theme.selection
-                        };
-                        if x1 > x0 {
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(point(row_text_x + x0, y), size(x1 - x0, lh)),
-                                    color,
-                                )
-                                .corner_radii(Corners::all(px(tm.selection_radius))),
-                            );
-                        }
+                    if let Some(folded) = &laid.folded {
+                        let x = row_text_x + laid.shaped.x_for_index(folded.at);
+                        let w = prepaint.space_width * tm.folded_mark_cells;
+                        window.paint_quad(
+                            fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
+                                .corner_radii(Corners::all(px(tm.folded_mark_radius))),
+                        );
                     }
+                });
+            }
+            window.with_content_mask(Some(text_mask), |window| {
+                selection::paint(
+                    prepaint,
+                    &buffer_rows,
+                    text_x,
+                    text_mask.bounds,
+                    &theme,
+                    window,
+                );
+            });
+            for laid in &prepaint.rows {
+                let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
+                let row_text_x = if laid.continuation {
+                    text_x + px(tm.wrap_indent)
+                } else {
+                    text_x
+                };
+                window.with_content_mask(Some(text_mask), |window| {
                     // Indent guides: one device pixel at each tab stop before the
                     // indent; the caret block's guide gets its colour painted over.
                     for (col, current) in &laid.guides {
@@ -6127,10 +6134,6 @@ impl Element for EditorElement {
                     if let Some(folded) = &laid.folded {
                         let x = row_text_x + laid.shaped.x_for_index(folded.at);
                         let w = prepaint.space_width * tm.folded_mark_cells;
-                        window.paint_quad(
-                            fill(Bounds::new(point(x, y), size(w, lh)), theme.folded_mark_bg)
-                                .corner_radii(Corners::all(px(tm.folded_mark_radius))),
-                        );
                         let _ = folded.mark.paint(
                             point(x + (w - folded.mark.width) / 2., y),
                             lh,

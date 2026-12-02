@@ -147,22 +147,46 @@ pub fn button(
     theme: &Theme,
     m: &Metrics,
 ) -> gpui::Stateful<gpui::Div> {
-    let (bg, bg_hovered, text, border) = match kind {
+    button_surface(id, kind, theme, m)
+        .px(px(m.text_button_pad_x + m.button_pad_x))
+        .justify_center()
+        .when(focused, |d| {
+            d.border_color(theme.border_focused).shadow(vec![BoxShadow {
+                color: theme.focus_outline,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(m.focus_outline),
+            }])
+        })
+        .child(label)
+}
+
+/// A Fleet action button. The caller supplies its label, optional shortcut and padding.
+pub fn button_surface(
+    id: impl Into<ElementId>,
+    kind: ButtonKind,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    let (bg, bg_hovered, bg_pressed, text, border) = match kind {
         ButtonKind::Primary => (
             theme.button_primary_bg,
             theme.button_primary_bg_hovered,
+            theme.button_primary_bg_pressed,
             theme.button_primary_text,
             gpui::transparent_black(),
         ),
         ButtonKind::Secondary => (
             theme.button_secondary_bg,
             theme.button_secondary_bg_hovered,
+            theme.button_secondary_bg_pressed,
             theme.button_secondary_text,
             theme.button_secondary_border,
         ),
         ButtonKind::Dangerous => (
             theme.button_dangerous_bg,
             theme.button_dangerous_bg_hovered,
+            theme.button_dangerous_bg_pressed,
             theme.button_dangerous_text,
             gpui::transparent_black(),
         ),
@@ -170,32 +194,18 @@ pub fn button(
     div()
         .id(id)
         .h(px(m.button_height))
-        .px(px(m.text_button_pad_x + m.button_pad_x))
         .flex_shrink_0()
         .flex()
         .items_center()
-        .justify_center()
         .rounded(px(m.button_radius))
         .cursor_pointer()
         .bg(bg)
         .text_color(text)
         .border_1()
-        .border_color(if focused {
-            theme.border_focused
-        } else {
-            border
-        })
-        .when(focused, |d| {
-            d.shadow(vec![BoxShadow {
-                color: theme.focus_outline,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(m.focus_outline),
-            }])
-        })
+        .border_color(border)
         .hover(move |s| s.bg(bg_hovered))
+        .active(move |s| s.bg(bg_pressed))
         .whitespace_nowrap()
-        .child(label)
 }
 
 /// A button in the tui skin: `skin::button`'s `[ Label ]`, a dangerous one

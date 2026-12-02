@@ -299,7 +299,7 @@ replace bar is Ctrl+H), which gave the Run & Debug popup as a bonus for M6.
 
 | Element | Fleet | Constant or key |
 | --- | --- | --- |
-| Selection | `editor.selection.focused` fill, the full 22 px line, each row its own rounded rectangle (radius about 3.3: the edge rows start 1.3 px in); a row ending exactly at the line's end (Shift+End) ends at the last character; a row the selection runs past gets one character cell more (7.5–8 measured on lines 1 and 3); an empty selected row shows a 3.33 px stub at the text start; the current-line wash stays under it | `SELECTION_RADIUS` 3.33, `SELECTION_EMPTY_LINE_WIDTH` 3.33, the stub is the space advance |
+| Selection | Full line height. Shift+End stops at the last character. Selecting a line break adds one character cell after a nonempty line. The later Windows captures below show the joined outline and the four-pixel empty line. | `editor.selection.focused`, `SELECTION_RADIUS`, `SELECTION_EMPTY_LINE_WIDTH` |
 | Current line with a selection | the wash is painted; the selection paints over it | |
 | Identifier under the caret | `identifier.underCaret` box on every whole-word occurrence, the caret's own included: the glyph run wide, 20.67 tall (0.67 in from the line's top and bottom), rounded (AA on the end columns, about 2 px) | `OCCURRENCE_INSET` 0.67, `OCCURRENCE_RADIUS` 2 (estimate) |
 | When the boxes appear | with the caret put at 7:12 by Goto they were there; after a click at 7:15 none showed within 2 s. Estimate: when the caret touches an identifier and the view has been idle | |
@@ -1497,6 +1497,30 @@ the new build at 100%, 110% and 120% application zoom. At 110%, the gap
 between the scope buttons is 4 pixels. With the requested 5-unit horizontal
 padding, Git and Global measure 34 and 59 pixels across. Fleet's corresponding
 buttons in the supplied image measure 40 and 64.
+
+## Go editor, Files and panel menus on Windows
+
+Two further Fleet/WEEP comparisons on 2 December 2026 used a 15 px editor font.
+At 100% the Fleet editor advances 26 pixels per line. At 110% it advances 28.
+The earlier WEEP fallback derived the line height from the rounded 22 px height
+of a 13 px font. Applying the default spacing of 1.7 before rounding reproduces
+both captures. At 110% the Files list advances 28 pixels, compared with 29
+in the earlier WEEP capture. In the updated Windows build, the Files list
+and editor advance 26, 28 and 31 pixels at 100%, 110% and 120%, respectively.
+
+In the selection from a closing parenthesis across a blank line to `func`,
+Fleet draws one outline. Its empty row is 4 pixels wide at 100%, with curved
+inside corners where it joins wider rows. The focused fill is #225090 in both
+captured editors. Inactive selection in Fleet Dark is #4C5157.
+The updated WEEP captures show a 4 px bridge at 100% and 110%, and 5 px at
+120%. Both 4 px bridges widen to 5 px at the rounded joins.
+
+The Open Tool menu aligns with the left side of its button, with about 4 pixels
+between their edges at 110%. Fleet opens the right panel's menu below its
+button and the bottom panel's menu above. Both buttons show an upward chevron
+while the menu is open. In a 1280 × 550 WEEP window at 110%, the Auto Save
+menu also opens above its control, exposing all three choices. Selecting Off
+by mouse persisted the setting.
 
 ## What this does not settle
 

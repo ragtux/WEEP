@@ -34,6 +34,7 @@ mod keymap;
 mod layout;
 mod list_popup;
 mod menu;
+mod menu_placement;
 mod notifications;
 mod popup;
 mod run_icons;
