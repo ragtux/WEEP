@@ -35,7 +35,7 @@ use std::sync::Arc;
 use weep_settings::CaretShape;
 use weep_terminal::keys::{self, KeyModes};
 use weep_terminal::{
-    Color, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
+    Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
 };
 
 #[derive(Clone, Debug)]
@@ -221,6 +221,7 @@ impl TerminalView {
     /// The element laid the grid out: the shell follows the island's size.
     fn laid_out(
         &mut self,
+        bounds: Bounds<Pixels>,
         origin: Point<Pixels>,
         cell: (Pixels, Pixels),
         cols: usize,
@@ -229,6 +230,14 @@ impl TerminalView {
     ) {
         self.origin = origin;
         self.cell = cell;
+        // Fleet's bar lies over the grid's top-right corner (the tui
+        // skin's is under the grid): a step keeps the match clear of it.
+        let fleet_bar = Skin::current(cx) != Skin::Tui && self.find.read(cx).is_open();
+        let cover = if fleet_bar {
+            find_bar_cover(bounds, origin, cell, cx.global::<Metrics>())
+        } else {
+            Cover::default()
+        };
         let settings = &cx.global::<AppSettings>().settings;
         let options = (settings.terminal_line_capacity(), caret_shape(settings));
         if let Some(terminal) = self.terminal.as_mut() {
@@ -236,6 +245,7 @@ impl TerminalView {
                 self.options = options;
                 terminal.set_options(options.0, options.1);
             }
+            terminal.set_search_cover(cover);
             terminal.resize(Size {
                 cols: cols.max(2),
                 rows: rows.max(1),
@@ -979,7 +989,7 @@ impl Element for TerminalElement {
         let rows = (inner_h / f32::from(line_height)).floor().max(1.) as usize;
         let focused = self.view.read(cx).focus_handle.is_focused(window);
         self.view.update(cx, |view, cx| {
-            view.laid_out(origin, (cell_width, line_height), cols, rows, cx);
+            view.laid_out(bounds, origin, (cell_width, line_height), cols, rows, cx);
         });
         let Some(snapshot) = self.view.read(cx).snapshot() else {
             return Prepaint {
@@ -1378,4 +1388,55 @@ fn outline(window: &mut Window, bounds: Bounds<Pixels>, colour: Hsla, width: Pix
         ),
         colour,
     ));
+}
+
+/// What the open find bar hides of the grid, in Fleet's skin: it lies
+/// over the tool's top-right corner (`find.rs`, the bar's own box with
+/// the band that covers the text round it).
+fn find_bar_cover(
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    cell: (Pixels, Pixels),
+    m: &Metrics,
+) -> Cover {
+    let bar_left =
+        f32::from(bounds.right()) - m.find_bar_right - m.find_bar_width - m.find_bar_cover_left;
+    let bar_bottom =
+        f32::from(bounds.top()) + m.find_bar_top + m.find_bar_height + m.find_bar_cover_bottom;
+    cells_under(
+        (f32::from(origin.x), f32::from(origin.y)),
+        (f32::from(cell.0), f32::from(cell.1)),
+        bar_left,
+        bar_bottom,
+    )
+}
+
+/// The grid's cells under a box from `left` to the grid's right edge and
+/// from its top to `bottom`, for a grid at `origin` with cells of `cell`.
+fn cells_under(origin: (f32, f32), cell: (f32, f32), left: f32, bottom: f32) -> Cover {
+    let rows = ((bottom - origin.1) / cell.1).ceil().max(0.) as usize;
+    let from_col = ((left - origin.0) / cell.0).floor().max(0.) as usize;
+    Cover { rows, from_col }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_hides_the_cells_it_touches() {
+        // Cells of 8 x 20 from (10, 30); the bar's box down to y 73 and
+        // from x 500: rows 0-2 (73 is in the third), columns from 61.
+        let cover = cells_under((10., 30.), (8., 20.), 500., 73.);
+        assert_eq!(
+            cover,
+            Cover {
+                rows: 3,
+                from_col: 61
+            }
+        );
+        // A box above the grid, or left of it.
+        assert_eq!(cells_under((10., 30.), (8., 20.), 500., 20.).rows, 0);
+        assert_eq!(cells_under((10., 30.), (8., 20.), 0., 73.).from_col, 0);
+    }
 }

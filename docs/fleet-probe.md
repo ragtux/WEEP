@@ -762,7 +762,7 @@ Fleet's 280-row file; the five terminal rows were added verbatim.
 
 Later (2026-12-01), the terminal's search bar, the menu's Find row, was
 built without a Fleet shot of it (Fleet is not on the machine that built
-it, and it has not been looked at on a screen). What is Fleet's: the row's
+it; WEEP's bar was looked at on a screen afterwards, below). What is Fleet's: the row's
 action is `find` with its chord (Ctrl+F on Windows and Linux, as the menu
 showed; Cmd+F on a Mac, where Ctrl+F stays the shell's), as Fleet's keymap
 has no terminal row of its own for it. Everything else is an estimate, the
@@ -778,6 +778,28 @@ on opening is the newest one on or above the view's last row; a step that
 leaves the view scrolls it just far enough; the field seeded with a
 one-line selection under `editor.useSelectionForSearch`; Find placed first
 in the menu's second group.
+
+Looked at on WEEP's own screen (2026-12-01, Linux, `/bin/sh` in the
+terminal, driven by `WEEP_KEYS`; no Fleet to compare): Ctrl+F on the focused
+terminal opened the bar over the grid's top-right corner; "line 1" over
+`seq 1 200` output found 111 in screen and scrollback ("111/111", the
+current one the newest in view); Enter stepped round the end to the oldest
+and scrolled back to it; Tab reached the toggles and a click turned regex
+on (whole words and match case were not looked at); `match(` with
+regex on showed "error: unclosed group" in the counter's place; a line a
+background job printed meanwhile was found at once ("10/11"); Escape closed
+the bar and the shell took the keys again; the menu's Find row reads "Find
+Ctrl+F"; Ctrl+F in an editor still opened the editor's bar with its
+chevron. In the tui skin the bar is the command line under the grid
+(`/ line 2 … [Aa] [W] [.*] 9/11 ↑ ↓ ×`) under the frame's rule.
+
+Two things were wrong and are fixed. A current match under the bar was
+counted as in view and stayed hidden (right-aligned output, the bar over
+the top two rows): a step now scrolls the view back until the match is
+clear of the bar, as far as the scrollback goes (`Terminal::set_search_cover`,
+`weep_terminal::lines_to_uncover`). And the menu's chord hints spelled the
+keymap's key names ("Ctrl+Shift+Graveaccent"); they now write the key, as
+Fleet's menu here does ("Ctrl+Shift+`", "Ctrl+.").
 
 ## Twelfth pass: M6, batch 11, run and problems (2026-11-02, night)
 
@@ -1393,9 +1415,10 @@ the server stopping meanwhile, a name too wide for the view.
 in the settings page (from `documentation.yaml`); the label there is an
 estimate, and nothing recorded says what it does.
 
-## Single hunks staged (built 2026-12-01, no pass)
+## Single hunks staged (built 2026-12-01, no Fleet pass)
 
-Fleet was not installed and WEEP was not looked at on a screen: what the
+Fleet was not installed (WEEP's view was looked at on a screen later; see
+the end of this section): what the
 ninth pass recorded of the Changed Files tab (the "hunk checkbox" on a
 changed row's new side, seen on the fixture's one added row) is the only
 Fleet source. No Fleet action id for staging a hunk is known (no inventory
@@ -1408,6 +1431,29 @@ output was on hand), so none is bound.
 | a click | stages what of the change is unstaged (`git apply --cached --unidiff-zero` of those hunks), or unstages it when all is staged (`--reverse`); an untracked file's one change adds the file. git runs off the main thread, then the tab and the Git tool refresh | estimate |
 | revert one change | `Repo::revert_hunk` (unstage, then `git apply --reverse` on disk) is built and tested; no control calls it, Fleet's form for it in this tab being unknown | not built in the view |
 | tui skin | `[x]`, `[-]` or `[ ]` in place of the new side's number on the change's first row, clickable, in `text.secondary` | WEEP's own |
+
+Looked at on WEEP's own screen (2026-12-01, Linux, a scratch repository
+with a file of four changes, one of them a pure deletion, an untracked file
+and a deleted one; the index read with `git diff --cached` after each
+click): one checkbox per change on its first row in the new numbers'
+column, the deletion's on its empty new side; a click staged that change
+alone (`@@ -3 +3 @@` only, then the two added lines as `@@ -20,0 +21,2 @@`)
+and showed it checked; the staged line edited again on disk showed the
+change half staged; a click on a fully staged change unstaged it; in the
+tui skin `[x]`, `[-]` and `[ ]`, the deletion staged from its mark, and an
+untracked file's one change added the file (`A  new.txt`).
+
+Two defects showed and are fixed. The file's own checkbox (the card's
+header, the Git tool's row and their headers) showed a file with some
+changes staged as checked, and a click on it unstaged everything; it now
+shows the file half staged and a click stages the rest
+(`StatusEntry::unstaged` and `fully_staged`, `CheckState::of`); a click
+on it then stages the whole file and the card stays open. And a new or
+deleted file's card counted the empty row after its final newline as a
+change ("+2" and an empty added row 2 with its own number for a one-line
+file); a file on one side only now has no such row (`diff_view::phantoms`).
+
+Not looked at: a rename, CRLF, a binary file, the History tool's diff.
 
 ## What the shots showed
 

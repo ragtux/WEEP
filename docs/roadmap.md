@@ -328,9 +328,13 @@ of the chosen `-U0` hunks and feeds it to `git apply --cached` (with
 (no control calls it yet: Fleet's form for it is unknown). Tested on real
 repositories for new, deleted and renamed files, no final newline, CRLF
 with and without `core.autocrlf`, and names with spaces, quotes and
-non-ASCII; the view is checked by `cargo check` and a unit test only, not
-looked at on a screen. The checkbox's form is the ninth pass's; one per
-change rather than per row is an estimate.
+non-ASCII. Looked at on WEEP's screen on Linux (2026-12-01, not against
+Fleet): each change staged and unstaged alone, checked against `git diff
+--cached`, half staged once edited again, the tui marks, an untracked
+file added from its change. That fixed the file's own checkbox, which
+showed a half-staged file as checked and unstaged it all on a click, and
+a new or deleted file's extra empty row. The checkbox's form is the ninth
+pass's; one per change rather than per row is an estimate.
 
 Left for later: "Create New Branch...", `git.enable3WayDiffView`
 (conflicts show as a plain diff), a control for reverting one hunk in the
@@ -411,7 +415,12 @@ program that ignores its terminal closing can run on, past a quit too.
   scrolled to the current match, every match painted and kept right as
   output arrives. Fleet's own bar was never shot: its look is the editor's
   bar in the terminal's corner, an estimate (`docs/fleet-probe.md`, eleventh
-  pass), and it has not been looked at on a screen yet.
+  pass). Looked at on WEEP's screen on Linux (2026-12-01, not against
+  Fleet): opening, the counter over screen and scrollback, stepping round
+  and scrolling back, the toggles, a bad regex's message, new output,
+  Escape, the menu's Find row, the editor's own bar, and the tui skin's
+  command line. A step now keeps the current match clear of the bar, which
+  had hidden one in the grid's top-right corner.
 
 Left for later: paths and URLs
 painted as links, pixel scrolling (Fleet shows a part row at the bottom

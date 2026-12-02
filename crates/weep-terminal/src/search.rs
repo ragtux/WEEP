@@ -36,6 +36,32 @@ pub struct MatchSpan {
     pub current: bool,
 }
 
+/// What the find bar hides of the grid when it lies over it: the top
+/// `rows` rows from column `from_col` to the right edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cover {
+    pub rows: usize,
+    pub from_col: usize,
+}
+
+/// How many lines the view goes back so that a current match on viewport
+/// row `row`, over the columns `cols` of that row, is not under `cover`
+/// (seen on a screen: the bar hid a match in the grid's top-right corner,
+/// counted as in view). Only as far as the scrollback goes, `history_above`
+/// lines; none for a match the bar does not hide.
+pub fn lines_to_uncover(
+    row: usize,
+    cols: &Range<usize>,
+    cover: Cover,
+    history_above: usize,
+) -> usize {
+    if row < cover.rows && cols.end > cover.from_col {
+        (cover.rows - row).min(history_above)
+    } else {
+        0
+    }
+}
+
 /// Where the current match was: its start, its line's text and the
 /// scrollback's length then, to find it again after the grid moved.
 #[derive(Clone, Debug)]
@@ -351,6 +377,24 @@ mod tests {
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term
+    }
+
+    #[test]
+    fn a_match_under_the_bar_is_scrolled_out_from_under_it() {
+        // The bar over the top two rows from column 60 of 100.
+        let cover = Cover {
+            rows: 2,
+            from_col: 60,
+        };
+        // Under it: down to the bar's last row, as far as the scrollback goes.
+        assert_eq!(lines_to_uncover(0, &(90..96), cover, 50), 2);
+        assert_eq!(lines_to_uncover(1, &(55..61), cover, 50), 1);
+        assert_eq!(lines_to_uncover(0, &(90..96), cover, 1), 1);
+        assert_eq!(lines_to_uncover(0, &(90..96), cover, 0), 0);
+        // Beside it, below it, or the bar closed.
+        assert_eq!(lines_to_uncover(0, &(10..60), cover, 50), 0);
+        assert_eq!(lines_to_uncover(2, &(90..96), cover, 50), 0);
+        assert_eq!(lines_to_uncover(0, &(90..96), Cover::default(), 50), 0);
     }
 
     #[test]

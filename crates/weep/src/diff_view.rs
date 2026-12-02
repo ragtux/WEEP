@@ -421,9 +421,7 @@ impl DiffView {
             let from_git =
                 hunks.and_then(|hunks| ops_from_hunks(&hunks, old_lines.len(), new_lines.len()));
             let mut ops = from_git.unwrap_or_else(|| diff_lines(&old_lines, &new_lines));
-            let old_phantom = old.as_deref().and_then(phantom);
-            let new_phantom = new.as_deref().and_then(phantom);
-            match (old_phantom, new_phantom) {
+            match phantoms(old.as_deref(), new.as_deref()) {
                 (Some(o), Some(n)) => {
                     old_lines.push(o);
                     new_lines.push(n);
@@ -493,7 +491,7 @@ impl DiffView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let result = if entry.staged {
+        let result = if entry.fully_staged() {
             repo.unstage(&[entry.path])
         } else {
             repo.stage(&[entry.path])
@@ -520,8 +518,7 @@ impl DiffView {
             Some(Staging::Staged) => CheckState::All,
             Some(Staging::Partly) => CheckState::Some,
             Some(Staging::Unstaged) => CheckState::Off,
-            None if source.entry.as_ref().is_some_and(|e| e.staged) => CheckState::All,
-            None => CheckState::Off,
+            None => CheckState::of(source.entry.as_ref()),
         };
         (state, staging)
     }
@@ -575,7 +572,7 @@ impl DiffView {
             .filter_map(|s| s.entry.as_ref())
             .collect();
         let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
-        let result = if entries.iter().all(|e| e.staged) {
+        let result = if entries.iter().all(|e| e.fully_staged()) {
             repo.unstage(&paths)
         } else {
             repo.stage(&paths)
@@ -626,6 +623,17 @@ fn phantom(text: &str) -> Option<Line> {
         start: text.len(),
         end: text.len(),
     })
+}
+
+/// Both texts' phantoms, when both texts are there. A new or deleted file
+/// has one side only: its phantom would be a change of its own, a row
+/// with a checkbox and one line too many in the count (seen on a screen:
+/// an untracked one-line file showed "+2" and an empty added row 2).
+fn phantoms(old: Option<&str>, new: Option<&str>) -> (Option<Line>, Option<Line>) {
+    match (old, new) {
+        (Some(old), Some(new)) => (phantom(old), phantom(new)),
+        _ => (None, None),
+    }
 }
 
 /// Pairs the diff's ops into side-by-side rows: a run of removes and adds
@@ -712,11 +720,7 @@ impl Render for DiffView {
             .filter_map(|s| s.entry.as_ref())
             .collect();
         let staged = entries.iter().filter(|e| e.staged).count();
-        let all = match staged {
-            0 => CheckState::Off,
-            n if n == entries.len() => CheckState::All,
-            _ => CheckState::Some,
-        };
+        let all = CheckState::of(entries.iter().copied());
         let count: SharedString = if self.is_changed_files() {
             format!("{staged}/{} files", entries.len()).into()
         } else {
@@ -858,11 +862,7 @@ impl DiffView {
             });
         if let Some(entry) = source.entry.clone() {
             let stage = entity.clone();
-            let state = if entry.staged {
-                CheckState::All
-            } else {
-                CheckState::Off
-            };
+            let state = CheckState::of([&entry]);
             header = header.child(
                 checkbox(
                     ElementId::NamedInteger("diff-card-check".into(), ix as u64),
@@ -1207,11 +1207,7 @@ impl DiffView {
             .filter_map(|s| s.entry.as_ref())
             .collect();
         let staged = entries.iter().filter(|e| e.staged).count();
-        let mark = match staged {
-            0 => "[ ]",
-            n if n == entries.len() => "[x]",
-            _ => "[-]",
-        };
+        let mark = CheckState::of(entries.iter().copied()).mark();
         let count: SharedString = if self.is_changed_files() {
             format!("{staged}/{} files staged", entries.len()).into()
         } else {
@@ -1445,7 +1441,11 @@ impl DiffView {
                 .child(
                     skin::button(
                         ElementId::NamedInteger("tui-diff-stage".into(), ix as u64),
-                        if entry.staged { "Unstage" } else { "Stage" },
+                        if entry.fully_staged() {
+                            "Unstage"
+                        } else {
+                            "Stage"
+                        },
                         false,
                         theme,
                         cell,
@@ -1735,6 +1735,20 @@ fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_on_one_side_only_has_no_phantom_row() {
+        let both = |old, new| {
+            let (o, n) = phantoms(old, new);
+            (o.is_some(), n.is_some())
+        };
+        // A tracked file: the empty row after each final newline pairs.
+        assert_eq!(both(Some("a\n"), Some("a\nb\n")), (true, true));
+        assert_eq!(both(Some("a"), Some("a\n")), (false, true));
+        // New (untracked, added) or deleted: none at all.
+        assert_eq!(both(None, Some("brand new\n")), (false, false));
+        assert_eq!(both(Some("old\n"), None), (false, false));
+    }
 
     /// The rows number each run of changes on its first row, in the order
     /// `changes_from_ops` lists the changes, so a row's checkbox finds its change.

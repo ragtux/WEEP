@@ -56,8 +56,21 @@ impl Status {
 pub struct StatusEntry {
     pub path: PathBuf,
     pub status: Status,
+    /// The index holds a change of the file.
     pub staged: bool,
+    /// The work tree holds one the index does not (an untracked file too).
+    /// Both at once: a file with single hunks staged, or edited again.
+    pub unstaged: bool,
     pub old_path: Option<PathBuf>,
+}
+
+impl StatusEntry {
+    /// All of the file's change is in the index: its checkbox is checked,
+    /// and a click unstages it. With some of it staged the box shows the
+    /// file half staged, and a click stages the rest.
+    pub fn fully_staged(&self) -> bool {
+        self.staged && !self.unstaged
+    }
 }
 
 /// A repository found above a workspace folder.
@@ -1356,10 +1369,13 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
         if let Some(status) = Status::from_xy(x, y) {
             // Staged: the index column holds a change (not `?` or `!`).
             let staged = !matches!(x, b' ' | b'?' | b'!');
+            // The work tree column likewise (`?` is an untracked file).
+            let unstaged = !matches!(y, b' ' | b'!');
             entries.push(StatusEntry {
                 path: root.join(path),
                 status,
                 staged,
+                unstaged,
                 old_path,
             });
         }
@@ -1472,6 +1488,24 @@ mod tests {
                 .unwrap()
                 .staged
         );
+    }
+
+    #[test]
+    fn a_file_half_staged_is_neither_checked_nor_empty() {
+        // A single hunk staged, then the rest; an untracked file; a file
+        // staged whole; one with nothing staged.
+        let out = b"MM part.txt\0?? new.txt\0M  all.txt\0 M none.txt\0AM added.txt\0";
+        let root = Path::new("/w");
+        let entries = parse_status_entries(out, root);
+        let of = |name: &str| {
+            let e = entries.iter().find(|e| e.path == root.join(name)).unwrap();
+            (e.staged, e.unstaged, e.fully_staged())
+        };
+        assert_eq!(of("part.txt"), (true, true, false));
+        assert_eq!(of("added.txt"), (true, true, false));
+        assert_eq!(of("new.txt"), (false, true, false));
+        assert_eq!(of("all.txt"), (true, false, true));
+        assert_eq!(of("none.txt"), (false, true, false));
     }
 
     #[test]

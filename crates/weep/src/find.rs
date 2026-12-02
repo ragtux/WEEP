@@ -1047,6 +1047,10 @@ impl FindBar {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// The command line (`docs/tui-skin.md`, Find / replace bar): a rule
     /// across the island, then `/ query  [Aa] [W] [.*] [↳]  3/17  ↑ ↓ ×`
     /// and, with replace, `↳ text  [ Replace ] [ All ]`; at the bottom of

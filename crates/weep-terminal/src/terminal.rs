@@ -4,7 +4,7 @@
 //! drains Alacritty's events (title, bell, exit) into plain fields.
 
 use crate::profile::Profile;
-use crate::search::{MatchSpan, Search, SearchOptions, SearchStatus};
+use crate::search::{lines_to_uncover, Cover, MatchSpan, Search, SearchOptions, SearchStatus};
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -240,6 +240,9 @@ pub struct Terminal {
     pid: Option<u32>,
     /// The find bar's query and its matches, while it has one.
     search: Option<Search>,
+    /// What the find bar hides of the grid, which a step scrolls a match
+    /// out from under.
+    cover: Cover,
 }
 
 impl Terminal {
@@ -326,6 +329,7 @@ impl Terminal {
             output: false,
             pid,
             search: None,
+            cover: Cover::default(),
         })
     }
 
@@ -424,17 +428,38 @@ impl Terminal {
         self.search.as_ref().map(Search::status)
     }
 
-    /// Scrolls the display so the current match's first row shows.
+    /// The part of the grid the find bar lies over (none while closed).
+    pub fn set_search_cover(&mut self, cover: Cover) {
+        self.cover = cover;
+    }
+
+    /// Scrolls the display so the current match's first row shows, and
+    /// not under the find bar.
     pub fn scroll_to_match(&self) {
-        let Some(start) = self
+        let Some((start, end)) = self
             .search
             .as_ref()
             .and_then(Search::current_match)
-            .map(|m| *m.start())
+            .map(|m| (*m.start(), *m.end()))
         else {
             return;
         };
-        self.term.lock().scroll_to_point(start);
+        let mut term = self.term.lock();
+        term.scroll_to_point(start);
+        let offset = term.grid().display_offset();
+        let Some(at) = term::point_to_viewport(offset, start) else {
+            return;
+        };
+        let last = if end.line == start.line {
+            end.column.0 + 1
+        } else {
+            term.columns()
+        };
+        let above = term.history_size() - offset;
+        let lines = lines_to_uncover(at.line, &(start.column.0..last), self.cover, above);
+        if lines > 0 {
+            term.scroll_display(Scroll::Delta(lines as i32));
+        }
     }
 
     /// The grid changed under the search: its matches are found again.

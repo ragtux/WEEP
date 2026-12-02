@@ -15,7 +15,7 @@ mod search;
 mod terminal;
 
 pub use profile::Profile;
-pub use search::{MatchSpan, SearchOptions, SearchStatus};
+pub use search::{lines_to_uncover, Cover, MatchSpan, SearchOptions, SearchStatus};
 pub use terminal::{
     Cell, CellFlags, Color, Cursor, CursorShape, Modes, SelectionKind, Size, Snapshot, Terminal,
 };

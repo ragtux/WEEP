@@ -173,29 +173,38 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
             modifiers,
         })
     };
-    let press = |p, button| {
+    let press_n = |p, button, click_count| {
         PlatformInput::MouseDown(MouseDownEvent {
             button,
             position: p,
             modifiers,
-            click_count: 1,
+            click_count,
             first_mouse: false,
         })
     };
-    let release = |p, button| {
+    let release_n = |p, button, click_count| {
         PlatformInput::MouseUp(MouseUpEvent {
             button,
             position: p,
             modifiers,
-            click_count: 1,
+            click_count,
         })
     };
+    let press = |p, button| press_n(p, button, 1);
+    let release = |p, button| release_n(p, button, 1);
     Some(match (kind, n.len()) {
         ("move", 2) => vec![hover(at(0), None)],
         ("click", 2) => vec![
             hover(at(0), None),
             press(at(0), MouseButton::Left),
             release(at(0), MouseButton::Left),
+        ],
+        ("dclick", 2) => vec![
+            hover(at(0), None),
+            press(at(0), MouseButton::Left),
+            release(at(0), MouseButton::Left),
+            press_n(at(0), MouseButton::Left, 2),
+            release_n(at(0), MouseButton::Left, 2),
         ],
         ("rclick", 2) => vec![
             hover(at(0), None),
@@ -233,8 +242,8 @@ fn probe_mouse(step: &str) -> Option<Vec<gpui::PlatformInput>> {
 /// stands for `,` as in `cmd-comma`); `type:text` types text, `wait:ms`
 /// pauses (each step waits 300 ms). Mouse steps take window coordinates in
 /// logical pixels, split by `;`: `move:x;y` hovers, `click:x;y`,
-/// `rclick:x;y`, `shift-click:x;y` and `alt-click:x;y` (the modifier held
-/// through the click), `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
+/// `dclick:x;y` (a double click), `rclick:x;y`, `shift-click:x;y` and
+/// `alt-click:x;y` (the modifier held through the click), `scroll:x;y;dy` turns the wheel by `dy` pixels (negative
 /// scrolls down) and `drag:x1;y1;x2;y2` presses, moves in steps and releases
 /// (`hold:` the same without the release, to see what is dragged).
 fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
