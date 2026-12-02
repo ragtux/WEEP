@@ -34,6 +34,51 @@ pub mod metrics {
     pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
     pub const LOGO_SIZE: f32 = 24.;
     pub const ICON_SIZE: f32 = 16.;
+    /// The Markdown preview (`markdown_preview.rs`). Fleet's is Chromium with
+    /// its own stylesheet, and its JCEF never painted on the probe's display
+    /// (`docs/fleet-probe.md`, "Ported leftovers: markdown-port"): every size
+    /// of the page is an estimate, a GitHub-like reading page in Fleet's
+    /// fonts. Prose at 14 on 22 px lines; headings 2, 1.5, 1.25, 1, 0.875
+    /// and 0.85 of it.
+    pub const MD_PADDING_X: f32 = 24.;
+    pub const MD_PADDING_Y: f32 = 16.;
+    pub const MD_FONT_SIZE: f32 = 14.;
+    pub const MD_LINE_HEIGHT: f32 = 22.;
+    pub const MD_H1: f32 = 28.;
+    pub const MD_H2: f32 = 21.;
+    pub const MD_H3: f32 = 17.5;
+    pub const MD_H4: f32 = 14.;
+    pub const MD_H5: f32 = 12.25;
+    pub const MD_H6: f32 = 11.9;
+    /// Between blocks, and below an h1 or h2's rule.
+    pub const MD_BLOCK_GAP: f32 = 12.;
+    /// Between tight list items.
+    pub const MD_ITEM_GAP: f32 = 4.;
+    /// A list item's marker column.
+    pub const MD_LIST_INDENT: f32 = 24.;
+    pub const MD_QUOTE_BAR: f32 = 3.;
+    pub const MD_QUOTE_GAP: f32 = 12.;
+    pub const MD_CODE_PADDING: f32 = 12.;
+    pub const MD_CODE_RADIUS: f32 = 6.;
+    pub const MD_CELL_PADDING_X: f32 = 12.;
+    pub const MD_CELL_PADDING_Y: f32 = 6.;
+    pub const MD_TASK_BOX: f32 = 13.;
+    /// The gap between the editor and the preview, in the window's
+    /// `background.primary` (Fleet 1.48 on Linux at scale 2, `f-find.png`:
+    /// 4 device px of #090909 at 1646-1649 between halves of 447).
+    pub const MD_SPLIT_LINE: f32 = 2.;
+    /// The preview's layout buttons under the status badge (Fleet 1.48 on
+    /// Linux, `fleet-hover-crop.png` and `h1-c.png`): a 31 px square, or
+    /// with the preview hidden and the pointer on it a 79 x 31 group of three
+    /// 24 px cells padded 3.5 each side; the right edge 15.5 in from the
+    /// tab body's, the top 40.5 under it (14.5 under the badge's box);
+    /// a 1 device px border, radius 4.
+    pub const MD_LAYOUT_BUTTON: f32 = 31.;
+    pub const MD_LAYOUT_CELL: f32 = 24.;
+    pub const MD_LAYOUT_PAD: f32 = 3.5;
+    pub const MD_LAYOUT_RIGHT: f32 = 15.5;
+    pub const MD_LAYOUT_TOP: f32 = 40.5;
+    pub const MD_LAYOUT_RADIUS: f32 = 4.;
     /// Windows caption buttons drawn into the toolbar: each 46.67 wide, the
     /// toolbar's full height, a 10 px glyph (batch 1).
     pub const CAPTION_BUTTON_WIDTH: f32 = 46.67;
@@ -1590,6 +1635,33 @@ scaled_metrics!(
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
     logo_size = LOGO_SIZE,
     icon_size = ICON_SIZE,
+    md_padding_x = MD_PADDING_X,
+    md_padding_y = MD_PADDING_Y,
+    md_font_size = MD_FONT_SIZE,
+    md_line_height = MD_LINE_HEIGHT,
+    md_h1 = MD_H1,
+    md_h2 = MD_H2,
+    md_h3 = MD_H3,
+    md_h4 = MD_H4,
+    md_h5 = MD_H5,
+    md_h6 = MD_H6,
+    md_block_gap = MD_BLOCK_GAP,
+    md_item_gap = MD_ITEM_GAP,
+    md_list_indent = MD_LIST_INDENT,
+    md_quote_bar = MD_QUOTE_BAR,
+    md_quote_gap = MD_QUOTE_GAP,
+    md_code_padding = MD_CODE_PADDING,
+    md_code_radius = MD_CODE_RADIUS,
+    md_cell_padding_x = MD_CELL_PADDING_X,
+    md_cell_padding_y = MD_CELL_PADDING_Y,
+    md_task_box = MD_TASK_BOX,
+    md_split_line = MD_SPLIT_LINE,
+    md_layout_button = MD_LAYOUT_BUTTON,
+    md_layout_cell = MD_LAYOUT_CELL,
+    md_layout_pad = MD_LAYOUT_PAD,
+    md_layout_right = MD_LAYOUT_RIGHT,
+    md_layout_top = MD_LAYOUT_TOP,
+    md_layout_radius = MD_LAYOUT_RADIUS,
     caption_button_width = CAPTION_BUTTON_WIDTH,
     caption_glyph = CAPTION_GLYPH,
     title_name_max_width = TITLE_NAME_MAX_WIDTH,

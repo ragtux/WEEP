@@ -490,6 +490,14 @@ impl Settings {
         self.bool("editor.previewTab").unwrap_or(true)
     }
 
+    /// `markdown.preview.scroll.on.editor.selection`: "Adjusts Markdown
+    /// document preview scroll position based on the current editor caret".
+    /// Default true (estimate: Fleet's default is unread).
+    pub fn markdown_preview_scroll_on_editor_selection(&self) -> bool {
+        self.bool("markdown.preview.scroll.on.editor.selection")
+            .unwrap_or(true)
+    }
+
     /// `ff.tabCloseButtonOnTheLeft`: "Show tab close button on the left on hover
     /// in place of the tab icon". A fresh Fleet shows it on the right: default false.
     pub fn tab_close_button_on_the_left(&self) -> bool {

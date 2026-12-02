@@ -1,0 +1,1128 @@
+//! The Markdown preview: a Markdown file's document rendered beside its
+//! editor (`toggle-split-preview`), painted with gpui elements. Fleet's is
+//! Chromium (JCEF) with its own stylesheet; WEEP paints the blocks
+//! `weep-markdown` parses itself, so nothing here was measured: the sizes
+//! are `metrics::MD_*` (estimates), the colours Fleet's theme keys.
+//!
+//! The preview reads the editor's [`Document`], so it shows unsaved text
+//! and follows every edit; it is read-only. It follows the editor by
+//! source line: the caret's line while `markdown.preview.scroll.on.editor.
+//! selection` is on (brought into view when it leaves it), and the editor's
+//! top line as it scrolls. A click on a link scrolls the preview (`#anchor`),
+//! opens a file in WEEP (a path, `#anchors` dropped) or hands an `http`,
+//! `https` or `mailto` URL to the desktop's handler; other schemes and
+//! folders do nothing. Nothing is fetched: an image shows only when it is
+//! a raster file inside the workspace (read from disk by gpui); a remote
+//! one, one outside the workspace, an SVG (which could pull in files of its
+//! own) and a file that fails to load show a box with their alt text.
+//! Raw HTML shows as its source, never interpreted. Text is not
+//! selectable: gpui's text elements have no selection of their own.
+//!
+//! The tui skin sets the same blocks on the character grid: everything in
+//! the mono font at the cell's size on rows of `cell.h`, blocks a row apart,
+//! headings bold (h1 and h2 underlined), rules and the table's head rule as
+//! lines through the cells' centres, quotes behind a line through their
+//! first column, task boxes as `[x]`, images as `▣ alt`.
+
+use crate::document::Document;
+use crate::editor::EditorView;
+use crate::settings::AppSettings;
+use crate::skin::{self, Cell, Skin};
+use crate::theme::{Metrics, Theme};
+use gpui::{
+    canvas, div, img, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context,
+    ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight,
+    Hsla, InteractiveText, ObjectFit, Pixels, ScrollHandle, SharedString, StrikethroughStyle,
+    StyledImage, StyledText, Subscription, TextRun, UnderlineStyle, WeakEntity, Window,
+};
+use std::cell::Cell as StdCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use weep_markdown::{Align, Block, Image, Inline, Item, Kind, Markdown, Text};
+use weep_settings::Settings;
+use weep_syntax::{Highlighter, Language, Span};
+
+/// What the preview asks of the workspace.
+pub enum PreviewEvent {
+    /// A link to a file: open it in WEEP.
+    OpenFile(PathBuf),
+}
+
+pub struct MarkdownPreview {
+    document: Entity<Document>,
+    /// The workspace's folder: images are read from inside it only.
+    root: Option<PathBuf>,
+    /// The parse of the buffer at `version`.
+    parsed: Rc<Markdown>,
+    version: Option<u64>,
+    highlighter: Highlighter,
+    /// Code blocks' highlights by (language, text), kept across edits.
+    code_spans: HashMap<(Language, String), Rc<Vec<Span>>>,
+    scroll: ScrollHandle,
+    focus_handle: FocusHandle,
+    /// The editor's caret row and top row when the preview last followed.
+    followed: (usize, usize),
+    _watch: Vec<Subscription>,
+}
+
+use gpui::Entity;
+
+impl EventEmitter<PreviewEvent> for MarkdownPreview {}
+
+impl Focusable for MarkdownPreview {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// The language a fence's info string names, for the ones `weep-syntax` has.
+pub fn fence_language(info: &str) -> Option<Language> {
+    match info.to_ascii_lowercase().as_str() {
+        "rust" | "rs" => Some(Language::Rust),
+        "json" | "jsonc" | "json5" => Some(Language::Json),
+        "toml" => Some(Language::Toml),
+        "md" | "markdown" => Some(Language::Markdown),
+        _ => None,
+    }
+}
+
+/// Where a link goes, from the document at `base` (its folder).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// A heading in this document.
+    Anchor(String),
+    /// Something the system opens (a web page, a mail).
+    Url(String),
+    /// A file WEEP opens.
+    File(PathBuf),
+}
+
+/// Sorts a link's destination: `#x` an anchor here, a URL scheme the
+/// browser's, anything else a path relative to `base` (its own `#x`
+/// dropped, `%20` decoded).
+pub fn link_target(dest: &str, base: Option<&Path>) -> Option<LinkTarget> {
+    let dest = dest.trim();
+    if dest.is_empty() {
+        return None;
+    }
+    if let Some(anchor) = dest.strip_prefix('#') {
+        return Some(LinkTarget::Anchor(anchor.to_string()));
+    }
+    let scheme = dest.split_once(':').map(|(s, _)| s);
+    if let Some(s) = scheme {
+        let is_scheme = s.len() > 1
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+        if is_scheme {
+            if let Some(path) = dest.strip_prefix("file://") {
+                return Some(LinkTarget::File(PathBuf::from(decode(path))));
+            }
+            return Some(LinkTarget::Url(dest.to_string()));
+        }
+    }
+    if dest.starts_with("www.") {
+        return Some(LinkTarget::Url(format!("https://{dest}")));
+    }
+    let path = dest.split(['#', '?']).next().unwrap_or("");
+    if path.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(decode(path));
+    Some(LinkTarget::File(normalize(&match base {
+        Some(base) if path.is_relative() => base.join(path),
+        _ => path,
+    })))
+}
+
+/// `a/./b/../c` as `a/c`, without the disk (a file opens under one name).
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(b) = u8::from_str_radix(hex, 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A local image's file, or `None` for a remote one (drawn as a placeholder).
+pub fn image_path(src: &str, base: Option<&Path>) -> Option<PathBuf> {
+    match link_target(src, base)? {
+        LinkTarget::File(p) => Some(p),
+        LinkTarget::Url(_) | LinkTarget::Anchor(_) => None,
+    }
+}
+
+/// The image file the preview may read: a raster image (not an SVG, whose
+/// own references could reach other files) that is, links resolved, inside
+/// `root`. Anything else is drawn as its placeholder.
+pub fn allowed_image(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&ext.as_str()) {
+        return None;
+    }
+    let path = path.canonicalize().ok()?;
+    let root = root?.canonicalize().ok()?;
+    (path.starts_with(&root) && path.is_file()).then_some(path)
+}
+
+/// Whether a click may hand `url` to the desktop: web pages and mail only.
+pub fn openable_url(url: &str) -> bool {
+    let scheme = url.split_once(':').map_or("", |(s, _)| s);
+    ["http", "https", "mailto"]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// Tabs as spaces to the next multiple of four, for a code block's rows.
+fn expand_tabs(s: &str) -> String {
+    if !s.contains('\t') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut col = 0;
+    for c in s.chars() {
+        match c {
+            '\t' => {
+                let n = 4 - col % 4;
+                out.extend(std::iter::repeat_n(' ', n));
+                col += n;
+            }
+            '\n' => {
+                out.push(c);
+                col = 0;
+            }
+            _ => {
+                out.push(c);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
+impl MarkdownPreview {
+    pub fn new(editor: &Entity<EditorView>, root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let document = editor.read(cx).document.clone();
+        let watch = vec![
+            cx.observe(&document, |_, _, cx| cx.notify()),
+            cx.observe(editor, |this, editor, cx| this.follow(&editor, cx)),
+        ];
+        MarkdownPreview {
+            document,
+            root,
+            parsed: Rc::new(Markdown::default()),
+            version: None,
+            highlighter: Highlighter::new(),
+            code_spans: HashMap::new(),
+            scroll: ScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            followed: (usize::MAX, usize::MAX),
+            _watch: watch,
+        }
+    }
+
+    /// Parses the buffer again when it changed, and highlights new code.
+    fn refresh(&mut self, cx: &App) {
+        let buffer = &self.document.read(cx).buffer;
+        if self.version == Some(buffer.version()) {
+            return;
+        }
+        self.version = Some(buffer.version());
+        let parsed = weep_markdown::parse(&buffer.text());
+        let mut code = Vec::new();
+        collect_code(&parsed.blocks, &mut code);
+        let mut spans = HashMap::new();
+        for (lang, text) in code {
+            let key = (lang, text);
+            let s = self
+                .code_spans
+                .remove(&key)
+                .unwrap_or_else(|| Rc::new(self.highlighter.highlight(key.0, key.1.as_bytes())));
+            spans.insert(key, s);
+        }
+        // Only the code still in the document stays cached.
+        self.code_spans = spans;
+        self.parsed = Rc::new(parsed);
+    }
+
+    /// The workspace's settings (its `.fleet/settings.json` over the user's).
+    fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
+        match &self.root {
+            Some(root) => crate::settings::for_root(cx, root),
+            None => &cx.global::<AppSettings>().settings,
+        }
+    }
+
+    fn base_dir(&self, cx: &App) -> Option<PathBuf> {
+        self.document
+            .read(cx)
+            .path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+    }
+
+    /// Follows the editor: its caret's line when it moved (and the setting
+    /// is on), else its top line when it scrolled.
+    fn follow(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let (caret, top) = editor.update(cx, |e, cx| (e.cursor_position(cx).row, e.top_row()));
+        let first = self.followed.0 == usize::MAX;
+        let by_caret = self
+            .settings(cx)
+            .markdown_preview_scroll_on_editor_selection();
+        if first {
+            // A new preview starts where the editor's text does.
+            self.scroll_to_line(top, false);
+        } else if caret != self.followed.0 && by_caret {
+            self.scroll_to_line(caret, true);
+        } else if top != self.followed.1 {
+            self.scroll_to_line(top, false);
+        }
+        self.followed = (caret, top);
+        cx.notify();
+    }
+
+    /// Scrolls so source `line`'s block is at the top, or, with `reveal`,
+    /// into view only if it is out of it (a third of the way down).
+    pub fn scroll_to_line(&mut self, line: usize, reveal: bool) {
+        let Some((ix, fraction)) = self.parsed.block_at_line(line) else {
+            return;
+        };
+        let Some(child) = self.scroll.bounds_for_item(ix) else {
+            return;
+        };
+        let view = self.scroll.bounds();
+        // The first block's line shows the page from its top padding.
+        let target = match ix {
+            0 if fraction == 0. => px(0.),
+            _ => child.top() - view.top() + child.size.height * fraction,
+        };
+        let max = self.scroll.max_offset().y;
+        let shown = -self.scroll.offset().y;
+        let y = if reveal {
+            if target >= shown && target < shown + view.size.height * 0.9 {
+                return;
+            }
+            target - view.size.height / 3.
+        } else {
+            target
+        };
+        let y = y.max(px(0.)).min(max.max(px(0.)));
+        self.scroll.set_offset(point(px(0.), -y));
+    }
+
+    fn open_link(&mut self, dest: &str, cx: &mut Context<Self>) {
+        match link_target(dest, self.base_dir(cx).as_deref()) {
+            Some(LinkTarget::Anchor(anchor)) => {
+                if let Some(line) = self.parsed.anchor_line(&anchor) {
+                    self.scroll_to_line(line, false);
+                    cx.notify();
+                }
+            }
+            Some(LinkTarget::Url(url)) if openable_url(&url) => cx.open_url(&url),
+            Some(LinkTarget::Url(_)) => {}
+            Some(LinkTarget::File(path)) if path.is_file() => cx.emit(PreviewEvent::OpenFile(path)),
+            Some(LinkTarget::File(_)) | None => {}
+        }
+    }
+}
+
+/// The (language, tab-expanded text) of every code block the highlighter
+/// has a grammar for, at any depth.
+fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
+    for b in blocks {
+        match &b.kind {
+            Kind::Code { info, text } => {
+                if let Some(lang) = fence_language(info) {
+                    out.push((lang, expand_tabs(text)));
+                }
+            }
+            Kind::Quote(inner) => collect_code(inner, out),
+            Kind::List { items, .. } => {
+                for item in items {
+                    collect_code(&item.blocks, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Render for MarkdownPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh(cx);
+        let theme = cx.global::<Theme>().clone();
+        let m = *cx.global::<Metrics>();
+        let (code_size, code_line) = m.editor_text(self.settings(cx));
+        let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
+        let painter = Painter {
+            theme: &theme,
+            m,
+            tui,
+            code_size,
+            code_line,
+            stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
+            spans: &self.code_spans,
+            base: self.base_dir(cx),
+            root: self.root.clone(),
+            entity: cx.entity().downgrade(),
+            ids: StdCell::new(0),
+        };
+        let blocks: Vec<AnyElement> = self
+            .parsed
+            .blocks
+            .iter()
+            .map(|b| painter.block(b, 0, theme.text_primary))
+            .collect();
+        let (pad_x, pad_y, size, line) = match tui {
+            Some(cell) => (px(cell.w), px(0.), px(cell.font_size), px(cell.h)),
+            None => (
+                px(m.md_padding_x),
+                px(m.md_padding_y),
+                px(m.md_font_size),
+                px(m.md_line_height),
+            ),
+        };
+        // The tui skin scrolls by whole rows (its rule 6).
+        if let Some(cell) = tui {
+            let y = f32::from(self.scroll.offset().y);
+            let snapped = (y / cell.h).round() * cell.h;
+            if snapped != y {
+                self.scroll.set_offset(point(px(0.), px(snapped)));
+            }
+        }
+        div()
+            .id("markdown-preview")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(pad_x)
+            .py(pad_y)
+            .flex()
+            .flex_col()
+            .gap(match tui {
+                Some(cell) => px(cell.h),
+                None => px(m.md_block_gap),
+            })
+            .font_family(match tui {
+                Some(_) => theme.mono_font.clone(),
+                None => theme.ui_font.clone(),
+            })
+            .text_size(size)
+            .line_height(line)
+            .text_color(theme.text_primary)
+            .children(blocks)
+    }
+}
+
+/// What every block is painted with.
+struct Painter<'a> {
+    theme: &'a Theme,
+    m: Metrics,
+    /// The tui skin's cell, when it is on.
+    tui: Option<Cell>,
+    code_size: f32,
+    code_line: f32,
+    /// The tui skin's line width.
+    stroke: f32,
+    spans: &'a HashMap<(Language, String), Rc<Vec<Span>>>,
+    base: Option<PathBuf>,
+    root: Option<PathBuf>,
+    entity: WeakEntity<MarkdownPreview>,
+    ids: StdCell<u64>,
+}
+
+/// How a text is set before its runs' own styles.
+#[derive(Clone, Copy)]
+struct Base {
+    color: Hsla,
+    weight: FontWeight,
+    italic: bool,
+    mono: bool,
+    underline: bool,
+}
+
+impl Base {
+    fn of(color: Hsla) -> Base {
+        Base {
+            color,
+            weight: FontWeight::NORMAL,
+            italic: false,
+            mono: false,
+            underline: false,
+        }
+    }
+}
+
+impl Painter<'_> {
+    fn id(&self, name: &'static str) -> ElementId {
+        let n = self.ids.get();
+        self.ids.set(n + 1);
+        ElementId::NamedInteger(name.into(), n)
+    }
+
+    fn font(&self, mono: bool, weight: FontWeight, italic: bool) -> Font {
+        Font {
+            family: if mono || self.tui.is_some() {
+                self.theme.mono_font.clone()
+            } else {
+                self.theme.ui_font.clone()
+            },
+            features: FontFeatures::default(),
+            fallbacks: None,
+            weight,
+            style: if italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+        }
+    }
+
+    /// Styled text, its links clickable.
+    fn text(&self, t: &Text, base: Base) -> AnyElement {
+        let theme = self.theme;
+        let mut runs = Vec::with_capacity(t.runs.len());
+        let mut links: Vec<(Range<usize>, String)> = Vec::new();
+        for run in &t.runs {
+            let s = &run.style;
+            let color = if s.link.is_some() {
+                theme.link
+            } else if s.html {
+                theme.text_tertiary
+            } else {
+                base.color
+            };
+            let weight = if s.strong {
+                FontWeight::BOLD
+            } else {
+                base.weight
+            };
+            runs.push(TextRun {
+                len: run.range.len(),
+                font: self.font(
+                    base.mono || s.code || s.html,
+                    weight,
+                    base.italic || s.emphasis,
+                ),
+                color,
+                background_color: s.code.then_some(theme.background_primary),
+                underline: (s.link.is_some() || base.underline).then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: s.strike.then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                }),
+            });
+            if let Some(dest) = &s.link {
+                match links.last_mut() {
+                    Some((r, d)) if d == dest && r.end == run.range.start => r.end = run.range.end,
+                    _ => links.push((run.range.clone(), dest.clone())),
+                }
+            }
+        }
+        let styled = StyledText::new(SharedString::from(t.text.clone())).with_runs(runs);
+        if links.is_empty() {
+            return styled.into_any_element();
+        }
+        let (ranges, dests): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+        let entity = self.entity.clone();
+        InteractiveText::new(self.id("md-text"), styled)
+            .on_click(ranges, move |ix, _, cx| {
+                let dest = dests[ix].clone();
+                entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
+            })
+            .into_any_element()
+    }
+
+    fn block(&self, b: &Block, depth: usize, color: Hsla) -> AnyElement {
+        let theme = self.theme;
+        let m = &self.m;
+        match &b.kind {
+            Kind::Heading { level, text, .. } => {
+                let mut base = Base::of(color);
+                base.weight = FontWeight::SEMIBOLD;
+                if let Some(_cell) = self.tui {
+                    base.weight = FontWeight::BOLD;
+                    base.underline = *level <= 2;
+                    return div().child(self.text(text, base)).into_any_element();
+                }
+                let size = match level {
+                    1 => m.md_h1,
+                    2 => m.md_h2,
+                    3 => m.md_h3,
+                    4 => m.md_h4,
+                    5 => m.md_h5,
+                    _ => m.md_h6,
+                };
+                if *level == 6 {
+                    base.color = theme.text_secondary;
+                }
+                div()
+                    .text_size(px(size))
+                    .line_height(px((size * 1.25).round()))
+                    .when(*level <= 2, |d| {
+                        d.pb(px(m.md_block_gap / 2.))
+                            .border_b(px(1.))
+                            .border_color(theme.separator)
+                    })
+                    .child(self.text(text, base))
+                    .into_any_element()
+            }
+            Kind::Paragraph(inlines) => self.paragraph(inlines, color),
+            Kind::Code { info, text } => self.code(info, text),
+            Kind::Quote(inner) => {
+                let inner_color = theme.text_secondary;
+                let body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(self.gap())
+                    .children(inner.iter().map(|b| self.block(b, depth, inner_color)));
+                match self.tui {
+                    Some(cell) => div()
+                        .flex()
+                        .child(self.vline(cell, theme.border))
+                        .child(div().w(px(cell.w)).flex_shrink_0())
+                        .child(body)
+                        .into_any_element(),
+                    None => div()
+                        .flex()
+                        .child(
+                            div()
+                                .w(px(m.md_quote_bar))
+                                .flex_shrink_0()
+                                .rounded(px(m.md_quote_bar / 2.))
+                                .bg(theme.border),
+                        )
+                        .child(div().w(px(m.md_quote_gap)).flex_shrink_0())
+                        .child(body)
+                        .into_any_element(),
+                }
+            }
+            Kind::List {
+                start,
+                tight,
+                items,
+            } => {
+                // A tight list's items, and the blocks in each, sit close.
+                let gap = if *tight {
+                    match self.tui {
+                        Some(_) => px(0.),
+                        None => px(m.md_item_gap),
+                    }
+                } else {
+                    self.gap()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
+                    .children(
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, item)| self.item(item, *start, ix, depth, color, gap)),
+                    )
+                    .into_any_element()
+            }
+            Kind::Table { align, head, rows } => self.table(align, head, rows, color),
+            Kind::Rule => match self.tui {
+                Some(cell) => self.hline(cell, theme.separator).into_any_element(),
+                None => div()
+                    .h(px(1.))
+                    .my(px(m.md_block_gap / 2.))
+                    .bg(theme.separator)
+                    .into_any_element(),
+            },
+            Kind::Html(html) => {
+                let mut base = Base::of(theme.text_tertiary);
+                base.mono = true;
+                div()
+                    .when(self.tui.is_none(), |d| {
+                        d.text_size(px(self.code_size))
+                            .line_height(px(self.code_line))
+                    })
+                    .child(self.text(&Text::plain(html), base))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The gap between blocks: a row on the grid.
+    fn gap(&self) -> Pixels {
+        match self.tui {
+            Some(cell) => px(cell.h),
+            None => px(self.m.md_block_gap),
+        }
+    }
+
+    fn paragraph(&self, inlines: &[Inline], color: Hsla) -> AnyElement {
+        let only_images = inlines.iter().all(|i| match i {
+            Inline::Image(_) => true,
+            Inline::Text(t) => t.text.trim().is_empty(),
+        });
+        if only_images {
+            // A row of images (badges), wrapping.
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap(px(4.))
+                .children(inlines.iter().filter_map(|i| match i {
+                    Inline::Image(img) => Some(self.image(img)),
+                    Inline::Text(_) => None,
+                }))
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .children(inlines.iter().map(|i| match i {
+                Inline::Text(t) => self.text(t, Base::of(color)),
+                Inline::Image(img) => self.image(img),
+            }))
+            .into_any_element()
+    }
+
+    fn image(&self, image: &Image) -> AnyElement {
+        let theme = self.theme;
+        let alt = if image.alt.is_empty() {
+            image.src.clone()
+        } else {
+            image.alt.clone()
+        };
+        let placeholder = {
+            let tui = self.tui.is_some();
+            let (text, border, pad) = (theme.text_secondary, theme.border, self.m.md_item_gap);
+            let label = if tui {
+                format!("▣ {alt}")
+            } else {
+                alt.clone()
+            };
+            // As wide as its words, not the page.
+            move || {
+                div()
+                    .flex()
+                    .child(
+                        div()
+                            .when(!tui, |d| d.px(px(pad * 2.)).border_1().border_color(border))
+                            .text_color(text)
+                            .child(label.clone()),
+                    )
+                    .into_any_element()
+            }
+        };
+        let path = image_path(&image.src, self.base.as_deref())
+            .and_then(|p| allowed_image(&p, self.root.as_deref()));
+        let element = match (path, self.tui) {
+            (Some(path), None) => img(path)
+                .max_w_full()
+                .object_fit(ObjectFit::ScaleDown)
+                .with_fallback(placeholder)
+                .into_any_element(),
+            _ => placeholder(),
+        };
+        match &image.link {
+            Some(dest) => {
+                let entity = self.entity.clone();
+                let dest = dest.clone();
+                div()
+                    .id(self.id("md-image"))
+                    .cursor_pointer()
+                    .child(element)
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        entity.update(cx, |this, cx| this.open_link(&dest, cx)).ok();
+                    })
+                    .into_any_element()
+            }
+            None => element,
+        }
+    }
+
+    fn code(&self, info: &str, text: &str) -> AnyElement {
+        let theme = self.theme;
+        let text = expand_tabs(text);
+        let spans = fence_language(info).and_then(|l| self.spans.get(&(l, text.clone())));
+        // Runs over the text: the highlight's colours, the editor's text elsewhere.
+        let mut runs = Vec::new();
+        let mut at = 0;
+        let plain = |len: usize| TextRun {
+            len,
+            font: self.font(true, FontWeight::NORMAL, false),
+            color: theme.editor_text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        if let Some(spans) = spans {
+            for span in spans.iter() {
+                if span.range.start < at || span.range.end > text.len() {
+                    continue;
+                }
+                if span.range.start > at {
+                    runs.push(plain(span.range.start - at));
+                }
+                let syntax = theme.syntax(span.attribute);
+                runs.push(TextRun {
+                    len: span.range.len(),
+                    font: self.font(
+                        true,
+                        syntax.map_or(FontWeight::NORMAL, |s| s.weight),
+                        syntax.is_some_and(|s| s.italic),
+                    ),
+                    color: syntax.and_then(|s| s.color).unwrap_or(theme.editor_text),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+                at = span.range.end;
+            }
+        }
+        if at < text.len() {
+            runs.push(plain(text.len() - at));
+        }
+        let styled = if text.is_empty() {
+            StyledText::new(" ")
+        } else {
+            StyledText::new(SharedString::from(text)).with_runs(runs)
+        };
+        let scroller = div()
+            .id(self.id("md-code"))
+            .overflow_x_scroll()
+            .whitespace_nowrap()
+            .child(styled);
+        match self.tui {
+            Some(cell) => div()
+                .bg(theme.background_primary)
+                .px(px(cell.w))
+                .child(scroller)
+                .into_any_element(),
+            None => div()
+                .bg(theme.background_primary)
+                .rounded(px(self.m.md_code_radius))
+                .p(px(self.m.md_code_padding))
+                .text_size(px(self.code_size))
+                .line_height(px(self.code_line))
+                .child(scroller)
+                .into_any_element(),
+        }
+    }
+
+    fn item(
+        &self,
+        item: &Item,
+        start: Option<u64>,
+        ix: usize,
+        depth: usize,
+        color: Hsla,
+        gap: Pixels,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let m = &self.m;
+        let marker: AnyElement = match (item.task, self.tui) {
+            (Some(done), Some(_)) => div()
+                .text_color(theme.text_secondary)
+                .child(skin::checkbox(done))
+                .into_any_element(),
+            (Some(done), None) => div()
+                .h(px(m.md_line_height))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(m.md_task_box))
+                        .rounded(px(3.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(m.md_task_box - 2.))
+                        .line_height(px(m.md_task_box))
+                        .when(done, |d| {
+                            d.bg(theme.checkbox_on_bg)
+                                .text_color(theme.checkbox_icon)
+                                .child("✓")
+                        })
+                        .when(!done, |d| {
+                            d.bg(theme.checkbox_off_bg)
+                                .border_1()
+                                .border_color(theme.checkbox_off_border)
+                        }),
+                )
+                .into_any_element(),
+            (None, _) => {
+                let label = match start {
+                    Some(n) => format!("{}.", n + ix as u64),
+                    None => match depth {
+                        0 => "•",
+                        1 => "◦",
+                        _ => "▪",
+                    }
+                    .to_string(),
+                };
+                div()
+                    .text_color(theme.text_secondary)
+                    .child(label)
+                    .into_any_element()
+            }
+        };
+        let indent = match self.tui {
+            Some(cell) => {
+                // Whole cells: the marker's own width and a space.
+                let chars = match (item.task, start) {
+                    (Some(_), _) => 3,
+                    (None, Some(n)) => format!("{}.", n + ix as u64).chars().count(),
+                    (None, None) => 1,
+                };
+                px(cell.w * (chars.max(2) + 1) as f32)
+            }
+            None => px(m.md_list_indent),
+        };
+        div()
+            .flex()
+            .child(div().w(indent).flex_shrink_0().child(marker))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
+                    .children(item.blocks.iter().map(|b| self.block(b, depth + 1, color))),
+            )
+            .into_any_element()
+    }
+
+    fn table(&self, align: &[Align], head: &[Text], rows: &[Vec<Text>], color: Hsla) -> AnyElement {
+        let theme = self.theme;
+        let m = &self.m;
+        let cols = align.len().max(head.len());
+        // Column widths from the longest cell, in chars: exact on the grid,
+        // an average advance for the UI font.
+        let chars: Vec<usize> = (0..cols)
+            .map(|c| {
+                std::iter::once(head.get(c))
+                    .chain(rows.iter().map(|r| r.get(c)))
+                    .flatten()
+                    .map(|t| t.text.chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .max(1)
+            })
+            .collect();
+        let width = |c: usize| match self.tui {
+            Some(cell) => px(cell.w * (chars[c] + 2) as f32),
+            None => px(chars[c] as f32 * m.md_font_size * 0.72 + 2. * m.md_cell_padding_x),
+        };
+        let row = |cells: &[Text], header: bool| {
+            div().flex().children((0..cols).map(|c| {
+                let mut base = Base::of(color);
+                if header {
+                    base.weight = FontWeight::SEMIBOLD;
+                    if self.tui.is_some() {
+                        base.weight = FontWeight::BOLD;
+                    }
+                }
+                let cell_text = cells.get(c).cloned().unwrap_or_default();
+                let d = div()
+                    .w(width(c))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap();
+                let d = match align.get(c) {
+                    Some(Align::Center) => d.text_center(),
+                    Some(Align::Right) => d.text_right(),
+                    _ => d,
+                };
+                let d = match self.tui {
+                    Some(cell) => d.px(px(cell.w)),
+                    None => d
+                        .px(px(m.md_cell_padding_x))
+                        .py(px(m.md_cell_padding_y))
+                        .when(c > 0, |d| d.border_l_1().border_color(theme.border)),
+                };
+                d.child(self.text(&cell_text, base))
+            }))
+        };
+        let body = match self.tui {
+            Some(cell) => div()
+                .flex()
+                .flex_col()
+                .child(row(head, true))
+                .child(self.hline(cell, theme.border))
+                .children(rows.iter().map(|r| row(r, false))),
+            None => div()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(m.md_code_radius))
+                .child(row(head, true).bg(theme.background_primary))
+                .children(
+                    rows.iter()
+                        .map(|r| row(r, false).border_t_1().border_color(theme.border)),
+                ),
+        };
+        div()
+            .id(self.id("md-table"))
+            .overflow_x_scroll()
+            .child(div().flex().child(body))
+            .into_any_element()
+    }
+
+    /// A row with a line through its cells' centres, as wide as the text
+    /// (the tui skin's `─`, painted).
+    fn hline(&self, cell: Cell, color: Hsla) -> impl IntoElement {
+        let m = self.m;
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let t = skin::stroke(window, &m);
+                let y = skin::snap(window, f32::from(bounds.origin.y) + cell.h / 2.) - t / 2.;
+                let x = skin::snap(window, f32::from(bounds.origin.x));
+                let cols = Cell::fit(bounds.size.width, cell.w);
+                let w = skin::snap(window, cols as f32 * cell.w);
+                window.paint_quad(gpui::fill(
+                    Bounds::new(point(px(x), px(y)), size(px(w), px(t))),
+                    color,
+                ));
+            },
+        )
+        .w_full()
+        .h(px(cell.h))
+    }
+
+    /// A column one cell wide with a line down its centre (`│`, painted).
+    fn vline(&self, cell: Cell, color: Hsla) -> impl IntoElement {
+        let t = self.stroke;
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let x = skin::snap(window, f32::from(bounds.origin.x) + cell.w / 2.) - t / 2.;
+                let y = f32::from(bounds.origin.y);
+                window.paint_quad(gpui::fill(
+                    Bounds::new(point(px(x), px(y)), size(px(t), bounds.size.height)),
+                    color,
+                ));
+            },
+        )
+        .w(px(cell.w))
+        .flex_shrink_0()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_go_where_they_say() {
+        let base = Path::new("/w/docs");
+        assert_eq!(
+            link_target("#a-b", Some(base)),
+            Some(LinkTarget::Anchor("a-b".into()))
+        );
+        assert_eq!(
+            link_target("https://x.org/p", Some(base)),
+            Some(LinkTarget::Url("https://x.org/p".into()))
+        );
+        assert_eq!(
+            link_target("mailto:a@b.c", None),
+            Some(LinkTarget::Url("mailto:a@b.c".into()))
+        );
+        assert_eq!(
+            link_target("www.x.org", None),
+            Some(LinkTarget::Url("https://www.x.org".into()))
+        );
+        assert_eq!(
+            link_target("roadmap.md#m3", Some(base)),
+            Some(LinkTarget::File(PathBuf::from("/w/docs/roadmap.md")))
+        );
+        assert_eq!(
+            link_target("../CLAUDE%20x.md", Some(base)),
+            Some(LinkTarget::File(PathBuf::from("/w/CLAUDE x.md")))
+        );
+        assert_eq!(
+            link_target("/abs/f.rs", Some(base)),
+            Some(LinkTarget::File(PathBuf::from("/abs/f.rs")))
+        );
+        assert_eq!(
+            link_target("file:///tmp/a.md", None),
+            Some(LinkTarget::File(PathBuf::from("/tmp/a.md")))
+        );
+        // A Windows drive is a path, not a scheme.
+        assert!(matches!(
+            link_target("C:/x.md", None),
+            Some(LinkTarget::File(_))
+        ));
+        assert_eq!(link_target("", None), None);
+        assert_eq!(image_path("https://x/y.png", Some(base)), None);
+        assert_eq!(
+            image_path("img/a.png", Some(base)),
+            Some(PathBuf::from("/w/docs/img/a.png"))
+        );
+        assert!(openable_url("https://x.org") && openable_url("MAILTO:a@b.c"));
+        assert!(!openable_url("javascript:alert(1)") && !openable_url("smb://h/s"));
+    }
+
+    #[test]
+    fn images_only_from_inside_the_workspace() {
+        let dir = std::env::temp_dir().join(format!("weep-md-img-{}", std::process::id()));
+        let root = dir.join("ws");
+        std::fs::create_dir_all(root.join("img")).unwrap();
+        for f in ["ws/img/a.png", "ws/img/b.svg", "out.png"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let r = Some(root.as_path());
+        assert!(allowed_image(&root.join("img/a.png"), r).is_some());
+        assert!(allowed_image(&root.join("img/../img/a.png"), r).is_some());
+        assert!(allowed_image(&root.join("img/b.svg"), r).is_none());
+        assert!(allowed_image(&root.join("../out.png"), r).is_none());
+        assert!(allowed_image(&dir.join("out.png"), r).is_none());
+        assert!(allowed_image(&root.join("img/missing.png"), r).is_none());
+        assert!(allowed_image(&root.join("img/a.png"), None).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fences_and_tabs() {
+        assert_eq!(fence_language("Rust"), Some(Language::Rust));
+        assert_eq!(fence_language("toml"), Some(Language::Toml));
+        assert_eq!(fence_language("python"), None);
+        assert_eq!(expand_tabs("\ta\tb\n\tc"), "    a   b\n    c");
+    }
+}

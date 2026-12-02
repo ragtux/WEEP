@@ -3808,3 +3808,74 @@ Fleet skin, and a drag in the tui skin; the middle button was not driven. Fleet'
 reports look broken (one report, always 65), and its 1002/1003 send no motion: WEEP follows
 xterm there, as programs that ask for drags (a visual selection in vim, tmux's panes) need
 them. Estimates: Shift's rule, motion reports, the wheel buttons.
+
+## Ported leftovers: markdown-port (2026-12-02, Linux, `xprobe.py` displays 113 and 213, scale 2)
+
+Ported from `roadmap-leftovers` 2c4edd3 (the Markdown preview and the `markdown/*` edits), onto
+M10's tabs, find bar, status badge and workspace settings. Fleet 1.48 ran offline in the sandbox
+on a fixture with `docs/sample.md` (every block kind, a local, an outside and a remote image, raw
+HTML) and scratch files for the edits; WEEP the same, the same steps.
+
+**Fleet's preview does not paint here.** Opening a `.md` file splits the tab and the preview half
+shows a spinner, still turning after a minute; `toggle-split-preview` twice and the layout buttons
+change nothing. Fleet's log has `CefApplicationEntity: Starting CEF application` (once disposed
+"due to cancellation" and started again) and JCEF's `initialized stderr logger`, then nothing; no
+`jcef_helper` or `cef_server` process ever starts. The seeded `fleet-jcef-linux-x64-122.1.9.886`
+is in the scratch cache and its libraries are all in Fleet's FHS root, so the cause is not a
+missing archive; not chased further. So nothing of the page itself (type sizes, spacing, code
+blocks, tables, colours, scroll sync) could be measured: the old commit's `metrics::MD_*` stay
+estimates, as does the default of `markdown.preview.scroll.on.editor.selection` (WEEP: true).
+
+What Fleet does show, and WEEP now does:
+
+| element | Fleet 1.48 (Linux) | WEEP |
+|---|---|---|
+| placement | a `.md` file opens with the preview to the right inside the tab: halves of 447 on an 896 island with 2 px of `background.primary` (#090909) between | the same: halves, `MD_SPLIT_LINE` 2 in `background.primary` (was a 1 px `separator.default`) |
+| layouts | "Show Preview on the Right", "Show Preview Below" (the text above, the preview under it), "Show Preview Only" | the three; `toggle-split-preview` (Alt+P, ⌥⌘P from Fleet's keymap) hides the preview and shows it again in the layout it had (Fleet: Below, hidden, Below again) |
+| layout button | under the status badge at the tab body's top right: the layout's 16 px icon in `text.tertiary` (#FFFFFF59); the pointer on it draws a 31 × 31 box, 1 device px `border` (#FFFFFF21), radius 4, on the island's colour; with the preview hidden it opens leftwards into a 79 × 31 group of three 24 px cells (Below, Only, Right), padded 3.5, the cell under the pointer lit (`text.primary`); right edge 15.5 in from the body's, top 40.5 under it (14.5 under the badge's box); tooltips "Show Preview Below", "Show Preview Only", "Show Preview on the Right", each with `Alt+P` | the same sizes and words (`MD_LAYOUT_*`); a click on the shown layout's cell hides the preview, any other shows that layout. Icons: expui `splitHorizontally`, `splitVertically` and WEEP's own `weep/preview-only` (a picture frame; Fleet's is filled). The colour keys are read off the values (several keys share them): an estimate of which key |
+| status badge | at the island's top right, over the preview when it is on the right; the find bar (Ctrl+F) opens over the text half, the badge stays up | the badge (and the problems widget it opens) moves to the preview's top right (`EditorView::set_status_beside`); the find bar is laid inside the text half |
+| text half | Fleet soft-wraps a Markdown editor | not ported: WEEP's editor wraps by `editor.softWrapEnabled` alone (left) |
+
+The edits, read back from disk after each pass (`markdown/*` chords from Fleet's keymap: Ctrl+B,
+Ctrl+I, Ctrl+Shift+S, Ctrl+Shift+C, Ctrl+Shift+U):
+
+| action | Fleet 1.48 (and WEEP now) | the old commit |
+|---|---|---|
+| bold, strikethrough | `**` / `~~` round the selection, which stays selected inside; a selection inside the markers loses them; nothing selected: the empty pair at the caret, the caret between, even inside a word or inside markers already there | took the word at the caret, and took markers off with nothing selected |
+| italic | `_` round a selection between spaces, `*` where a letter or digit touches either end (`alpha be*\|*ta`, `_b*\|*eta_`, `**\|beta**` → `***\|*beta**`, but `alpha _\|_ gamma`); `*x*` or `_x_` selected inside loses them | always `*` |
+| code | a selection within a line: backticks (off again when selected inside); nothing selected: a backtick pair; across lines: a fence on lines of its own (a line break added where the selection starts or ends inside a line), no language, the text left selected | fenced the caret's line with nothing selected |
+| link | a selection (a URL too) becomes `[text](\|)`; nothing selected: `[](\|)` with the caret in the parentheses; a caret inside a link's text takes the link off | caret in the brackets; a selected URL became the destination |
+| several carets | each caret gets its edit | the primary only |
+
+Ported `e.md` (21 edits on 25 lines) and `e3.md` (four italic carets) end byte for byte as Fleet's;
+`e2.md`, where each edit is followed by typing `X` to show the selection, differs on two lines
+where Fleet's own run landed two edits on one line (its completion popup took the next Down).
+
+**Safety.** The preview fetches nothing: gpui's `img` gets a path, never a URL. An image shows only
+when it is a PNG, JPEG, GIF, WebP or BMP that is, links resolved, inside the workspace (an SVG
+could reference files of its own); a remote one, one outside (`../../outside.png` in the fixture)
+and a missing one draw a box in `border` with the alt text in `text.secondary`, sized to the text.
+A link acts only on a click: `#anchor` scrolls the preview, a file opens in WEEP (the path
+normalised, so `../README.md` opens README.md once), an `http`, `https` or `mailto` URL goes to the
+desktop's handler, anything else (other schemes, folders) does nothing. In the run the stand-in
+`xdg-open` logged `https://example.org/page` for one click and nothing else; no browser started.
+Raw HTML shows as its source in `text.tertiary`. Note for the harness: xprobe drops
+`DBUS_SESSION_BUS_ADDRESS` but not `XDG_RUNTIME_DIR`, and gpui falls back to the desktop portal
+over D-Bus when `xdg-open` fails; the stand-in always succeeds, so it was not reached.
+
+**Two parsers.** `weep-syntax`'s tree-sitter-md stays the editor's highlighter; the preview parses
+with `pulldown-cmark` (MIT, `default-features = false`: no HTML writer; its dependencies were in
+the lock already), because tree-sitter-md's block and inline grammars give syntax nodes, not
+CommonMark's emphasis, link and list-tightness rules, which the page needs resolved.
+
+**Seen on the screen** (WEEP, both skins): the three layouts and Alt+P, the hover group and its
+tooltips, the badge over the preview, local and placeholder images, the raw HTML line, a URL and a
+file link clicked, the preview following the caret to the end, a split (each editor its own
+preview), the tui skin (the old commit's form, kept). A link needs a frame between press and
+release (gpui's `InteractiveText`): xdotool's instant click is lost, a press, 150 ms and a release
+works. Not seen: session restore and a second window (every editor gets its preview through the one
+creation path, so a restored or second window's `.md` editor opens with the preview on the right),
+the light theme, zoom, macOS and Windows. New constants: `MD_SPLIT_LINE` (2, measured),
+`MD_LAYOUT_BUTTON`, `MD_LAYOUT_CELL`, `MD_LAYOUT_PAD`, `MD_LAYOUT_RIGHT`, `MD_LAYOUT_TOP` (measured),
+`MD_LAYOUT_RADIUS` (4, read off an anti-aliased corner: an estimate); the `MD_*` page sizes and the
+tables' column width (now 0.72 of the font size per char, no wrapping in a cell) are estimates.

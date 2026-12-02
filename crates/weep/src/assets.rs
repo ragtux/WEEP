@@ -106,6 +106,9 @@ bundle!(
     "icons/expui/general/moreHorizontal.svg",
     "icons/expui/general/moreVertical.svg",
     "icons/expui/general/splitVertically.svg",
+    // The Markdown preview's layouts (`workspace/markdown.rs`).
+    "icons/expui/general/splitHorizontally.svg",
+    "icons/weep/preview-only.svg",
     "icons/expui/general/copy.svg",
     "icons/expui/general/edit.svg",
     "icons/expui/general/delete.svg",

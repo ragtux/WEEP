@@ -43,6 +43,7 @@ mod jump_to;
 mod keymap;
 mod layout;
 mod list_popup;
+mod markdown_preview;
 mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
 mod notifications;

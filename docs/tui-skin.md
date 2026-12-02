@@ -211,6 +211,25 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Parameter info: a one-row box above the caret, the current parameter in
   `parameter_info_match_text`, bold.
 
+### Markdown preview
+- The right half of the editor's island, a column of the grid between it and the text with a
+  line in `border` down its centre. Everything in the mono font at `cell.font_size` on rows of
+  `cell.h`, one cell of padding left and right, a blank row between blocks, scrolled by whole rows.
+- Headings bold, h1 and h2 underlined, all at the grid's size. Emphasis italic, strong bold,
+  inline code on `background_primary` cells, links in `link` underlined.
+- Lists: the marker (`•` `◦` `▪`, `1.`, `[x]` `[ ]`) in `text_secondary`, the text a cell after
+  it, so a level indents by whole cells. Tight lists have no blank rows.
+- Quotes: a line through the centre of the first column, a cell, then the text in
+  `text_secondary`. Rules and the table's head rule: a `─` line through the cells' centres.
+- Code blocks: their rows on `background_primary` cells, one cell in, highlighted as the editor
+  is. Tables: columns as wide as their longest cell plus two cells, no vertical lines.
+- Images: `▣ alt` in `text_secondary` (a grid shows no pictures). HTML: its source in
+  `text_tertiary`.
+- The Below layout puts it under the text behind a row with a line through its centre; Only
+  fills the body with it. No layout button is drawn on the grid (Fleet's is a hover group of
+  icons): Alt+P hides and shows the preview in its layout, right by default; the status badge
+  stays in the editor's frame.
+
 ### Inline usages (find usages)
 - A box filling the interline block between the caret's line and the next: whole rows of the
   grid (the block's height is re-rounded to the tui row on a skin switch or a zoom), across the

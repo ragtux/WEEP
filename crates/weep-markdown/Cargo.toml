@@ -1,0 +1,11 @@
+[package]
+name = "weep-markdown"
+description = "Markdown for WEEP's preview: CommonMark and GFM parsed into blocks with their source lines, and the markdown/* edits (no gpui)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pulldown-cmark.workspace = true

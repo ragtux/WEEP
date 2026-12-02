@@ -992,6 +992,10 @@ pub struct EditorView {
     /// How far below the editor's top the status badge sits: under the find
     /// bar's band while the bar is open (`FindBar`).
     status_top: Pixels,
+    /// A Markdown preview to the right of this editor, as wide as it, with
+    /// this gap between: Fleet's status badge (and the problems widget it
+    /// opens) sits at the preview's top right then (`workspace/markdown.rs`).
+    status_beside: std::cell::Cell<Option<Pixels>>,
     /// `editor.caretSmoothAnimation`: the caret's glide to where it went,
     /// in the text's own coordinates (x in the row, y from the first line).
     caret_glide: Option<Glide>,
@@ -1137,6 +1141,7 @@ impl EditorView {
             tui_bar_drag: false,
             badge: (0, 0, 0),
             status_top: px(0.),
+            status_beside: std::cell::Cell::new(None),
             top_inset: px(0.),
             caret_glide: None,
             blame_hovered: false,
@@ -1375,13 +1380,20 @@ impl EditorView {
         // The badge or the widget's header sits on an island-coloured margin
         // that cuts the current line's wash around it (batch 11).
         // M8 (agent E): under the floating debug panel when it covers this editor.
-        let status_top = self
-            .status_top
-            .max(crate::debug_panel::status_top_under_panel(cx.entity_id(), cx).unwrap_or(px(0.)));
+        // Over a Markdown preview to the right the find bar is not above it.
+        let status_top = match self.status_beside.get() {
+            Some(_) => px(0.),
+            None => self.status_top,
+        }
+        .max(crate::debug_panel::status_top_under_panel(cx.entity_id(), cx).unwrap_or(px(0.)));
+        let shift = self
+            .status_beside
+            .get()
+            .map_or(px(0.), |gap| self.last_bounds.size.width + gap);
         let cutout = |d: gpui::Div| {
             d.absolute()
                 .top(status_top)
-                .right(px(m.file_status_right - m.file_status_margin))
+                .right(px(m.file_status_right - m.file_status_margin) - shift)
                 .pt(px(m.file_status_top))
                 .px(px(m.file_status_margin))
                 .pb(px(m.file_status_margin))
@@ -1554,7 +1566,7 @@ impl EditorView {
                                 let top = b.origin.y
                                     + status_top
                                     + px(m.file_status_top + m.file_status_size + 3.5);
-                                let right = b.origin.x + b.size.width - px(4.);
+                                let right = b.origin.x + b.size.width + shift - px(4.);
                                 let left = right - px(m.menu_min_width);
                                 cx.emit(EditorEvent::ProblemsSortMenu {
                                     at: point(left, top),
@@ -1700,7 +1712,7 @@ impl EditorView {
                 div()
                     .absolute()
                     .top(px(card_top))
-                    .right(px(m.problems_card_right))
+                    .right(px(m.problems_card_right) - shift)
                     .flex()
                     .flex_col()
                     .items_end()
@@ -1795,6 +1807,43 @@ impl EditorView {
 
     pub fn version(&self, cx: &App) -> u64 {
         self.document.read(cx).buffer.version()
+    }
+
+    /// The buffer row at the top of the view, as the last frame laid it out
+    /// (the Markdown preview follows it).
+    pub fn top_row(&self) -> usize {
+        self.map.at(self.map.row_at(self.scroll_y)).0
+    }
+
+    /// Every selection's range, in text order (the `markdown/*` edits run
+    /// on each).
+    pub fn selection_ranges(&mut self, cx: &App) -> Vec<Range<usize>> {
+        self.with_buffer(cx, |c, _| {
+            c.selections().iter().map(|s| s.range()).collect()
+        })
+    }
+
+    /// Replacements made together (one undo step), then `selections` in
+    /// their place, the last the primary.
+    pub fn replace_and_select(
+        &mut self,
+        edits: Vec<(Range<usize>, String)>,
+        selections: Vec<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |c, b| {
+            c.replace_ranges(b, edits);
+            let last = selections.len().saturating_sub(1);
+            let selections = selections
+                .into_iter()
+                .map(|r| weep_text::Selection {
+                    anchor: r.start,
+                    head: r.end,
+                })
+                .collect();
+            c.set_selections(b, selections, last);
+        });
+        self.after_edit(cx);
     }
 
     /// `range`, taken at buffer `version`, moved past the edits since.
@@ -2832,6 +2881,18 @@ impl EditorView {
     }
 
     // ---- what the find bar and the workspace drive ------------------------------
+
+    /// A Markdown preview to the right (`Some(gap)`): the status badge moves
+    /// to its top right, as Fleet's does.
+    /// Set while the workspace lays out the tab, before this view renders.
+    pub fn set_status_beside(&self, gap: Option<Pixels>) {
+        self.status_beside.set(gap);
+    }
+
+    /// How far below the top the status badge sits (the find bar's band).
+    pub fn status_top(&self) -> Pixels {
+        self.status_top
+    }
 
     /// Fleet keeps the status badge under the find bar (seventeenth pass).
     pub fn set_status_top(&mut self, top: Pixels, cx: &mut Context<Self>) {

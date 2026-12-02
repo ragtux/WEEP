@@ -3,6 +3,21 @@
 
 use gpui::actions;
 
+// The Markdown preview (`toggle-split-preview`) and Fleet's `markdown/*`
+// edits, run by the workspace on a Markdown file's editor
+// (`workspace/markdown.rs`).
+actions!(
+    markdown,
+    [
+        ToggleSplitPreview,
+        MarkdownToggleBold,
+        MarkdownToggleItalic,
+        MarkdownToggleStrikethrough,
+        MarkdownCreateCode,
+        MarkdownCreateLink
+    ]
+);
+
 actions!(
     workspace,
     [

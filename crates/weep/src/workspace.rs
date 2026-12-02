@@ -22,6 +22,7 @@ mod debug_tools; // M9: the dap lane
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod manifest; // M9: the crates lane
+mod markdown; // the Markdown preview and the markdown/* edits
 mod runs;
 mod smart;
 mod snapshots; // M10: the history lane (local history, the Gallery tool)
@@ -775,6 +776,8 @@ pub struct Workspace {
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
     goto_preview_hidden: bool,
+    /// The Markdown previews beside Markdown files' editors.
+    markdown: markdown::Previews,
     /// The workspace's files for `goto/file`, rebuilt when the disk changes.
     file_index: Arc<FileIndex>,
     /// The Notifications popup under the toolbar's bell is open.
@@ -967,6 +970,7 @@ impl Workspace {
             window_closed: false,
             recent: layout.recent.clone(),
             goto_preview_hidden: layout.goto_preview_hidden,
+            markdown: Default::default(),
             file_index: Arc::new(FileIndex::default()),
             notifications_open: false,
             notifications_opened: 0,
@@ -1219,6 +1223,7 @@ impl Workspace {
         })
         .detach();
         self.smart_editor_created(&editor, cx);
+        self.markdown_editor_created(&editor, cx);
         editor
     }
 
@@ -3004,8 +3009,15 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .relative()
-                        .child(div().size_full().pb(under).child(editor.clone()))
-                        .child(pane.find.clone())
+                        .child(self.editor_with_preview(
+                            editor,
+                            pane.find.clone().into_any_element(),
+                            under,
+                            theme,
+                            m,
+                            window,
+                            cx,
+                        ))
                         .when(conflict, |d| {
                             d.child(self.render_banner(editor.clone(), theme, m))
                         })
@@ -4940,6 +4952,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_last))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
+            .map(|d| Self::markdown_actions(d, cx))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::toggle_full_screen))
             .on_action(cx.listener(Self::minimize_window))

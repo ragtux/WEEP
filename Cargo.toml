@@ -17,6 +17,7 @@ members = [
     "crates/weep-cargo",
     "crates/weep-toolchain",
     "crates/weep-history",
+    "crates/weep-markdown",
     "crates/ztracing",
 ]
 
@@ -43,6 +44,7 @@ weep-crates = { path = "crates/weep-crates" }
 weep-cargo = { path = "crates/weep-cargo" }
 weep-toolchain = { path = "crates/weep-toolchain" }
 weep-history = { path = "crates/weep-history" }
+weep-markdown = { path = "crates/weep-markdown" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -69,6 +71,9 @@ futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7); 0.95 keeps `url::Url`
 # for file URIs, which 0.97 drops.
 lsp-types = "0.95"
+# The Markdown preview's parser (MIT): CommonMark with GFM's tables, task lists and
+# strikethrough, with source offsets; no HTML writer, no command line.
+pulldown-cmark = { version = "0.13", default-features = false }
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
 # Cargo's version requirements (MIT/Apache-2.0): the crate cargo itself matches with.

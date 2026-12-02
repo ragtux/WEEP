@@ -1076,6 +1076,36 @@
     {
       "key": "ctrl-shift-space",
       "action": "smart-completion"
+    },
+    {
+      "mac": "alt-cmd-p",
+      "key": "alt-p",
+      "action": "toggle-split-preview"
+    },
+    {
+      "mac": "cmd-b",
+      "key": "ctrl-b",
+      "action": "markdown/toggle-bold"
+    },
+    {
+      "mac": "cmd-i",
+      "key": "ctrl-i",
+      "action": "markdown/toggle-italic"
+    },
+    {
+      "mac": "cmd-shift-s",
+      "key": "ctrl-shift-s",
+      "action": "markdown/toggle-strikethrough"
+    },
+    {
+      "mac": "cmd-shift-c",
+      "key": "ctrl-shift-c",
+      "action": "markdown/create-code"
+    },
+    {
+      "mac": "cmd-shift-u",
+      "key": "ctrl-shift-u",
+      "action": "markdown/create-link"
     }
   ]
 }

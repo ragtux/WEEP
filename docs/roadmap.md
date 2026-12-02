@@ -90,7 +90,9 @@ Kept short on purpose; everything not listed here follows Fleet.
 - **LSP and DAP, not the IntelliJ backend.** Smart Mode becomes "a language
   server is attached"; the lightning icon, states and colours stay Fleet's.
 - **Native Markdown preview.** Fleet renders previews in an embedded
-  Chromium (JCEF); WEEP paints Markdown itself.
+  Chromium (JCEF); WEEP paints Markdown itself (`markdown_preview.rs`, parsed
+  by `weep-markdown`), fetching nothing: raw HTML shows as its source, a
+  remote image or one outside the workspace as a box with its alt text.
 - **Settings file.** WEEP reads `~/.config/weep/settings.json` with Fleet's
   keys, falling back to Fleet's own `~/.config/JetBrains/Fleet/settings.json`
   so an existing Fleet setup carries over.
@@ -1135,6 +1137,12 @@ Clone... are greyed), the scroll-to-bottom button Fleet does not show, the soft 
 and indent, the Search tool's match fill (`#6C4B18`, no key gives it), and
 the open list of the walk. M8's estimates wait for a Fleet debugger.
 
+**Ported after M10.** The Markdown preview beside a `.md` file's editor, in
+Fleet's three layouts (right, below, alone) with its layout button and
+`toggle-split-preview`, and Fleet's five `markdown/*` edits as Fleet makes
+them (`docs/fleet-probe.md`, "Ported leftovers: markdown-port"); the page
+itself stays an estimate, since Fleet's JCEF never painted on the probe's display.
+
 #### M11 The language seam (L)
 
 WEEP knows one server, one adapter, one test runner and one build tool, each
@@ -1321,8 +1329,9 @@ probe.
 
 ### Later or never
 
-Vim mode (`vim.*`, 21 keys, a plugin in Fleet too), Markdown preview and the
-`markdown/*` actions (small, can slot into M10), spellchecker, SSH and WSL
+Vim mode (`vim.*`, 21 keys, a plugin in Fleet too), ~~Markdown preview and the
+`markdown/*` actions~~ (ported after M10, `docs/fleet-probe.md`, "Ported
+leftovers: markdown-port"), spellchecker, SSH and WSL
 workspaces, a profiler's flame graph, Jupyter notebooks, TextMate grammars
 as a fallback for languages without a tree-sitter one; never: collaboration,
 AI, Toolbox, a plugin marketplace, surveys, Android, MPS, game engines.

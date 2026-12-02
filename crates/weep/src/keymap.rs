@@ -146,6 +146,17 @@ action_table! {
     "goto/recent-file" => GotoRecentFile, WORKSPACE;
     "show-file-symbols" => ShowFileSymbols, WORKSPACE;
     "toggle-goto-preview" => ToggleGotoPreview, POPUP;
+    // The Markdown preview beside a Markdown file's editor, and Fleet's
+    // Markdown edits. Their chords are other actions' too (Ctrl+B
+    // `go-to-declaration`, Ctrl+I, Ctrl+Shift+U, Ctrl+Shift+S): the bundled
+    // keymap lists these after them, so they are tried first, and the
+    // workspace passes them on in any other file.
+    "toggle-split-preview" => ToggleSplitPreview, WORKSPACE;
+    "markdown/toggle-bold" => MarkdownToggleBold, EDITOR;
+    "markdown/toggle-italic" => MarkdownToggleItalic, EDITOR;
+    "markdown/toggle-strikethrough" => MarkdownToggleStrikethrough, EDITOR;
+    "markdown/create-code" => MarkdownCreateCode, EDITOR;
+    "markdown/create-link" => MarkdownCreateLink, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
     "files/delete" => DeleteFile, WORKSPACE;
     "files/new-folder" => NewFolder, WORKSPACE;
