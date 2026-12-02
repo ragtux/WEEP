@@ -3842,6 +3842,23 @@ as the tui skin parts the Markdown preview's blocks. Seen on display 220 with `d
 tui skin, `build` running in `sub`: the paths its steps print still open at each step's folder
 (a click on `src/only.rs:1` in `build`'s block opened `sub/src/only.rs`).
 
+**The Run & Debug popup's order.** Fleet 1.48 (display 120) on a run.json whose file order is
+not its name order (`tests`, `prep`, `tests after fail`, `failing`, `Zeta`, `alpha`, `Beta`,
+`cycle` on itself, `10 ten`, `9 nine`, `_under`): the workspace's section listed `10 ten`,
+`9 nine`, `Beta`, `Zeta`, `_under`, `alpha`, `cycle` (greyed, in its place), `failing`, `prep`,
+`tests`, then "More..." for `tests after fail`. So by name, char by char: case-sensitive
+(capitals before `_` before small letters) and not numeric (`10` before `9`). After running
+`Zeta`, `alpha`, `Beta`: a Recent section `Beta`, `alpha`, `Zeta` (most recent first, not
+sorted), and those three **left out of the workspace's section**; after a fourth run (`_under`)
+Recent held `_under`, `Beta`, `alpha` and `Zeta` was back in its sorted place below. So
+`run.recentConfigurationsSize` defaults to 3 (WEEP's estimate was 5). Typing a filter lists the
+workspace's matches under its name (seen with `tests`, which had not run). WEEP now does all of
+it (`run_popup::config_order`, tested on this fixture; the configuration at run.json's caret
+still leads, batch 13); while a filter is typed WEEP shows no Recent section, so the matches
+are all under the workspace's name (Fleet's typed form with a recent match: not seen). Left as
+it was: Fleet's "More..." after ten rows (WEEP lists them all). Seen in WEEP on display 220 in
+both skins.
+
 ## Ported leftovers: terminal-port (2026-12-02, Linux, `xprobe.py` displays 110 and 210, scale 2)
 
 **Mouse reporting** (ported from `roadmap-leftovers` 7f4f8ea; the wheel part of it was

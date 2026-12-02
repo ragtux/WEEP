@@ -506,8 +506,9 @@ and `misc/broken.json`, `misc/broken.rs`.
   `cargo`, other types say so in a notification; `run.environmentFile` as
   the default environment file; the Run & Debug popup (`run-and-debug`,
   the toolbar's run button): the field runs a typed line through the shell,
-  Recent rows (`run.recentConfigurationsSize`, persisted in `layout.json`),
-  the workspace's rows with Run and a "..." menu (Edit Configuration, Delete
+  Recent rows (`run.recentConfigurationsSize`, 3 as Fleet's, persisted in
+  `layout.json`), the workspace's rows sorted by name as Fleet sorts them
+  (run-gaps) with Run and a "..." menu (Edit Configuration, Delete
   Configuration), "Edit Run Configurations..." (the file written from a
   template when absent), `run/delete-configuration` (Shift+Delete) through
   the open document or the file; `run/run-in-context` (the row at the caret

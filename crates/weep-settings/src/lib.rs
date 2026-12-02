@@ -952,9 +952,10 @@ impl Settings {
     // ---- M6: run configurations and problems ----------------------------------
 
     /// `run.recentConfigurationsSize`: "Size of recent configurations list in
-    /// Run & Debug popup". Default 5 (estimate: the documentation gives none).
+    /// Run & Debug popup". Default 3 (the documentation gives none; Fleet
+    /// 1.48 listed the last 3 of 4 runs, the run-gaps probe).
     pub fn run_recent_configurations_size(&self) -> usize {
-        self.usize("run.recentConfigurationsSize").unwrap_or(5)
+        self.usize("run.recentConfigurationsSize").unwrap_or(3)
     }
 
     /// `run.environmentFile`: "Path to an environment file for all run

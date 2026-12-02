@@ -15,6 +15,10 @@
 //! the workspace's list (batch 13: "debug fixture" first, the caret on it,
 //! no Recent section).
 //!
+//! The workspace's rows sort by name, case-sensitive, the one in context
+//! first; a row in the Recent section is not listed again under the
+//! workspace's name ([`config_order`], the run-gaps probe, Fleet 1.48).
+//!
 //! `dependsOn` (the run-port probe, Fleet 1.48): a row whose dependencies
 //! hold a cycle or a name no configuration has is greyed and cannot be
 //! selected, run or debugged (`weep_run::unrunnable`).
@@ -108,14 +112,21 @@ fn button_chords() -> (String, String) {
     )
 }
 
-/// The workspace section's order: the configuration in context first, the
-/// rest as run.json lists them.
-fn config_order(count: usize, context: Option<usize>) -> Vec<usize> {
-    let first = context.filter(|c| *c < count);
-    first
-        .into_iter()
-        .chain((0..count).filter(|ix| Some(*ix) != first))
-        .collect()
+/// The workspace section's order, of configurations named `names` (as
+/// run.json lists them): the configuration in context first (batch 13),
+/// then the rest by name, compared char by char, so case-sensitive and
+/// not numeric (Fleet 1.48, the run-gaps probe: `10 ten`, `9 nine`, `Beta`,
+/// `Zeta`, `_under`, `alpha`; a greyed row in its place among them); two of
+/// one name keep run.json's order. The rows of a shown Recent section
+/// (`recent`) are left out (Fleet listed a run configuration in one section
+/// only, and in the workspace's again once it fell out of Recent).
+fn config_order(names: &[&str], context: Option<usize>, recent: &[usize]) -> Vec<usize> {
+    let first = context.filter(|c| *c < names.len());
+    let mut rest: Vec<usize> = (0..names.len())
+        .filter(|ix| Some(*ix) != first && !recent.contains(ix))
+        .collect();
+    rest.sort_by(|a, b| names[*a].cmp(names[*b]));
+    first.into_iter().chain(rest).collect()
 }
 
 /// Whether WEEP can debug a configuration type (M8): a `cargo` row through
@@ -322,12 +333,16 @@ impl RunPopup {
             .copied()
             .filter(|ix| *ix < self.configs.len() && self.matches(&query, *ix))
             .collect();
-        if !recent.is_empty() && query.is_empty() {
+        // Recent rows stay most recent first (Fleet 1.48: Beta, alpha,
+        // Zeta after running Zeta, alpha, Beta).
+        let shown_recent: &[usize] = if query.is_empty() { &recent } else { &[] };
+        if !shown_recent.is_empty() {
             rows.push(Row::Header("Recent".into()));
-            rows.extend(recent.iter().map(|ix| Row::Recent(*ix)));
+            rows.extend(shown_recent.iter().map(|ix| Row::Recent(*ix)));
             rows.push(Row::Separator);
         }
-        let configs: Vec<usize> = config_order(self.configs.len(), self.context)
+        let names: Vec<&str> = self.configs.iter().map(|c| c.name.as_str()).collect();
+        let configs: Vec<usize> = config_order(&names, self.context, shown_recent)
             .into_iter()
             .filter(|ix| self.matches(&query, *ix))
             .collect();
@@ -1006,9 +1021,64 @@ mod tests {
     fn the_configuration_in_context_leads() {
         // Batch 13: run.json lists echo hello, fail, run fixture, debug
         // fixture; the caret on the last, Fleet listed it first.
-        assert_eq!(config_order(4, Some(3)), vec![3, 0, 1, 2]);
-        assert_eq!(config_order(4, None), vec![0, 1, 2, 3]);
-        assert_eq!(config_order(2, Some(7)), vec![0, 1]);
+        let names = ["echo hello", "fail", "run fixture", "debug fixture"];
+        assert_eq!(config_order(&names, Some(3), &[]), vec![3, 0, 1, 2]);
+        assert_eq!(config_order(&names, None, &[]), vec![3, 0, 1, 2]);
+        assert_eq!(config_order(&names[..2], Some(7), &[]), vec![0, 1]);
+        // In context, it leads the sorted rest.
+        assert_eq!(config_order(&names, Some(2), &[]), vec![2, 3, 0, 1]);
+    }
+
+    /// Fleet 1.48 on the run-gaps fixture, rows in run.json's order.
+    #[test]
+    fn the_workspace_rows_sort_by_name_as_fleet_sorts_them() {
+        let names = [
+            "tests",
+            "prep",
+            "tests after fail",
+            "failing",
+            "Zeta",
+            "alpha",
+            "Beta",
+            "cycle",
+            "10 ten",
+            "9 nine",
+            "_under",
+        ];
+        let shown = |order: Vec<usize>| -> Vec<&str> { order.iter().map(|&i| names[i]).collect() };
+        assert_eq!(
+            shown(config_order(&names, None, &[])),
+            [
+                "10 ten",
+                "9 nine",
+                "Beta",
+                "Zeta",
+                "_under",
+                "alpha",
+                "cycle",
+                "failing",
+                "prep",
+                "tests",
+                "tests after fail"
+            ]
+        );
+        // Zeta, alpha and Beta run, Beta last: Recent shows them, the
+        // workspace's section the rest.
+        assert_eq!(
+            shown(config_order(&names, None, &[6, 5, 4])),
+            [
+                "10 ten",
+                "9 nine",
+                "_under",
+                "cycle",
+                "failing",
+                "prep",
+                "tests",
+                "tests after fail"
+            ]
+        );
+        // Two of one name keep the file's order.
+        assert_eq!(config_order(&["b", "a", "b"], None, &[]), vec![1, 0, 2]);
     }
 
     #[test]
