@@ -1834,8 +1834,8 @@ impl Render for GotoPanel {
                                     .relative()
                                     .pt(px(m.goto_preview_inset))
                                     .children(preview.map(|(_, editor)| editor))
-                                    // The field keeps the keyboard: clicks on the preview go nowhere.
-                                    .child(div().absolute().inset_0().occlude()),
+                                    // Keep keyboard focus in search while the wheel scrolls the preview.
+                                    .child(div().absolute().inset_0().block_mouse_except_scroll()),
                             )
                             .when(!crumbs.is_empty(), |d| {
                                 d.child(
@@ -2293,8 +2293,7 @@ impl GotoPanel {
                                 .flex_shrink_0()
                                 .overflow_hidden()
                                 .children(preview.map(|(_, editor)| editor))
-                                // The field keeps the keyboard: clicks on the preview go nowhere.
-                                .child(div().absolute().inset_0().occlude()),
+                                .child(div().absolute().inset_0().block_mouse_except_scroll()),
                         )
                     }),
                 )
