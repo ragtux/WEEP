@@ -2091,26 +2091,44 @@ impl Workspace {
     // ---- find and replace ------------------------------------------------------
 
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.show(false, window, cx));
     }
     fn replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.show(true, window, cx));
     }
     fn replace_one(&mut self, _: &ReplaceOne, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.replace_one(cx));
     }
     fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.replace_all(cx));
     }
     fn next_occurrence(&mut self, _: &NextOccurrence, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.next(cx));
     }
     fn prev_occurrence(&mut self, _: &PrevOccurrence, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_text_hidden(cx) {
+            return;
+        }
         let bar = self.panes[self.active_pane].find.clone();
         bar.update(cx, |bar, cx| bar.prev(cx));
     }
@@ -4819,6 +4837,7 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.last_title = title;
         }
+        self.keep_focus_off_hidden_text(window, cx);
         let entity = cx.entity();
         let (smart, _) = self.smart_indicator();
         let smart_card_open = self.smart.card_open;

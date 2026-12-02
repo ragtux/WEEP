@@ -4078,3 +4078,20 @@ Fleet's page still only spins (above), so the preview was judged against the edi
 Fleet's own restore of a tab's split and layout was not seen: the probe makes Fleet's config
 folder new for every run (estimate). Not seen either: macOS, Windows, a GIF (gpui animates it).
 
+### "Show Preview Only": the badge, the find bar and the keys
+
+Fleet (`sample.md`, the group's middle button): the tab body shows the preview (spinning) and
+the layout button where it always is; **no status badge**. Ctrl+F then showed nothing and
+changed nothing (no find bar, the layout kept); typing `XYZ` changed nothing (no modified dot,
+the status bar's caret stayed at 7:1, the file on disk unchanged): the focus is on the page,
+which takes no keys. Alt+P hid the preview and brought the text back, unedited. A file with
+problems was not tried: the badge is gone in this layout whatever it would say.
+
+WEEP did the same for the badge (the editor is not laid out), but its Ctrl+F opened the pane's
+find bar on the hidden editor (laid nowhere, its field taking the keys), and any path that
+focuses the active editor (a tab switched back to, a popup closed) put the keys into text
+nobody could see. Now: the find bar and its replace and occurrence actions do nothing while the
+active editor shows its preview alone, and a hidden editor that gets the focus hands it to its
+preview at once (`Workspace::keep_focus_off_hidden_text`). Seen: Ctrl+F, typing, a switch to
+another tab and back with typing: no find bar, no edit, no modified dot; Alt+P back to the text.
+

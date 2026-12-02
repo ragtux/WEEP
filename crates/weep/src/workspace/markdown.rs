@@ -117,6 +117,52 @@ impl Workspace {
         );
     }
 
+    /// Whether `editor`'s text is out of sight: its preview shows alone
+    /// ("Show Preview Only").
+    pub(super) fn text_hidden(&self, editor: &Entity<EditorView>, cx: &App) -> bool {
+        self.markdown
+            .views
+            .get(&editor.entity_id())
+            .is_some_and(|p| p.shown && p.layout == PreviewLayout::Only)
+            && is_markdown(editor, cx)
+            && editor.read(cx).document.read(cx).too_big().is_none()
+    }
+
+    /// Whether the active editor's text is out of sight: the find bar and its
+    /// replace and occurrence keys do nothing then, as Fleet's Ctrl+F does
+    /// nothing in "Show Preview Only".
+    pub(super) fn active_text_hidden(&self, cx: &App) -> bool {
+        self.active_editor()
+            .is_some_and(|editor| self.text_hidden(editor, cx))
+    }
+
+    /// Keys never reach text nobody can see: a hidden editor that gets the
+    /// focus (a tab switched to, a popup closed, a click on its tab) hands it
+    /// to its preview, which takes no keys, as Fleet's does (typing in its
+    /// "Show Preview Only" changed nothing).
+    pub(super) fn keep_focus_off_hidden_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for (id, p) in &self.markdown.views {
+            if !(p.shown && p.layout == PreviewLayout::Only) {
+                continue;
+            }
+            let editor = self.panes.iter().find_map(|pane| {
+                pane.tabs
+                    .iter()
+                    .filter_map(|t| t.editor())
+                    .find(|e| e.entity_id() == *id)
+                    .cloned()
+            });
+            let Some(editor) = editor else { continue };
+            if !self.text_hidden(&editor, cx) {
+                continue;
+            }
+            if editor.read(cx).focus_handle(cx).is_focused(window) {
+                let preview = p.view.read(cx).focus_handle(cx);
+                window.defer(cx, move |window, cx| preview.focus(window, cx));
+            }
+        }
+    }
+
     /// `toggle-split-preview`: the active Markdown editor's preview, hidden
     /// or shown again in its layout.
     fn toggle_split_preview(
