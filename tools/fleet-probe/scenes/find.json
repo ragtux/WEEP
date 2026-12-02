@@ -1,6 +1,6 @@
 {
   "name": "find",
-  "about": "M2: the find bar (Ctrl+F) empty and with a query, then the replace bar (Ctrl+H) with both fields filled, on main.rs. Fleet: main.rs opened through Goto; WEEP: from the command line. The scans read the field's edges along a column through it and along its middle row (batch 5 gave 841.3-1258 x 88-116 for the field in Fleet, whose right window margin is 6 to WEEP's 8).",
+  "about": "M2: the find bar (Ctrl+F) empty and with a query, then the replace bar (Ctrl+H) with both fields filled, on main.rs. Fleet: main.rs opened through Goto; WEEP: from the command line. The scans read the field's edges along a column through it and along its middle row (batch 5 gave 841.3-1258 x 88-116 for the field in Fleet, whose right window margin is 6 to WEEP's 8). M10 (Linux): WEEP's code vision and inlay hints are turned off for the run, since Fleet runs in Preview (no Smart Mode) and its lines would otherwise sit a code-vision row higher; the scans avoid the text (glyph gaps are runs at scale 2).",
   "size": [1280, 800],
   "pos": [100, 100],
   "settle_ms": 6000,
@@ -19,6 +19,7 @@
     ],
     "weep": [
       ["wait", 1000],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
       ["key", "ctrl+home"], ["wait", 300],
       ["key", "ctrl+f"], ["wait", 800], ["shot", "find"],
       ["type", "Record"], ["wait", 800], ["shot", "find-typed"],
@@ -31,11 +32,12 @@
   },
   "weep_args": ["{workspace}/src/main.rs"],
   "scans": [
-    {"name": "find bar column (x=1000)", "axis": "y", "at": 1000, "from": 36, "to": 200, "edges": ["island top", "find bar top", "find bar bottom"]},
-    {"name": "find bar row (y=102)", "axis": "x", "at": 102, "from": 800, "to": 1280, "edges": ["field left", "field right", "island right"]}
+    {"name": "find field column (x=1050, clear of the hint)", "axis": "y", "at": 1050, "from": 85, "to": 160, "edges": ["focus outline top", "field inside (below the 1 px border)", "focus outline (below the border)", "focus outline bottom"]},
+    {"name": "find field's left end (y=102, past the chevron)", "axis": "x", "at": 102, "from": 834, "to": 846, "edges": ["focus outline left", "field inside (right of the 1 px border)"]},
+    {"name": "find field's right end (y=102; the thumb left out: Fleet adds the bar's 52 px to the scroll range, docs/fleet-probe.md M10 editor pass)", "axis": "x", "at": 102, "from": 1250, "to": 1264, "edges": ["focus outline (right of the border)", "focus outline end"]}
   ],
   "samples": [
     {"name": "focus border", "at": [1000, 88], "key": "inputField.focusBorder.default"},
-    {"name": "match box", "at": [520, 219], "key": "editor.search.results"}
+    {"name": "match box (Record, line 7)", "at": [548, 210], "key": "editor.search.results"}
   ]
 }

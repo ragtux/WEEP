@@ -16,13 +16,25 @@
 //! The adapter's reverse requests: `runInTerminal` becomes
 //! [`Event::RunInTerminal`], answered by [`Client::answer_run_in_terminal`];
 //! any other is declined.
+//!
+//! What the client does on its own with LLDB (M9): the Rust panic's
+//! function breakpoint becomes a regex breakpoint set through LLDB's
+//! command channel ([`Client::set_function_breakpoints`]); the launch's
+//! `initCommands` set `stop-disassembly-display never` (a frame keeps its
+//! file after a call that never returns) and its arguments turn on
+//! lldb-dap's auto summaries; lldb-dap's one-time "baseline" answer to
+//! `threads` is taken before the first stop's own `threads`; a
+//! watchpoint's stop is reported with DAP's reason "data breakpoint". It
+//! keeps each frame's instruction pointer and each variable's memory
+//! reference until the next stop, for the disassembly and memory views.
 
 use crate::eval::{self, EvalRequest, Walk};
-use crate::protocol::{self, Pending};
+use crate::protocol::{self, FunctionPart, Pending};
 use crate::transport::{self, Incoming, Wake};
 use crate::{
-    AdapterCommand, EvalContext, Event, FunctionBreakpoint, RequestId, Response, SourceBreakpoint,
-    Start,
+    AdapterCommand, Breakpoint, DataBreakpoint, EvalContext, Event, FunctionBreakpoint, RequestId,
+    Response, SourceBreakpoint, StackFrame, Start, Thread, ThreadStack, RUST_PANIC,
+    RUST_PANIC_REGEX,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -48,6 +60,29 @@ enum Phase {
     Configured,
     /// The adapter exited, or was killed.
     Over,
+}
+
+/// The LLDB breakpoint name the panic's regex breakpoint carries
+/// (`breakpoint list weep_rust_panic`).
+const PANIC_BREAKPOINT_NAME: &str = "weep_rust_panic";
+
+/// LLDB's setting behind [`Client::set_step_filter`].
+const STEP_AVOID: &str = "target.process.thread.step-avoid-regexp";
+
+/// A `setFunctionBreakpoints` split in parts, waiting for their answers.
+struct FunctionJoin {
+    /// The owner's breakpoints in order: `true` for the panic's.
+    panic_slots: Vec<bool>,
+    adapter: Option<Result<Vec<Breakpoint>, String>>,
+    panic: Option<Breakpoint>,
+    waiting: usize,
+}
+
+/// [`Client::all_stacks`] waiting for the threads' stacks.
+struct StacksJoin {
+    threads: Vec<Thread>,
+    frames: Vec<Option<Vec<StackFrame>>>,
+    waiting: usize,
 }
 
 /// A request made before the configuration went out.
@@ -98,6 +133,22 @@ pub struct Client {
     /// `stopOnEntry` was asked and the first stop has not come yet (the
     /// same SIGSTOP "exception" in lldb-dap).
     entry_pending: bool,
+    /// The LLDB id of the Rust panic's regex breakpoint, while set.
+    panic_breakpoint: Option<i64>,
+    /// lldb-dap answers the first `threads` after `configurationDone` from
+    /// the threads it had then (the protocol's "baseline", which lets a
+    /// client name a thread while the debuggee runs), once. Not asked for
+    /// before a stop, that stale answer would go to the stop's first
+    /// `threads` and miss every thread started since.
+    baseline_pending: bool,
+    /// A stop came since the configuration.
+    stopped_once: bool,
+    function_joins: HashMap<RequestId, FunctionJoin>,
+    stacks_joins: HashMap<RequestId, StacksJoin>,
+    /// Since the last stop: each frame's instruction pointer ...
+    instruction_pointers: HashMap<i64, String>,
+    /// ... and each variable's memory reference, by its container and name.
+    memory_references: HashMap<(i64, String), String>,
 }
 
 impl Client {
@@ -145,7 +196,7 @@ impl Client {
         transport::spawn_writer(Box::new(stdin), out_rx);
         transport::spawn_reader(Box::new(stdout), in_tx, wake.clone());
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
-        let attach = matches!(start, Start::Attach { .. });
+        let attach = !matches!(start, Start::Launch(_));
         let entry_pending = matches!(&start, Start::Launch(l) if l.stop_on_entry);
         let mut client = Client {
             name: adapter.name.clone(),
@@ -171,6 +222,13 @@ impl Client {
             running_reported: false,
             pausing: false,
             entry_pending,
+            panic_breakpoint: None,
+            baseline_pending: false,
+            stopped_once: false,
+            function_joins: HashMap::new(),
+            stacks_joins: HashMap::new(),
+            instruction_pointers: HashMap::new(),
+            memory_references: HashMap::new(),
         };
         client.initial_breakpoints = breakpoints
             .into_iter()
@@ -240,6 +298,13 @@ impl Client {
 
     /// Puts a request on the wire now.
     fn write(&mut self, id: Option<RequestId>, command: &str, arguments: Value, pending: Pending) {
+        if command == "threads" && self.baseline_pending {
+            self.baseline_pending = false;
+            if self.stopped_once {
+                // The stale baseline answers this one, dropped.
+                self.write(None, "threads", json!({}), Pending::Ack);
+            }
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let body = json!({
@@ -287,6 +352,12 @@ impl Client {
         let refuse = match &q.pending {
             Pending::SetFunctionBreakpoints => !self.supports("supportsFunctionBreakpoints"),
             Pending::ExceptionInfo => !self.supports("supportsExceptionInfoRequest"),
+            Pending::ReadMemory => !self.supports("supportsReadMemoryRequest"),
+            Pending::WriteMemory => !self.supports("supportsWriteMemoryRequest"),
+            Pending::Disassemble => !self.supports("supportsDisassembleRequest"),
+            Pending::DataBreakpointInfo | Pending::SetDataBreakpoints => {
+                !self.supports("supportsDataBreakpoints")
+            }
             _ => false,
         };
         if refuse {
@@ -297,6 +368,12 @@ impl Client {
             (self.wake)();
             return;
         }
+        if q.pending == Pending::SetFunctionBreakpoints
+            && self.is_lldb()
+            && (self.panic_breakpoint.is_some() || names_panic(&q.arguments))
+        {
+            return self.split_function_breakpoints(q);
+        }
         let arguments = match &q.pending {
             Pending::SetExceptionBreakpoints(filters) => {
                 protocol::set_exception_breakpoints_arguments(filters, &self.capabilities)
@@ -304,6 +381,277 @@ impl Client {
             _ => q.arguments,
         };
         self.write(Some(q.id), q.command, arguments, q.pending);
+    }
+
+    /// [`RUST_PANIC`] with LLDB: lldb-dap looks a function breakpoint up
+    /// by name only, and Rust 1.9x's `__rustc::rust_panic` (v0 mangled,
+    /// in a std without debug info) answers to neither `rust_panic` nor its
+    /// full name. So the owner's list goes out without it, the previous
+    /// panic breakpoint is deleted and a regex breakpoint
+    /// ([`RUST_PANIC_REGEX`]) is set through LLDB's command channel, which
+    /// binds the symbol under any toolchain's name. The owner's answer
+    /// merges the parts in its order: the panic's slot carries the LLDB
+    /// breakpoint's id, which a stop on it names in `hitBreakpointIds`.
+    /// All parts are written at once, so a split made during the
+    /// configuration is in place before `configurationDone` runs the
+    /// debuggee.
+    fn split_function_breakpoints(&mut self, q: Queued) {
+        let rows: Vec<Value> = q
+            .arguments
+            .get("breakpoints")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let is_panic = |row: &Value| row.get("name").and_then(Value::as_str) == Some(RUST_PANIC);
+        let panic_slots: Vec<bool> = rows.iter().map(is_panic).collect();
+        let panic_condition = rows.iter().find(|r| is_panic(r)).map(|r| {
+            r.get("condition")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        let adapter_rows: Vec<Value> = rows.into_iter().filter(|r| !is_panic(r)).collect();
+        let owner = q.id;
+        let mut waiting = 1;
+        self.write(
+            None,
+            "setFunctionBreakpoints",
+            json!({ "breakpoints": adapter_rows }),
+            Pending::FunctionPart {
+                owner,
+                part: FunctionPart::Adapter,
+            },
+        );
+        if let Some(old) = self.panic_breakpoint.take() {
+            waiting += 1;
+            let line = format!("{COMMAND_ESCAPE}breakpoint delete {old}");
+            self.write(
+                None,
+                "evaluate",
+                protocol::evaluate_arguments(&line, None, EvalContext::Repl),
+                Pending::FunctionPart {
+                    owner,
+                    part: FunctionPart::Delete,
+                },
+            );
+        }
+        if let Some(condition) = panic_condition {
+            waiting += 1;
+            let line = panic_breakpoint_command(condition.as_deref());
+            self.write(
+                None,
+                "evaluate",
+                protocol::evaluate_arguments(&line, None, EvalContext::Repl),
+                Pending::FunctionPart {
+                    owner,
+                    part: FunctionPart::Panic,
+                },
+            );
+        }
+        self.function_joins.insert(
+            owner,
+            FunctionJoin {
+                panic_slots,
+                adapter: None,
+                panic: None,
+                waiting,
+            },
+        );
+    }
+
+    /// One part of a split `setFunctionBreakpoints` answered; the owner's
+    /// answer once all have.
+    fn function_part(
+        &mut self,
+        owner: RequestId,
+        part: FunctionPart,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(join) = self.function_joins.get_mut(&owner) else {
+            return;
+        };
+        join.waiting -= 1;
+        match part {
+            FunctionPart::Adapter => {
+                join.adapter = Some(match error {
+                    None => match protocol::response(&Pending::SetFunctionBreakpoints, body) {
+                        Response::SetFunctionBreakpoints(bps) => Ok(bps),
+                        _ => Ok(Vec::new()),
+                    },
+                    Some(e) => Err(e),
+                });
+            }
+            FunctionPart::Delete => {}
+            FunctionPart::Panic => {
+                let bp = match error {
+                    None => protocol::command_breakpoint(
+                        body.get("result").and_then(Value::as_str).unwrap_or(""),
+                    ),
+                    Some(e) => Breakpoint {
+                        message: Some(eval::clean_error(&e)),
+                        ..Default::default()
+                    },
+                };
+                self.panic_breakpoint = bp.id;
+                join.panic = Some(bp);
+            }
+        }
+        if join.waiting > 0 {
+            return;
+        }
+        let Some(join) = self.function_joins.remove(&owner) else {
+            return;
+        };
+        let result = match join.adapter.unwrap_or(Ok(Vec::new())) {
+            Ok(adapter) => {
+                let mut adapter = adapter.into_iter();
+                let panic = join.panic.unwrap_or_default();
+                Ok(Response::SetFunctionBreakpoints(
+                    join.panic_slots
+                        .iter()
+                        .map(|&p| {
+                            if p {
+                                panic.clone()
+                            } else {
+                                adapter.next().unwrap_or_default()
+                            }
+                        })
+                        .collect(),
+                ))
+            }
+            Err(e) => Err(e),
+        };
+        events.push(Event::Response { id: owner, result });
+    }
+
+    /// [`Client::all_stacks`]: the threads answered; a `stackTrace` for
+    /// each goes out.
+    fn stacks_threads(
+        &mut self,
+        owner: RequestId,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        if let Some(e) = error {
+            events.push(Event::Response {
+                id: owner,
+                result: Err(e),
+            });
+            return;
+        }
+        let threads: Vec<Thread> = body
+            .get("threads")
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(protocol::thread).collect())
+            .unwrap_or_default();
+        if threads.is_empty() || self.phase != Phase::Configured {
+            events.push(Event::Response {
+                id: owner,
+                result: Ok(Response::AllStacks(Vec::new())),
+            });
+            return;
+        }
+        for (index, t) in threads.iter().enumerate() {
+            self.write(
+                None,
+                "stackTrace",
+                json!({"threadId": t.id, "startFrame": 0}),
+                Pending::AllStacksTrace { owner, index },
+            );
+        }
+        self.stacks_joins.insert(
+            owner,
+            StacksJoin {
+                frames: vec![None; threads.len()],
+                waiting: threads.len(),
+                threads,
+            },
+        );
+    }
+
+    /// One thread's stack for [`Client::all_stacks`]; the answer once all
+    /// came (a thread gone meanwhile has no frames).
+    fn stacks_trace(
+        &mut self,
+        owner: RequestId,
+        index: usize,
+        error: Option<String>,
+        body: &Value,
+        events: &mut Vec<Event>,
+    ) {
+        if error.is_none() {
+            self.remember_frames(body);
+        }
+        let Some(join) = self.stacks_joins.get_mut(&owner) else {
+            return;
+        };
+        if let Some(slot) = join.frames.get_mut(index) {
+            *slot = Some(match error {
+                None => body
+                    .get("stackFrames")
+                    .and_then(Value::as_array)
+                    .map(|rows| rows.iter().filter_map(protocol::stack_frame).collect())
+                    .unwrap_or_default(),
+                Some(_) => Vec::new(),
+            });
+        }
+        join.waiting -= 1;
+        if join.waiting > 0 {
+            return;
+        }
+        let Some(join) = self.stacks_joins.remove(&owner) else {
+            return;
+        };
+        let stacks = join
+            .threads
+            .into_iter()
+            .zip(join.frames)
+            .map(|(thread, frames)| ThreadStack {
+                thread,
+                frames: frames.unwrap_or_default(),
+            })
+            .collect();
+        events.push(Event::Response {
+            id: owner,
+            result: Ok(Response::AllStacks(stacks)),
+        });
+    }
+
+    /// Keeps the instruction pointers of a `stackTrace` answer's frames.
+    fn remember_frames(&mut self, body: &Value) {
+        for f in body
+            .get("stackFrames")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(ip)) = (
+                f.get("id").and_then(Value::as_i64),
+                protocol::instruction_pointer(f),
+            ) {
+                self.instruction_pointers.insert(id, ip);
+            }
+        }
+    }
+
+    /// Keeps the memory references of a `variables` answer's variables.
+    fn remember_variables(&mut self, reference: i64, body: &Value) {
+        for v in body
+            .get("variables")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(name), Some(memory)) = (
+                v.get("name").and_then(Value::as_str),
+                protocol::memory_reference(v),
+            ) {
+                self.memory_references
+                    .insert((reference, name.to_string()), memory);
+            }
+        }
     }
 
     /// Answers one of the adapter's requests.
@@ -382,6 +730,17 @@ impl Client {
                 });
             }
         }
+        // Requests split in parts answer their owner's id themselves.
+        let owners: Vec<RequestId> = std::mem::take(&mut self.function_joins)
+            .into_keys()
+            .chain(std::mem::take(&mut self.stacks_joins).into_keys())
+            .collect();
+        for id in owners {
+            events.push(Event::Response {
+                id,
+                result: Err(format!("{}: the debug session is over", self.name)),
+            });
+        }
     }
 
     fn handle(&mut self, message: Incoming, events: &mut Vec<Event>) {
@@ -433,7 +792,24 @@ impl Client {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
-                    let init = crate::rust_init_commands();
+                    // M10: the formatters of the toolchain chosen for the
+                    // folder the debuggee starts in (an attach: WEEP's own).
+                    let mut init = match &self.start {
+                        Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
+                        _ => crate::rust_init_commands(),
+                    };
+                    if self.is_lldb() {
+                        // lldb-dap gives a frame its file only when LLDB's
+                        // setting would not show disassembly at the frame's
+                        // pc. The default (`no-debuginfo`) looks the line up
+                        // at the return address, which after a call that
+                        // never returns (`panic!` at a function's end, on
+                        // x86-64) lies past the function's lines: the
+                        // panicking frame lost its file. `never` takes the
+                        // frame's own line entry; frames without debug info
+                        // still have no file.
+                        init.push("settings set stop-disassembly-display never".to_string());
+                    }
                     match self.start.take() {
                         Some(Start::Launch(launch)) => self.write(
                             None,
@@ -445,6 +821,27 @@ impl Client {
                             None,
                             "attach",
                             protocol::attach_arguments(pid, &init),
+                            Pending::Attach,
+                        ),
+                        Some(Start::AttachWait { program }) => self.write(
+                            None,
+                            "attach",
+                            protocol::attach_wait_arguments(&program, &init),
+                            Pending::Attach,
+                        ),
+                        Some(Start::Remote {
+                            program,
+                            host,
+                            port,
+                        }) => self.write(
+                            None,
+                            "attach",
+                            protocol::remote_attach_arguments(
+                                program.as_deref(),
+                                &host,
+                                port,
+                                &init,
+                            ),
                             Pending::Attach,
                         ),
                         None => {}
@@ -493,7 +890,38 @@ impl Client {
                     self.walked(id, walk, false, error, body, events);
                 }
             }
+            Pending::FunctionPart { owner, part } => {
+                self.function_part(owner, part, error, body, events)
+            }
+            Pending::AllStacksThreads => {
+                if let Some(id) = id {
+                    self.stacks_threads(id, error, body, events);
+                }
+            }
+            Pending::AllStacksTrace { owner, index } => {
+                self.stacks_trace(owner, index, error, body, events)
+            }
+            Pending::Command => {
+                if let Some(id) = id {
+                    let output = body.get("result").and_then(Value::as_str).unwrap_or("");
+                    let failure = error
+                        .map(|e| eval::clean_error(&e))
+                        .or_else(|| protocol::command_error(output));
+                    let result = match failure {
+                        Some(e) => Err(e),
+                        None => Ok(Response::Ack),
+                    };
+                    events.push(Event::Response { id, result });
+                }
+            }
             pending => {
+                if error.is_none() {
+                    match &pending {
+                        Pending::StackTrace(_) => self.remember_frames(body),
+                        Pending::Variables(reference) => self.remember_variables(*reference, body),
+                        _ => {}
+                    }
+                }
                 if let Some(id) = id {
                     let result = match error {
                         None => Ok(protocol::response(&pending, body)),
@@ -555,14 +983,26 @@ impl Client {
                     // lldb-dap may stop (on entry, at once) before it
                     // answers `configurationDone`: the session ran first.
                     self.report_running(events);
+                    self.stopped_once = true;
+                    // Frame ids and variable references are the stop's own.
+                    self.instruction_pointers.clear();
+                    self.memory_references.clear();
                     let sigstop = reason == "exception"
                         && description
                             .as_deref()
                             .is_some_and(|d| d.contains("SIGSTOP"));
+                    // lldb-dap reports a watchpoint's stop as a "breakpoint"
+                    // described "watchpoint 1", with no hit ids.
+                    let watchpoint = reason == "breakpoint"
+                        && description
+                            .as_deref()
+                            .is_some_and(|d| d.starts_with("watchpoint"));
                     let reason = if sigstop && self.entry_pending {
                         "entry".to_string()
                     } else if sigstop && self.pausing {
                         "pause".to_string()
+                    } else if watchpoint {
+                        "data breakpoint".to_string()
                     } else {
                         reason
                     };
@@ -608,6 +1048,7 @@ impl Client {
                     Pending::SetBreakpoints(_)
                         | Pending::SetFunctionBreakpoints
                         | Pending::SetExceptionBreakpoints(_)
+                        | Pending::Command
                 )
             });
         for q in configuration {
@@ -624,6 +1065,7 @@ impl Client {
             self.report_running(events);
         }
         self.phase = Phase::Configured;
+        self.baseline_pending = self.is_lldb();
         for q in rest {
             self.send_queued(q);
         }
@@ -640,8 +1082,12 @@ impl Client {
     }
 
     /// Replaces every function breakpoint (an empty list clears them),
-    /// answered by [`Response::SetFunctionBreakpoints`]; an error when the
-    /// adapter has no `supportsFunctionBreakpoints`.
+    /// answered by [`Response::SetFunctionBreakpoints`] in the order sent;
+    /// an error when the adapter has no `supportsFunctionBreakpoints`.
+    /// With LLDB a breakpoint named [`RUST_PANIC`] is LLDB's regex
+    /// breakpoint on [`RUST_PANIC_REGEX`] (named `weep_rust_panic`): its
+    /// slot in the answer carries that breakpoint's id, which a stop on it
+    /// names in `hit_breakpoint_ids`.
     pub fn set_function_breakpoints(&mut self, breakpoints: &[FunctionBreakpoint]) -> RequestId {
         let args = protocol::set_function_breakpoints_arguments(breakpoints);
         self.request(
@@ -670,6 +1116,184 @@ impl Client {
             json!({ "threadId": thread_id }),
             Pending::ExceptionInfo,
         )
+    }
+
+    /// The LLDB id of the Rust panic's regex breakpoint while one is set
+    /// (see [`Client::set_function_breakpoints`]).
+    pub fn panic_breakpoint_id(&self) -> Option<i64> {
+        self.panic_breakpoint
+    }
+
+    /// Reads `count` bytes at `memory_reference` + `offset`, answered by
+    /// [`Response::ReadMemory`]: what could be read, and how many bytes
+    /// past it could not (lldb-dap: all of them when the first byte is
+    /// unmapped). A variable's reference is
+    /// [`Client::memory_reference`]; any address is one
+    /// ([`crate::memory::reference`]).
+    pub fn read_memory(&mut self, memory_reference: &str, offset: i64, count: usize) -> RequestId {
+        self.request(
+            "readMemory",
+            protocol::read_memory_arguments(memory_reference, offset, count),
+            Pending::ReadMemory,
+        )
+    }
+
+    /// Writes `data` at `memory_reference` + `offset`, answered by
+    /// [`Response::WriteMemory`]. The variables shown before are stale.
+    pub fn write_memory(&mut self, memory_reference: &str, offset: i64, data: &[u8]) -> RequestId {
+        self.request(
+            "writeMemory",
+            protocol::write_memory_arguments(memory_reference, offset, data),
+            Pending::WriteMemory,
+        )
+    }
+
+    /// Where the variable `name` of the container `variables_reference`
+    /// (a scope's or a variable's) lives, from the last `variables` answer
+    /// for it since the stop: what "Show in Memory View" opens. `None` for
+    /// a value with no address (a register, a synthetic child).
+    pub fn memory_reference(&self, variables_reference: i64, name: &str) -> Option<&str> {
+        self.memory_references
+            .get(&(variables_reference, name.to_string()))
+            .map(String::as_str)
+    }
+
+    /// The frame's instruction pointer (a memory reference), from the last
+    /// `stackTrace` answer that listed it since the stop.
+    pub fn instruction_pointer(&self, frame_id: i64) -> Option<&str> {
+        self.instruction_pointers.get(&frame_id).map(String::as_str)
+    }
+
+    /// Disassembles `count` instructions from `instruction_offset`
+    /// instructions after the one at `memory_reference` (negative: before
+    /// it), answered by [`Response::Disassemble`] with each instruction's
+    /// source line.
+    pub fn disassemble(
+        &mut self,
+        memory_reference: &str,
+        instruction_offset: i64,
+        count: usize,
+    ) -> RequestId {
+        self.request(
+            "disassemble",
+            protocol::disassemble_arguments(memory_reference, instruction_offset, count),
+            Pending::Disassemble,
+        )
+    }
+
+    /// [`Client::disassemble`] around the frame's instruction pointer:
+    /// `before` instructions, then the frame's and the ones after it,
+    /// `count` in all. An error when the frame's stack was not asked for
+    /// since the stop.
+    pub fn disassemble_frame(&mut self, frame_id: i64, before: usize, count: usize) -> RequestId {
+        match self.instruction_pointer(frame_id).map(str::to_string) {
+            Some(ip) => self.disassemble(&ip, -(before as i64), count),
+            None => self.refuse(format!("no instruction pointer for frame {frame_id}")),
+        }
+    }
+
+    /// Answers a request at once with an error.
+    fn refuse(&mut self, message: String) -> RequestId {
+        let id = self.allocate();
+        self.local.push(Event::Response {
+            id,
+            result: Err(message),
+        });
+        (self.wake)();
+        id
+    }
+
+    /// Whether the adapter can watch memory ([`Client::data_breakpoint_info`]).
+    pub fn supports_data_breakpoints(&self) -> bool {
+        self.supports("supportsDataBreakpoints")
+    }
+
+    /// Whether the variable `name` of the container `variables_reference`
+    /// can be watched, answered by [`Response::DataBreakpointInfo`].
+    /// lldb-dap's: its address and size, the three access types.
+    pub fn data_breakpoint_info(&mut self, variables_reference: i64, name: &str) -> RequestId {
+        self.request(
+            "dataBreakpointInfo",
+            protocol::data_breakpoint_info_arguments(variables_reference, name),
+            Pending::DataBreakpointInfo,
+        )
+    }
+
+    /// [`Client::data_breakpoint_info`] for an expression evaluated in the
+    /// frame. lldb-dap watches the address the expression yields, as many
+    /// bytes as its pointee's type: `&total` watches `total` (`total`
+    /// itself would watch the address its value names).
+    pub fn data_breakpoint_info_at(
+        &mut self,
+        expression: &str,
+        frame_id: Option<i64>,
+    ) -> RequestId {
+        self.request(
+            "dataBreakpointInfo",
+            protocol::data_breakpoint_info_expression_arguments(expression, frame_id),
+            Pending::DataBreakpointInfo,
+        )
+    }
+
+    /// Replaces every data breakpoint (an empty list clears them), answered
+    /// by [`Response::SetDataBreakpoints`]. A hit stops with the reason
+    /// "data breakpoint" (lldb-dap's description: "watchpoint 1"). They
+    /// last as long as the session: the addresses are the process's.
+    pub fn set_data_breakpoints(&mut self, breakpoints: &[DataBreakpoint]) -> RequestId {
+        self.request(
+            "setDataBreakpoints",
+            protocol::set_data_breakpoints_arguments(breakpoints),
+            Pending::SetDataBreakpoints,
+        )
+    }
+
+    /// Every thread's stack in one answer, [`Response::AllStacks`]: the
+    /// `threads`, then a `stackTrace` for each, written at once. What a
+    /// parallel-stacks view merges ([`crate::parallel_stacks`]).
+    pub fn all_stacks(&mut self) -> RequestId {
+        self.request("threads", json!({}), Pending::AllStacksThreads)
+    }
+
+    /// The step filter: steps into a function whose name `regex` matches
+    /// carry on out of it ([`crate::step_avoid_regex`] builds one for std
+    /// and the dependencies); `None` restores LLDB's default (`^std::`).
+    /// LLDB's `target.process.thread.step-avoid-regexp`, set through the
+    /// command channel; it holds for inlined code too. Answered by
+    /// [`Response::Ack`], or LLDB's error. Made before the configuration,
+    /// it goes out with it. An error for an adapter that is not LLDB's.
+    pub fn set_step_filter(&mut self, regex: Option<&str>) -> RequestId {
+        if !self.is_lldb() {
+            return self.refuse(format!("{} has no step filter", self.name));
+        }
+        // `settings set` takes the rest of the line, quotes and all.
+        let line = match regex.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(re) => format!("{COMMAND_ESCAPE}settings set {STEP_AVOID} {re}"),
+            None => format!("{COMMAND_ESCAPE}settings clear {STEP_AVOID}"),
+        };
+        let args = protocol::evaluate_arguments(&line, None, EvalContext::Repl);
+        self.request("evaluate", args, Pending::Command)
+    }
+
+    /// `next` by one instruction (`granularity: instruction`), for the
+    /// disassembly view; a plain `next` when the adapter has no
+    /// granularity.
+    pub fn step_over_instruction(&mut self, thread_id: i64) -> RequestId {
+        let args = self.step_arguments(thread_id);
+        self.request("next", args, Pending::Ack)
+    }
+
+    /// `stepIn` by one instruction (into a call's first instruction).
+    pub fn step_into_instruction(&mut self, thread_id: i64) -> RequestId {
+        let args = self.step_arguments(thread_id);
+        self.request("stepIn", args, Pending::Ack)
+    }
+
+    fn step_arguments(&self, thread_id: i64) -> Value {
+        if self.supports("supportsSteppingGranularity") {
+            json!({"threadId": thread_id, "granularity": "instruction"})
+        } else {
+            json!({"threadId": thread_id})
+        }
     }
 
     /// Drops the frames from the top down to the one at `index` (whose id
@@ -1074,6 +1698,29 @@ impl Client {
         self.local.extend(events);
         (self.wake)();
     }
+}
+
+/// Whether a `setFunctionBreakpoints`'s arguments name [`RUST_PANIC`].
+fn names_panic(arguments: &Value) -> bool {
+    arguments
+        .get("breakpoints")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r.get("name").and_then(Value::as_str) == Some(RUST_PANIC))
+        })
+}
+
+/// The LLDB command that sets the panic's regex breakpoint.
+fn panic_breakpoint_command(condition: Option<&str>) -> String {
+    let mut line = format!(
+        "{COMMAND_ESCAPE}breakpoint set -N {PANIC_BREAKPOINT_NAME} -r \"{RUST_PANIC_REGEX}\""
+    );
+    if let Some(c) = condition.map(str::trim).filter(|c| !c.is_empty()) {
+        let c = c.replace('\\', "\\\\").replace('"', "\\\"");
+        line.push_str(&format!(" -c \"{c}\""));
+    }
+    line
 }
 
 impl Drop for Client {

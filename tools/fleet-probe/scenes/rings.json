@@ -1,0 +1,31 @@
+{
+  "name": "rings",
+  "about": "M10 (editor forms): the focus ring of every field the keyboard lands in: Goto (Ctrl+K), Actions (Ctrl+Shift+K), the Settings tab's search field (Settings through Actions), the find bar (Ctrl+F). Shots read the 1 px focus border and the 2 px `inputField.focusOutline.default` halo outside it.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1200], ["shot", "goto"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+shift+k"], ["wait", 1200], ["shot", "actions"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Settings"], ["wait", 2000], ["key", "enter"], ["wait", 2500], ["shot", "settings"],
+      ["type", "font"], ["wait", 1200], ["shot", "settings-typed"],
+      ["key", "ctrl+w"], ["wait", 800],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 1500], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "find"], ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 2000],
+      ["key", "ctrl+k"], ["wait", 1200], ["shot", "goto"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+shift+k"], ["wait", 1200], ["shot", "actions"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+shift+k"], ["wait", 800], ["type", "Settings"], ["wait", 2000], ["key", "enter"], ["wait", 2500], ["shot", "settings"],
+      ["type", "font"], ["wait", 1200], ["shot", "settings-typed"],
+      ["key", "ctrl+w"], ["wait", 800],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 1500], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "find"], ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "scans": [],
+  "samples": []
+}

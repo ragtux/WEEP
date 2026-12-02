@@ -96,6 +96,10 @@ impl Workspace {
         self.inlay_setting_changed(cx);
         cx.observe_global::<AppSettings>(Self::inlay_setting_changed)
             .detach();
+        // M9: the servers' configuration follows the settings too, and the
+        // gutter marks their own switch.
+        self.watch_server_config(cx);
+        self.watch_gutter_marks(cx);
     }
 
     /// The settings were read: on, the open files' hints are asked for;

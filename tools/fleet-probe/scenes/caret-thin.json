@@ -1,0 +1,28 @@
+{
+  "name": "caret-thin",
+  "about": "M10 (M2's open list): the VerticalThin caret (`editor.caretShape`) with blinking off so every shot has it, after `use` on line 3 of main.rs; then End and a shot 30 ms later for the smooth caret's motion (`editor.caretSmoothAnimation`), and one after it settles. `caret-outline` is the same for Outline.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "fleet_settings": {"editor.caretShape": "VerticalThin", "editor.caretBlinkingEnabled": false, "editor.caretSmoothAnimation": true},
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 1500], ["key", "enter"], ["wait", 2000],
+      ["key", "ctrl+home"], ["wait", 300], ["key", "down"], ["key", "down"], ["key", "right"], ["key", "right"], ["key", "right"], ["wait", 700], ["shot", "caret"],
+      ["key", "end"], ["wait", 30], ["shot", "smooth-mid"], ["wait", 700], ["shot", "smooth-end"]
+    ],
+    "weep": [
+      ["wait", 1000],
+      ["weep-settings", {"editor.caretShape": "VerticalThin", "editor.caretBlinkingEnabled": false, "editor.caretSmoothAnimation": true, "editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
+      ["key", "ctrl+home"], ["wait", 300], ["key", "down"], ["key", "down"], ["key", "right"], ["key", "right"], ["key", "right"], ["wait", 700], ["shot", "caret"],
+      ["key", "end"], ["wait", 30], ["shot", "smooth-mid"], ["wait", 700], ["shot", "smooth-end"]
+    ]
+  },
+  "weep_args": ["{workspace}/src/main.rs"],
+  "scans": [
+    {"name": "caret row (y=124, line 3 above the glyphs' x-height)", "axis": "x", "at": 124, "from": 400, "to": 480},
+    {"name": "caret column (x=434)", "axis": "y", "at": 434.5, "from": 110, "to": 150}
+  ],
+  "samples": []
+}

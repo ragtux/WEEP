@@ -1,0 +1,37 @@
+{
+  "name": "terminal-linux",
+  "about": "M10 (M5's \"Left for later\"), with a POSIX shell (the `terminal` scenes type PowerShell): Fleet's empty editor state, then the Terminal tool: the caret (two shots 600 ms apart for its blink), a 200-line listing scrolled up by one wheel notch (pixel scrolling), the search bar (Ctrl+F) empty and with a query, the tab hovered for its tooltip, the close cross hovered, and the `+` chooser (Fleet's profile popup).",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 1000], ["shot", "empty"],
+      ["key", "ctrl+graveaccent"], ["wait", 4000], ["shot", "caret-a"], ["wait", 600], ["shot", "caret-b"],
+      ["type", "clear; seq 1 200"], ["key", "enter"], ["wait", 2000], ["shot", "long"],
+      ["move", 800, 650], ["wait", 300], ["wheel", 1], ["wait", 1200], ["shot", "notch1"],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "search"],
+      ["type", "17"], ["wait", 1200], ["shot", "search-typed"],
+      ["key", "escape"], ["wait", 600],
+      ["move", 430, 492], ["wait", 2500], ["shot", "tab-tooltip"],
+      ["move", 471, 492], ["wait", 800], ["shot", "cross-hover"],
+      ["move", 501, 492], ["wait", 300], ["click"], ["wait", 1200], ["shot", "plus"],
+      ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 2000], ["shot", "empty"],
+      ["key", "ctrl+graveaccent"], ["wait", 2500], ["shot", "caret-a"], ["wait", 600], ["shot", "caret-b"],
+      ["type", "clear; seq 1 200"], ["key", "enter"], ["wait", 2000], ["shot", "long"],
+      ["move", 800, 650], ["wait", 300], ["wheel", 1], ["wait", 1200], ["shot", "notch1"],
+      ["key", "ctrl+f"], ["wait", 1000], ["shot", "search"],
+      ["type", "17"], ["wait", 1200], ["shot", "search-typed"],
+      ["key", "escape"], ["wait", 600],
+      ["move", 430, 492], ["wait", 2500], ["shot", "tab-tooltip"],
+      ["move", 471, 492], ["wait", 800], ["shot", "cross-hover"],
+      ["move", 501, 492], ["wait", 300], ["click"], ["wait", 1200], ["shot", "plus"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "scans": [],
+  "samples": []
+}

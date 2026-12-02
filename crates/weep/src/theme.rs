@@ -59,8 +59,9 @@ pub mod metrics {
     pub const ISLAND_MARGIN: f32 = 8.;
     /// The window's right margin: 6 on Windows, where the islands and the
     /// scrollbar end at 1274 in a 1280 window (batches 1 and 3); 8 on macOS,
-    /// where Fleet's end at 1272 like its left margin (fifteenth pass).
-    pub const ISLAND_MARGIN_RIGHT: f32 = if cfg!(target_os = "macos") { 8. } else { 6. };
+    /// where Fleet's end at 1272 like its left margin (fifteenth pass), and on
+    /// Linux (M10 pass, editor probe).
+    pub const ISLAND_MARGIN_RIGHT: f32 = if cfg!(windows) { 6. } else { 8. };
     pub const ISLAND_RADIUS: f32 = 8.;
     /// Fleet's Files island in a fresh 1280 × 800 window (Windows probe, batch 1).
     pub const LEFT_PANEL_WIDTH: f32 = 360.;
@@ -75,12 +76,18 @@ pub mod metrics {
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
     pub const PANEL_TAB_RADIUS: f32 = 6.;
-    /// An unselected panel tab's padding; the selected one is tighter around its
-    /// semibold label (Files 13.3-55.3 around text 20-48.7; Search's text starts
-    /// 10.7 after it, Git's 20.7 after Search's). Estimate until a probe selects
-    /// another tab (`docs/fleet-probe.md`, batch 3 follow-up).
-    pub const PANEL_TAB_PAD_X: f32 = 9.;
-    pub const PANEL_TAB_SELECTED_PAD_X: f32 = 6.;
+    /// A text panel tab's padding, selected or not: Fleet's tabs keep their
+    /// places when another is selected (M10 merged-tree pass, `git-fleet-git-tool`:
+    /// Files 14-56 around its label 21-49, the labels at 21, 67, 130.5, 168.5
+    /// with Files or Git selected). The selected-only 6 against 9 was the
+    /// batch 3 estimate.
+    pub const PANEL_TAB_PAD_X: f32 = 6.;
+    /// The extra room after a text tab: its box ends 5 before the next one's
+    /// (Files 56, Search's box from 61; Git's box 121 after Search's 116).
+    pub const PANEL_TAB_MARGIN_RIGHT: f32 = 3.;
+    /// A short label's tab is this wide with the label centred (Git: 121-157
+    /// around 130.5-147.5).
+    pub const PANEL_TAB_MIN_WIDTH: f32 = 36.;
     pub const PANEL_TAB_GAP: f32 = 2.;
     /// The `+` box sits 4 after the last tab (its glyph is 21.3 past History's text).
     pub const PANEL_TAB_PLUS_GAP: f32 = 4.;
@@ -94,9 +101,17 @@ pub mod metrics {
     /// 518.67 in both editors once this is 1.33).
     pub const TERMINAL_PAD_X: f32 = 8.;
     pub const TERMINAL_PAD_TOP: f32 = 4. / 3.;
-    /// Estimate: the bottom inset was not measured (Fleet scrolls by pixels
-    /// and shows a part row at the bottom).
-    pub const TERMINAL_PAD_BOTTOM: f32 = 4.;
+    /// Measured (M10 leftovers, `terminal-scroll`): none. The rows' room
+    /// runs to the island's bottom, where the last row ends at the bottom
+    /// of the scrollback (Fleet's `seq 1 200`: the prompt's row 750-772);
+    /// the slack of a part row lies above, from the scrollback.
+    pub const TERMINAL_PAD_BOTTOM: f32 = 0.;
+    /// The pixels the terminal scrolls for each line gpui reports from the
+    /// wheel: Fleet moves 30 px a notch, not row-aligned (M10 leftovers,
+    /// `terminal-scroll` on Linux: cap tops 514, 522, 530, 524, 532 after
+    /// 0, 1, 2, 4 and 5 notches), and gpui reports a notch as 3 lines on
+    /// Linux. Measured on Linux; Windows and macOS not seen.
+    pub const TERMINAL_WHEEL_LINE_PX: f32 = 10.;
     /// The scroll-to-bottom button (`scrollToBottom.*`): batch 9 saw none
     /// while scrolled back and idle, so WEEP shows one only while output
     /// arrives behind the scrolled view (estimate, as are its size and inset).
@@ -121,6 +136,85 @@ pub mod metrics {
     pub const EMPTY_PANEL_TEXT_LINE: f32 = 16.;
     pub const EMPTY_PANEL_GAP_TEXT: f32 = 10.;
     pub const EMPTY_PANEL_INSET: f32 = 0.15;
+    /// M10 (start-forms): the shortcut tiles of the editor's empty pane
+    /// (`editor-empty-tiles.png`, `f-start.png`, Linux, scale 2): 200 x 76,
+    /// 10 apart, radius 6 (12 device px of curve); inside, 16 in from the
+    /// left, the chord's 16 px line 16 from the top, 12, the label's line,
+    /// 16 to the bottom (cap tops 233 and 261 in a tile at 214). The row of
+    /// three is 620 wide, centred in the island.
+    pub const TILE_WIDTH: f32 = 200.;
+    pub const TILE_HEIGHT: f32 = 76.;
+    pub const TILE_GAP: f32 = 10.;
+    pub const TILE_RADIUS: f32 = 6.;
+    pub const TILE_PAD: f32 = 16.;
+    pub const TILE_LINE: f32 = 16.;
+    pub const TILE_LINE_GAP: f32 = 12.;
+    pub const TILES_WIDTH: f32 = 620.;
+    /// Where the empty pane's column sits: 10 from the island's top, then
+    /// 30 % of what is left over the column (70 % under it). Measured at
+    /// three island heights (736, 528, 428: the tiles' tops 178, 115.5 and
+    /// 85.5 below the island's) and with 0, 2 and 5 recent files, all
+    /// within 1 px (`f-bottom-*.png`, `f-recent*.png`).
+    pub const EMPTY_PANE_TOP: f32 = 10.;
+    pub const EMPTY_PANE_TOP_SHARE: f32 = 0.3;
+    /// "No recent files" (semibold on a 20 line) 47 under the tiles, 3.5
+    /// over the 13 px hint on a 16 line (ink 341-353 and 363.5-374), both
+    /// at the tiles' text inset. 15 px, not the empty panel's 16: its "N"
+    /// is 11 tall and 9.5 wide, the line 104.5 wide (16 px gave 12, 10, 111).
+    pub const EMPTY_PANE_TITLE_SIZE: f32 = 15.;
+    pub const EMPTY_PANE_TITLE_GAP: f32 = 47.;
+    pub const EMPTY_PANE_HINT_GAP: f32 = 3.5;
+    /// "Recent Files" (13 px, `text.secondary`, 8 in from the tiles' left)
+    /// 23 under the tiles on a 16 line, 13 over the first row; rows 32 tall
+    /// at a 34 pitch across the tiles' width, radius 4, the first one
+    /// selected (`listItem.background.focused`); the icon 12 in, the name
+    /// 4 after it, the path in the secondary colour 4 after the name
+    /// (`f-recent5.png`: 330 + 12 = 342, name at 362).
+    pub const RECENT_HEADER_GAP: f32 = 23.;
+    pub const RECENT_HEADER_INSET: f32 = 8.;
+    pub const RECENT_LIST_GAP: f32 = 13.;
+    pub const RECENT_ROW_HEIGHT: f32 = 32.;
+    pub const RECENT_ROW_GAP: f32 = 2.;
+    pub const RECENT_ROW_PAD: f32 = 12.;
+    /// At most this many recent files (estimate: Fleet showed all five it had).
+    pub const RECENT_MAX_ROWS: usize = 10;
+    /// M10 (start-forms): the startup page (`empty-state-last-window.png`,
+    /// `f-startpage.png`; Linux, scale 2, the island 8-1272 x 36-772). A
+    /// list 200 wide (rows 28 tall, the selected one
+    /// `listItem.background.selected`, the 16 px icon 9 in, the label 30 in),
+    /// 32 to the main column, 620 wide: the whole 852 centred in the island
+    /// (214-414, 446-1066). The main column: the title row (28, "Workspaces"
+    /// 20 px semibold, cap top 195 in a row at 188, a search button at its
+    /// right end), 24, the tiles (76 tall, 12 apart: 199 x 76 at 446, 657,
+    /// 867.5; the icon's 16 px line 16 down, the label's 16 px line 16 over
+    /// the bottom, both 16 in), 24, the recent workspaces as 58 px rows
+    /// (the name over the path, 12 in; ink 352.5-366 and 376.5-390 in a row
+    /// at 340, so two 24 px lines from 7 down), a "⋮" button (20 px, 12 from
+    /// the right, 9 down; the search button the same 20 px at the title row's
+    /// end). The page's top: 152 under the island's (measured
+    /// at one window height only, an estimate for others). The version 10
+    /// from the island's right and bottom.
+    pub const START_LIST_WIDTH: f32 = 200.;
+    pub const START_COLUMN_GAP: f32 = 32.;
+    pub const START_ROW: f32 = 28.;
+    pub const START_LIST_ICON_INSET: f32 = 9.;
+    pub const START_LIST_LABEL_INSET: f32 = 30.;
+    pub const START_TITLE_SIZE: f32 = 20.;
+    pub const START_SECTION_GAP: f32 = 24.;
+    pub const START_TILE_GAP: f32 = 12.;
+    pub const START_WS_ROW: f32 = 58.;
+    pub const START_WS_PAD_X: f32 = 12.;
+    pub const START_WS_PAD_TOP: f32 = 7.;
+    pub const START_WS_LINE: f32 = 24.;
+    pub const START_WS_ROW_GAP: f32 = 2.;
+    pub const START_MORE: f32 = 20.;
+    pub const START_MORE_RIGHT: f32 = 12.;
+    pub const START_MORE_TOP: f32 = 9.;
+    pub const START_TOP: f32 = 152.;
+    pub const START_VERSION_INSET: f32 = 10.;
+    /// The version's line 5.5 over the island's bottom (its ink 750.5-761
+    /// against the island's 772).
+    pub const START_VERSION_BOTTOM: f32 = 5.5;
     /// An empty tool (twenty-fourth pass: the Breakpoints tool without
     /// breakpoints, `rest8-fleet-bp-gutter-alt.png`, and the Debug tool
     /// without a session, `rest13-fleet-after.png`): the empty panel's 24 px
@@ -163,8 +257,10 @@ pub mod metrics {
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
     pub const EDITOR_TAB_RADIUS: f32 = 6.;
-    /// The selected tab's border is 2 device px at 1.5, i.e. 1.33 logical (Windows probe).
-    pub const EDITOR_TAB_BORDER: f32 = 4. / 3.;
+    /// The selected tab's border: 1 px on whole device pixels (`device_line`), which is 2
+    /// device px both at 1.5 (the 1.33 logical of the Windows probe) and at 2 (1 logical:
+    /// Linux, M10 pass, `editor`, where 1.33 drew 3 device px against Fleet's 2).
+    pub const EDITOR_TAB_BORDER: f32 = 1.;
     /// Inside the tab, after its 1.33 border: 4, icon 16, 5, title, 1, close 16, 2
     /// (Windows probe, glyph extents: the selected tab is 93.3 wide around a 47.3
     /// px title, its close glyph 0.7 after the title's ink).
@@ -194,6 +290,12 @@ pub mod metrics {
     /// Lines of empty space the editor scrolls past its end: Fleet's thumb for a
     /// 38-line file in a 696 px view was 523 px, which fits 4 lines (Windows probe).
     pub const EDITOR_OVERSCROLL_LINES: f32 = 4.;
+    /// Lines Fleet keeps between the caret's row and the view's top and bottom edges as
+    /// the caret moves (M10 pass, Linux, `thousand.txt`: after Page Down and Down the
+    /// caret's row ends 44 above the island's bottom, after Page Up and Up it starts 22
+    /// under the text area's top; Ctrl+End on `main.rs` leaves two empty rows under 37).
+    pub const EDITOR_SCROLL_MARGIN_TOP_LINES: f32 = 1.;
+    pub const EDITOR_SCROLL_MARGIN_BOTTOM_LINES: f32 = 2.;
     pub const CARET_WIDTH: f32 = 2.;
     /// Batch 5: each selected row is its own rounded rectangle; an empty
     /// selected row shows a short stub at the text start.
@@ -256,9 +358,12 @@ pub mod metrics {
     /// (ink 1232.67-1252 x 82-102 on a 1274 island), on a 6 px margin in
     /// the island's colour that cuts the current line's wash around it
     /// (1226.67-1258.67) and around the widget's header (1142-1258.67).
+    /// On Linux Fleet's box is 21 in (fill 1231.5-1250.75 on a 1272 island,
+    /// `run-fleet-clean`, M10 merged-tree pass): a platform difference, the
+    /// Windows value kept elsewhere.
     pub const FILE_STATUS_SIZE: f32 = 20.;
     pub const FILE_STATUS_TOP: f32 = 6.;
-    pub const FILE_STATUS_RIGHT: f32 = 22.;
+    pub const FILE_STATUS_RIGHT: f32 = if cfg!(target_os = "linux") { 21. } else { 22. };
     pub const FILE_STATUS_MARGIN: f32 = 6.;
     pub const FILE_STATUS_RADIUS: f32 = 4.;
     /// The count tag's side padding past its text (the "2 errors" tag is
@@ -297,6 +402,88 @@ pub mod metrics {
     pub const PROBLEMS_HINT_TOP: f32 = 4.;
     pub const PROBLEMS_HINT_GAP: f32 = 6.67;
     pub const PROBLEMS_HINT_CHORD_GAP: f32 = 3.33;
+    /// M10, the problems-forms pass (Linux, `xprobe.py` scale 2; Fleet's
+    /// shots `error-hover.png`, `f-hover-err3.png`, `f-ctrle2.png`,
+    /// `quickfix-popup-81.png`, `f-qf39*.png` in the session's scratch).
+    /// Fleet's borders there are one device px (0.5); WEEP's are 1, so a
+    /// padding is the measured distance from the outer edge less 1.
+    ///
+    /// The hover card over a problem: a popup card whose top is the row's
+    /// bottom and whose left is the hovered char's (`f-hover-err3/5`: 765.5
+    /// and 695.5 for chars at 765.8 and 695.6), the icon's 16 px box 12 in
+    /// (535.75 in a card at 524; 777.5 in one at 765.5), the text 8 after it
+    /// on 20 px lines 10 under the top (one line: 120-160), 12 at the
+    /// right of its widest line (1166 / 1178.5), at least 324 wide
+    /// (524-848 for "<expr> expected, got ';'").
+    pub const PROBLEM_HOVER_PAD_X: f32 = 11.;
+    /// The widget's tags with errors and warnings both: two, 4 apart
+    /// (`f-widget.png`).
+    pub const PROBLEMS_TAG_GAP: f32 = 4.;
+    /// A row's message cut with its ellipsis this far before `:line`
+    /// (estimate: `f-widget.png` shows about 8 of ink gap past the dots).
+    pub const PROBLEMS_ROW_LINE_GAP: f32 = 6.;
+    pub const PROBLEM_HOVER_PAD_Y: f32 = 9.;
+    pub const PROBLEM_HOVER_LINE: f32 = 20.;
+    pub const PROBLEM_HOVER_TEXT_GAP: f32 = 8.;
+    pub const PROBLEM_HOVER_MIN_WIDTH: f32 = 324.;
+    /// Its fix links, a line under the message (Smart Mode): "Rewrite as
+    /// raw string" in `link.text.default`, its chord 4 after in
+    /// `text.tertiary` (931.5 / 937 ink), "All fixes..." 12 after that
+    /// chord (1032 / 1044.5); then 8 under the links a rule in
+    /// `popup.border` across the card (659-660) over the documentation,
+    /// 12 in at each side (the code rule 777.5-1166).
+    pub const PROBLEM_HOVER_CHORD_GAP: f32 = 4.;
+    pub const PROBLEM_HOVER_LINK_GAP: f32 = 12.;
+    pub const PROBLEM_HOVER_RULE_PAD: f32 = 8.;
+    /// The expanded problem in the widget (`f-ctrle1/2.png`, `widget2.png`):
+    /// 6.5 past the card at each side (901-1261 on a card at 907.5-1254.5),
+    /// a 1 px border; the message wrapped on 20 px lines, the first 7.5
+    /// under the border (cap 120.5-130 for a top at 107), `:39` 16 from the
+    /// right (1244 / 1261); the first fix as a split button 3.5 under the
+    /// message and 13 over the bottom border (159-179 in 107-193).
+    pub const PROBLEMS_EXPANDED_OVERHANG: f32 = 6.5;
+    pub const PROBLEMS_EXPANDED_PAD_TOP: f32 = 7.5;
+    pub const PROBLEMS_EXPANDED_LINE: f32 = 20.;
+    pub const PROBLEMS_EXPANDED_BUTTON_GAP: f32 = 3.5;
+    pub const PROBLEMS_EXPANDED_PAD_BOTTOM: f32 = 13.;
+    pub const PROBLEMS_EXPANDED_LINE_RIGHT: f32 = 16.;
+    /// The split button: 20 tall, radius 4 (estimate), the label 8 in
+    /// (946 ink at 937), a 1 px `button.<kind>.separator.default` 8 after
+    /// the label (1084.5) 2 from the top and bottom, a 12 px chevron box
+    /// centred in the 19.5 after it (1085.5-1105).
+    pub const SPLIT_BUTTON_HEIGHT: f32 = 20.;
+    pub const SPLIT_BUTTON_PAD_X: f32 = 8.;
+    pub const SPLIT_BUTTON_CHEVRON_WIDTH: f32 = 19.5;
+    pub const SPLIT_BUTTON_SEPARATOR_INSET: f32 = 2.;
+    /// Quick fixes (Alt+Enter): a card whose left is the caret's x and whose
+    /// top is the caret row's bottom (594 for a row ending at 593.5; 601.5
+    /// for one at 601); a header 38 from the outer edge to a 1 px
+    /// `popup.separator` (594-632) with the icon box 14 from the outer edge
+    /// (ink 523 at 508) and the message semibold 8 after it, 63.5 of room
+    /// right of the message's ink (914 / 977.5, 937 / 1000.5); rows of 26
+    /// (638, 664, 690) 5 under the separator, their focused wash 24 tall and
+    /// 6 in from the outer edges (514-971.5), the label 12.5 into the wash;
+    /// 5 under the last row a 27.5 `popup.footer.background` strip with
+    /// "Preview fix Ctrl+P" 15 from the outer edge.
+    pub const QUICK_FIX_HEADER_HEIGHT: f32 = 37.;
+    pub const QUICK_FIX_HEADER_PAD_LEFT: f32 = 13.;
+    pub const QUICK_FIX_HEADER_PAD_RIGHT: f32 = 62.5;
+    pub const QUICK_FIX_LIST_PAD_X: f32 = 5.;
+    pub const QUICK_FIX_LIST_PAD_Y: f32 = 5.;
+    pub const QUICK_FIX_ROW: f32 = 26.;
+    pub const QUICK_FIX_ROW_INSET: f32 = 1.;
+    pub const QUICK_FIX_ROW_PAD_X: f32 = 12.5;
+    pub const QUICK_FIX_FOOTER_HEIGHT: f32 = 27.;
+    pub const QUICK_FIX_FOOTER_PAD_X: f32 = 14.;
+    /// The preview card: 10 under the popup (759 for a popup ending at 749)
+    /// or, with no room under it, 10 over it (557-591 over 601.5); the
+    /// popup's width; the changed lines on the editor's line height 5.5
+    /// inside the border (34 for one line, 541-563 and 563-585 for two); the
+    /// line number in the editor's face about 19 in, the text 8 after it.
+    pub const QUICK_FIX_PREVIEW_GAP: f32 = 10.;
+    pub const QUICK_FIX_PREVIEW_PAD_Y: f32 = 5.;
+    pub const QUICK_FIX_PREVIEW_PAD_X: f32 = 18.;
+    pub const QUICK_FIX_PREVIEW_NUMBER_GAP: f32 = 8.;
     /// M7, Smart Mode (batch 12, thirteenth pass, Fleet 1.48 on Windows at
     /// 1.5): the completion popup 1.33 under the caret's row, 397.33 wide,
     /// 4.67 of padding, 24 px rows in the editor face, the kind disc 8.67 in
@@ -434,23 +621,90 @@ pub mod metrics {
     pub const GIT_CHIP_HEIGHT: f32 = 21.33;
     pub const GIT_CHIP_PAD_X: f32 = 6.67;
     pub const GIT_COMMITS_GAP: f32 = 22.67;
+    /// The changed files grouped by directory (M10 diff forms, Fleet's
+    /// tool-05): 16 per level; a folder's chevron centred where a file's
+    /// status glyph is at that level (28 in at the top), its name 12 after.
+    pub const GIT_TREE_INDENT: f32 = 16.;
+    pub const GIT_FOLDER_CHEVRON_SHIFT: f32 = 5.33;
+    pub const GIT_FOLDER_NAME_GAP: f32 = 4.;
+    /// "Unsynced commits" with an upstream (tool-02): "Pull & Push" at the
+    /// header's right, 12 inside the island; then a 42 px row per branch
+    /// chip 5 under the header (the chevron centred 17 in, the chip at 32,
+    /// its count after it, Push or Pull 60 wide at the right), the open
+    /// chip's commits under it.
+    pub const GIT_SYNC_ROW: f32 = 42.;
+    pub const GIT_SYNC_GAP: f32 = 5.;
+    pub const GIT_SYNC_BUTTON_WIDTH: f32 = 60.;
+    pub const GIT_SYNC_RIGHT: f32 = 12.;
+    pub const GIT_SYNC_CHIP_X: f32 = 32.;
+    /// An unsynced commit's blue dot (`icon.background.blue`) centred 24 in
+    /// from the panel's padding, its text 33 in (tool-02).
+    pub const GIT_SYNC_DOT_X: f32 = 14.67;
+    pub const GIT_SYNC_TEXT_X: f32 = 33.;
     pub const GIT_COMMIT_ROW: f32 = 40.;
     pub const GIT_COMMIT_LINE: f32 = 19.;
     pub const GIT_COMMIT_DOT: f32 = 6.67;
     pub const GIT_COMMIT_DOT_X: f32 = 12.;
     pub const GIT_COMMIT_TEXT_X: f32 = 30.67;
     pub const HISTORY_FILTER_GAP: f32 = 6.;
-    pub const HISTORY_CHIP_GAP: f32 = 13.33;
+    /// The History tool's chips (M10 git pass, `history-01`, `-02`): a
+    /// 19 px box (drawn while its menu is open), the label 4 in, the 16 px
+    /// chevron 3 after it and 2 from the box's end, the boxes 4 apart, the
+    /// first box 18 in from the island (`HISTORY_CHIP_X` from the row's
+    /// padding); the corner radius is an estimate.
+    pub const HISTORY_CHIP_GAP: f32 = 4.;
+    pub const HISTORY_CHIP_X: f32 = -2.5;
+    pub const HISTORY_CHIP_HEIGHT: f32 = 19.;
+    pub const HISTORY_CHIP_PAD_LEFT: f32 = 4.;
+    pub const HISTORY_CHIP_PAD_RIGHT: f32 = 2.;
+    pub const HISTORY_CHIP_ICON_GAP: f32 = 3.;
+    pub const HISTORY_CHIP_RADIUS: f32 = 4.;
     pub const HISTORY_SCOPE_MAX_WIDTH: f32 = 192.;
     pub const HISTORY_ROWS_GAP: f32 = 8.67;
-    /// The blame column (ninth pass, `git/toggle-blame`): the text 8.67 in
-    /// from the island's edge, a 3.33 px bar at 145.33, and the gutter and
-    /// text moved right so the text starts 201.33 in (139.33 past its usual
-    /// 62; the numbers then sit 6 right of Fleet's, estimate).
-    pub const BLAME_WIDTH: f32 = 139.33;
+    /// The blame column (`git/toggle-blame`; `editor/blame.rs`). Its width
+    /// follows its text (M10 git pass, `blame-01`): the dates right-aligned
+    /// in a column as wide as the widest, `BLAME_AUTHOR_GAP` to the authors,
+    /// the column ending where the widest author does (`BLAME_TEXT_END`),
+    /// and the gutter and text moved right by the column. The text's inset
+    /// is the ninth pass's Windows 8.67 (Linux: the widest date's ink 10.5
+    /// in, a platform difference kept); the 4 px bar `BLAME_BAR_X` past the
+    /// column's end (both passes: 6). The gap is fitted to `blame-01`'s ink
+    /// (the dates end 39 in, the authors start 52.5 in).
     pub const BLAME_TEXT_X: f32 = 8.67;
-    pub const BLAME_BAR_X: f32 = 145.33;
-    pub const BLAME_BAR_WIDTH: f32 = 3.33;
+    pub const BLAME_AUTHOR_GAP: f32 = 12.;
+    pub const BLAME_TEXT_END: f32 = 0.;
+    pub const BLAME_BAR_X: f32 = 6.;
+    pub const BLAME_BAR_WIDTH: f32 = 4.;
+    /// With the column shown the current line's wash starts 2 past the bar
+    /// (`blame-01`: the bar 471–475, the wash from 477).
+    pub const BLAME_WASH_GAP: f32 = 2.;
+    /// The bar's fade (not scaled by zoom): full today, a straight line down
+    /// to a quarter at 330 days and a quarter after (estimate from two
+    /// commits: today `#9F680C` whole, 335 days `#3A2D17`, 25 % over the
+    /// editor's background).
+    pub const BLAME_FADE_DAYS: f32 = 330.;
+    pub const BLAME_FADE_FLOOR: f32 = 0.25;
+    /// A menu that starts with a filter field: the History tool's chips (M10
+    /// git pass, `history-02`..`04`). 160 wide, hung 0.5 under its chip with
+    /// their left edges together; the 24 px field 8 inside the frame, its
+    /// text 5 in; 26 px rows 7 under the field, their text 14 in; the frame
+    /// ends 11 under the last row (6 when the menu has a section). A
+    /// section ("Recent") is a 19 px row: its label 8 in, 10 px
+    /// `text.tertiary` (estimate from its 7 px capitals), a `popup.border`
+    /// rule 9 after it to the field's right edge; its rows' text 4 further in.
+    pub const FILTER_MENU_WIDTH: f32 = 160.;
+    pub const FILTER_MENU_TOP_GAP: f32 = 0.5;
+    pub const FILTER_MENU_PAD: f32 = 8.;
+    pub const FILTER_MENU_FIELD_HEIGHT: f32 = 24.;
+    pub const FILTER_MENU_FIELD_PAD_X: f32 = 5.;
+    pub const FILTER_MENU_FIELD_GAP: f32 = 7.;
+    pub const FILTER_MENU_ROW_HEIGHT: f32 = 26.;
+    pub const FILTER_MENU_BOTTOM_PAD: f32 = 11.;
+    pub const FILTER_MENU_SECTION_BOTTOM_PAD: f32 = 6.;
+    pub const FILTER_MENU_SECTION_HEIGHT: f32 = 19.;
+    pub const FILTER_MENU_SECTION_FONT: f32 = 10.;
+    pub const FILTER_MENU_SECTION_RULE_GAP: f32 = 9.;
+    pub const FILTER_MENU_SECTION_INDENT: f32 = 4.;
     /// The Changed Files tab (ninth pass): 16 under the tab row a 28 px header row with its
     /// checkbox 15.33 in; cards 6 inside the island with a 40 px header (the
     /// checkbox 10.67 in, the icon 32, the name 58; Revert 60 wide at the
@@ -458,7 +712,10 @@ pub mod metrics {
     /// rows: the old text 7.33 in, its numbers ending 22 before the 2 px
     /// separator, the new numbers ending 35.33 after it and its text 42;
     /// collapsed files are 42 px rows (the checkbox 14 in, the icon 34).
-    pub const DIFF_HEADER_TOP: f32 = 16.;
+    /// M10 git pass (Linux, the `hunks` scene): the header's checkbox at
+    /// 95-109 and the first card at 128 as on Windows; WEEP's were 4 lower,
+    /// so the header row sits 12 under the tab row, not 16.
+    pub const DIFF_HEADER_TOP: f32 = 12.;
     pub const DIFF_HEADER_HEIGHT: f32 = 28.;
     pub const DIFF_HEADER_CHECK_X: f32 = 15.33;
     pub const DIFF_CARD_INSET: f32 = 6.;
@@ -476,13 +733,65 @@ pub mod metrics {
     pub const DIFF_NEW_NUMBER_RIGHT: f32 = 35.33;
     pub const DIFF_NEW_TEXT_X: f32 = 42.;
     pub const DIFF_NUMBER_WIDTH: f32 = 28.;
-    pub const DIFF_CHECKBOX: f32 = 13.33;
+    /// Every checkbox of the Changed Files tab (the tab header's, the card's,
+    /// each change's) is 14 (M10 git pass, Linux at scale 2).
+    pub const DIFF_CHECKBOX: f32 = 14.;
     pub const DIFF_COLLAPSED_ROW: f32 = 42.;
     pub const DIFF_COLLAPSED_CHECK_X: f32 = 14.;
     pub const DIFF_COLLAPSED_ICON_X: f32 = 34.;
     pub const DIFF_CARD_GAP: f32 = 12.;
     pub const DIFF_CARD_RADIUS: f32 = 6.;
+    /// A change's wash (M10 diff forms, the git probe's hunk-01 at scale 2):
+    /// a rect over the change's rows, 6 from the separator and 7 from the
+    /// card's outer edge (6 inside Fleet's 1 px border), rounded at the
+    /// change's first and last rows; the changed words inside it are
+    /// full-row rects too. Both radii about 4, read off the corner pixels
+    /// (8 device px).
+    pub const DIFF_WASH_INSET: f32 = 6.;
+    pub const DIFF_WASH_EDGE: f32 = 7.;
+    pub const DIFF_WASH_RADIUS: f32 = 4.;
+    pub const DIFF_WORD_RADIUS: f32 = 4.;
+    /// The old side's "»" that reverts a change: a 15 x 16 hover square
+    /// centred on the old numbers' right edge (hunk-02).
+    pub const DIFF_REVERT_ARROW_WIDTH: f32 = 15.;
+    pub const DIFF_REVERT_ARROW_HEIGHT: f32 = 16.;
+    /// Unchanged rows kept before a change and after one; the first and
+    /// the last row stay too (M10 diff forms, Fleet's `hunks` card: 3
+    /// before, 4 after).
     pub const DIFF_CONTEXT_LINES: usize = 3;
+    pub const DIFF_CONTEXT_AFTER: usize = 4;
+    // The three-way card (git probe, merge-03..08; `docs/fleet-probe.md`,
+    // "Three-way diff"): the panes' header row and its 22 px buttons 7 in,
+    // a wash's inset and radius, ours' text and numbers (right-aligned
+    // 16.5 from its pane's right edge), an arrow's hover square centred 22
+    // from the pane's inner edge, the result's 3 px bar, a resolved
+    // change's line (1 device px in Fleet at scale 2), "Mark Resolved".
+    pub const MERGE_PANE_HEADER: f32 = 36.;
+    pub const MERGE_BUTTON: f32 = 22.;
+    pub const MERGE_BUTTON_INSET: f32 = 7.;
+    pub const MERGE_CHEVRON_GAP: f32 = 4.;
+    pub const MERGE_WASH_INSET: f32 = 6.;
+    pub const MERGE_WASH_RADIUS: f32 = 4.;
+    pub const MERGE_TEXT_X: f32 = 6.5;
+    pub const MERGE_LEFT_NUMBER_RIGHT: f32 = 16.5;
+    pub const MERGE_ARROW_CENTER: f32 = 22.;
+    pub const MERGE_ARROW_WIDTH: f32 = 15.;
+    pub const MERGE_ARROW_HEIGHT: f32 = 16.;
+    pub const MERGE_BAR: f32 = 3.;
+    pub const MERGE_RESOLVED_LINE: f32 = 0.5;
+    pub const MERGE_MARK_WIDTH: f32 = 109.;
+    /// M10 merge-editor lane: the chips on a conflicted file's marker lines
+    /// ("Accept Yours", "Accept Both", "Accept Theirs"; merge-20, Linux).
+    /// Measured: 8 apart (620.5 to 628.5), the label's ink 8 in from the
+    /// chip's left (539.5 to 547.5), the chip 0.5 inside its row top and
+    /// bottom. Estimates: 8 after the line's text (the text's own width
+    /// decides it), the label 12 px (cap height 8.5), radius 3.
+    pub const MARKER_CHIP_GAP: f32 = 8.;
+    pub const MARKER_CHIP_SPACING: f32 = 8.;
+    pub const MARKER_CHIP_PAD: f32 = 8.;
+    pub const MARKER_CHIP_INSET: f32 = 0.5;
+    pub const MARKER_CHIP_FONT: f32 = 12.;
+    pub const MARKER_CHIP_RADIUS: f32 = 3.;
     pub const TREE_BADGE_BOX: f32 = 16.;
     pub const TREE_BADGE_DOT: f32 = 6.67;
     pub const TREE_BADGE_FONT: f32 = 13.;
@@ -527,19 +836,72 @@ pub mod metrics {
     /// 40.5 apart on a 22 pitch, so the row is 18.5 tall. Its text starts at
     /// the line's first non-blank column with its baseline 15.5 below the
     /// row's top, in `editor.interline.text.default`; the ink 88.5 wide with
-    /// caps 7.5 tall is Inter at 10.2. Two lenses on one row (Fleet's shot
-    /// has one) are 12 apart (estimate).
+    /// caps 7.5 tall is Inter at 10.2. Two lenses on one row (M10 pass,
+    /// `lib-81.png`: "2 implementations | 2 references") have 10 between
+    /// their ink, 9 between their advances, and in the middle of it a 1 px
+    /// rule in `editor.interline.separator`, 12 tall from 6 below the row's
+    /// top.
+    /// The Jump to card's body under its field (M10 pass, `jump0-81.png`
+    /// and `jerr-81.png`): the card ends 139 under the field's box (211 tall
+    /// in all), the line's ink centred 73 under the box; the error's disc is
+    /// 13 across, 9.5 before its text ("12:x doesn't match the ..." in the
+    /// text's colour; the hint is in `text.tertiary`).
+    pub const JUMP_TO_BODY_HEIGHT: f32 = 128.;
+    pub const JUMP_TO_BODY_LIFT: f32 = 1.5;
+    pub const JUMP_TO_DISC: f32 = 13.;
+    pub const JUMP_TO_DISC_GAP: f32 = 9.5;
     pub const CODE_VISION_HEIGHT: f32 = 18.5;
     pub const CODE_VISION_FONT: f32 = 10.2;
     pub const CODE_VISION_BASELINE: f32 = 15.5;
-    pub const CODE_VISION_GAP: f32 = 12.;
+    pub const CODE_VISION_GAP: f32 = 9.;
+    pub const CODE_VISION_SEPARATOR_TOP: f32 = 6.;
+    pub const CODE_VISION_SEPARATOR_HEIGHT: f32 = 12.;
     /// The chars of an inlay hint's label before it is cut short with `…`
     /// (estimate: the thirteenth pass shows one of 37 whole).
     pub const INLAY_HINT_MAX_CHARS: usize = 60;
+    /// The pixels Fleet puts beside an inlay hint, past its cells (M10 forms:
+    /// inlay-forms, `inlay-forms/hint-kinds.png` and `smart-probe/tests-81.png`
+    /// beside WEEP's cells at the same lines): a hint of the text before it
+    /// (a type, a chain's type, a closing brace's name) starts 4.25 after
+    /// the name's cell and the code after it follows 0.25 later; a
+    /// parameter's name starts in its cell and the argument follows its
+    /// space and 4.25 more. Each was 4 to 4.5 in the shots (half a logical
+    /// px is a device px there); zoomed, not scaled by `editor.fontSize`
+    /// (an estimate: only 13 px was shot).
+    pub const INLAY_HINT_GAP_BEFORE: f32 = 4.25;
+    pub const INLAY_HINT_GAP_AFTER: f32 = 0.25;
+    pub const INLAY_HINT_GAP_PARAMETER: f32 = 4.25;
     /// The inline rename's field (estimates: Fleet's was never shot): its
     /// frame's line, and how far it is outside the name's cells.
     pub const RENAME_BORDER: f32 = 1.;
+    /// The halo around the rename frame: 2 px of the frame's colour at about
+    /// a sixth (M10 pass: `#1B293D` on `#18191B`, `#253347` on `#28292B`).
+    pub const RENAME_HALO: f32 = 2.;
+    pub const RENAME_HALO_ALPHA: f32 = 0.16;
     pub const RENAME_OUTSET: f32 = 1.;
+    /// The rename's pill after the line (M10, rename-forms lane, measured on
+    /// `smart-probe/rename-open-81.png`, row 374 to 396): 4 after the line's
+    /// last char's cell (6.5 after the `;`'s ink), 17 tall from 2.5 under
+    /// the row's top (376.5 to 393.5), round ends, a 1 px border; the
+    /// description's text 8 in, the usages 4 after it, the 12 px settings
+    /// mark 4 after those and 9 before the end (889 to 1054.5 for "Renaming
+    /// 'index'", "3 usages"; WEEP's, `rename-forms-lane/v2-open.png`, within
+    /// 0.5 of each edge).
+    pub const RENAME_PILL_GAP: f32 = 4.;
+    pub const RENAME_PILL_PAD_END: f32 = 9.;
+    pub const RENAME_PILL_HEIGHT: f32 = 17.;
+    pub const RENAME_PILL_PAD: f32 = 8.;
+    pub const RENAME_PILL_TEXT_GAP: f32 = 4.;
+    pub const RENAME_PILL_ICON: f32 = 12.;
+    /// The pill's texts, in the UI face, sized to the width of Fleet's
+    /// "Renaming 'index'" (82 px of ink, 897.5 to 979.5; 95.5 at 12).
+    pub const RENAME_PILL_FONT: f32 = 10.3;
+    /// A snippet tabstop's frame (measured, the forms probe on Fleet 1.48,
+    /// `snippets-rust-test-expanded.png`): a 1 px line, its left edge 1 px
+    /// left of the first glyph's cell; the right edge at the last's end, the
+    /// line's full height, square corners; an empty tabstop one cell wide.
+    pub const SNIPPET_BORDER: f32 = 1.;
+    pub const SNIPPET_LEFT_OUTSET: f32 = 1.;
     /// `editor.renderWhitespace` "All": a space is a 1.5 px dot centred in
     /// its cell (the sixteenth pass's `wrap` scene: 480-481.5 x 87-88.5 in
     /// "short line", `editor.whitespaceIndicator`); WEEP drew `·`, 3 x 2.5.
@@ -561,6 +923,11 @@ pub mod metrics {
     pub const FIND_BAR_WIDTH: f32 = 416.;
     pub const FIND_BAR_HEIGHT: f32 = 28.;
     pub const FIND_BAR_RIGHT: f32 = 16.;
+    /// The terminal's search bar (no chevron): its field 442 wide, the editor
+    /// field and the chevron's 26 together, and 20 from the island's right edge
+    /// (M10 pass, Linux, `terminal-linux`: the border box 810-1252 x 524-552).
+    pub const FIND_BAR_DETACHED_WIDTH: f32 = 442.;
+    pub const FIND_BAR_DETACHED_RIGHT: f32 = 20.;
     pub const FIND_BAR_TOP: f32 = 12.;
     pub const FIND_BAR_ROW_GAP: f32 = 6.;
     pub const FIND_BAR_PAD_LEFT: f32 = 6.;
@@ -615,6 +982,27 @@ pub mod metrics {
     pub const BANNER_BUTTON_HEIGHT: f32 = 24.;
     pub const BANNER_BUTTON_PAD_X: f32 = 8.67;
     pub const TEXT_BUTTON_PAD_X: f32 = 8.;
+    /// M10, the forms probe (`banners-none-readonly-hint.png`): typing into a
+    /// read-only file shows a popup-coloured card whose top is the caret
+    /// line's bottom and whose left edge is the text column's start, 40 tall
+    /// with its 1 px border (x 70 to 372.5, y 340 to 380 in the shot); the
+    /// lock icon's box 11 in from the border, the text 4 after it, 16 of
+    /// padding after the text; the corners about 4.5.
+    pub const READ_ONLY_HINT_HEIGHT: f32 = 40.;
+    pub const READ_ONLY_HINT_PAD_LEFT: f32 = 11.;
+    pub const READ_ONLY_HINT_GAP: f32 = 4.;
+    pub const READ_ONLY_HINT_PAD_RIGHT: f32 = 16.;
+    pub const READ_ONLY_HINT_RADIUS: f32 = 4.5;
+    /// The big-file empty state (`banners-none-big-file-empty-state.png`):
+    /// the error circle 32 across (the 16 px `errorOutline` drawn at 36), 28
+    /// from the icon's box to the text's 20 px line, the two links' 20 px
+    /// lines 8 under it, the focused link's outline 1 px with 1 inside. The
+    /// block's centre sits 1 under the island's (tab row included).
+    pub const BIG_FILE_ICON: f32 = 36.;
+    pub const BIG_FILE_ICON_GAP: f32 = 28.;
+    pub const BIG_FILE_LINE: f32 = 20.;
+    pub const BIG_FILE_LINKS_GAP: f32 = 8.;
+    pub const BIG_FILE_LINK_PAD_X: f32 = 1.;
     /// Soft-wrapped continuation rows start at the text origin (estimate: not
     /// probed; batch 5 left soft wrap, whitespace and the guides for a scene each).
     pub const WRAP_INDENT: f32 = 0.;
@@ -658,9 +1046,14 @@ pub mod metrics {
     /// left edge, 8 px into the 28 px box (batch 2: popup at 233.3, glyph at 234).
     pub const POPUP_OFFSET_Y: f32 = 2.;
     pub const POPUP_OFFSET_X: f32 = 8.;
-    /// Estimate for the popup's shadow (batch 2: about 8 px, heavier below).
-    pub const POPUP_SHADOW_BLUR: f32 = 8.;
-    pub const POPUP_SHADOW_OFFSET_Y: f32 = 2.;
+    /// The popup's shadow, heavier below. Fleet on Linux (M10 merged-tree pass,
+    /// `goto-fleet-tools`, `confirm-fleet-delete-folder`): it fades out 5.5
+    /// above the frame, 13.5 at the sides (less near the top corners) and 22
+    /// below, so it reaches 13.5 from a box moved 8 down; gpui's blur reaches
+    /// about twice its radius, so 6.75 offset 8 (batch 2's estimate was 8
+    /// offset 2, which reached 14 above).
+    pub const POPUP_SHADOW_BLUR: f32 = 6.75;
+    pub const POPUP_SHADOW_OFFSET_Y: f32 = 8.;
     /// A tooltip (batch 3): padding 8, 13 px text on an 18 px line, radius 4
     /// (estimate), at most 600 wide (estimate), 2 px below the hovered tab.
     pub const TOOLTIP_PAD_X: f32 = 8.;
@@ -671,6 +1064,9 @@ pub mod metrics {
     pub const TOOLTIP_RADIUS: f32 = 4.;
     /// Fleet's tab tooltip wrapped at 616 wide (batch 3).
     pub const TOOLTIP_MAX_WIDTH: f32 = 616.;
+    /// A one-line tooltip cut with an ellipsis: Fleet's terminal tab's box is
+    /// 430-833.5 (M10 editor forms, `terminal-linux`, `tab-tooltip`).
+    pub const TOOLTIP_LINE_MAX_WIDTH: f32 = 403.5;
     /// The gap before a chord on the tooltip's line ("Open Problems Ctrl+E",
     /// batch 11: the chord's ink 5.33 after the label's).
     pub const TOOLTIP_SHORTCUT_GAP: f32 = 5.33;
@@ -749,27 +1145,114 @@ pub mod metrics {
     /// 18.5 + 6 + 1), the hint's cap centre 12.5 under its top as a row's is
     /// 13 under its own.
     pub const MENU_HINT_HEIGHT: f32 = 18.5;
-    /// Confirm dialogs (batch 7, estimates): 420 wide, 16 px padding, 24 px
-    /// buttons 8 apart, the title 13 px semibold on a 20 line, 8 to the message.
-    pub const DIALOG_WIDTH: f32 = 420.;
-    pub const DIALOG_PAD: f32 = 16.;
-    pub const DIALOG_BUTTON_GAP: f32 = 8.;
-    pub const DIALOG_TITLE_LINE: f32 = 20.;
-    pub const DIALOG_TITLE_GAP: f32 = 8.;
-    pub const DIALOG_BUTTONS_GAP: f32 = 16.;
-    /// Toasts (batch 7, estimates): 360 wide in the window's bottom-right
-    /// corner, 12 px padding, 8 apart, 16 from the edges, shown 5 s.
+    /// M10 (problems-forms pass, `problems-sliders-menu.png`): a header row
+    /// ("Sort by") is 29.5 tall, its text on a row's 28 px line: the first
+    /// row's wash starts 35.5 under the menu's border (139.5 + 29.5 = 169
+    /// for a menu at 105.5 with 6 of padding).
+    pub const MENU_HEADER_HEIGHT: f32 = 29.5;
+    /// M10 (branch-menu lane, `fleet-shots/branch-menu/more-02`, diff-forms
+    /// branch-13): a branch row's "⋮" is a 20 px square 4 in from the 28 px
+    /// row's top and 8 (the row's padding) from its right end, the 16 px
+    /// `moreVertical` centred in it, washed `ghostButton.off.background.
+    /// hovered` under the pointer; its radius is an estimate. The current
+    /// branch's dot is 4.67 across (git probe, branch-02), centred 8 into
+    /// the rows' icon place; the branch names (and "Remote Branches ›") start
+    /// 4 further right than "Create New Branch..." after its 16 px "+", so
+    /// the dot's place is 20 wide (remote-01, more-09). A row's detail ("↑0
+    /// ↓0", `text.secondary`) starts 6 after the label's ink (remote-01): 4
+    /// between the boxes. The widest row keeps 24 between its detail and the
+    /// "⋮" (more-02: 24.5).
+    pub const MENU_MORE_BUTTON: f32 = 20.;
+    pub const MENU_MORE_RADIUS: f32 = 4.;
+    pub const MENU_DOT: f32 = 4.67;
+    pub const MENU_DOT_SLOT: f32 = 20.;
+    pub const MENU_DETAIL_GAP: f32 = 4.;
+    pub const MENU_MORE_GAP: f32 = 24.;
+    /// A submenu headed by a search row ("Remote Branches ›") was 203.5 wide
+    /// over rows needing about 170, typed into or not (remote-01, -02): a
+    /// least width, as `MENU_MIN_WIDTH` is for plain menus (estimate that it
+    /// is one).
+    pub const SEARCH_MENU_MIN_WIDTH: f32 = 203.5;
+    /// Confirm dialogs (M10 pass, Fleet's Delete Folder and Git Revert on
+    /// Linux): 480 wide, centred across the window with its top 64 under the
+    /// window's (where the Goto popup's is), radius 8, 20 px of padding; the
+    /// title in regular weight with a 14 px cap height on a 24 line, a 20 px
+    /// close box in the top-right corner of the padding; 11 to the message
+    /// (the UI font in the popup's text colour on a 16 line), 20 to the
+    /// buttons: Cancel first, the action last and focused, 12 apart, each at
+    /// least 60 wide with 8 px of padding inside its 1 px border.
+    pub const DIALOG_WIDTH: f32 = 480.;
+    pub const DIALOG_TOP: f32 = 64.;
+    pub const DIALOG_RADIUS: f32 = 8.;
+    pub const DIALOG_PAD: f32 = 20.;
+    pub const DIALOG_BUTTON_GAP: f32 = 12.;
+    pub const DIALOG_BUTTON_MIN_WIDTH: f32 = 60.;
+    pub const DIALOG_BUTTON_PAD_X: f32 = 8.;
+    pub const DIALOG_TITLE_FONT: f32 = 19.;
+    pub const DIALOG_TITLE_LINE: f32 = 24.;
+    pub const DIALOG_CLOSE_BOX: f32 = 20.;
+    pub const DIALOG_TITLE_GAP: f32 = 11.;
+    pub const DIALOG_MESSAGE_LINE: f32 = 16.;
+    pub const DIALOG_BUTTONS_GAP: f32 = 20.;
+    /// M10 forms (search-forms lane, `confirm-revert.png`, Linux): Git Revert's
+    /// "Do not ask again" row 12 under the message's line, 16 tall, a 14 px
+    /// check box (149-163 against the message's cap at 123-133) and its label
+    /// 8 after it; the buttons keep their 20 under it (184-208, the dialog
+    /// 64-228).
+    pub const DIALOG_CHECK_TOP: f32 = 12.;
+    /// M10 (branch-menu lane, `fleet-shots/branch-menu/more-05`, "Push to a
+    /// New Remote Branch"): a dialog's field sits 8 under its label's line
+    /// (estimate from the label's ink, centred at 128, and the field's top
+    /// at 144).
+    pub const DIALOG_FIELD_GAP: f32 = 8.;
+    pub const DIALOG_CHECK_ROW: f32 = 16.;
+    pub const DIALOG_CHECKBOX: f32 = 14.;
+    pub const DIALOG_CHECK_GAP: f32 = 8.;
+    /// Toasts: the tui skin's box width (360, estimate); 8 apart and shown
+    /// 5 s unless an error (estimates). Fleet's toast (M10 pass, Linux) sits
+    /// where the Notifications popup does, as wide (`NOTIFICATIONS_*`).
     pub const TOAST_WIDTH: f32 = 360.;
-    pub const TOAST_PAD: f32 = 12.;
     pub const TOAST_GAP: f32 = 8.;
-    pub const TOAST_MARGIN: f32 = 16.;
-    pub const TOAST_RADIUS: f32 = 6.;
     pub const TOAST_MS: u64 = 5000;
-    /// Notifications tool rows: a 16 px icon, 8 gap, title and message on 18 px
-    /// lines, 10 px padding (estimates).
-    pub const NOTIFICATION_PAD: f32 = 10.;
+    /// A notification's content, in a toast and in the popup's cards (M10
+    /// pass, Fleet's error toast on Linux): the 16 px icon 12 in, 8 to the
+    /// text, 18 px lines, the first line's top 15 under the toast's top, 12
+    /// under the message's wash and at the right; the message's wash 4 px
+    /// around it. The popup's cards sit 6 in from its sides and its
+    /// separator, radius 8 (estimate).
+    pub const NOTIFICATION_PAD_X: f32 = 12.;
+    pub const NOTIFICATION_PAD_TOP: f32 = 15.;
+    pub const NOTIFICATION_PAD_BOTTOM: f32 = 12.;
+    pub const NOTIFICATION_MESSAGE_PAD: f32 = 4.;
+    /// M10 (branch-menu lane, `fleet-shots/branch-menu/more-11`): a link
+    /// under a notification's title ("Restore") has its line's centre 28.5
+    /// under the title's, so 10.5 between the two 18 px lines.
+    pub const NOTIFICATION_LINK_GAP: f32 = 10.5;
+    pub const NOTIFICATION_CARD_INSET: f32 = 6.;
+    pub const NOTIFICATION_RADIUS: f32 = 8.;
     pub const NOTIFICATION_ICON_GAP: f32 = 8.;
     pub const NOTIFICATION_LINE: f32 = 18.;
+    /// M10 forms (search-forms lane, `notifications-fleet-fade-*`, Linux):
+    /// a popup card's title line 8 under its top (the toast's is 15); its
+    /// time at that line's right, 6 from the card's edge, in a 10 px face
+    /// (digits 7 tall); the unread dot 4 px, its right edge 42 from the
+    /// card's (the same under "16:11" and "17:08"); the title
+    /// kept 42 short of the content's right for them (estimate from where
+    /// Fleet's title wrapped). The toolbar bell's count badge: a 14 px disc
+    /// on the button's top edge, 1.5 past its right, a 10 px count.
+    /// `NOTIFICATION_READ_MS`: the card reads (fill, dot and badge go) this
+    /// long after the popup opens: Fleet's were unread at 0.8 s and read at
+    /// 2.8 s (estimate between).
+    pub const NOTIFICATION_CARD_PAD_TOP: f32 = 8.;
+    pub const NOTIFICATION_META_RIGHT: f32 = 6.;
+    pub const NOTIFICATION_TIME_FONT: f32 = 10.;
+    pub const NOTIFICATION_DOT: f32 = 4.;
+    pub const NOTIFICATION_DOT_RIGHT: f32 = 42.;
+    pub const NOTIFICATION_META_WIDTH: f32 = 42.;
+    pub const NOTIFICATION_BADGE: f32 = 14.;
+    pub const NOTIFICATION_BADGE_OVERHANG: f32 = 1.5;
+    pub const NOTIFICATION_BADGE_FONT: f32 = 10.;
+    pub const NOTIFICATION_READ_MS: u64 = 2000;
     /// The Search tool (batch 7 and 8 do not cover it; estimates): a 28 px
     /// field like the find bar's, 6 px gaps, 24 px result rows indented 16 per
     /// level, the match line in the editor face.
@@ -777,6 +1260,62 @@ pub mod metrics {
     pub const SEARCH_GAP: f32 = 6.;
     pub const SEARCH_ROW_HEIGHT: f32 = 24.;
     pub const SEARCH_INDENT: f32 = 16.;
+    /// M10 forms, the search-forms lane (Linux, scale 2, `search-tool-fleet-*`
+    /// in `fleet-shots/search-forms/`; `docs/fleet-probe.md`, "M10 forms:
+    /// search-forms"). Measured from the island's edges (island 8–368): the
+    /// chevron's 16 px box 2 in, the fields 32 in and 6 short of the right;
+    /// the query and Replace fields 24 tall, the In folder and File mask
+    /// fields 28, 8 apart, the first 1 under the tool's top (40 under the island's);
+    /// Replace All a 24 px secondary button 8 right of its field; the counter
+    /// row 27 tall 8 under the last field, the sliders' 20 px button at its
+    /// right end; the results 4 under it in rows 26 apart, their selection
+    /// 24 tall (1 in at top and bottom); a header row's chevron 5.5 into the
+    /// row and 24 further per level, a match's text 14 in and 16 further per
+    /// level; the count badge a 16 px pill 4 from the row's right end.
+    pub const SEARCH_TOOL_TOP: f32 = 1.;
+    pub const SEARCH_TOOL_CHEVRON_X: f32 = 2.;
+    pub const SEARCH_TOOL_FIELD_X: f32 = 32.;
+    pub const SEARCH_QUERY_HEIGHT: f32 = 24.;
+    pub const SEARCH_FILTER_HEIGHT: f32 = 28.;
+    pub const SEARCH_FIELD_GAP: f32 = 8.;
+    pub const SEARCH_REPLACE_ALL_GAP: f32 = 8.;
+    pub const SEARCH_COUNTER_TOP: f32 = 8.;
+    pub const SEARCH_COUNTER_ROW: f32 = 27.;
+    pub const SEARCH_SLIDERS_BUTTON: f32 = 20.;
+    pub const SEARCH_RESULTS_TOP: f32 = 4.;
+    /// The empty texts are centred 3.5 above the middle of the space under
+    /// the counter (Fleet's at 452.5 where that middle is 456).
+    pub const SEARCH_EMPTY_LIFT: f32 = 7.;
+    pub const SEARCH_RESULT_ROW: f32 = 26.;
+    pub const SEARCH_RESULT_FILL_INSET: f32 = 1.;
+    pub const SEARCH_RESULT_CHEVRON_X: f32 = 5.5;
+    pub const SEARCH_RESULT_HEADER_INDENT: f32 = 24.;
+    pub const SEARCH_RESULT_LINE_X: f32 = 14.;
+    pub const SEARCH_RESULT_LINE_INDENT: f32 = 16.;
+    pub const SEARCH_BADGE: f32 = 16.;
+    pub const SEARCH_BADGE_RIGHT: f32 = 4.;
+    /// The badge's digit is 7 px tall: an 11 px face (estimate from the cap).
+    pub const SEARCH_BADGE_FONT: f32 = 11.;
+    /// The sliders menu (`search-tool-fleet-sliders-*`): its top on the
+    /// button's, its left 1 right of it, 139 wide, 6 of padding; the group
+    /// headers ("Filter", "Group By") 30 tall in `text.secondary`, the rows
+    /// 28 (`MENU_ROW_HEIGHT`) with a check column: the label 33.5 in, the
+    /// check 15 in, the menu's left 0.5 right of the button; the hovered row in `listItem.background.focused`.
+    pub const SEARCH_MENU_WIDTH: f32 = 139.;
+    pub const SEARCH_MENU_GAP: f32 = 0.5;
+    /// Replace All: 85.5 wide, its words' ink 9.5 in (7 of padding inside
+    /// the 1 px border, the glyph's own bearing).
+    pub const SEARCH_REPLACE_ALL_PAD_X: f32 = 7.;
+    pub const SEARCH_MENU_HEADER: f32 = 30.;
+    pub const SEARCH_MENU_CHECK_X: f32 = 15.;
+    pub const SEARCH_MENU_LABEL_X: f32 = 33.5;
+    /// How much of a long match line shows past its match (characters), and
+    /// the UI face's mean advance per point of size used to count what fits
+    /// (estimates, set so a line whose match fits stays whole and one 16
+    /// deeper shifts, as in the `typed` and `grouped` shots).
+    /// (Both plain numbers, not sizes: not in `Metrics`.)
+    pub const SEARCH_MATCH_MARGIN: usize = 1;
+    pub const SEARCH_CHAR_ADVANCE: f32 = 0.5;
     /// The Settings tool (batch 8, `docs/fleet-probe.md` seventh pass): a tab in
     /// the editor island holding a 720 px column centred in it. The search field
     /// (28, with the 2 px ring) has its top at y 116 in the 1280×800 window, 40
@@ -799,11 +1338,24 @@ pub mod metrics {
     /// before the next title; the content scrolls under the fixed tree with a
     /// 6 px scrollbar at the card's right edge.
     pub const SETTINGS_COLUMN_WIDTH: f32 = 720.;
+    /// M10: in a pane narrower than the column plus twice this, the column
+    /// fills the pane less 6 at each side, the page list keeping its width and
+    /// the page taking what is left (Linux, `fixes/f01.png`: a 528 pane, the
+    /// rule under the scope row 382 to 898 in an island 376 to 904).
+    pub const SETTINGS_COLUMN_INSET: f32 = 6.;
     pub const SETTINGS_FIELD_TOP: f32 = 40.;
     pub const SETTINGS_FIELD_HEIGHT: f32 = 28.;
     pub const SETTINGS_SCOPE_GAP: f32 = 18.;
     pub const SETTINGS_SCOPE_HEIGHT: f32 = 28.;
     pub const SETTINGS_SCOPE_NAME_GAP: f32 = 16.;
+    /// M10 (start-forms): the scope row's two chips 4 apart (Linux, scale 2:
+    /// Global's 464-521.5, the workspace's from 525.5; `f-ws-0.png`,
+    /// `f-ws-1.png`), and the workspace scope's "Edit in settings.json"
+    /// 24 under the page list's last row, 16 in (estimate read off
+    /// `settings-workspace-scope.png`: ink centred 600, x 480).
+    pub const SETTINGS_SCOPE_CHIP_GAP: f32 = 4.;
+    pub const SETTINGS_TREE_LINK_GAP: f32 = 24.;
+    pub const SETTINGS_TREE_LINK_PAD: f32 = 16.;
     pub const SETTINGS_SEPARATOR_GAP: f32 = 8.67;
     pub const SETTINGS_TREE_WIDTH: f32 = 200.;
     pub const SETTINGS_TREE_TOP: f32 = 30.;
@@ -863,9 +1415,16 @@ pub mod metrics {
     /// right end, 318.67 wide with its right edge 6.67 from the window's, a
     /// 32 px header (the title 10.67 in, three 24 px icon buttons at the right)
     /// over a 1 px `popup.separator`, then the rows or a 105.33 px empty state.
-    pub const NOTIFICATIONS_WIDTH: f32 = 318.67;
+    /// On Linux Fleet's frame (and the toast's) is 952-1272: 320 wide, 8 from
+    /// the window's edge as the islands are (M10 merged-tree pass,
+    /// `toast-fleet-toast`); a platform difference, Windows' values kept there.
+    pub const NOTIFICATIONS_WIDTH: f32 = if cfg!(target_os = "linux") {
+        320.
+    } else {
+        318.67
+    };
     pub const NOTIFICATIONS_TOP_GAP: f32 = 0.67;
-    pub const NOTIFICATIONS_RIGHT: f32 = 6.67;
+    pub const NOTIFICATIONS_RIGHT: f32 = if cfg!(target_os = "linux") { 8. } else { 6.67 };
     pub const NOTIFICATIONS_HEADER: f32 = 32.;
     pub const NOTIFICATIONS_PAD_X: f32 = 10.67;
     pub const NOTIFICATIONS_EMPTY_HEIGHT: f32 = 105.33;
@@ -991,6 +1550,12 @@ pub mod metrics {
     pub const QUICK_EVAL_INDENT: f32 = 16.;
     pub const QUICK_EVAL_MAX_ROWS: f32 = 12.;
     pub const QUICK_EVAL_MIN_WIDTH: f32 = 240.;
+    /// M9 (estimates, Fleet has no coverage): a coverage stripe in the
+    /// gutter, from the island's left as the gutter's other parts are: 2
+    /// device px at 150 % wide, ending 2 px before the text (`GUTTER_WIDTH`),
+    /// right of the fold chevron's box (40 to 56).
+    pub const COVERAGE_STRIPE_X: f32 = 57.33;
+    pub const COVERAGE_STRIPE_WIDTH: f32 = 2.67;
 }
 
 macro_rules! scaled_metrics {
@@ -1036,7 +1601,8 @@ scaled_metrics!(
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
-    panel_tab_selected_pad_x = PANEL_TAB_SELECTED_PAD_X,
+    panel_tab_margin_right = PANEL_TAB_MARGIN_RIGHT,
+    panel_tab_min_width = PANEL_TAB_MIN_WIDTH,
     panel_tab_gap = PANEL_TAB_GAP,
     panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
@@ -1045,6 +1611,7 @@ scaled_metrics!(
     terminal_pad_x = TERMINAL_PAD_X,
     terminal_pad_top = TERMINAL_PAD_TOP,
     terminal_pad_bottom = TERMINAL_PAD_BOTTOM,
+    terminal_wheel_line_px = TERMINAL_WHEEL_LINE_PX,
     scroll_to_bottom_size = SCROLL_TO_BOTTOM_SIZE,
     scroll_to_bottom_margin = SCROLL_TO_BOTTOM_MARGIN,
     panel_tab_icon_pad = PANEL_TAB_ICON_PAD,
@@ -1116,6 +1683,8 @@ scaled_metrics!(
     line_status_popup_height = LINE_STATUS_POPUP_HEIGHT,
     tooltip_shortcut_gap = TOOLTIP_SHORTCUT_GAP,
     run_icon_x = RUN_ICON_X,
+    coverage_stripe_x = COVERAGE_STRIPE_X,
+    coverage_stripe_width = COVERAGE_STRIPE_WIDTH,
     run_icon_menu_dx = RUN_ICON_MENU_DX,
     run_icon_menu_dy = RUN_ICON_MENU_DY,
     file_status_size = FILE_STATUS_SIZE,
@@ -1141,6 +1710,40 @@ scaled_metrics!(
     problems_hint_top = PROBLEMS_HINT_TOP,
     problems_hint_gap = PROBLEMS_HINT_GAP,
     problems_hint_chord_gap = PROBLEMS_HINT_CHORD_GAP,
+    problem_hover_pad_x = PROBLEM_HOVER_PAD_X,
+    problems_tag_gap = PROBLEMS_TAG_GAP,
+    problems_row_line_gap = PROBLEMS_ROW_LINE_GAP,
+    problem_hover_pad_y = PROBLEM_HOVER_PAD_Y,
+    problem_hover_line = PROBLEM_HOVER_LINE,
+    problem_hover_text_gap = PROBLEM_HOVER_TEXT_GAP,
+    problem_hover_min_width = PROBLEM_HOVER_MIN_WIDTH,
+    problem_hover_chord_gap = PROBLEM_HOVER_CHORD_GAP,
+    problem_hover_link_gap = PROBLEM_HOVER_LINK_GAP,
+    problem_hover_rule_pad = PROBLEM_HOVER_RULE_PAD,
+    problems_expanded_overhang = PROBLEMS_EXPANDED_OVERHANG,
+    problems_expanded_pad_top = PROBLEMS_EXPANDED_PAD_TOP,
+    problems_expanded_line = PROBLEMS_EXPANDED_LINE,
+    problems_expanded_button_gap = PROBLEMS_EXPANDED_BUTTON_GAP,
+    problems_expanded_pad_bottom = PROBLEMS_EXPANDED_PAD_BOTTOM,
+    problems_expanded_line_right = PROBLEMS_EXPANDED_LINE_RIGHT,
+    split_button_height = SPLIT_BUTTON_HEIGHT,
+    split_button_pad_x = SPLIT_BUTTON_PAD_X,
+    split_button_chevron_width = SPLIT_BUTTON_CHEVRON_WIDTH,
+    split_button_separator_inset = SPLIT_BUTTON_SEPARATOR_INSET,
+    quick_fix_header_height = QUICK_FIX_HEADER_HEIGHT,
+    quick_fix_header_pad_left = QUICK_FIX_HEADER_PAD_LEFT,
+    quick_fix_header_pad_right = QUICK_FIX_HEADER_PAD_RIGHT,
+    quick_fix_list_pad_x = QUICK_FIX_LIST_PAD_X,
+    quick_fix_list_pad_y = QUICK_FIX_LIST_PAD_Y,
+    quick_fix_row = QUICK_FIX_ROW,
+    quick_fix_row_inset = QUICK_FIX_ROW_INSET,
+    quick_fix_row_pad_x = QUICK_FIX_ROW_PAD_X,
+    quick_fix_footer_height = QUICK_FIX_FOOTER_HEIGHT,
+    quick_fix_footer_pad_x = QUICK_FIX_FOOTER_PAD_X,
+    quick_fix_preview_gap = QUICK_FIX_PREVIEW_GAP,
+    quick_fix_preview_pad_y = QUICK_FIX_PREVIEW_PAD_Y,
+    quick_fix_preview_pad_x = QUICK_FIX_PREVIEW_PAD_X,
+    quick_fix_preview_number_gap = QUICK_FIX_PREVIEW_NUMBER_GAP,
     completion_width = COMPLETION_WIDTH,
     completion_row = COMPLETION_ROW,
     completion_max_rows = COMPLETION_MAX_ROWS,
@@ -1227,12 +1830,33 @@ scaled_metrics!(
     git_commit_text_x = GIT_COMMIT_TEXT_X,
     history_filter_gap = HISTORY_FILTER_GAP,
     history_chip_gap = HISTORY_CHIP_GAP,
+    history_chip_x = HISTORY_CHIP_X,
+    history_chip_height = HISTORY_CHIP_HEIGHT,
+    history_chip_pad_left = HISTORY_CHIP_PAD_LEFT,
+    history_chip_pad_right = HISTORY_CHIP_PAD_RIGHT,
+    history_chip_icon_gap = HISTORY_CHIP_ICON_GAP,
+    history_chip_radius = HISTORY_CHIP_RADIUS,
     history_scope_max_width = HISTORY_SCOPE_MAX_WIDTH,
     history_rows_gap = HISTORY_ROWS_GAP,
-    blame_width = BLAME_WIDTH,
     blame_text_x = BLAME_TEXT_X,
+    blame_author_gap = BLAME_AUTHOR_GAP,
+    blame_text_end = BLAME_TEXT_END,
     blame_bar_x = BLAME_BAR_X,
     blame_bar_width = BLAME_BAR_WIDTH,
+    blame_wash_gap = BLAME_WASH_GAP,
+    filter_menu_width = FILTER_MENU_WIDTH,
+    filter_menu_top_gap = FILTER_MENU_TOP_GAP,
+    filter_menu_pad = FILTER_MENU_PAD,
+    filter_menu_field_height = FILTER_MENU_FIELD_HEIGHT,
+    filter_menu_field_pad_x = FILTER_MENU_FIELD_PAD_X,
+    filter_menu_field_gap = FILTER_MENU_FIELD_GAP,
+    filter_menu_row_height = FILTER_MENU_ROW_HEIGHT,
+    filter_menu_bottom_pad = FILTER_MENU_BOTTOM_PAD,
+    filter_menu_section_bottom_pad = FILTER_MENU_SECTION_BOTTOM_PAD,
+    filter_menu_section_height = FILTER_MENU_SECTION_HEIGHT,
+    filter_menu_section_font = FILTER_MENU_SECTION_FONT,
+    filter_menu_section_rule_gap = FILTER_MENU_SECTION_RULE_GAP,
+    filter_menu_section_indent = FILTER_MENU_SECTION_INDENT,
     diff_header_top = DIFF_HEADER_TOP,
     diff_header_height = DIFF_HEADER_HEIGHT,
     diff_header_check_x = DIFF_HEADER_CHECK_X,
@@ -1257,15 +1881,60 @@ scaled_metrics!(
     diff_collapsed_icon_x = DIFF_COLLAPSED_ICON_X,
     diff_card_gap = DIFF_CARD_GAP,
     diff_card_radius = DIFF_CARD_RADIUS,
+    git_tree_indent = GIT_TREE_INDENT,
+    git_folder_chevron_shift = GIT_FOLDER_CHEVRON_SHIFT,
+    git_folder_name_gap = GIT_FOLDER_NAME_GAP,
+    git_sync_row = GIT_SYNC_ROW,
+    git_sync_gap = GIT_SYNC_GAP,
+    git_sync_button_width = GIT_SYNC_BUTTON_WIDTH,
+    git_sync_right = GIT_SYNC_RIGHT,
+    git_sync_chip_x = GIT_SYNC_CHIP_X,
+    git_sync_dot_x = GIT_SYNC_DOT_X,
+    git_sync_text_x = GIT_SYNC_TEXT_X,
+    diff_wash_inset = DIFF_WASH_INSET,
+    diff_wash_edge = DIFF_WASH_EDGE,
+    diff_wash_radius = DIFF_WASH_RADIUS,
+    diff_word_radius = DIFF_WORD_RADIUS,
+    diff_revert_arrow_width = DIFF_REVERT_ARROW_WIDTH,
+    diff_revert_arrow_height = DIFF_REVERT_ARROW_HEIGHT,
+    merge_pane_header = MERGE_PANE_HEADER,
+    merge_button = MERGE_BUTTON,
+    merge_button_inset = MERGE_BUTTON_INSET,
+    merge_chevron_gap = MERGE_CHEVRON_GAP,
+    merge_wash_inset = MERGE_WASH_INSET,
+    merge_wash_radius = MERGE_WASH_RADIUS,
+    merge_text_x = MERGE_TEXT_X,
+    merge_left_number_right = MERGE_LEFT_NUMBER_RIGHT,
+    merge_arrow_center = MERGE_ARROW_CENTER,
+    merge_arrow_width = MERGE_ARROW_WIDTH,
+    merge_arrow_height = MERGE_ARROW_HEIGHT,
+    merge_bar = MERGE_BAR,
+    merge_resolved_line = MERGE_RESOLVED_LINE,
+    merge_mark_width = MERGE_MARK_WIDTH,
+    marker_chip_gap = MARKER_CHIP_GAP,
+    marker_chip_spacing = MARKER_CHIP_SPACING,
+    marker_chip_pad = MARKER_CHIP_PAD,
+    marker_chip_inset = MARKER_CHIP_INSET,
+    marker_chip_font = MARKER_CHIP_FONT,
+    marker_chip_radius = MARKER_CHIP_RADIUS,
     tree_badge_box = TREE_BADGE_BOX,
     tree_badge_dot = TREE_BADGE_DOT,
     tree_badge_font = TREE_BADGE_FONT,
     tree_badge_plus_font = TREE_BADGE_PLUS_FONT,
     sticky_shadow = STICKY_SHADOW,
+    jump_to_body_height = JUMP_TO_BODY_HEIGHT,
+    jump_to_body_lift = JUMP_TO_BODY_LIFT,
+    jump_to_disc = JUMP_TO_DISC,
+    jump_to_disc_gap = JUMP_TO_DISC_GAP,
     code_vision_height = CODE_VISION_HEIGHT,
     code_vision_font = CODE_VISION_FONT,
     code_vision_baseline = CODE_VISION_BASELINE,
     code_vision_gap = CODE_VISION_GAP,
+    code_vision_separator_top = CODE_VISION_SEPARATOR_TOP,
+    code_vision_separator_height = CODE_VISION_SEPARATOR_HEIGHT,
+    inlay_hint_gap_before = INLAY_HINT_GAP_BEFORE,
+    inlay_hint_gap_after = INLAY_HINT_GAP_AFTER,
+    inlay_hint_gap_parameter = INLAY_HINT_GAP_PARAMETER,
     whitespace_dot = WHITESPACE_DOT,
     folded_mark_cells = FOLDED_MARK_CELLS,
     folded_mark_radius = FOLDED_MARK_RADIUS,
@@ -1299,7 +1968,19 @@ scaled_metrics!(
     banner_button_gap = BANNER_BUTTON_GAP,
     banner_button_height = BANNER_BUTTON_HEIGHT,
     banner_button_pad_x = BANNER_BUTTON_PAD_X,
+    read_only_hint_height = READ_ONLY_HINT_HEIGHT,
+    read_only_hint_pad_left = READ_ONLY_HINT_PAD_LEFT,
+    read_only_hint_gap = READ_ONLY_HINT_GAP,
+    read_only_hint_pad_right = READ_ONLY_HINT_PAD_RIGHT,
+    read_only_hint_radius = READ_ONLY_HINT_RADIUS,
+    big_file_icon = BIG_FILE_ICON,
+    big_file_icon_gap = BIG_FILE_ICON_GAP,
+    big_file_line = BIG_FILE_LINE,
+    big_file_links_gap = BIG_FILE_LINKS_GAP,
+    big_file_link_pad_x = BIG_FILE_LINK_PAD_X,
     find_bar_right = FIND_BAR_RIGHT,
+    find_bar_detached_width = FIND_BAR_DETACHED_WIDTH,
+    find_bar_detached_right = FIND_BAR_DETACHED_RIGHT,
     find_bar_top = FIND_BAR_TOP,
     find_bar_row_gap = FIND_BAR_ROW_GAP,
     find_bar_pad_left = FIND_BAR_PAD_LEFT,
@@ -1328,6 +2009,43 @@ scaled_metrics!(
     scrollbar_thumb_min = SCROLLBAR_THUMB_MIN,
     popup_scrollbar_thumb = POPUP_SCROLLBAR_THUMB,
     ui_font_size = UI_FONT_SIZE,
+    tile_width = TILE_WIDTH,
+    tile_height = TILE_HEIGHT,
+    tile_gap = TILE_GAP,
+    tile_radius = TILE_RADIUS,
+    tile_pad = TILE_PAD,
+    tile_line = TILE_LINE,
+    tile_line_gap = TILE_LINE_GAP,
+    tiles_width = TILES_WIDTH,
+    empty_pane_top = EMPTY_PANE_TOP,
+    empty_pane_title_size = EMPTY_PANE_TITLE_SIZE,
+    empty_pane_title_gap = EMPTY_PANE_TITLE_GAP,
+    empty_pane_hint_gap = EMPTY_PANE_HINT_GAP,
+    recent_header_gap = RECENT_HEADER_GAP,
+    recent_header_inset = RECENT_HEADER_INSET,
+    recent_list_gap = RECENT_LIST_GAP,
+    recent_row_height = RECENT_ROW_HEIGHT,
+    recent_row_gap = RECENT_ROW_GAP,
+    recent_row_pad = RECENT_ROW_PAD,
+    start_list_width = START_LIST_WIDTH,
+    start_column_gap = START_COLUMN_GAP,
+    start_row = START_ROW,
+    start_list_icon_inset = START_LIST_ICON_INSET,
+    start_list_label_inset = START_LIST_LABEL_INSET,
+    start_title_size = START_TITLE_SIZE,
+    start_section_gap = START_SECTION_GAP,
+    start_tile_gap = START_TILE_GAP,
+    start_ws_row = START_WS_ROW,
+    start_ws_pad_x = START_WS_PAD_X,
+    start_ws_pad_top = START_WS_PAD_TOP,
+    start_ws_line = START_WS_LINE,
+    start_ws_row_gap = START_WS_ROW_GAP,
+    start_more = START_MORE,
+    start_more_right = START_MORE_RIGHT,
+    start_more_top = START_MORE_TOP,
+    start_top = START_TOP,
+    start_version_inset = START_VERSION_INSET,
+    start_version_bottom = START_VERSION_BOTTOM,
     status_bar_height = STATUS_BAR_HEIGHT,
     status_pad_x = STATUS_PAD_X,
     status_pad_right = STATUS_PAD_RIGHT,
@@ -1346,6 +2064,7 @@ scaled_metrics!(
     popup_shadow_blur = POPUP_SHADOW_BLUR,
     popup_shadow_offset_y = POPUP_SHADOW_OFFSET_Y,
     tooltip_pad_x = TOOLTIP_PAD_X,
+    tooltip_line_max_width = TOOLTIP_LINE_MAX_WIDTH,
     tooltip_pad_y = TOOLTIP_PAD_Y,
     tooltip_offset_y = TOOLTIP_OFFSET_Y,
     tooltip_line = TOOLTIP_LINE,
@@ -1391,31 +2110,94 @@ scaled_metrics!(
     menu_shortcut_gap = MENU_SHORTCUT_GAP,
     menu_separator_pad = MENU_SEPARATOR_PAD,
     menu_hint_height = MENU_HINT_HEIGHT,
+    menu_header_height = MENU_HEADER_HEIGHT,
+    menu_more_button = MENU_MORE_BUTTON,
+    menu_more_radius = MENU_MORE_RADIUS,
+    menu_dot = MENU_DOT,
+    menu_detail_gap = MENU_DETAIL_GAP,
+    menu_dot_slot = MENU_DOT_SLOT,
+    menu_more_gap = MENU_MORE_GAP,
+    search_menu_min_width = SEARCH_MENU_MIN_WIDTH,
     dialog_width = DIALOG_WIDTH,
+    dialog_top = DIALOG_TOP,
+    dialog_radius = DIALOG_RADIUS,
     dialog_pad = DIALOG_PAD,
     dialog_button_gap = DIALOG_BUTTON_GAP,
+    dialog_button_min_width = DIALOG_BUTTON_MIN_WIDTH,
+    dialog_button_pad_x = DIALOG_BUTTON_PAD_X,
+    dialog_title_font = DIALOG_TITLE_FONT,
     dialog_title_line = DIALOG_TITLE_LINE,
+    dialog_close_box = DIALOG_CLOSE_BOX,
     dialog_title_gap = DIALOG_TITLE_GAP,
+    dialog_message_line = DIALOG_MESSAGE_LINE,
     dialog_buttons_gap = DIALOG_BUTTONS_GAP,
+    dialog_check_top = DIALOG_CHECK_TOP,
+    dialog_field_gap = DIALOG_FIELD_GAP,
+    dialog_check_row = DIALOG_CHECK_ROW,
+    dialog_checkbox = DIALOG_CHECKBOX,
+    dialog_check_gap = DIALOG_CHECK_GAP,
     toast_width = TOAST_WIDTH,
-    toast_pad = TOAST_PAD,
     toast_gap = TOAST_GAP,
-    toast_margin = TOAST_MARGIN,
-    toast_radius = TOAST_RADIUS,
-    notification_pad = NOTIFICATION_PAD,
+    notification_pad_x = NOTIFICATION_PAD_X,
+    notification_pad_top = NOTIFICATION_PAD_TOP,
+    notification_pad_bottom = NOTIFICATION_PAD_BOTTOM,
+    notification_link_gap = NOTIFICATION_LINK_GAP,
+    notification_message_pad = NOTIFICATION_MESSAGE_PAD,
+    notification_card_inset = NOTIFICATION_CARD_INSET,
+    notification_radius = NOTIFICATION_RADIUS,
     notification_icon_gap = NOTIFICATION_ICON_GAP,
     notification_line = NOTIFICATION_LINE,
+    notification_card_pad_top = NOTIFICATION_CARD_PAD_TOP,
+    notification_meta_right = NOTIFICATION_META_RIGHT,
+    notification_time_font = NOTIFICATION_TIME_FONT,
+    notification_dot = NOTIFICATION_DOT,
+    notification_dot_right = NOTIFICATION_DOT_RIGHT,
+    notification_meta_width = NOTIFICATION_META_WIDTH,
+    notification_badge = NOTIFICATION_BADGE,
+    notification_badge_overhang = NOTIFICATION_BADGE_OVERHANG,
+    notification_badge_font = NOTIFICATION_BADGE_FONT,
     search_field_height = SEARCH_FIELD_HEIGHT,
     search_gap = SEARCH_GAP,
     search_row_height = SEARCH_ROW_HEIGHT,
     search_indent = SEARCH_INDENT,
+    search_tool_top = SEARCH_TOOL_TOP,
+    search_tool_chevron_x = SEARCH_TOOL_CHEVRON_X,
+    search_tool_field_x = SEARCH_TOOL_FIELD_X,
+    search_query_height = SEARCH_QUERY_HEIGHT,
+    search_filter_height = SEARCH_FILTER_HEIGHT,
+    search_field_gap = SEARCH_FIELD_GAP,
+    search_replace_all_gap = SEARCH_REPLACE_ALL_GAP,
+    search_counter_top = SEARCH_COUNTER_TOP,
+    search_counter_row = SEARCH_COUNTER_ROW,
+    search_sliders_button = SEARCH_SLIDERS_BUTTON,
+    search_results_top = SEARCH_RESULTS_TOP,
+    search_empty_lift = SEARCH_EMPTY_LIFT,
+    search_result_row = SEARCH_RESULT_ROW,
+    search_result_fill_inset = SEARCH_RESULT_FILL_INSET,
+    search_result_chevron_x = SEARCH_RESULT_CHEVRON_X,
+    search_result_header_indent = SEARCH_RESULT_HEADER_INDENT,
+    search_result_line_x = SEARCH_RESULT_LINE_X,
+    search_result_line_indent = SEARCH_RESULT_LINE_INDENT,
+    search_badge = SEARCH_BADGE,
+    search_badge_right = SEARCH_BADGE_RIGHT,
+    search_badge_font = SEARCH_BADGE_FONT,
+    search_menu_width = SEARCH_MENU_WIDTH,
+    search_menu_gap = SEARCH_MENU_GAP,
+    search_replace_all_pad_x = SEARCH_REPLACE_ALL_PAD_X,
+    search_menu_header = SEARCH_MENU_HEADER,
+    search_menu_check_x = SEARCH_MENU_CHECK_X,
+    search_menu_label_x = SEARCH_MENU_LABEL_X,
     tree_highlight_border = TREE_HIGHLIGHT_BORDER,
     settings_column_width = SETTINGS_COLUMN_WIDTH,
+    settings_column_inset = SETTINGS_COLUMN_INSET,
     settings_field_top = SETTINGS_FIELD_TOP,
     settings_field_height = SETTINGS_FIELD_HEIGHT,
     settings_scope_gap = SETTINGS_SCOPE_GAP,
     settings_scope_height = SETTINGS_SCOPE_HEIGHT,
     settings_scope_name_gap = SETTINGS_SCOPE_NAME_GAP,
+    settings_scope_chip_gap = SETTINGS_SCOPE_CHIP_GAP,
+    settings_tree_link_gap = SETTINGS_TREE_LINK_GAP,
+    settings_tree_link_pad = SETTINGS_TREE_LINK_PAD,
     settings_separator_gap = SETTINGS_SEPARATOR_GAP,
     settings_tree_width = SETTINGS_TREE_WIDTH,
     settings_tree_top = SETTINGS_TREE_TOP,
@@ -1692,6 +2474,10 @@ pub struct Theme {
     pub git_modified_bg: Hsla,
     pub git_deleted_bg: Hsla,
     pub git_blame_bg: Hsla,
+    // editor.gitDiff.background.conflict: the bar beside a conflicted
+    // file's marker blocks and the chips on their marker lines (the
+    // merge-editor lane, merge-20: `#9F680C`).
+    pub git_conflict_bg: Hsla,
     pub git_hunk_wash: Hsla,
     // diff.added / diff.deleted / diff.modified (text attributes): the
     // Changed Files tab's row washes; `diff.added` is `#14835E33`, the
@@ -1699,9 +2485,30 @@ pub struct Theme {
     pub diff_added_bg: Hsla,
     pub diff_deleted_bg: Hsla,
     pub diff_modified_bg: Hsla,
+    // diff.added.word / diff.deleted.word / diff.modified.word (text
+    // attributes, background): the changed words inside a change's rows,
+    // over its wash (M10 diff forms: `#0E4D94` in hunk-01 is
+    // `#0870E480` over the modified wash).
+    pub diff_added_word: Hsla,
+    pub diff_deleted_word: Hsla,
+    pub diff_modified_word: Hsla,
+    // diff.conflict (text attribute, background): a conflict's rows in the
+    // three-way view while no side is taken.
+    pub diff_conflict_bg: Hsla,
+    // diff.conflict.resolved / diff.added.resolved / diff.deleted.resolved /
+    // diff.modified.resolved (text attributes, `border.color`; their
+    // background is Transparent): the line around a change the result
+    // already holds.
+    pub diff_conflict_resolved: Hsla,
+    pub diff_added_resolved: Hsla,
+    pub diff_deleted_resolved: Hsla,
+    pub diff_modified_resolved: Hsla,
     // gitBranchTag.local.*: the Git tool's branch chip.
     pub git_branch_tag_border: Hsla,
     pub git_branch_tag_text: Hsla,
+    // gitBranchTag.remote.*: the upstream's chip in "Unsynced commits".
+    pub git_branch_tag_remote_border: Hsla,
+    pub git_branch_tag_remote_text: Hsla,
     // terminal.ansiColors.foreground.ansi* / terminal.ansiColors.background.ansi*:
     // the 16 ANSI colours as text and as a cell's background (M5), in xterm's
     // order: black, red, green, yellow, blue, magenta, cyan, white, then bright.
@@ -1763,6 +2570,16 @@ pub struct Theme {
     pub parameter_info_match_text: Hsla,
     pub rename_current_border: Hsla,
     pub rename_entries_bg: Hsla,
+    /// M10, the inline rename's pill after the line
+    /// (`editor.renamePostline.*`: its background, border and two texts).
+    pub rename_postline_bg: Hsla,
+    pub rename_postline_border: Hsla,
+    pub rename_postline_description: Hsla,
+    pub rename_postline_usages: Hsla,
+    /// M10, snippets: a session's tabstops framed in `snippet`'s border,
+    /// the current one in `snippet.selected`'s (textAttributes).
+    pub snippet_border: Hsla,
+    pub snippet_selected_border: Hsla,
     /// The breakpoint hint on the hovered gutter row: Fleet's red at 30.5 %
     /// (batch 13's gutter hover; no theme key names it, so
     /// `icon.background.red` with the opacity is a fit).
@@ -1786,11 +2603,23 @@ pub struct Theme {
     /// that, so the named key stands in, an estimate).
     pub settings_modified: Hsla,
     /// The `showShortcuts` overlay (ninth pass): a light pill with dark text,
-    /// `#B8B9B9` and `#090909` read off the shot; `shortcut.background` and
-    /// `shortcut.text` are the popup hints' colours and do not match, so
-    /// these have no key (estimate).
+    /// `#B8B9B9` and `#090909` in the shot, which are `toast.background`
+    /// (`#FFFFFFB1` over the island) and `toast.text` (M10 pass): Fleet's
+    /// `toast.*` keys colour this pill, not its notifications.
     pub shortcut_overlay_bg: Hsla,
     pub shortcut_overlay_text: Hsla,
+    /// M10 (start-forms): Fleet's shortcut tiles, on the editor's empty
+    /// pane and the startup page (`tileButton.off.*`; the probe read
+    /// `#303133` default, `#2C2D2F` hovered and `#28292B` pressed over the
+    /// island, which are these keys' values over `#18191B`).
+    pub tile_bg: Hsla,
+    /// `tileButton.off.border.default`: none in the dark themes, `#00000022`
+    /// in the light one (where the fill is clear).
+    pub tile_border: Hsla,
+    pub tile_bg_hovered: Hsla,
+    pub tile_bg_pressed: Hsla,
+    pub tile_text: Hsla,
+    pub tile_text_hint: Hsla,
     /// `editor.foldedMark.*`: the `{…}` box on a folded line.
     pub folded_mark_bg: Hsla,
     pub folded_mark_text: Hsla,
@@ -1845,6 +2674,11 @@ pub struct Theme {
     pub button_secondary_bg_hovered: Hsla,
     pub button_secondary_bg_pressed: Hsla,
     pub button_secondary_border: Hsla,
+    // button.secondary.border.disabled / button.secondary.text.disabled:
+    // a disabled secondary button is its border alone (the Git tool's
+    // Continue while conflicts are left, "Merge Simple Changes").
+    pub button_secondary_border_disabled: Hsla,
+    pub button_secondary_text_disabled: Hsla,
     pub button_secondary_text: Hsla,
     /// M8: a chord inside a secondary button (batch 13: the Run & Debug
     /// popup's "↩" and "⌥↩").
@@ -1905,6 +2739,16 @@ pub struct Theme {
     pub button_dangerous_bg: Hsla,
     pub button_dangerous_bg_hovered: Hsla,
     pub button_dangerous_text: Hsla,
+    // button.<kind>.focusBorder and .focusOutline: a focused button's 1 px
+    // inner border and the 2 px ring outside it (M10 pass, the confirm dialog)
+    pub button_primary_focus_border: Hsla,
+    pub button_primary_focus_outline: Hsla,
+    pub button_secondary_focus_border: Hsla,
+    pub button_secondary_focus_outline: Hsla,
+    pub button_dangerous_focus_border: Hsla,
+    pub button_dangerous_focus_outline: Hsla,
+    // popup.closeIcon.default: a popup's close cross (the confirm dialog's)
+    pub popup_close_icon: Hsla,
     // dropdown.*, checkbox.* (the Settings tool's controls)
     pub dropdown_bg: Hsla,
     pub dropdown_border: Hsla,
@@ -1917,6 +2761,11 @@ pub struct Theme {
     pub popup_goto_bg: Hsla,
     pub popup_footer_bg: Hsla,
     pub popup_footer_text: Hsla,
+
+    /// `banner.*` with the buttons' colours each style uses (M10, `banner.rs`).
+    pub banner: crate::banner::BannerColors,
+    /// M10: the problem cards' and quick fixes' buttons and preview washes.
+    pub fixes: crate::editor::problems::FixColors,
 
     syntax: HashMap<String, Syntax>,
 }
@@ -2032,6 +2881,7 @@ impl Theme {
             .filter_map(|k| Some((k.to_string(), attr(k)?)))
             .collect();
         let selection_attr = |key: &str| t.attributes(key).and_then(|a| a.background).map(to_hsla);
+        let border_attr = |key: &str| t.attributes(key).and_then(|a| a.border).map(to_hsla);
 
         Theme {
             name: t.name.clone(),
@@ -2119,8 +2969,29 @@ impl Theme {
                 Color::rgb(0x7A, 0x7F, 0x86),
             ),
             settings_modified: c("settings.modified.indicator", Color::rgb(0xCD, 0xA2, 0x61)),
-            shortcut_overlay_bg: to_hsla(Color::rgb(0xB8, 0xB9, 0xB9)),
-            shortcut_overlay_text: to_hsla(Color::rgb(0x09, 0x09, 0x09)),
+            shortcut_overlay_bg: c(
+                "toast.background",
+                Color::rgb(0xFF, 0xFF, 0xFF).with_alpha(0xB1),
+            ),
+            shortcut_overlay_text: c("toast.text", Color::rgb(0x09, 0x09, 0x09)),
+            tile_bg: c(
+                "tileButton.off.background.default",
+                text_primary.with_alpha(0x1B),
+            ),
+            tile_border: c("tileButton.off.border.default", transparent),
+            tile_bg_hovered: c(
+                "tileButton.off.background.hovered",
+                text_primary.with_alpha(0x16),
+            ),
+            tile_bg_pressed: c(
+                "tileButton.off.background.pressed",
+                text_primary.with_alpha(0x12),
+            ),
+            tile_text: c("tileButton.off.text.default", text_primary),
+            tile_text_hint: c(
+                "tileButton.off.text.hint.default",
+                text_primary.with_alpha(0x85),
+            ),
             // M8, batch 13: (85, 38, 47) on the island in sRGB (the mac shot
             // through its display profile; the sixth pass read #55262F),
             // `icon.background.red` at 30.5 %.
@@ -2234,12 +3105,35 @@ impl Theme {
             completion_match_text: c("completion.match.text", Color::rgb(0x8F, 0xBD, 0xFF)),
             completion_match_bg: c("completion.match.background", Color::TRANSPARENT),
             parameter_info_match_text: c("parameterInfo.match.text", Color::rgb(0x8F, 0xBD, 0xFF)),
-            rename_current_border: attr("editor.rename.current")
-                .and_then(|a| a.underline)
+            // Fleet writes this key as a border (`"border": {"color": …}`).
+            rename_current_border: border_attr("editor.rename.current")
                 .unwrap_or_else(|| to_hsla(Color::rgb(0x2A, 0x7D, 0xEB))),
             rename_entries_bg: attr("editor.rename.entries")
                 .and_then(|a| a.background)
                 .unwrap_or_else(|| to_hsla(Color::rgb(0x14, 0x83, 0x5E))),
+            rename_postline_bg: c(
+                "editor.renamePostline.background",
+                Color::rgb(0x18, 0x26, 0x3C),
+            ),
+            rename_postline_border: c("editor.renamePostline.border", Color::rgb(0x2A, 0x7D, 0xEB)),
+            rename_postline_description: c(
+                "editor.renamePostline.description.text",
+                Color::rgb(0xE0, 0xE1, 0xE4),
+            ),
+            rename_postline_usages: c(
+                "editor.renamePostline.usages.text",
+                Color::rgb(0x89, 0x8E, 0x94),
+            ),
+            snippet_border: to_hsla(
+                t.attributes("snippet")
+                    .and_then(|a| a.border)
+                    .unwrap_or(Color::rgb(0x7A, 0x7F, 0x86)),
+            ),
+            snippet_selected_border: to_hsla(
+                t.attributes("snippet.selected")
+                    .and_then(|a| a.border)
+                    .unwrap_or(Color::rgb(0x2A, 0x7D, 0xEB)),
+            ),
             git_added_text: c("editor.gitDiff.text.added", Color::rgb(0x69, 0xB0, 0x90)),
             git_modified_text: c("editor.gitDiff.text.modified", Color::rgb(0x71, 0xA3, 0xEF)),
             git_deleted_text: c("editor.gitDiff.text.deleted", Color::rgb(0xF8, 0x7C, 0x88)),
@@ -2260,6 +3154,10 @@ impl Theme {
                 "editor.gitDiff.background.blame",
                 Color::rgb(0x9F, 0x68, 0x0C),
             ),
+            git_conflict_bg: c(
+                "editor.gitDiff.background.conflict",
+                Color::rgb(0x9F, 0x68, 0x0C),
+            ),
             git_hunk_wash: c(
                 "editor.gitDiff.background.added",
                 Color::rgb(0x14, 0x83, 0x5E),
@@ -2271,8 +3169,29 @@ impl Theme {
                 .unwrap_or(to_hsla(Color::rgb(0xD7, 0x32, 0x51).with_alpha(0x33))),
             diff_modified_bg: selection_attr("diff.modified")
                 .unwrap_or(to_hsla(Color::rgb(0x08, 0x70, 0xE4).with_alpha(0x33))),
+            diff_added_word: selection_attr("diff.added.word")
+                .unwrap_or(to_hsla(Color::rgb(0x14, 0x83, 0x5E).with_alpha(0x80))),
+            diff_deleted_word: selection_attr("diff.deleted.word")
+                .unwrap_or(to_hsla(Color::rgb(0xD7, 0x32, 0x51).with_alpha(0x80))),
+            diff_modified_word: selection_attr("diff.modified.word")
+                .unwrap_or(to_hsla(Color::rgb(0x08, 0x70, 0xE4).with_alpha(0x80))),
+            diff_conflict_bg: selection_attr("diff.conflict")
+                .unwrap_or(to_hsla(Color::rgb(0x9F, 0x68, 0x0C).with_alpha(0x80))),
+            diff_conflict_resolved: border_attr("diff.conflict.resolved")
+                .unwrap_or(to_hsla(Color::rgb(0x9F, 0x68, 0x0C).with_alpha(0x80))),
+            diff_added_resolved: border_attr("diff.added.resolved")
+                .unwrap_or(to_hsla(Color::rgb(0x14, 0x83, 0x5E).with_alpha(0x80))),
+            diff_deleted_resolved: border_attr("diff.deleted.resolved")
+                .unwrap_or(to_hsla(Color::rgb(0xD7, 0x32, 0x51).with_alpha(0x80))),
+            diff_modified_resolved: border_attr("diff.modified.resolved")
+                .unwrap_or(to_hsla(Color::rgb(0x08, 0x70, 0xE4).with_alpha(0x80))),
             git_branch_tag_border: c("gitBranchTag.local.border", Color::rgb(0x4B, 0x8D, 0xEC)),
             git_branch_tag_text: c("gitBranchTag.local.text", Color::rgb(0x4B, 0x8D, 0xEC)),
+            git_branch_tag_remote_border: c(
+                "gitBranchTag.remote.border",
+                Color::rgb(0xB1, 0x74, 0xD9),
+            ),
+            git_branch_tag_remote_text: c("gitBranchTag.remote.text", Color::rgb(0xB1, 0x74, 0xD9)),
             terminal_fg: ansi_palette(&t, &ANSI_FOREGROUND),
             terminal_bg: ansi_palette(&t, &ANSI_BACKGROUND),
             scroll_to_bottom: [
@@ -2391,6 +3310,14 @@ impl Theme {
                 text_primary.with_alpha(0x26),
             ),
             button_secondary_border: c("button.secondary.border.default", transparent),
+            button_secondary_border_disabled: c(
+                "button.secondary.border.disabled",
+                text_primary.with_alpha(0x1C),
+            ),
+            button_secondary_text_disabled: c(
+                "button.secondary.text.disabled",
+                text_primary.with_alpha(0x59),
+            ),
             button_secondary_text: c("button.secondary.text.default", text_primary),
             button_secondary_text_hint: c(
                 "button.secondary.text.hint",
@@ -2475,16 +3402,41 @@ impl Theme {
             drag_border_highlight: c("dragAndDrop.border.highlight", Color::rgb(0x2A, 0x7D, 0xEB)),
             button_dangerous_bg: c(
                 "button.dangerous.background.default",
-                Color::rgb(0xC9, 0x4F, 0x4F),
+                Color::rgb(0xD7, 0x32, 0x51),
             ),
             button_dangerous_bg_hovered: c(
                 "button.dangerous.background.hovered",
-                Color::rgb(0xB3, 0x45, 0x45),
+                Color::rgb(0xC7, 0x2C, 0x49),
             ),
             button_dangerous_text: c(
                 "button.dangerous.text.default",
                 Color::rgb(0xFF, 0xFF, 0xFF),
             ),
+            button_primary_focus_border: c(
+                "button.primary.focusBorder",
+                Color::rgb(0x18, 0x19, 0x1B),
+            ),
+            button_primary_focus_outline: c(
+                "button.primary.focusOutline",
+                Color::rgb(0x08, 0x70, 0xE4),
+            ),
+            button_secondary_focus_border: c(
+                "button.secondary.focusBorder",
+                Color::rgb(0x2A, 0x7D, 0xEB),
+            ),
+            button_secondary_focus_outline: c(
+                "button.secondary.focusOutline",
+                Color::rgb(0x22, 0x42, 0x71),
+            ),
+            button_dangerous_focus_border: c(
+                "button.dangerous.focusBorder",
+                Color::rgb(0x18, 0x19, 0x1B),
+            ),
+            button_dangerous_focus_outline: c(
+                "button.dangerous.focusOutline",
+                Color::rgb(0xD7, 0x32, 0x51),
+            ),
+            popup_close_icon: c("popup.closeIcon.default", text_primary.with_alpha(0x43)),
             dropdown_bg: c("dropdown.background.default", text_primary.with_alpha(0x16)),
             dropdown_border: c("dropdown.border.default", Color::rgb(0x3E, 0x41, 0x47)),
             dropdown_text: c("dropdown.text.default", text_primary),
@@ -2504,6 +3456,8 @@ impl Theme {
                 bg_secondary,
             ),
             popup_footer_text: c("popup.footer.text", text_primary.with_alpha(0x85)),
+            banner: crate::banner::BannerColors::from_theme(&t),
+            fixes: crate::editor::problems::FixColors::from_theme(&t),
             syntax,
         }
         .with_transparent_fallbacks(transparent)

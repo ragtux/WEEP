@@ -18,6 +18,11 @@ use weep_lsp::markup::Line;
 use weep_lsp::TextChange;
 use weep_search::fuzzy_match;
 
+/// M10: the `data` of a completion item that is a snippet tabstop's choice.
+const SNIPPET_CHOICE: &str = "weep/snippet-choice";
+/// M10: the `data` of a completion item that is one of the file's snippets.
+pub(super) const SNIPPET_DEF: &str = "weep/snippet";
+
 /// One completion the server offered, with its edit already in WEEP's
 /// char offsets (the workspace knows the server's position encoding).
 #[derive(Clone, Debug)]
@@ -59,13 +64,13 @@ pub struct SignaturePopup {
 }
 
 pub struct HoverPopup {
-    lines: Vec<Line>,
+    pub(super) lines: Vec<Line>,
     /// The char the popup sits over.
     anchor: usize,
     /// The symbol's range, when the server gave one: the pointer may rest
     /// anywhere in it without closing the popup.
     range: Option<Range<usize>>,
-    from_mouse: bool,
+    pub(super) from_mouse: bool,
 }
 
 /// What the view keeps for Smart Mode.
@@ -75,12 +80,20 @@ pub struct SmartState {
     pub on: bool,
     completion_triggers: Vec<char>,
     signature_triggers: Vec<char>,
-    completion: Option<CompletionPopup>,
+    pub(super) completion: Option<CompletionPopup>,
     signature: Option<SignaturePopup>,
-    hover: Option<HoverPopup>,
-    /// The quick fixes fetched for the expanded problem: its index, titles.
-    pub(super) fixes: Option<(usize, Vec<String>)>,
-    fixes_for: Option<usize>,
+    pub(super) hover: Option<HoverPopup>,
+    /// The quick fixes fetched for the expanded problem and (M10) the
+    /// hovered one: each problem's index and titles, the primary first.
+    pub(super) fixes: Vec<(usize, Vec<String>)>,
+    /// The problems the fixes were asked for (M9: the problem itself, not
+    /// its index alone, which names another problem once a fix is applied).
+    fixes_for: Vec<FixKey>,
+    /// M10: the quick fixes popup (`editor/problems.rs`).
+    pub(super) quick_fixes: Option<super::problems::QuickFixPopup>,
+    /// M10: where the expanded card's chevron was last laid out (window
+    /// coordinates), for the popup it opens.
+    pub(super) chevron: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// `show-documentation` toggled the pane; it stays for later popups.
     docs_wanted: bool,
     auto_epoch: u64,
@@ -89,6 +102,27 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+}
+
+/// What says which problem a card's fixes belong to: its place in the list
+/// with its range and words. After the problems change (a fix applied, an
+/// edit, the server's next answer) the same index may hold another problem,
+/// or the same one elsewhere, whose fixes must be asked for again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FixKey {
+    index: usize,
+    range: Range<usize>,
+    message: String,
+}
+
+impl FixKey {
+    pub(super) fn of(problems: &[crate::document::Problem], index: usize) -> Option<FixKey> {
+        problems.get(index).map(|p| FixKey {
+            index,
+            range: p.range.clone(),
+            message: p.message.clone(),
+        })
+    }
 }
 
 fn is_word(c: char) -> bool {
@@ -123,8 +157,8 @@ impl EditorView {
         self.smart.signature_triggers = signature_triggers;
         if !on {
             self.close_smart_popups(cx);
-            self.smart.fixes = None;
-            self.smart.fixes_for = None;
+            self.smart.fixes.clear();
+            self.smart.fixes_for.clear();
         }
         cx.notify();
     }
@@ -141,7 +175,41 @@ impl EditorView {
         if !self.smart.on {
             return;
         }
+        self.open_completions(candidates, version, is_incomplete, explicit, cx);
+    }
+
+    /// M10: the file's snippets alone in the popup, for a view no server
+    /// serves (Ctrl+Space, or a word typed): Fleet lists its own snippets
+    /// so while Smart Mode is off or starting.
+    pub fn show_snippet_completions(&mut self, explicit: bool, cx: &mut Context<Self>) {
+        let version = self.version(cx);
+        self.open_completions(Vec::new(), version, false, explicit, cx);
+    }
+
+    /// The popup over `candidates` and the file's snippets (as rows matched
+    /// by their prefix, after the server's on equal scores).
+    fn open_completions(
+        &mut self,
+        mut candidates: Vec<Candidate>,
+        version: u64,
+        is_incomplete: bool,
+        explicit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // The snippets are matched by a typed prefix: with no word before
+        // the caret only Ctrl+Space lists them (a space typed in a comment,
+        // where the server answers nothing, opened all of them; M10
+        // walkthrough).
         let caret = self.caret(cx);
+        let word_typed = self.with_buffer(cx, |_, b| {
+            caret > 0 && b.char_at(caret - 1).is_some_and(is_word)
+        });
+        if explicit || word_typed {
+            candidates.extend(self.snippet_candidates(cx));
+        }
+        if candidates.is_empty() {
+            return;
+        }
         // The word starts where the items' edits begin, else at the last
         // non-word char before the caret.
         let start_at_version = candidates
@@ -201,6 +269,48 @@ impl EditorView {
         cx.notify();
     }
 
+    /// M10: a snippet tabstop's choices in the completion popup, each
+    /// replacing the tabstop's text (`range`), with or without a server.
+    pub(super) fn show_snippet_choices(
+        &mut self,
+        choices: Vec<String>,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let version = self.version(cx);
+        let candidates = choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, choice)| Candidate {
+                item: CompletionItem {
+                    label: choice.clone(),
+                    kind: Some(CompletionItemKind::VALUE),
+                    sort_text: Some(format!("{i:05}")),
+                    insert_text: Some(choice),
+                    data: Some(serde_json::Value::String(SNIPPET_CHOICE.into())),
+                    ..Default::default()
+                },
+                replace: Some(range.clone()),
+                additional: Vec::new(),
+            })
+            .collect();
+        self.smart.completion = Some(CompletionPopup {
+            candidates,
+            start: range.start,
+            version,
+            is_incomplete: false,
+            filtered: Vec::new(),
+            selected: 0,
+            scroll_top: 0,
+            tui_scroll: crate::skin::RowScroll::default(),
+            docs: None,
+            docs_for: None,
+            docs_shown: false,
+        });
+        self.refilter_completions(cx);
+        cx.notify();
+    }
+
     /// The resolved documentation of a completion item, for the pane.
     pub fn set_completion_docs(&mut self, ix: usize, lines: Vec<Line>, cx: &mut Context<Self>) {
         if let Some(popup) = self.smart.completion.as_mut() {
@@ -248,9 +358,11 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The quick fixes the server offers for a problem (its index).
+    /// The quick fixes the server offers for a problem (its index), the
+    /// primary first.
     pub fn set_fixes(&mut self, problem: usize, titles: Vec<String>, cx: &mut Context<Self>) {
-        self.smart.fixes = Some((problem, titles));
+        self.smart.fixes.retain(|(p, _)| *p != problem);
+        self.smart.fixes.push((problem, titles));
         cx.notify();
     }
 
@@ -274,32 +386,35 @@ impl EditorView {
         self.smart.completion = None;
         self.smart.signature = None;
         self.smart.hover = None;
+        self.smart.quick_fixes = None;
         cx.notify();
-    }
-
-    /// The caret's top-left corner in window coordinates (the quick-fix
-    /// menu opens there).
-    pub fn caret_window_point(&mut self, window: &mut Window, cx: &mut App) -> Point<Pixels> {
-        let caret = self.caret(cx);
-        let bounds = self.char_bounds(caret, true, window, cx);
-        self.last_bounds.origin + bounds.origin
     }
 
     // ---- keys ------------------------------------------------------------------
 
     pub(super) fn smart_move_up(&mut self, a: &MoveUp, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.complete_step(-1, cx) {
+        // M9: an open macro expansion scrolls by the arrows and the pages.
+        if self.scroll_macro_expansion(-1, false, cx) {
+            return;
+        }
+        if !self.quick_fix_step(-1, cx) && !self.complete_step(-1, cx) {
             self.move_up(a, w, cx);
         }
     }
 
     pub(super) fn smart_move_down(&mut self, a: &MoveDown, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.complete_step(1, cx) {
+        if self.scroll_macro_expansion(1, false, cx) {
+            return;
+        }
+        if !self.quick_fix_step(1, cx) && !self.complete_step(1, cx) {
             self.move_down(a, w, cx);
         }
     }
 
     pub(super) fn smart_page_up(&mut self, a: &PageUp, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_macro_expansion(-1, true, cx) {
+            return;
+        }
         let rows = cx.global::<Metrics>().completion_max_rows as isize;
         if !self.complete_step(-rows, cx) {
             self.page_up(a, w, cx);
@@ -307,6 +422,9 @@ impl EditorView {
     }
 
     pub(super) fn smart_page_down(&mut self, a: &PageDown, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_macro_expansion(1, true, cx) {
+            return;
+        }
         let rows = cx.global::<Metrics>().completion_max_rows as isize;
         if !self.complete_step(rows, cx) {
             self.page_down(a, w, cx);
@@ -314,13 +432,16 @@ impl EditorView {
     }
 
     pub(super) fn smart_newline(&mut self, a: &Newline, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.accept_completion(cx) {
+        if !self.quick_fix_accept(cx) && !self.accept_completion(cx) {
             self.newline(a, w, cx);
         }
     }
 
+    /// Tab: the completion popup's item first, then a snippet session's
+    /// next tabstop, then the snippet whose prefix ends at the caret
+    /// (Fleet's `insert-snippet`), then the indent.
     pub(super) fn smart_tab(&mut self, a: &Tab, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.accept_completion(cx) {
+        if !self.accept_completion(cx) && !self.snippet_step(true, cx) && !self.expand_prefix(cx) {
             self.tab(a, w, cx);
         }
     }
@@ -328,6 +449,14 @@ impl EditorView {
     /// Escape closes the completion popup first, then the others, then
     /// does what it always did.
     pub(super) fn smart_cancel(&mut self, a: &Cancel, w: &mut Window, cx: &mut Context<Self>) {
+        // M9: the macro expansion goes first.
+        if self.close_macro_expansion(cx) {
+            return;
+        }
+        // M10: the quick fixes popup.
+        if self.close_quick_fixes(cx) {
+            return;
+        }
         if self.smart.completion.take().is_some() {
             cx.notify();
             return;
@@ -340,6 +469,10 @@ impl EditorView {
         }
         if self.interline.is_some() {
             cx.emit(EditorEvent::CloseInterline);
+            return;
+        }
+        // M10: a snippet session ends before the carets go back to one.
+        if self.end_snippet(cx) {
             return;
         }
         self.cancel(a, w, cx);
@@ -381,6 +514,13 @@ impl EditorView {
         };
         let candidate = popup.candidates[f.ix].clone();
         let item = &candidate.item;
+        // M10: a snippet's choice goes to every occurrence of its tabstop.
+        if item.data.as_ref().and_then(|d| d.as_str()) == Some(SNIPPET_CHOICE)
+            && self.accept_snippet_choice(&item.label, cx)
+        {
+            cx.notify();
+            return true;
+        }
         let caret = self.caret(cx);
         let range = match &candidate.replace {
             Some(r) => self.adjust_range(r.clone(), popup.version, cx),
@@ -404,12 +544,19 @@ impl EditorView {
                 .clone()
                 .unwrap_or_else(|| item.label.clone()),
         };
-        let (text, select) = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
-            let plain = weep_lsp::snippet::plain(&raw);
-            (plain.text, plain.select)
-        } else {
-            (raw, None)
-        };
+        // M10: a snippet runs a session on its tabstops (`editor/snippet.rs`).
+        let (text, select, expansion) =
+            if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
+                let own = item.data.as_ref().and_then(|d| d.as_str()) == Some(SNIPPET_DEF);
+                let expansion = self.expand_completion_snippet(&raw, own, cx);
+                (
+                    expansion.text.clone(),
+                    expansion.first_stop(),
+                    Some(expansion),
+                )
+            } else {
+                (raw, None, None)
+            };
         let mut edits: Vec<(Range<usize>, String)> = vec![(range.clone(), text.clone())];
         // Chars inserted before the word by the additional edits move it.
         let mut shift: isize = 0;
@@ -422,6 +569,16 @@ impl EditorView {
         }
         self.replace_ranges(edits, cx);
         let base = (range.start as isize + shift).max(0) as usize;
+        if let Some(expansion) = expansion {
+            if self.start_completion_snippet(base, expansion, cx) {
+                self.after_move(cx);
+                cx.emit(EditorEvent::Accepted {
+                    command: item.command.clone(),
+                });
+                cx.notify();
+                return true;
+            }
+        }
         let (s, e) = match select {
             Some(sel) => (base + sel.start, base + sel.end),
             None => {
@@ -446,6 +603,16 @@ impl EditorView {
     /// parameter info.
     pub(super) fn smart_typed(&mut self, text: &str, cx: &mut Context<Self>) {
         if !self.smart.on {
+            // M10: without a server, a word typed brings the file's snippets
+            // up after the same delay (an open popup refilters on the edit).
+            let word = text.chars().last().is_some_and(is_word);
+            if word
+                && !self.read_only
+                && self.smart.completion.is_none()
+                && !self.snippet_defs(cx).is_empty()
+            {
+                self.schedule_auto_completion(cx);
+            }
             return;
         }
         let Some(c) = text.chars().last() else { return };
@@ -478,18 +645,30 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.smart.auto_epoch == epoch
-                    && this.smart.on
-                    && this.smart.completion.is_none()
-                {
-                    cx.emit(EditorEvent::Completion { explicit: false });
+                if this.smart.auto_epoch == epoch && this.smart.completion.is_none() {
+                    if this.smart.on {
+                        cx.emit(EditorEvent::Completion { explicit: false });
+                    } else {
+                        this.show_snippet_completions(false, cx);
+                    }
                 }
             });
         }));
     }
 
+    /// M10: Undo and Redo close the completion popup and drop an auto
+    /// popup still waiting (Fleet's: Ctrl+Z on the typed prefix took it and
+    /// the popup, `fixes/c4041.png`).
+    pub(super) fn smart_after_history(&mut self) {
+        self.smart.completion = None;
+        self.smart.auto_epoch += 1;
+    }
+
     pub(super) fn smart_after_edit(&mut self, cx: &mut Context<Self>) {
         self.smart.hover = None;
+        self.smart.quick_fixes = None;
+        // M9: the expansion was of the text before the edit.
+        self.macro_expansion = None;
         if self.smart.completion.is_some() {
             self.refilter_completions(cx);
             let gone = self
@@ -514,6 +693,7 @@ impl EditorView {
     }
 
     pub(super) fn smart_after_move(&mut self, cx: &mut Context<Self>) {
+        self.smart.quick_fixes = None;
         if self.smart.hover.as_ref().is_some_and(|h| !h.from_mouse) {
             self.smart.hover = None;
         }
@@ -538,7 +718,9 @@ impl EditorView {
     /// Matches the typed prefix against the items (the Goto matcher), best
     /// first; the server's order breaks ties through `sortText`.
     fn refilter_completions(&mut self, cx: &mut Context<Self>) {
-        let caret = self.caret(cx);
+        // A selection (a snippet's choice) is replaced, so the prefix ends
+        // where it starts.
+        let caret = self.selection_range(cx).start.min(self.caret(cx));
         let Some(popup) = self.smart.completion.as_mut() else {
             return;
         };
@@ -649,8 +831,8 @@ impl EditorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.smart.pointer_epoch == epoch
-                    && this.problem_hovered.is_none()
                     && this.smart.completion.is_none()
+                    && this.smart.quick_fixes.is_none()
                 {
                     cx.emit(EditorEvent::Hover {
                         offset,
@@ -663,7 +845,7 @@ impl EditorView {
 
     /// The char under a window position, from the row and a monospace
     /// column (an estimate on a wrapped row), `None` outside the text.
-    fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+    pub(super) fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
         let bounds = self.last_bounds;
         if !bounds.contains(&position) {
             return None;
@@ -714,7 +896,7 @@ impl EditorView {
 
     /// A char's cell, relative to the editor element's origin, or with
     /// `caret` the caret's before it (inlay hints may be between the two).
-    fn char_bounds(
+    pub(super) fn char_bounds(
         &mut self,
         offset: usize,
         caret: bool,
@@ -767,16 +949,40 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
-        if !self.smart.on {
+        // M10: a snippet's choices use the completion popup with no server.
+        if !self.smart.on && self.smart.completion.is_none() {
             return out;
         }
-        // The expanded problem's fixes are fetched once per problem.
+        // The expanded problem's fixes are fetched once per problem, and
+        // again when the problem at its index is another one; M10: the
+        // hovered problem's too, for its card's links.
         let expanded = self.expanded_problem(cx);
-        if expanded != self.smart.fixes_for {
-            self.smart.fixes_for = expanded;
-            self.smart.fixes = None;
-            if let Some(ix) = expanded {
-                cx.emit(EditorEvent::ProblemFixes(ix));
+        let problems = self.problems(cx);
+        let mut wanted: Vec<FixKey> = expanded
+            .and_then(|ix| FixKey::of(&problems, ix))
+            .into_iter()
+            .collect();
+        if self.problem_tooltip_shown {
+            if let Some(key) = self
+                .problem_hovered
+                .and_then(|ix| FixKey::of(&problems, ix))
+            {
+                if !wanted.contains(&key) {
+                    wanted.push(key);
+                }
+            }
+        }
+        if self.smart.on {
+            self.smart.fixes_for.retain(|k| wanted.contains(k));
+            let kept = self.smart.fixes_for.clone();
+            self.smart
+                .fixes
+                .retain(|(ix, _)| kept.iter().any(|k| k.index == *ix));
+            for key in wanted {
+                if !self.smart.fixes_for.contains(&key) {
+                    cx.emit(EditorEvent::ProblemFixes(key.index));
+                    self.smart.fixes_for.push(key);
+                }
             }
         }
         let theme = cx.global::<Theme>().clone();
@@ -795,8 +1001,11 @@ impl EditorView {
             if self.smart.signature.is_some() {
                 out.extend(self.render_signature_tui(&theme, m, bounds, cell, window, cx));
             }
-            if self.smart.hover.is_some() {
+            if self.smart.hover.is_some() && !self.problem_card_shown() {
                 out.extend(self.render_hover_tui(&theme, m, bounds, cell, window, cx));
+            }
+            if self.smart.quick_fixes.is_some() {
+                out.extend(self.render_quick_fixes_tui(&theme, m, bounds, cell, window, cx));
             }
             return out;
         }
@@ -809,14 +1018,26 @@ impl EditorView {
         if self.smart.signature.is_some() {
             out.extend(self.render_signature(&theme, &m, bounds, lh, window, cx));
         }
-        if self.smart.hover.is_some() {
+        // M10: over a problem the documentation is in the problem's card.
+        if self.smart.hover.is_some() && !self.problem_card_shown() {
             out.extend(self.render_hover(&theme, &m, bounds, lh, window, cx));
+        }
+        if self.smart.quick_fixes.is_some() {
+            out.extend(self.render_quick_fixes(&theme, &m, bounds, lh, window, cx));
         }
         out
     }
 
+    /// Whether the pointer's problem card is up (the documentation on hover
+    /// goes into it, M10).
+    fn problem_card_shown(&self) -> bool {
+        self.problem_tooltip_shown
+            && self.problem_hovered.is_some()
+            && self.smart.hover.as_ref().is_some_and(|h| h.from_mouse)
+    }
+
     /// A popup frame in `popup.*` colours at an element-relative position.
-    fn frame(theme: &Theme, m: &Metrics, at: Point<Pixels>) -> gpui::Div {
+    pub(super) fn frame(theme: &Theme, m: &Metrics, at: Point<Pixels>) -> gpui::Div {
         div()
             .absolute()
             .left(at.x)
@@ -838,7 +1059,7 @@ impl EditorView {
     }
 
     /// Above the anchor's row when there is room, else under it.
-    fn place_above(
+    pub(super) fn place_above(
         anchor: Bounds<Pixels>,
         height: Pixels,
         element: Bounds<Pixels>,
@@ -1055,7 +1276,7 @@ impl EditorView {
 
     /// Markdown lines as elements: code in the editor face, a rule as a
     /// separator, prose wrapped.
-    fn markup_lines(lines: &[Line], theme: &Theme, m: &Metrics) -> Vec<AnyElement> {
+    pub(super) fn markup_lines(lines: &[Line], theme: &Theme, m: &Metrics) -> Vec<AnyElement> {
         lines
             .iter()
             .map(|line| {
@@ -1818,6 +2039,33 @@ mod nav_chain_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fixes_belong_to_a_problem_not_to_its_index() {
+        use super::FixKey;
+        use crate::document::{Problem, Severity};
+        use std::ops::Range;
+        let problem = |range: Range<usize>, message: &str| Problem {
+            range,
+            message: message.into(),
+            severity: Severity::Warning,
+            unused: false,
+            deprecated: false,
+            diagnostic: None,
+        };
+        let before = [
+            problem(10..14, "itoa is outdated"),
+            problem(30..36, "semver is outdated"),
+        ];
+        // The first fixed: the second is now the first.
+        let after = [problem(31..37, "semver is outdated")];
+        assert_ne!(FixKey::of(&before, 0), FixKey::of(&after, 0));
+        assert_eq!(FixKey::of(&before, 0), FixKey::of(&before, 0));
+        // The same words elsewhere: its fixes' edits are for the old place.
+        let moved = [problem(12..16, "itoa is outdated")];
+        assert_ne!(FixKey::of(&before, 0), FixKey::of(&moved, 0));
+        assert_eq!(FixKey::of(&after, 1), None);
     }
 
     #[test]

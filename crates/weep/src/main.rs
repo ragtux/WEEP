@@ -12,44 +12,60 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod annotations; // M9: what other lanes hand the editor to draw
 mod assets;
 mod attach_popup; // M8: attach to process (agent E)
+mod banner; // M10: the banner.* bands (the history lane)
 mod breakpoints;
 mod breakpoints_tool;
+mod cargo_tool; // M9: the Cargo tool (the cargo lane)
+mod coverage; // M9: the Coverage tool (the cargo lane)
 mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
 mod debugger;
 mod dialog;
 mod diff_view;
+mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod document;
 mod drag_ghost;
 mod editor;
 mod empty_state;
+mod file_states; // M10: gone, read-only and big files as Fleet shows them
 mod file_tree;
 mod find;
+mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history lane)
 mod git_tool;
 mod goto;
+mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
 mod jump_to;
 mod keymap;
 mod layout;
 mod list_popup;
+mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
 mod notifications;
 mod popup;
 mod run_icons;
 mod run_popup;
 mod run_tool;
+mod rust_tools; // M9: what the seven tools share
 mod scrollbar;
 mod search_tool;
 mod settings;
 mod settings_schema;
 mod settings_view;
 mod skin;
+mod snapshots_tool; // M10: the Snapshots tool (the history lane)
+mod snippets; // M10: the snippets `insert-snippet` lists
+mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
+mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod terminal;
+mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
 mod toolbar;
+mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
 mod usages;
 mod workspace;
@@ -347,6 +363,13 @@ fn attach_parent_console() {
 fn main() {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_parent_console();
+    // M9: WEEP as its own test helper (`weep_run::testing`: cargo runs it
+    // around a test binary, or as `RUSTDOC`, where there is no shell script).
+    // It answers only to the helper's flag or variable; else WEEP goes on.
+    let helper_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = weep_run::testing::helper_main(&helper_args) {
+        std::process::exit(code);
+    }
     // Before anything starts a child process.
     weep_run::restore_sigchld();
     let args = parse_args();
@@ -366,6 +389,7 @@ fn main() {
                 })
             }),
     };
+    let given = !args.paths.is_empty() || args.scratch;
     let (root, open) = workspace::resolve_args(&args.paths);
     let scratch = args.scratch;
     let window_size = args.size.unwrap_or((1280., 800.));
@@ -376,8 +400,14 @@ fn main() {
             settings::init(overrides, cx);
             settings::watch(cx);
             workspace::closing::init(cx);
+            // M10: the app ends where WEEP says: the startup page may take
+            // the last window's place (`start_page::last_workspace_closed`).
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
+            start_page::init(cx);
             breakpoints::BreakpointStore::init(cx);
             debugger::Debugger::init(cx);
+            // M9: the last coverage run's lines, for the gutter and the table.
+            annotations::CoverageStore::init(cx);
             if let Err(e) = cx.text_system().add_fonts(assets::fonts()) {
                 eprintln!("weep: could not register the bundled fonts: {e}");
             }
@@ -414,11 +444,41 @@ fn main() {
                 KeyBinding::new("backspace", actions::PopupBackspace, Some("Popup")),
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
+                // M10: the empty pane's recent files.
+                KeyBinding::new("up", actions::PopupUp, Some("EmptyPane")),
+                KeyBinding::new("down", actions::PopupDown, Some("EmptyPane")),
+                KeyBinding::new("enter", actions::PopupConfirm, Some("EmptyPane")),
+                // M10: the startup page's rows and its field.
+                KeyBinding::new("up", actions::PopupUp, Some("StartPage")),
+                KeyBinding::new("down", actions::PopupDown, Some("StartPage")),
+                KeyBinding::new("enter", actions::PopupConfirm, Some("StartPage")),
+                KeyBinding::new("escape", actions::PopupCancel, Some("StartPage")),
             ]);
             if cfg!(target_os = "macos") {
                 mac_app_menu(cx);
             }
-            open_workspace_window(root, open, scratch, window_size, cx);
+            // M10: Fleet's start: what the command line names, else the last
+            // session's workspaces (`restoreWorkspacesOnStartup`), else the
+            // startup page.
+            let restore = cx
+                .global::<settings::AppSettings>()
+                .settings
+                .restore_workspaces_on_startup();
+            match start_page::startup(given, restore, layout::Layout::session()) {
+                start_page::Startup::Given => {
+                    open_workspace_window(root, open, scratch, window_size, cx)
+                }
+                start_page::Startup::Restore(roots) => {
+                    for root in roots {
+                        open_workspace_window(root, Vec::new(), false, window_size, cx);
+                    }
+                }
+                start_page::Startup::StartPage => {
+                    let (w, h) = window_size;
+                    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+                    start_page::open(Some(bounds), cx);
+                }
+            }
             cx.activate(true);
         });
 }

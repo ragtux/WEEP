@@ -1,0 +1,25 @@
+{
+  "name": "search-tool",
+  "about": "M10 (Linux): the Search tool in the left panel (its tab beside Files), empty, with 'Record' typed and after Enter; then Goto with the characters other editors use as mode prefixes typed alone (':', '#', '@', '>', '/') to see whether Fleet's Goto switches on any of them.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "both": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["move", 88, 56], ["click"], ["wait", 1200], ["shot", "empty"],
+      ["type", "Record"], ["wait", 2000], ["shot", "typed"],
+      ["key", "enter"], ["wait", 2000], ["shot", "entered"],
+      ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", ":"], ["wait", 1200], ["shot", "prefix-colon"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", "#"], ["wait", 1200], ["shot", "prefix-hash"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", "@"], ["wait", 1200], ["shot", "prefix-at"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", ">"], ["wait", 1200], ["shot", "prefix-gt"], ["key", "escape"], ["wait", 500],
+      ["key", "ctrl+k"], ["wait", 1000], ["type", "/"], ["wait", 1200], ["shot", "prefix-slash"], ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "scans": [
+    {"name": "panel column (x=150)", "axis": "y", "at": 150, "from": 36, "to": 400, "edges": ["field top", "field bottom"]}
+  ],
+  "samples": []
+}

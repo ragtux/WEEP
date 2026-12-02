@@ -8,11 +8,16 @@
 //! - [`grep`]: `find-in-path` and `replace-in-path` over the same walk, with
 //!   the Search tool's toggles (match case, words, regex), its file mask and
 //!   path scope, and its result limit (Fleet stores 100).
+//! - [`tool`]: what the Search tool shows of the results: Fleet's counter
+//!   words, a row per match (grouped by folder on request), the part of a
+//!   long line a row shows, and the query history behind Alt+Up.
 
 pub mod files;
 pub mod fuzzy;
 pub mod grep;
+pub mod tool;
 
 pub use files::FileIndex;
 pub use fuzzy::{fuzzy_match, FuzzyMatch};
 pub use grep::{match_chars, FileMatches, GrepOptions, GrepQuery, LineMatch, Results};
+pub use tool::{counter, match_window, result_rows, QueryHistory, ResultRow};

@@ -1,0 +1,373 @@
+//! M10 (start-forms): the editor's empty pane in Fleet's form
+//! (`docs/fleet-probe.md`, "M10 forms: start-forms"). Three shortcut tiles
+//! (`tileButton.*`) with the keymap's chords, over "No recent files" and its
+//! hint, or over "Recent Files": the recent files as rows, the first one
+//! selected, Up and Down to move and Enter to open while the pane has the
+//! focus. The column sits 10 under the island's top and 30 % down what is
+//! left. The tui skin keeps its own welcome (`render_tui_welcome`).
+
+use super::{display_path, Workspace};
+use crate::actions::{PopupConfirm, PopupDown, PopupUp};
+use crate::assets::{file_icon, icon};
+use crate::theme::{metrics::RECENT_MAX_ROWS, Metrics, Theme};
+use gpui::{div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, TextOverflow};
+use std::path::{Path, PathBuf};
+
+/// Fleet's three tiles: the action's id (its chord from the keymap) and the
+/// label (`editor-empty-tiles.png`).
+pub const EDITOR_TILES: [(&str, &str); 3] = [
+    ("goto/everything", "Go To..."),
+    ("goto/action", "Actions..."),
+    ("new-file", "New File..."),
+];
+
+/// The recent files the list shows: newest first, once each, those still
+/// on disk (`exists`), at most `max`.
+pub fn recent_rows(recent: &[PathBuf], exists: impl Fn(&Path) -> bool, max: usize) -> Vec<PathBuf> {
+    let mut rows: Vec<PathBuf> = Vec::new();
+    for path in recent {
+        if rows.len() == max {
+            break;
+        }
+        if !rows.contains(path) && exists(path) {
+            rows.push(path.clone());
+        }
+    }
+    rows
+}
+
+/// The selection after Up (`-1`) or Down (`+1`) in a list of `len` rows:
+/// it stops at either end, as Fleet's lists do.
+pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (selected as isize + delta).clamp(0, len as isize - 1) as usize
+}
+
+/// `text` cut in two at its middle char: Fleet shortens a path in the
+/// middle ("/tmp/claude-1000/-home-…rately-long-workspace-name/.gitignore").
+pub fn split_middle(text: &str) -> (&str, &str) {
+    let half = text.chars().count() / 2;
+    let at = text.char_indices().nth(half).map_or(text.len(), |(i, _)| i);
+    text.split_at(at)
+}
+
+/// `text` on one line, shortened in the middle with "..." when it does not
+/// fit: its halves shrink alike, the first losing its end, the second its
+/// start.
+pub fn middle_truncated(text: &str, color: gpui::Hsla) -> Div {
+    let (head, tail) = split_middle(text);
+    let half = |t: &str, overflow: TextOverflow| {
+        div()
+            .min_w_0()
+            .flex_shrink()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_overflow(overflow)
+            .child(t.to_string())
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .text_color(color)
+        .child(half(head, TextOverflow::Truncate("...".into())))
+        .child(half(tail, TextOverflow::TruncateStart("".into())))
+}
+
+/// A tile: a hint line (the chord, or an icon on the startup page) over the
+/// label, Fleet's `tileButton.off.*` colours.
+pub fn tile(
+    id: ElementId,
+    hint: gpui::AnyElement,
+    label: &str,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(m.tile_height))
+        .px(px(m.tile_pad))
+        .py(px(m.tile_pad))
+        .flex()
+        .flex_col()
+        .gap(px(m.tile_line_gap))
+        .rounded(px(m.tile_radius))
+        .bg(theme.tile_bg)
+        .relative()
+        // The border over the fill, not in the layout: the text stays 16
+        // in whether a theme draws one (light) or not (dark).
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(m.tile_radius))
+                .border_1()
+                .border_color(theme.tile_border),
+        )
+        .hover(|s| s.bg(theme.tile_bg_hovered))
+        .active(|s| s.bg(theme.tile_bg_pressed))
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .child(div().h(px(m.tile_line)).flex().items_center().child(hint))
+        .child(
+            div()
+                .h(px(m.tile_line))
+                .flex()
+                .items_center()
+                .text_color(theme.tile_text)
+                .child(SharedString::from(label.to_string())),
+        )
+}
+
+impl Workspace {
+    fn empty_pane_rows(&self) -> Vec<PathBuf> {
+        recent_rows(&self.recent, |p| p.is_file(), RECENT_MAX_ROWS)
+    }
+
+    /// The body of a split with no tab, Fleet's branch.
+    pub(super) fn render_empty_pane(
+        &self,
+        p: usize,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> Div {
+        let rows = self.empty_pane_rows();
+        let selected = self.panes[p]
+            .recent_selected
+            .min(rows.len().saturating_sub(1));
+        let entity = cx.entity();
+        let tiles = div()
+            .w(px(m.tiles_width))
+            .flex()
+            .gap(px(m.tile_gap))
+            .children(EDITOR_TILES.iter().map(|(action, label)| {
+                let chord = crate::keymap::hint_for(cx, action).unwrap_or_default();
+                let action = *action;
+                tile(
+                    ElementId::Name(format!("empty-tile-{action}").into()),
+                    div()
+                        .text_color(theme.tile_text_hint)
+                        .child(chord)
+                        .into_any_element(),
+                    label,
+                    theme,
+                    m,
+                )
+                .w(px(m.tile_width))
+                .flex_shrink_0()
+                .on_click(move |_, window, cx| {
+                    if let Some(action) = crate::keymap::action_for(action) {
+                        window.dispatch_action(action, cx);
+                    }
+                })
+            }));
+        let below = if rows.is_empty() {
+            div()
+                .pt(px(m.empty_pane_title_gap))
+                .pl(px(m.tile_pad))
+                .flex()
+                .flex_col()
+                .gap(px(m.empty_pane_hint_gap))
+                .child(
+                    div()
+                        .h(px(m.empty_panel_title_line))
+                        .flex()
+                        .items_center()
+                        .text_size(px(m.empty_pane_title_size))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child("No recent files"),
+                )
+                .child(
+                    div()
+                        .h(px(m.empty_panel_text_line))
+                        .flex()
+                        .items_center()
+                        .text_color(theme.text_secondary)
+                        .child("Search files with 'Goto' or create a new file"),
+                )
+        } else {
+            div()
+                .w(px(m.tiles_width))
+                .pt(px(m.recent_header_gap))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(m.empty_panel_text_line))
+                        .pl(px(m.recent_header_inset))
+                        .flex()
+                        .items_center()
+                        .text_color(theme.text_secondary)
+                        .child("Recent Files"),
+                )
+                .child(div().h(px(m.recent_list_gap)))
+                .child(div().flex().flex_col().gap(px(m.recent_row_gap)).children(
+                    rows.into_iter().enumerate().map(|(ix, path)| {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let entity = entity.clone();
+                        let open = path.clone();
+                        div()
+                            .id(ElementId::NamedInteger("empty-recent".into(), ix as u64))
+                            .h(px(m.recent_row_height))
+                            .px(px(m.recent_row_pad))
+                            .flex()
+                            .items_center()
+                            .gap(px(m.popup_row_icon_gap))
+                            .rounded(px(m.popup_row_radius))
+                            .cursor_pointer()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .when(ix == selected, |d| d.bg(theme.list_bg_focused))
+                            .when(ix != selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                            .child(icon(file_icon(&name), m.icon_size, theme.icon_secondary))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(theme.text_primary)
+                                    .child(name),
+                            )
+                            .child(middle_truncated(
+                                &display_path(&path),
+                                theme.list_text_secondary,
+                            ))
+                            .on_click(move |_, _, cx| {
+                                let open = open.clone();
+                                entity.update(cx, |this, cx| {
+                                    this.active_pane = p;
+                                    this.panes[p].recent_selected = 0;
+                                    this.open_path(open, false, cx);
+                                    this.focus_active_editor(cx);
+                                });
+                            })
+                    }),
+                ))
+        };
+        let (up, down, enter) = (entity.clone(), entity.clone(), entity);
+        // 10 from the island's top, then 30 % of what is left above the
+        // column and 70 % under it (`EMPTY_PANE_TOP`).
+        let mut above = div();
+        above.style().flex_grow = Some(crate::theme::metrics::EMPTY_PANE_TOP_SHARE);
+        above.style().flex_shrink = Some(1.);
+        above.style().flex_basis = Some(px(0.).into());
+        let mut under = div();
+        under.style().flex_grow = Some(1. - crate::theme::metrics::EMPTY_PANE_TOP_SHARE);
+        under.style().flex_shrink = Some(1.);
+        under.style().flex_basis = Some(px(0.).into());
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .key_context("EmptyPane")
+            .on_action(move |_: &PopupUp, _, cx| {
+                up.update(cx, |this, cx| this.step_recent(p, -1, cx))
+            })
+            .on_action(move |_: &PopupDown, _, cx| {
+                down.update(cx, |this, cx| this.step_recent(p, 1, cx))
+            })
+            .on_action(move |_: &PopupConfirm, _, cx| {
+                enter.update(cx, |this, cx| this.open_recent(p, cx))
+            })
+            .pt(px(m.empty_pane_top))
+            .flex()
+            .flex_col()
+            .items_center()
+            .overflow_hidden()
+            .child(above)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .child(tiles)
+                    .child(below),
+            )
+            .child(under)
+    }
+
+    fn step_recent(&mut self, p: usize, delta: isize, cx: &mut Context<Self>) {
+        let len = self.empty_pane_rows().len();
+        if let Some(pane) = self.panes.get_mut(p) {
+            pane.recent_selected = step_selection(pane.recent_selected, delta, len);
+            cx.notify();
+        }
+    }
+
+    fn open_recent(&mut self, p: usize, cx: &mut Context<Self>) {
+        let rows = self.empty_pane_rows();
+        let Some(pane) = self.panes.get(p) else {
+            return;
+        };
+        let Some(path) = rows.get(pane.recent_selected.min(rows.len().saturating_sub(1))) else {
+            return;
+        };
+        self.active_pane = p;
+        self.panes[p].recent_selected = 0;
+        self.open_path(path.clone(), false, cx);
+        self.focus_active_editor(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_rows_skip_missing_and_repeated_files() {
+        let recent: Vec<PathBuf> = [
+            "/a/one.rs",
+            "/a/gone.rs",
+            "/a/one.rs",
+            "/a/two.rs",
+            "/a/three.rs",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let exists = |p: &Path| !p.ends_with("gone.rs");
+        assert_eq!(
+            recent_rows(&recent, exists, 10),
+            vec![
+                PathBuf::from("/a/one.rs"),
+                PathBuf::from("/a/two.rs"),
+                PathBuf::from("/a/three.rs")
+            ]
+        );
+        assert_eq!(recent_rows(&recent, exists, 2).len(), 2);
+        assert!(recent_rows(&[], exists, 10).is_empty());
+    }
+
+    #[test]
+    fn a_path_splits_at_its_middle_char() {
+        assert_eq!(split_middle("/ab/cd"), ("/ab", "/cd"));
+        assert_eq!(split_middle("añb"), ("a", "ñb"));
+        assert_eq!(split_middle(""), ("", ""));
+    }
+
+    #[test]
+    fn the_selection_stops_at_either_end() {
+        assert_eq!(step_selection(0, -1, 3), 0);
+        assert_eq!(step_selection(0, 1, 3), 1);
+        assert_eq!(step_selection(2, 1, 3), 2);
+        assert_eq!(step_selection(5, -1, 3), 2);
+        assert_eq!(step_selection(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn the_tiles_are_fleets() {
+        let labels: Vec<&str> = EDITOR_TILES.iter().map(|(_, l)| *l).collect();
+        assert_eq!(labels, ["Go To...", "Actions...", "New File..."]);
+        for (id, _) in EDITOR_TILES {
+            assert!(crate::keymap::action_for(id).is_some(), "{id}");
+        }
+    }
+}

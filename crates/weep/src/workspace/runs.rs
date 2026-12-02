@@ -16,6 +16,38 @@ use crate::run_popup::{GutterClick, GutterRunRow, RunPopup, RunPopupEvent};
 use crate::run_tool::{RunView, RunViewEvent};
 use weep_run::{Command, RunConfig, RunFile};
 
+/// What `run/rerun` and `run/stop` act on (M9: the Tests tool has a run of
+/// its own beside the run tabs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunTarget {
+    /// The Tests tool's run.
+    Tests,
+    /// The run tab the bottom panel shows.
+    ShownRun,
+    /// The latest run tab, shown or not.
+    LastRun,
+    /// Nothing that ran: `run/rerun` runs in context instead.
+    None,
+}
+
+/// Which it is. The Tests tool comes first while it has the keyboard and
+/// can do what is asked (`tests_focused`); then the shown run tab; then the
+/// Tests tool when a panel shows it (`tests_shown`, also only when it can);
+/// then the latest run tab, if the action wants one.
+fn run_target(tests_focused: bool, run_shown: bool, tests_shown: bool, any_run: bool) -> RunTarget {
+    if tests_focused {
+        RunTarget::Tests
+    } else if run_shown {
+        RunTarget::ShownRun
+    } else if tests_shown {
+        RunTarget::Tests
+    } else if any_run {
+        RunTarget::LastRun
+    } else {
+        RunTarget::None
+    }
+}
+
 /// What a gutter run icon stands for.
 #[derive(Clone)]
 enum IconTarget {
@@ -101,6 +133,10 @@ impl Workspace {
     /// allow parallel runs). Whether it has a command; a notification says
     /// why not.
     pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
+        // M9: a test configuration the Tests tool runs itself (the tests lane).
+        if self.run_as_tests(config, cx) {
+            return true;
+        }
         let env_file = Self::settings(cx)
             .run_environment_file()
             .map(|f| self.root.join(f));
@@ -173,6 +209,8 @@ impl Workspace {
         cx.subscribe(&view, |this, _, event: &RunViewEvent, cx| match event {
             RunViewEvent::Exited(_) => cx.notify(),
             RunViewEvent::DebugRestart(session) => this.restart_debug_session(session.clone(), cx),
+            // M9: the cargo lane's (`workspace/cargo.rs`).
+            RunViewEvent::ApplyFix(request) => this.apply_compiler_fix(request.clone(), cx),
         })
         .detach();
         let id = self.next_run;
@@ -551,17 +589,48 @@ impl Workspace {
     /// `run/rerun` (Ctrl+Alt+R): the shown run tab's command again in the
     /// same tab (batch 11), else the last run.
     pub(super) fn rerun(&mut self, _: &Rerun, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_run(cx) {
-            view.update(cx, |v, cx| v.restart(None, cx));
-            cx.notify();
-            return;
+        // M9: the Tests tool's run when that is what the user is at.
+        let tests = self.rust_tools.tests.clone();
+        let (focused, shown) = self.tests_tool_at(window, cx);
+        let can = tests.read(cx).can_rerun();
+        let target = run_target(
+            focused && can,
+            self.active_run(cx).is_some(),
+            shown && can,
+            !self.runs.is_empty(),
+        );
+        match target {
+            RunTarget::Tests => tests.update(cx, |t, cx| t.rerun(cx)),
+            RunTarget::ShownRun => {
+                if let Some(view) = self.active_run(cx) {
+                    view.update(cx, |v, cx| v.restart(None, cx));
+                    cx.notify();
+                }
+            }
+            RunTarget::LastRun => {
+                if let Some((id, view)) = self.runs.last().cloned() {
+                    view.update(cx, |v, cx| v.restart(None, cx));
+                    self.show_run_tab(id, cx);
+                }
+            }
+            RunTarget::None => self.run_in_context(&RunInContext, window, cx),
         }
-        if let Some((id, view)) = self.runs.last().cloned() {
-            view.update(cx, |v, cx| v.restart(None, cx));
-            self.show_run_tab(id, cx);
-            return;
-        }
-        self.run_in_context(&RunInContext, window, cx);
+    }
+
+    /// Whether the Tests tool has the keyboard, and whether it is the tab
+    /// an open panel shows.
+    fn tests_tool_at(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let focused = self
+            .rust_tools
+            .tests
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let shown = self
+            .panels
+            .iter()
+            .any(|p| p.open && p.tools.get(p.active).map(|t| t.tool) == Some(Tool::Tests));
+        (focused, shown)
     }
 
     /// `stop-run-configurations`: every running process.
@@ -574,14 +643,32 @@ impl Workspace {
         for (_, view) in &self.runs {
             view.update(cx, |v, cx| v.stop(cx));
         }
+        // M9: a test run is a running configuration too.
+        self.rust_tools.tests.update(cx, |t, cx| t.stop(cx));
         cx.notify();
     }
 
     /// `run/stop`: the shown run tab's process.
-    pub(super) fn run_stop(&mut self, _: &RunStop, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_run(cx) {
-            view.update(cx, |v, cx| v.stop(cx));
-            cx.notify();
+    pub(super) fn run_stop(&mut self, _: &RunStop, window: &mut Window, cx: &mut Context<Self>) {
+        // M9: the Tests tool's run when that is what the user is at.
+        let tests = self.rust_tools.tests.clone();
+        let (focused, shown) = self.tests_tool_at(window, cx);
+        let running = tests.read(cx).running();
+        let target = run_target(
+            focused && running,
+            self.active_run(cx).is_some(),
+            shown && running,
+            false,
+        );
+        match target {
+            RunTarget::Tests => tests.update(cx, |t, cx| t.stop(cx)),
+            RunTarget::ShownRun => {
+                if let Some(view) = self.active_run(cx) {
+                    view.update(cx, |v, cx| v.stop(cx));
+                    cx.notify();
+                }
+            }
+            RunTarget::LastRun | RunTarget::None => {}
         }
     }
 
@@ -591,5 +678,24 @@ impl Workspace {
             view.update(cx, |v, cx| v.stop(cx));
         }
         self.runs.retain(|(rid, _)| *rid != id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M9: `run/rerun` and `run/stop` between the Tests tool and the run tabs.
+    #[test]
+    fn rerun_and_stop_go_to_what_the_user_is_at() {
+        // The Tests tool has the keyboard: its run, whatever else shows.
+        assert_eq!(run_target(true, true, true, true), RunTarget::Tests);
+        // A run tab shows and the Tests tool is elsewhere, unfocused.
+        assert_eq!(run_target(false, true, true, true), RunTarget::ShownRun);
+        // Only the Tests tool shows (the editor has the keyboard).
+        assert_eq!(run_target(false, false, true, true), RunTarget::Tests);
+        // Neither shows: the latest run tab, else nothing.
+        assert_eq!(run_target(false, false, false, true), RunTarget::LastRun);
+        assert_eq!(run_target(false, false, false, false), RunTarget::None);
     }
 }

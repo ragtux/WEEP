@@ -1,0 +1,86 @@
+[
+  {
+    "prefixes": ["fn"],
+    "body": "fn ${1:name}(${2}) -> ${3:()} {\n\t${0:todo!()}\n}",
+    "key": "function",
+    "description": "Function with a return type"
+  },
+  {
+    "prefixes": ["pfn"],
+    "body": "pub fn ${1:name}(${2}) -> ${3:()} {\n\t${0:todo!()}\n}",
+    "key": "publicFunction",
+    "description": "Public function"
+  },
+  {
+    "prefixes": ["struct"],
+    "body": "#[derive(${1|Debug,Clone,Debug\\, Clone,Debug\\, Clone\\, PartialEq|})]\npub struct ${2:Name} {\n\t${3:field}: ${4:Type},\n}",
+    "key": "struct",
+    "description": "Struct with a derive to pick"
+  },
+  {
+    "prefixes": ["enum"],
+    "body": "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum ${1:Name} {\n\t${2:First},\n\t${3:Second},\n}",
+    "key": "enum",
+    "description": "Enum of plain variants"
+  },
+  {
+    "prefixes": ["impl"],
+    "body": "impl ${1:Type} {\n\t$0\n}",
+    "key": "impl",
+    "description": "Inherent impl block"
+  },
+  {
+    "prefixes": ["implfor"],
+    "body": "impl ${1:Trait} for ${2:Type} {\n\t$0\n}",
+    "key": "implTrait",
+    "description": "Trait impl block"
+  },
+  {
+    "prefixes": ["newtype"],
+    "body": "pub struct ${1:Meters}(pub ${2:f64});\n\nimpl From<$2> for $1 {\n\tfn from(value: $2) -> Self {\n\t\t$1(value)\n\t}\n}\n$0",
+    "key": "newtype",
+    "description": "Newtype with a From impl (linked tabstops)"
+  },
+  {
+    "prefixes": ["match"],
+    "body": "match ${1:value} {\n\t${2:Some(v)} => ${3:v},\n\t${4:_} => ${5:todo!()},\n}",
+    "key": "match",
+    "description": "Match with two arms"
+  },
+  {
+    "prefixes": ["whilelet"],
+    "body": "while let ${1:Some(item)} = ${2:iter.next()} {\n\t$0\n}",
+    "key": "whileLet",
+    "description": "Loop while a pattern matches"
+  },
+  {
+    "prefixes": ["tests"],
+    "body": "#[cfg(test)]\nmod tests {\n\tuse super::*;\n\n\t#[test]\n\tfn ${1:works}() {\n\t\t$0\n\t}\n}",
+    "key": "testsModule",
+    "description": "Test module with one test"
+  },
+  {
+    "prefixes": ["dbg"],
+    "body": "dbg!(${TM_SELECTED_TEXT:${1:expr}})",
+    "key": "dbg",
+    "description": "dbg! around the selection"
+  },
+  {
+    "prefixes": ["eprintln"],
+    "body": "eprintln!(\"${1:$TM_FILENAME_BASE}: {${2:value}:?}\");",
+    "key": "eprintln",
+    "description": "Debug print to stderr, tagged with the file"
+  },
+  {
+    "prefixes": ["const"],
+    "body": "const ${1:NAME}: ${2:usize} = ${3:0};",
+    "key": "const",
+    "description": "Constant"
+  },
+  {
+    "prefixes": ["moddoc"],
+    "body": "//! ${1:${TM_FILENAME_BASE/(.*)/${1:/capitalize}/}}: $0",
+    "key": "moduleDoc",
+    "description": "Module doc comment named after the file"
+  }
+]

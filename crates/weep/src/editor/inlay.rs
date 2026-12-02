@@ -5,11 +5,24 @@
 //!
 //! The order at a column is: what ends there, the hints of the text before
 //! (types), the hints of the text after (parameter names), what starts
-//! there. The caret at that column is before the first of them when that
-//! one is the text before's, else after the last: `x|: i32`, `k: |1`.
+//! there. The caret at that column is before all of them, as Fleet draws it:
+//! `x|: i32`, `f(|k: 1)`.
+//!
+//! Fleet spaces a hint from the code by pixels, not cells (M10 forms:
+//! inlay-forms). Each such gap is one more char of the hint's text, a
+//! [`PAD`], whose glyph [`pad_layout`] makes as wide as the gap once the
+//! line is shaped; every x then still comes from the one shaped line. Where
+//! the map counts cells (the carets' goals, wrapping, the guides) a hint is
+//! [`LineHint::width`] cells: its chars without the pads, and the pads'
+//! pixels in cells.
 
 use super::*;
+use gpui::{LineLayout, ShapedGlyph, ShapedRun};
 use weep_lsp::inlay::{Hint, Side};
+
+/// The char a pixel gap is shaped as, before its glyph is made the gap's
+/// width: a space, which every editor font has as one glyph of its own.
+pub(super) const PAD: char = ' ';
 
 /// What a cursor's goal columns count, hints included: the cells of the
 /// carets' display rows, or those of their whole rows, as carets are added
@@ -21,17 +34,57 @@ pub(super) enum Goals {
     Segments,
 }
 
+/// The pixel gaps beside hints, and the cell they are counted in: before
+/// and after a hint of the text before it (a type), after one of the text
+/// after it (a parameter's name). All none on the tui grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Pads {
+    pub(super) before: f32,
+    pub(super) after: f32,
+    pub(super) parameter: f32,
+    pub(super) cell: f32,
+}
+
+impl Pads {
+    /// The gaps of `side`'s hints, before and after.
+    fn of(&self, side: Side) -> (f32, f32) {
+        if self.cell <= 0. {
+            return (0., 0.);
+        }
+        match side {
+            Side::Previous => (self.before, self.after),
+            Side::Next => (0., self.parameter),
+        }
+    }
+}
+
 /// A hint on its row, as it is drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct LineHint {
     row: usize,
     /// The char column it is at.
     column: usize,
     side: Side,
-    /// Its label with a space for each padding.
+    /// Its label with a space for each padding, and a [`PAD`] for each gap.
     text: String,
-    /// The columns it takes (a char each, as the map counts the text's).
-    cells: usize,
+    /// The pixel gaps before and after its label (each a [`PAD`] in `text`
+    /// when not zero).
+    pads: (f32, f32),
+    /// The cells it takes as drawn: its chars but the pads, and the pads'
+    /// pixels in cells.
+    width: f32,
+}
+
+impl LineHint {
+    /// The whole cells it takes, for wrapping and room.
+    fn cells(&self) -> usize {
+        cells_of(self.width)
+    }
+}
+
+/// Whole cells for a width in cells (a hair of rounding left out).
+fn cells_of(width: f32) -> usize {
+    (width - 1e-3).ceil().max(0.) as usize
 }
 
 /// A view's hints, sorted by row, column and side.
@@ -43,17 +96,24 @@ pub(super) struct Hints {
 
 /// A hint's text in at most `room` columns: its label is cut short with
 /// `…` when it or the room asks for it, or `None` with no room for that.
+/// A hint of the text before it that the server pads on its left reads
+/// `: label`, as Fleet draws a chain's type and a closing brace's name
+/// (M10 forms: inlay-forms), unless its label has the colon already.
 fn hint_text(hint: &Hint, room: usize) -> Option<String> {
-    let padding = usize::from(hint.padding_left) + usize::from(hint.padding_right);
+    let colon = hint.padding_left && hint.side == Side::Previous && !hint.label.starts_with(':');
+    let left = match (colon, hint.padding_left) {
+        (true, _) => ": ",
+        (false, true) => " ",
+        (false, false) => "",
+    };
+    let padding = left.chars().count() + usize::from(hint.padding_right);
     let room = room.saturating_sub(padding).min(INLAY_HINT_MAX_CHARS);
     let len = hint.label.chars().count();
     if len > room && room < 2 {
         return None;
     }
     let mut text = String::with_capacity(hint.label.len() + padding);
-    if hint.padding_left {
-        text.push(' ');
-    }
+    text.push_str(left);
     if len > room {
         text.extend(hint.label.chars().take(room - 1));
         text.push('…');
@@ -67,13 +127,15 @@ fn hint_text(hint: &Hint, room: usize) -> Option<String> {
 }
 
 impl Hints {
-    /// The document's hints in `buffer`. Where lines wrap at `wrap_cols`,
-    /// the hints that stay on one display row with a char take at most a
-    /// third of it on either side, so they fit there with the char.
+    /// The document's hints in `buffer`, `pads` beside them. Where lines
+    /// wrap at `wrap_cols`, the hints that stay on one display row with a
+    /// char take at most a third of it on either side, so they fit there
+    /// with the char.
     pub(super) fn new(
         hints: &[Hint],
         buffer: &Buffer,
         wrap_cols: Option<usize>,
+        pads: Pads,
         color: Hsla,
     ) -> Hints {
         let most = wrap_cols.map_or(usize::MAX, |cols| cols / 3);
@@ -84,19 +146,35 @@ impl Hints {
             if previous.is_none_or(|p| (p.offset, p.side) != (hint.offset, hint.side)) {
                 room = most;
             }
-            let Some(text) = hint_text(hint, room) else {
+            let (before, after) = pads.of(hint.side);
+            let gaps = if pads.cell > 0. {
+                (before + after) / pads.cell
+            } else {
+                0.
+            };
+            let Some(label) = hint_text(hint, room.saturating_sub(cells_of(gaps))) else {
                 continue;
             };
-            let cells = text.chars().count();
-            room -= cells;
+            let width = label.chars().count() as f32 + gaps;
+            let mut text = String::with_capacity(label.len() + 2);
+            if before > 0. {
+                text.push(PAD);
+            }
+            text.push_str(&label);
+            if after > 0. {
+                text.push(PAD);
+            }
             let at = buffer.offset_to_point(hint.offset);
-            list.push(LineHint {
+            let line_hint = LineHint {
                 row: at.row,
                 column: at.column,
                 side: hint.side,
                 text,
-                cells,
-            });
+                pads: (before, after),
+                width,
+            };
+            room = room.saturating_sub(line_hint.cells());
+            list.push(line_hint);
         }
         Hints {
             list: Arc::new(list),
@@ -172,59 +250,62 @@ pub(super) fn selection_on_row(
     })
 }
 
-/// How many of `hints` are before the caret at `column`.
+/// How many of `hints` are before the caret at `column`: those of the
+/// columns before it (the caret is before the hints at its own).
 fn hints_before_caret(hints: &[LineHint], column: usize) -> usize {
-    let first = hints.partition_point(|h| h.column < column);
-    match hints.get(first) {
-        Some(h) if h.column == column && h.side == Side::Next => {
-            hints.partition_point(|h| h.column <= column)
-        }
-        _ => first,
-    }
+    hints.partition_point(|h| h.column < column)
 }
 
-fn cells(hints: &[LineHint]) -> usize {
-    hints.iter().map(|h| h.cells).sum()
+fn width(hints: &[LineHint]) -> f32 {
+    hints.iter().map(|h| h.width).sum()
+}
+
+/// Cells as a goal counts them: the nearest whole one.
+fn goal_cell(cells: f32) -> usize {
+    cells.round().max(0.) as usize
 }
 
 /// The column of cells the caret at char column `column` is drawn at, on a
-/// display row that starts at char column `start` and shows `hints`.
+/// display row that starts at char column `start` and shows `hints` (the
+/// nearest whole cell where pixel gaps make it fall between two).
 fn caret_cell(hints: &[LineHint], start: usize, column: usize) -> usize {
-    column.saturating_sub(start) + cells(&hints[..hints_before_caret(hints, column)])
+    let shift = width(&hints[..hints_before_caret(hints, column)]);
+    goal_cell(column.saturating_sub(start) as f32 + shift)
 }
 
 /// The char column at a column of cells (a hint's cells are its column):
 /// `caret_cell` the other way. It may be past the row's end.
 fn column_at_cell(hints: &[LineHint], start: usize, cell: usize) -> usize {
-    let mut shift = 0;
+    let mut shift = 0.;
     for hint in hints {
-        let from = hint.column.saturating_sub(start) + shift;
-        if cell < from {
+        let from = hint.column.saturating_sub(start) as f32 + shift;
+        if cell < goal_cell(from) {
             break;
         }
-        if cell <= from + hint.cells {
+        if cell <= goal_cell(from + hint.width) {
             return hint.column;
         }
-        shift += hint.cells;
+        shift += hint.width;
     }
-    start + cell - shift
+    start + goal_cell(cell as f32 - shift)
 }
 
 /// The cells of hints that stay on one display row with each of a row's
-/// `len` chars, for `wrap_points` (none at all without hints).
+/// `len` chars, for `wrap_points` (none at all without hints): whole ones,
+/// so a row's pixel gaps never take it past its width.
 pub(super) fn cells_by_char(hints: &[LineHint], len: usize) -> Vec<usize> {
     if hints.is_empty() || len == 0 {
         return Vec::new();
     }
-    let mut out = vec![0; len];
+    let mut out = vec![0.; len];
     for hint in hints {
         let with = match hint.side {
             Side::Previous => hint.column.saturating_sub(1),
             Side::Next => hint.column,
         };
-        out[with.min(len - 1)] += hint.cells;
+        out[with.min(len - 1)] += hint.width;
     }
-    out
+    out.into_iter().map(cells_of).collect()
 }
 
 impl DisplayMap {
@@ -410,13 +491,18 @@ impl Hints {
 }
 
 /// A hint in a display line's text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct HintSpan {
     /// Its bytes in the text.
     bytes: Range<usize>,
     /// The char it is at, from the line's first.
     column: usize,
     side: Side,
+    /// Its pixel gaps before and after, each a [`PAD`] at that end of its
+    /// bytes when not zero.
+    pads: (f32, f32),
+    /// The cells it takes as drawn ([`LineHint::width`]).
+    width: f32,
 }
 
 /// Puts the first of `hints` that are at `column` into `text`, and leaves
@@ -440,6 +526,8 @@ pub(super) fn put_hints<'a>(
             bytes: start..text.len(),
             column: column - first,
             side: hint.side,
+            pads: hint.pads,
+            width: hint.width,
         });
         left = rest;
     }
@@ -459,11 +547,26 @@ impl DisplayLine {
         self.hints.get(after).filter(|h| h.bytes.start <= byte)
     }
 
-    /// Where the hints at `column` let the caret be, when there are any.
+    /// Where the hints at `column` let the caret be, when there are any:
+    /// before them all (a type's gap too), as Fleet draws it.
     pub(super) fn caret_by_hints(&self, column: usize) -> Option<usize> {
-        self.first_hint_at(column)
-            .filter(|h| h.side == Side::Previous)
-            .map(|h| h.bytes.start)
+        self.first_hint_at(column).map(|h| h.bytes.start)
+    }
+
+    /// The display bytes of the line's [`PAD`]s and the pixels each is
+    /// drawn as, in order.
+    pub(super) fn pads(&self) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        for hint in &self.hints {
+            let (before, after) = hint.pads;
+            if before > 0. {
+                out.push((hint.bytes.start, before));
+            }
+            if after > 0. {
+                out.push((hint.bytes.end - PAD.len_utf8(), after));
+            }
+        }
+        out
     }
 
     /// The char a hint with the boundary `byte` in it or at its ends is at.
@@ -544,10 +647,11 @@ impl DisplayLine {
         }
     }
 
-    /// The column of cells that column `column` of the line's own text is
-    /// drawn at, past the hints before it and, with `at`, the ones there.
-    pub(super) fn drawn_column(&self, column: usize, at: bool) -> usize {
-        let mut shift = 0;
+    /// The cells that column `column` of the line's own text is drawn at,
+    /// past the hints before it and, with `at`, the ones there (a fraction
+    /// where their gaps are pixels).
+    pub(super) fn drawn_column(&self, column: usize, at: bool) -> f32 {
+        let mut shift = 0.;
         let mut from = 0;
         let mut own = 0;
         for hint in &self.hints {
@@ -555,10 +659,10 @@ impl DisplayLine {
             if own > column || (own == column && !at) {
                 break;
             }
-            shift += self.text[hint.bytes.clone()].chars().count();
+            shift += hint.width;
             from = hint.bytes.end;
         }
-        column + shift
+        column as f32 + shift
     }
 }
 
@@ -595,6 +699,70 @@ pub(super) fn style_hints(
         }
     }
     out
+}
+
+/// Glyphs moved so that each pad's glyph is as wide as its pixels: `glyphs`
+/// are each glyph's text byte and x in order, `width` the line's advance,
+/// `pads` each pad's byte and pixels in order. A pad whose glyph is not
+/// there (a font that merged it) is left as shaped.
+pub(super) fn pad_glyphs(glyphs: &mut [(usize, f32)], width: &mut f32, pads: &[(usize, f32)]) {
+    let mut pads = pads.iter().peekable();
+    let mut shift = 0.;
+    for i in 0..glyphs.len() {
+        let (byte, x) = glyphs[i];
+        while pads.peek().is_some_and(|(at, _)| *at < byte) {
+            pads.next();
+        }
+        glyphs[i].1 = x + shift;
+        if let Some((_, px)) = pads.next_if(|(at, _)| *at == byte) {
+            let next = glyphs.get(i + 1).map_or(*width, |g| g.1);
+            shift += px - (next - x);
+        }
+    }
+    *width += shift;
+}
+
+/// A display line's shaped glyphs with its pads made their pixels wide
+/// ([`pad_glyphs`]): every x read from it then has the gaps.
+pub(super) fn pad_layout(shaped: &mut ShapedLine, line: &DisplayLine) {
+    let pads = line.pads();
+    if pads.is_empty() {
+        return;
+    }
+    let layout: &LineLayout = shaped;
+    let mut glyphs: Vec<(usize, f32)> = layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|g| (g.index, f32::from(g.position.x)))
+        .collect();
+    let mut width = f32::from(layout.width);
+    pad_glyphs(&mut glyphs, &mut width, &pads);
+    let mut xs = glyphs.into_iter().map(|(_, x)| px(x));
+    let runs = layout
+        .runs
+        .iter()
+        .map(|run| ShapedRun {
+            font_id: run.font_id,
+            glyphs: run
+                .glyphs
+                .iter()
+                .map(|g| ShapedGlyph {
+                    position: point(xs.next().unwrap_or(g.position.x), g.position.y),
+                    ..g.clone()
+                })
+                .collect(),
+        })
+        .collect();
+    let padded = LineLayout {
+        font_size: layout.font_size,
+        width: px(width),
+        ascent: layout.ascent,
+        descent: layout.descent,
+        runs,
+        len: layout.len,
+    };
+    **shaped = Arc::new(padded);
 }
 
 /// A row with hints as the last frame drew its first segment, for what is
@@ -647,8 +815,17 @@ mod tests {
     }
 
     fn map(buffer: &Buffer, hints: &[Hint], wrap_cols: Option<usize>) -> DisplayMap {
+        padded_map(buffer, hints, wrap_cols, Pads::default())
+    }
+
+    fn padded_map(
+        buffer: &Buffer,
+        hints: &[Hint],
+        wrap_cols: Option<usize>,
+        pads: Pads,
+    ) -> DisplayMap {
         let mut map = DisplayMap {
-            hints: Hints::new(hints, buffer, wrap_cols, Hsla::default()),
+            hints: Hints::new(hints, buffer, wrap_cols, pads, Hsla::default()),
             lh: 20.,
             lens_h: 20.,
             ..Default::default()
@@ -718,20 +895,20 @@ mod tests {
                     let all = to..plain.text.len();
                     assert_eq!(selected(&plain, a, len, false, true), all);
                 }
-                assert_eq!(plain.drawn_column(5, true), 5);
+                assert_eq!(plain.drawn_column(5, true), 5.);
                 check_round_trips(&plain);
             }
         }
     }
 
     #[test]
-    fn the_caret_stays_beside_the_text_a_hint_belongs_to() {
-        // let x|: i32 = f(k: |1);
+    fn the_caret_is_before_the_hints_at_its_char() {
+        // let x|: i32 = f(|k: 1);
         let l = line("let x = f(1);", &[previous(5, ": i32"), next(10, "k: ")]);
         assert_eq!(l.text, "let x: i32 = f(k: 1);");
         assert_eq!(l.display_byte_for_char(5), 5);
         assert_eq!(l.display_byte_for_char(6), 11);
-        assert_eq!(l.display_byte_for_char(10), 18);
+        assert_eq!(l.display_byte_for_char(10), 15);
         assert_eq!(l.display_byte_for_char(9), 14);
         // Anywhere on a hint is its char.
         assert_eq!(l.char_for_display_byte(8), 5);
@@ -757,14 +934,14 @@ mod tests {
         check_round_trips(&l);
         let l = line("xy", &hints[2..]);
         assert_eq!(l.text, "xCCDy");
-        assert_eq!(l.display_byte_for_char(1), 4);
+        assert_eq!(l.display_byte_for_char(1), 1);
         check_round_trips(&l);
     }
 
     #[test]
     fn hints_at_a_lines_ends() {
-        for (first, caret) in [(previous(0, "ab"), 0), (next(0, "ab"), 2)] {
-            for (last, end) in [(previous(1, "cd"), 3), (next(1, "cd"), 5)] {
+        for (first, caret) in [(previous(0, "ab"), 0), (next(0, "ab"), 0)] {
+            for (last, end) in [(previous(1, "cd"), 3), (next(1, "cd"), 3)] {
                 let l = line("x", &[first.clone(), last]);
                 assert_eq!(l.text, "abxcd");
                 assert_eq!(l.display_byte_for_char(0), caret);
@@ -817,12 +994,12 @@ mod tests {
 
     #[test]
     fn selections_go_from_caret_to_caret() {
-        // k: 1: T|
+        // |k: 1|: T: the caret before a parameter's name is before it.
         let l = line("1", &[next(0, "k: "), previous(1, ": T")]);
         let text = |a, b, before, after| &l.text[selected(&l, a, b, before, after)];
-        assert_eq!(text(0, 1, false, false), "1");
+        assert_eq!(text(0, 1, false, false), "k: 1");
         assert_eq!(text(0, 1, true, false), "k: 1");
-        assert_eq!(text(0, 1, false, true), "1: T");
+        assert_eq!(text(0, 1, false, true), "k: 1: T");
         assert_eq!(text(0, 1, true, true), "k: 1: T");
         // From the line's end to the next line, with its hints between.
         assert_eq!(text(1, 1, false, true), ": T");
@@ -835,16 +1012,140 @@ mod tests {
     fn columns_of_the_indent_move_past_its_hints() {
         // Guides at 0 and 4 are before the parameter name at 8.
         let l = line("        x", &[next(8, "k: ")]);
-        assert_eq!(l.drawn_column(0, true), 0);
-        assert_eq!(l.drawn_column(4, true), 4);
-        assert_eq!(l.drawn_column(8, false), 8);
-        assert_eq!(l.drawn_column(8, true), 11);
+        assert_eq!(l.drawn_column(0, true), 0.);
+        assert_eq!(l.drawn_column(4, true), 4.);
+        assert_eq!(l.drawn_column(8, false), 8.);
+        assert_eq!(l.drawn_column(8, true), 11.);
         let l = line("\t\tx", &[next(0, "a"), next(1, "bb")]);
-        assert_eq!(l.drawn_column(0, true), 1);
-        assert_eq!(l.drawn_column(0, false), 0);
-        assert_eq!(l.drawn_column(4, true), 7);
-        assert_eq!(l.drawn_column(4, false), 5);
-        assert_eq!(l.drawn_column(8, false), 11);
+        assert_eq!(l.drawn_column(0, true), 1.);
+        assert_eq!(l.drawn_column(0, false), 0.);
+        assert_eq!(l.drawn_column(4, true), 7.);
+        assert_eq!(l.drawn_column(4, false), 5.);
+        assert_eq!(l.drawn_column(8, false), 11.);
+        // With a parameter's gap of half a cell after it.
+        let l = padded_line("        x", &[next(8, "k: ")], PADS);
+        assert_eq!(l.drawn_column(4, true), 4.);
+        assert_eq!(l.drawn_column(8, true), 11.5);
+    }
+
+    /// Gaps of whole and half cells in a cell of 8 px: 4 before a type, 2
+    /// after it, 4 after a parameter's name.
+    const PADS: Pads = Pads {
+        before: 4.,
+        after: 2.,
+        parameter: 4.,
+        cell: 8.,
+    };
+
+    fn padded_line(text: &str, hints: &[Hint], pads: Pads) -> DisplayLine {
+        let buffer = Buffer::new(text);
+        let len = buffer.line_len(0);
+        let map = DisplayMap {
+            hints: Hints::new(hints, &buffer, None, pads, Hsla::default()),
+            ..Default::default()
+        };
+        map.display_line(&buffer, 0, &buffer.line(0), &(0..len))
+    }
+
+    #[test]
+    fn gaps_are_pads_in_the_hints_text() {
+        // let x␣: i32 = f(k: ␣1);
+        let hints = [previous(5, ": i32"), next(10, "k: ")];
+        let l = padded_line("let x = f(1);", &hints, PADS);
+        assert_eq!(l.text, "let x : i32  = f(k:  1);");
+        assert_eq!(l.pads(), vec![(5, 4.), (11, 2.), (20, 4.)]);
+        // The caret before a type is before its gap, the one at a
+        // parameter's argument before its name.
+        assert_eq!(l.display_byte_for_char(5), 5);
+        assert_eq!(l.display_byte_for_char(6), 13);
+        assert_eq!(l.display_byte_for_char(10), 17);
+        assert_eq!(l.display_byte_for_char(11), 22);
+        // A gap is its hint's: no char under it, the hint's char for a click.
+        for byte in [5, 11, 20] {
+            assert_eq!(l.char_under(byte), None);
+        }
+        assert_eq!(l.char_for_display_byte(5), 5);
+        assert_eq!(l.char_for_display_byte(20), 10);
+        // Ranges and selections leave a hint out at their ends, gaps too.
+        assert_eq!(&l.text[l.display_range(4, 5)], "x");
+        assert_eq!(&l.text[l.display_range(10, 11)], "1");
+        assert_eq!(&l.text[selected(&l, 4, 5, false, false)], "x");
+        assert_eq!(&l.text[selected(&l, 10, 11, false, false)], "k:  1");
+        check_round_trips(&l);
+        // On the tui grid (no cell to count in) there are none.
+        let grid = Pads { cell: 0., ..PADS };
+        assert_eq!(
+            padded_line("let x = f(1);", &hints, grid).text,
+            "let x: i32 = f(k: 1);"
+        );
+    }
+
+    #[test]
+    fn a_padded_hints_width_counts_its_pixels_in_cells() {
+        let buffer = Buffer::new("let x = f(1);");
+        let hints = [previous(5, ": i32"), next(10, "k: ")];
+        let hints = Hints::new(&hints, &buffer, None, PADS, Hsla::default());
+        let widths: Vec<f32> = hints.row(0).iter().map(|h| h.width).collect();
+        assert_eq!(widths, vec![5.75, 3.5]);
+        assert_eq!(
+            hints.row(0).iter().map(LineHint::cells).collect::<Vec<_>>(),
+            [6, 4]
+        );
+        // Goals round to the nearest cell, and come back as the same char.
+        let cells: Vec<usize> = (0..=13)
+            .map(|c| hints.cell_in_row(TextPoint::new(0, c)))
+            .collect();
+        // x at 4, its caret at 5 (before the type), `=` at 6 + 5.75.
+        assert_eq!(&cells[..8], &[0, 1, 2, 3, 4, 5, 12, 13]);
+        for (c, cell) in cells.iter().enumerate() {
+            assert_eq!(hints.column_in_row(0, *cell), c, "{cells:?}");
+        }
+        // Cells on a hint or its gaps are its char.
+        for cell in 6..=11 {
+            assert_eq!(hints.column_in_row(0, cell), 5);
+        }
+        // The wrap counts whole cells: 5.75 for the char before the type.
+        assert_eq!(cells_by_char(hints.row(0), 13)[4], 6);
+        assert_eq!(cells_by_char(hints.row(0), 13)[10], 4);
+    }
+
+    #[test]
+    fn a_pads_glyph_is_as_wide_as_its_pixels() {
+        // Glyphs 8 apart: `x␣:␣i` with the pad at byte 1 made 4 wide.
+        let mut glyphs: Vec<(usize, f32)> = (0..5).map(|i| (i, 8. * i as f32)).collect();
+        let mut width = 40.;
+        pad_glyphs(&mut glyphs, &mut width, &[(1, 4.)]);
+        assert_eq!(glyphs, vec![(0, 0.), (1, 8.), (2, 12.), (3, 20.), (4, 28.)]);
+        assert_eq!(width, 36.);
+        // Two pads, one the last glyph; a wider gap moves the rest right.
+        let mut glyphs: Vec<(usize, f32)> = (0..4).map(|i| (i, 8. * i as f32)).collect();
+        let mut width = 32.;
+        pad_glyphs(&mut glyphs, &mut width, &[(0, 10.), (3, 2.)]);
+        assert_eq!(glyphs, vec![(0, 0.), (1, 10.), (2, 18.), (3, 26.)]);
+        assert_eq!(width, 28.);
+        // A pad with no glyph of its own (bytes of a wider char) is skipped.
+        let mut glyphs = vec![(0, 0.), (3, 8.), (4, 16.)];
+        let mut width = 24.;
+        pad_glyphs(&mut glyphs, &mut width, &[(1, 4.), (3, 4.)]);
+        assert_eq!(glyphs, vec![(0, 0.), (3, 8.), (4, 12.)]);
+        assert_eq!(width, 20.);
+    }
+
+    #[test]
+    fn a_left_padded_hint_of_the_text_before_reads_with_a_colon() {
+        let mut h = previous(0, "Chain");
+        h.padding_left = true;
+        assert_eq!(hint_text(&h, usize::MAX).unwrap(), ": Chain");
+        h.label = "mod hints".into();
+        assert_eq!(hint_text(&h, usize::MAX).unwrap(), ": mod hints");
+        h.label = ": i32".into();
+        assert_eq!(hint_text(&h, usize::MAX).unwrap(), " : i32");
+        let mut p = next(0, "by:");
+        p.padding_left = true;
+        assert_eq!(hint_text(&p, usize::MAX).unwrap(), " by:");
+        let mut h = previous(0, "Chain");
+        h.padding_left = true;
+        assert_eq!(hint_text(&h, 6).unwrap(), ": Cha…");
     }
 
     #[test]
@@ -875,7 +1176,7 @@ mod tests {
     fn rows_have_their_own_hints() {
         let buffer = Buffer::new("ab\n\ncd");
         let hints = [next(1, "a"), next(3, "b"), previous(4, "c"), next(6, "d")];
-        let hints = Hints::new(&hints, &buffer, None, Hsla::default());
+        let hints = Hints::new(&hints, &buffer, None, Pads::default(), Hsla::default());
         let row = |row| {
             let hints = hints.row(row).iter();
             hints
@@ -900,12 +1201,12 @@ mod tests {
             next(4, "w"),
             previous(6, "vv"),
         ];
-        let hints = Hints::new(&hints, &buffer, None, Hsla::default());
-        // xx|a|b|yyyzc|dw|e|f|vv
+        let hints = Hints::new(&hints, &buffer, None, Pads::default(), Hsla::default());
+        // |xxa|b|yyyzc|d|we|f|vv
         let cells: Vec<usize> = (0..=6)
             .map(|c| hints.cell_in_row(TextPoint::new(0, c)))
             .collect();
-        assert_eq!(cells, vec![2, 3, 4, 9, 11, 12, 13]);
+        assert_eq!(cells, vec![0, 3, 4, 9, 10, 12, 13]);
         let column = |cell| hints.column_in_row(0, cell);
         for (c, cell) in cells.iter().enumerate() {
             assert_eq!(column(*cell), c);
@@ -947,8 +1248,8 @@ mod tests {
             previous(text.len(), ": T"),
             next(text.len(), "!"),
         ];
-        for cols in 9..60 {
-            let map = map(&buffer, &hints, Some(cols));
+        for (cols, pads) in (9..60).flat_map(|c| [(c, Pads::default()), (c, PADS)]) {
+            let map = padded_map(&buffer, &hints, Some(cols), pads);
             let all = map.hints.row(0).len();
             let mut seen = 0;
             let mut chars = 0;
@@ -958,8 +1259,15 @@ mod tests {
                 chars = range.end;
                 let line = map.display_line(&buffer, 0, text, &range);
                 seen += line.hints.len();
-                let width = line.text.chars().count();
-                assert!(width <= cols, "{width} in {cols}: {:?}", line.text);
+                // As drawn: the hints' gaps in cells, not their pads' chars.
+                let hint_chars: usize = line
+                    .hints
+                    .iter()
+                    .map(|h| line.text[h.bytes.clone()].chars().count())
+                    .sum();
+                let hint_cells: f32 = line.hints.iter().map(|h| h.width).sum();
+                let width = (line.text.chars().count() - hint_chars) as f32 + hint_cells;
+                assert!(width <= cols as f32, "{width} in {cols}: {:?}", line.text);
                 check_round_trips(&line);
                 for h in &line.hints {
                     let column = range.start + h.column;
@@ -1061,14 +1369,14 @@ mod tests {
         // let bb = g(2);
         let hints = [previous(5, ": i32"), next(10, "k: ")];
         let map = map(&buffer, &hints, None);
-        // After `k: ` is under cell 18, past the second row's end.
+        // Before `k: ` is under cell 15, past the second row's end.
         let (second, goal) = map.move_rows(&buffer, 10, None, 1);
-        assert_eq!(goal, 18);
+        assert_eq!(goal, 15);
         assert_eq!(buffer.offset_to_point(second), TextPoint::new(1, 14));
         let (empty, goal) = map.move_rows(&buffer, second, Some(goal), 1);
         assert_eq!(buffer.offset_to_point(empty), TextPoint::new(2, 0));
         let (last, goal) = map.move_rows(&buffer, empty, Some(goal), 1);
-        assert_eq!(buffer.offset_to_point(last), TextPoint::new(3, 18));
+        assert_eq!(buffer.offset_to_point(last), TextPoint::new(3, 15));
         // And back to where it was.
         let (back, _) = map.move_rows(&buffer, last, Some(goal), -3);
         assert_eq!(back, 10);
@@ -1335,6 +1643,8 @@ mod tests {
                     bytes: *start..*end,
                     column: 0,
                     side: Side::Next,
+                    pads: (0., 0.),
+                    width: 0.,
                 })
                 .collect();
             let runs = runs.iter().map(|(len, l)| run(*len, *l)).collect();

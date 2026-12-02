@@ -1,0 +1,28 @@
+{
+  "name": "search-forms",
+  "about": "M10 (Linux), the search-forms lane: the Search tool in the left panel. Empty and focused on opening; 'Record' typed; the chevron's Replace row; the sliders menu, then Scope, File Mask and Group By: Folder checked one after another (the menu stays open and moves down as each field appears); the menu closed by a click on the panel's empty space. The geometry the scans read is Fleet's: the query field 76-100, Replace 108-132, In folder 144-172, File mask 180-208, the island 8-368.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "both": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["move", 88, 56], ["click"], ["wait", 1200], ["shot", "empty"],
+      ["type", "Record"], ["wait", 2000], ["shot", "typed"],
+      ["move", 24, 88], ["click"], ["wait", 1000], ["shot", "replace"],
+      ["move", 352, 154], ["click"], ["wait", 1000], ["shot", "menu"],
+      ["move", 415, 193], ["click"], ["wait", 1000], ["shot", "scope"],
+      ["move", 425, 257], ["click"], ["wait", 1000], ["shot", "scope-mask"],
+      ["move", 415, 351], ["click"], ["wait", 1000], ["shot", "folder-checked"],
+      ["move", 200, 700], ["click"], ["wait", 1000], ["shot", "grouped"]
+    ]
+  },
+  "scans": [
+    {"name": "fields column (x=260, inside the fields right of their text and left of the toggles: at x=100 it crossed the placeholder's glyphs and the tab row; to 215, above the long match lines)", "axis": "y", "at": 260, "from": 72, "to": 215, "edges": ["query top", "query bottom", "replace top", "replace bottom", "scope top", "scope bottom", "mask top", "mask bottom"]},
+    {"name": "replace row (y=110, above the fields' text)", "axis": "x", "at": 110, "from": 0, "to": 380, "edges": ["island left", "replace left", "replace right", "Replace All left", "Replace All right", "island right"]},
+    {"name": "results column (x=349, under the sliders button: its icon is not Fleet's drawing)", "axis": "y", "at": 349, "from": 132, "to": 215, "edges": ["badge top", "badge bottom"]}
+  ],
+  "samples": [
+    {"name": "island", "at": [200, 700], "key": "island.background"}
+  ]
+}

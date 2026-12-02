@@ -136,9 +136,14 @@ pub struct Buffer {
     rope: Rope,
     undo: Vec<Transaction>,
     redo: Vec<Transaction>,
-    /// Bumped on every change; `saved_version` is where the file on disk is.
+    /// Bumped on every change.
     version: u64,
-    saved_version: u64,
+    /// The text as last saved (or opened): a rope clone shares its nodes.
+    saved: Rope,
+    /// The text differs from `saved`. M10: decided by the text, not by a
+    /// count of edits, so undoing back to the saved text (or redoing to it
+    /// after a save in the middle of the history) is clean again.
+    dirty: bool,
     /// The last `EDIT_LOG` changes, oldest first, for `edits_since`.
     edits: VecDeque<(Edit, EditText)>,
     /// The line ending the file came with, written back on save.
@@ -169,12 +174,14 @@ impl Buffer {
     /// and remembered, so a Windows file is written back as it came.
     pub fn new(text: &str) -> Self {
         let crlf = text.contains("\r\n");
+        let rope = Rope::from_str(&normalise_endings(text));
         Buffer {
-            rope: Rope::from_str(&normalise_endings(text)),
+            saved: rope.clone(),
+            rope,
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
-            saved_version: 0,
+            dirty: false,
             edits: VecDeque::new(),
             crlf,
             indent: Indent::default(),
@@ -352,11 +359,12 @@ impl Buffer {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        self.dirty
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
+        self.saved = self.rope.clone();
+        self.dirty = false;
     }
 
     pub fn version(&self) -> u64 {
@@ -406,6 +414,8 @@ impl Buffer {
             self.rope.insert(change.offset, &change.inserted);
         }
         self.version += 1;
+        // Texts of another length differ without a look at them.
+        self.dirty = self.rope.len_bytes() != self.saved.len_bytes() || self.rope != self.saved;
         if self.edits.len() == EDIT_LOG {
             self.edits.pop_front();
         }
@@ -630,6 +640,43 @@ mod tests {
         assert_eq!(b.undo_depth(), 0);
         b.redo();
         assert_eq!(b.undo_depth(), 1);
+    }
+
+    /// M10: dirty means the text differs from the saved one, however it got
+    /// there.
+    #[test]
+    fn dirty_follows_the_saved_text_through_undo_and_redo() {
+        let edit = |b: &mut Buffer, range: Range<usize>, text: &str| {
+            let mut tx = Transaction::default();
+            b.replace_in(&mut tx, range, text);
+            b.push_transaction(tx);
+        };
+        let mut b = Buffer::new("abc");
+        assert!(!b.is_dirty());
+        edit(&mut b, 3..3, "d");
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(!b.is_dirty(), "undone back to the opened text");
+        b.redo();
+        assert!(b.is_dirty());
+        // Saved in the middle of the history: "abcd" is clean.
+        b.mark_saved();
+        edit(&mut b, 4..4, "e");
+        assert!(b.is_dirty());
+        b.undo();
+        assert!(!b.is_dirty(), "undone back to the saved text");
+        b.undo();
+        assert!(b.is_dirty(), "undone past the save");
+        b.redo();
+        assert!(!b.is_dirty(), "redone to the saved text");
+        b.redo();
+        assert!(b.is_dirty());
+        // The same length, another text.
+        b.undo();
+        edit(&mut b, 0..1, "x");
+        assert!(b.is_dirty());
+        edit(&mut b, 0..1, "a");
+        assert!(!b.is_dirty(), "typed back to the saved text");
     }
 
     #[test]

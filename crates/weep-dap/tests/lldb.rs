@@ -10,8 +10,8 @@ use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use weep_dap::{
-    AdapterCommand, Client, EvalContext, Event, FunctionBreakpoint, LaunchRequest, OutputCategory,
-    RequestId, Response, SourceBreakpoint, Start,
+    AdapterCommand, Client, DataAccess, DataBreakpoint, EvalContext, Event, FunctionBreakpoint,
+    LaunchRequest, OutputCategory, RequestId, Response, SourceBreakpoint, Start,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -789,11 +789,13 @@ fn kill_ends_the_session_at_once() {
     assert!(!alive, "the adapter {pid} still runs");
 }
 
-/// WEEP's Rust panic breakpoint: a function breakpoint on `rust_panic`
-/// (lldb-dap binds `__rustc::rust_panic` by its base name) set before the
-/// configuration is done, with the adapter's exception filters (an unknown
-/// one left out); the stop names the breakpoint it hit, and the frames
-/// below it reach the panicking function.
+/// WEEP's Rust panic breakpoint: a function breakpoint on `rust_panic` set
+/// before the configuration is done, with the adapter's exception filters
+/// (an unknown one left out). With LLDB the client makes it a regex
+/// breakpoint, which binds `__rustc::rust_panic` (Rust 1.9x, v0 mangled,
+/// no debug info in nixpkgs' std) where lldb-dap's lookup by name does
+/// not; the stop names the breakpoint it hit, and the frames below it
+/// reach the panicking function, with its file.
 #[test]
 fn a_panic_stops_on_the_rust_panic_breakpoint() {
     let Some(adapter) = adapter() else { return };
@@ -847,15 +849,25 @@ fn a_panic_stops_on_the_rust_panic_breakpoint() {
         .expect("the panicking function's frame");
     assert!(boom.name.contains("boom"), "{boom:?}");
     assert_eq!(boom.line, PANIC_LINE);
-    // The library's frames: none under the probe's folder, some dimmed by
-    // the adapter (the frames it has only disassembly of).
+    // The library's frames: none under the probe's folder; std's own,
+    // without debug info here (nixpkgs' rustc), have no file at all.
     let root = dir.path().canonicalize().unwrap();
     let library = frames
         .iter()
         .filter(|f| !f.path.as_ref().is_some_and(|p| p.starts_with(&root)))
         .count();
     assert!(library > frames.len() / 2, "{frames:#?}");
-    assert!(frames.iter().any(|f| f.is_subtle()), "{frames:#?}");
+    assert!(frames.iter().any(|f| f.path.is_none()), "{frames:#?}");
+    // The breakpoint is LLDB's regex one, named for `breakpoint list`.
+    assert_eq!(s.client.panic_breakpoint_id(), ids.first().copied());
+    let id = s.client.command("breakpoint list weep_rust_panic", None);
+    match s.ok(id) {
+        Response::Evaluate { result, .. } => {
+            assert!(result.contains("rust_panic"), "{result}");
+            assert!(result.contains("hit count = 1"), "{result}");
+        }
+        other => panic!("{other:?}"),
+    }
     // lldb-dap answers exceptionInfo for any stop.
     let id = s.client.exception_info(thread);
     match s.response(id) {
@@ -1036,4 +1048,643 @@ fn run_in_terminal_is_asked_of_the_client() {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// 0-based lines of `RUST_M9_SOURCE`: the loop that writes `counter`,
+/// `v.push(1)`, the `RefCell` borrow, the call of `helper`, `stop_here`'s
+/// call (every thread alive) and `helper`'s body.
+const M9_LOOP_LINE: usize = 8;
+const M9_PUSH_LINE: usize = 5;
+const M9_BORROW_LINE: usize = 12;
+const M9_HELPER_CALL_LINE: usize = 13;
+const M9_STOP_LINE: usize = 22;
+const M9_HELPER_LINE: usize = 38;
+
+/// The M9 fixture: a counter to watch, std calls to step over (`Vec::push`,
+/// `String::from`, `RefCell::borrow_mut`, whose `Cell::replace` is
+/// inlined), a call of the user's own `helper`, and three worker threads
+/// waiting while `main` stops (two in `worker`, one a call deeper).
+const RUST_M9_SOURCE: &str = r#"use std::cell::RefCell;
+use std::sync::{Arc, Barrier};
+
+fn main() {
+    let mut v: Vec<i32> = Vec::new();
+    v.push(1);
+    let s = String::from("x");
+    let mut counter = 0u64;
+    for i in 1..4 {
+        counter += i;
+    }
+    let cell = RefCell::new(0);
+    *cell.borrow_mut() += 1;
+    helper(&mut v);
+    println!("{} {} {} {}", v.len(), s, counter, cell.borrow());
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for n in 0..3 {
+        let b = barrier.clone();
+        handles.push(std::thread::spawn(move || worker(n, b)));
+    }
+    barrier.wait();
+    stop_here(counter);
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
+fn worker(n: u64, b: Arc<Barrier>) {
+    if n == 0 {
+        inner(b);
+    } else {
+        b.wait();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+}
+
+fn helper(v: &mut Vec<i32>) {
+    v.push(2);
+}
+
+fn inner(b: Arc<Barrier>) {
+    b.wait();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+#[inline(never)]
+fn stop_here(c: u64) -> u64 {
+    c + 1
+}
+"#;
+
+impl Session {
+    fn variable(&mut self, frame: i64, name: &str) -> (i64, weep_dap::Variable) {
+        let id = self.client.scopes(frame);
+        let scopes = match self.ok(id) {
+            Response::Scopes { scopes, .. } => scopes,
+            other => panic!("{other:?}"),
+        };
+        let locals = scopes
+            .iter()
+            .find(|s| s.name.to_lowercase().contains("local"))
+            .expect("Locals")
+            .variables_reference;
+        let id = self.client.variables(locals);
+        let found = match self.ok(id) {
+            Response::Variables { variables, .. } => variables.into_iter().find(|v| v.name == name),
+            other => panic!("{other:?}"),
+        };
+        (
+            locals,
+            found.unwrap_or_else(|| panic!("{name} in the locals")),
+        )
+    }
+
+    /// Steps in, returns the new top frame.
+    fn step_in(&mut self, thread: i64) -> weep_dap::StackFrame {
+        let id = self.client.step_into(thread);
+        self.ok(id);
+        let (reason, _) = self.stopped();
+        assert_eq!(reason, "step");
+        self.top_frame(thread)
+    }
+}
+
+/// Memory at a variable: its reference from the variables answer, the
+/// bytes read, a write seen by the next evaluation, an unmapped page read
+/// as unreadable bytes; the Registers scope.
+#[test]
+fn memory_at_a_variable() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_M9_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(M9_BORROW_LINE)])],
+    );
+    let (_, thread) = s.stopped();
+    let frame = s.top_frame(thread);
+    let (locals, counter) = s.variable(frame.id, "counter");
+    assert_eq!(counter.value, "6");
+    let reference = s
+        .client
+        .memory_reference(locals, "counter")
+        .expect("counter's memory reference")
+        .to_string();
+    assert!(reference.starts_with("0x"), "{reference}");
+    let id = s.client.read_memory(&reference, 0, 8);
+    let Response::ReadMemory(memory) = s.ok(id) else {
+        panic!()
+    };
+    assert_eq!(
+        weep_dap::memory::reference(memory.address).to_lowercase(),
+        reference.to_lowercase()
+    );
+    assert_eq!(memory.data, 6u64.to_le_bytes());
+    assert_eq!(memory.unreadable, 0);
+    // One byte before and after, through the offset.
+    let id = s.client.read_memory(&reference, -1, 10);
+    let Response::ReadMemory(around) = s.ok(id) else {
+        panic!()
+    };
+    assert_eq!(around.address, memory.address - 1);
+    assert_eq!(&around.data[1..9], &memory.data[..]);
+
+    let id = s.client.write_memory(&reference, 0, &41u64.to_le_bytes());
+    assert_eq!(
+        s.ok(id),
+        Response::WriteMemory {
+            bytes_written: Some(8)
+        }
+    );
+    assert_eq!(s.value("counter", frame.id), "41");
+
+    let id = s.client.read_memory("0x0", 0, 16);
+    let Response::ReadMemory(null) = s.ok(id) else {
+        panic!()
+    };
+    assert!(null.data.is_empty());
+    assert_eq!(null.unreadable, 16);
+
+    // lldb-dap's registers: a scope of register sets.
+    let id = s.client.scopes(frame.id);
+    let Response::Scopes { scopes, .. } = s.ok(id) else {
+        panic!()
+    };
+    let registers = scopes.iter().find(|s| s.is_registers()).expect("Registers");
+    let id = s.client.variables(registers.variables_reference);
+    let Response::Variables { variables, .. } = s.ok(id) else {
+        panic!()
+    };
+    eprintln!(
+        "register sets: {:?}",
+        variables.iter().map(|v| &v.name).collect::<Vec<_>>()
+    );
+    assert!(variables.iter().any(|v| v.name.contains("General Purpose")));
+    s.client.stop();
+    s.terminated();
+}
+
+/// Disassembly around the frame's instruction pointer, each instruction
+/// with its source line; a step by one instruction stays on the line and
+/// moves the pointer.
+#[test]
+fn disassembly_around_the_frame() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_M9_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(M9_HELPER_CALL_LINE)])],
+    );
+    let (_, thread) = s.stopped();
+    let frame = s.top_frame(thread);
+    assert!(s.client.supports("supportsDisassembleRequest"));
+    let ip = s
+        .client
+        .instruction_pointer(frame.id)
+        .expect("the frame's instruction pointer")
+        .to_string();
+    let pc = weep_dap::memory::parse_address(&ip).unwrap();
+    let id = s.client.disassemble_frame(frame.id, 4, 12);
+    let Response::Disassemble(instructions) = s.ok(id) else {
+        panic!()
+    };
+    for i in &instructions {
+        eprintln!(
+            "{:#x} {:?}{} {}",
+            i.address,
+            i.line,
+            if i.line_start { "*" } else { " " },
+            i.text
+        );
+    }
+    assert_eq!(instructions.len(), 12);
+    assert_eq!(instructions[4].address, pc);
+    assert!(instructions.windows(2).all(|w| w[0].address < w[1].address));
+    let at = &instructions[4];
+    assert_eq!(at.path.as_deref(), Some(source.as_path()));
+    assert_eq!(at.line, Some(M9_HELPER_CALL_LINE));
+    assert!(at.line_start);
+    assert!(instructions.iter().all(|i| !i.text.is_empty()));
+    assert!(instructions.iter().any(|i| i.text.contains("call")));
+
+    // An instruction step: same line, next instruction.
+    let id = s.client.step_over_instruction(thread);
+    s.ok(id);
+    let (reason, _) = s.stopped();
+    assert_eq!(reason, "step");
+    let after = s.top_frame(thread);
+    assert_eq!(after.line, M9_HELPER_CALL_LINE);
+    let next = s.client.instruction_pointer(after.id).unwrap().to_string();
+    assert_eq!(
+        weep_dap::memory::parse_address(&next),
+        Some(instructions[5].address)
+    );
+    // A frame never listed has no pointer: an error at once.
+    let id = s.client.disassemble_frame(-5, 0, 4);
+    assert!(s.response(id).is_err());
+    s.client.stop();
+    s.terminated();
+}
+
+/// A watchpoint on a local: `dataBreakpointInfo`, then a write breakpoint
+/// stops after each write, with the reason "data breakpoint".
+#[test]
+fn a_data_breakpoint_stops_on_a_write() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_M9_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(M9_LOOP_LINE)])],
+    );
+    let (_, thread) = s.stopped();
+    let frame = s.top_frame(thread);
+    assert!(s.client.supports_data_breakpoints());
+    let (locals, _) = s.variable(frame.id, "counter");
+    let id = s.client.data_breakpoint_info(locals, "counter");
+    let Response::DataBreakpointInfo(info) = s.ok(id) else {
+        panic!()
+    };
+    eprintln!("data breakpoint info: {info:?}");
+    let data_id = info.data_id.clone().expect("counter can be watched");
+    assert!(info.access_types.contains(&DataAccess::Write));
+    assert!(info.description.contains("counter"));
+    // The same through an expression: its address, its pointee's size.
+    let id = s.client.data_breakpoint_info_at("&counter", Some(frame.id));
+    let Response::DataBreakpointInfo(by_expression) = s.ok(id) else {
+        panic!()
+    };
+    assert_eq!(by_expression.data_id.as_deref(), Some(data_id.as_str()));
+
+    let id = s.client.set_data_breakpoints(&[DataBreakpoint {
+        data_id,
+        access_type: Some(DataAccess::Write),
+        condition: None,
+        hit_condition: None,
+    }]);
+    let Response::SetDataBreakpoints(bps) = s.ok(id) else {
+        panic!()
+    };
+    assert_eq!(bps.len(), 1);
+    assert!(bps[0].verified, "{bps:?}");
+    // The line breakpoint out of the way: the watchpoint alone stops.
+    let id = s.client.set_breakpoints(&source, &[]);
+    s.ok(id);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let id = s.client.resume(thread);
+        s.ok(id);
+        let (reason, t) = s.stopped();
+        assert_eq!(reason, "data breakpoint");
+        let frame = s.top_frame(t);
+        assert_eq!(frame.path.as_deref(), Some(source.as_path()));
+        seen.push(s.value("counter", frame.id));
+    }
+    assert_eq!(seen, vec!["1", "3"]);
+    // Cleared: the program runs to its end.
+    let id = s.client.set_data_breakpoints(&[]);
+    assert_eq!(s.ok(id), Response::SetDataBreakpoints(Vec::new()));
+    let id = s.client.resume(thread);
+    s.ok(id);
+    let code = s.wait("exited", |e| match e {
+        Event::Exited(code) => Some(*code),
+        _ => None,
+    });
+    assert_eq!(code, 0);
+    s.terminated();
+}
+
+/// Every thread's stack in one answer, merged into parallel stacks. The
+/// first stop's answer has every thread (the client took lldb-dap's
+/// one-time baseline of `threads` itself).
+#[test]
+fn all_stacks_merge_into_parallel_stacks() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_M9_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(M9_STOP_LINE)])],
+    );
+    let (_, thread) = s.stopped();
+    let id = s.client.all_stacks();
+    let Response::AllStacks(stacks) = s.ok(id) else {
+        panic!()
+    };
+    for st in &stacks {
+        eprintln!(
+            "{} {}: {:?}",
+            st.thread.id,
+            st.thread.name,
+            st.frames
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(stacks.len(), 4, "{stacks:#?}");
+    assert_eq!(stacks[0].thread.id, thread);
+    assert!(stacks.iter().all(|st| !st.frames.is_empty()));
+    // The frames' instruction pointers are known for disassembly.
+    assert!(s
+        .client
+        .instruction_pointer(stacks[1].frames[0].id)
+        .is_some());
+
+    let forest = weep_dap::parallel_stacks(&stacks);
+    // main's own stack and the workers' (started by `clone`).
+    assert_eq!(forest.len(), 2, "{forest:#?}");
+    let main = forest.iter().find(|g| g.threads == vec![thread]).unwrap();
+    assert!(main.frames.last().unwrap().name.contains("main"));
+    let workers = forest.iter().find(|g| g.threads.len() == 3).unwrap();
+    let last = workers.frames.last().unwrap();
+    assert!(last.name.contains("worker"), "{workers:#?}");
+    assert_eq!(last.path.as_deref(), Some(source.as_path()));
+    // One worker went on into `inner`, two straight into `sleep`.
+    assert_eq!(workers.children.len(), 2, "{workers:#?}");
+    let sizes: Vec<usize> = workers.children.iter().map(|c| c.threads.len()).collect();
+    assert!(sizes.contains(&1) && sizes.contains(&2), "{sizes:?}");
+    let deeper = workers
+        .children
+        .iter()
+        .find(|c| c.threads.len() == 1)
+        .unwrap();
+    assert!(deeper.frames[0].name.contains("inner"), "{deeper:#?}");
+    s.client.stop();
+    s.terminated();
+}
+
+/// The step filter: with std's crates filtered, steps into `Vec::push`,
+/// `String::from` and `RefCell::borrow_mut` (its `Cell::replace`
+/// inlined) stay in `main`, a step into the user's `helper` enters it;
+/// cleared, a step into `Vec::push` enters alloc's code.
+#[test]
+fn the_step_filter_keeps_steps_out_of_std() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_M9_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(M9_PUSH_LINE)])],
+    );
+    let regex = weep_dap::step_avoid_regex(weep_dap::STD_CRATES).unwrap();
+    // Made before the configuration: it goes out with it.
+    let filter = s.client.set_step_filter(Some(&regex));
+    assert_eq!(s.ok(filter), Response::Ack);
+    let (_, thread) = s.stopped();
+    let id = s.client.command(
+        "settings show target.process.thread.step-avoid-regexp",
+        None,
+    );
+    match s.ok(id) {
+        Response::Evaluate { result, .. } => assert!(result.contains(&regex), "{result}"),
+        other => panic!("{other:?}"),
+    }
+    // push, String::from, the counter's lines, the loop, the RefCell ...
+    let mut lines = Vec::new();
+    loop {
+        let frame = s.step_in(thread);
+        assert!(frame.name.contains("main"), "stepped into {frame:?}");
+        lines.push(frame.line);
+        if frame.line == M9_HELPER_CALL_LINE {
+            break;
+        }
+        assert!(lines.len() < 20, "{lines:?}");
+    }
+    assert!(lines.contains(&M9_BORROW_LINE), "{lines:?}");
+    // ... and the user's own function is entered.
+    let frame = s.step_in(thread);
+    assert!(frame.name.contains("helper"), "{frame:?}");
+    assert_eq!(frame.line, M9_HELPER_LINE);
+
+    // Cleared (LLDB's own `^std::`): `Vec::push` is entered.
+    let id = s.client.set_step_filter(None);
+    assert_eq!(s.ok(id), Response::Ack);
+    let frame = s.step_in(thread);
+    assert!(frame.name.contains("push"), "{frame:?}");
+    s.client.stop();
+    s.terminated();
+}
+
+/// The panic breakpoint switched during a session: cleared, the LLDB
+/// breakpoint goes; set again, a new one binds.
+#[test]
+fn the_panic_breakpoint_switches_during_a_session() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, source, program)) = build_rust_from(RUST_PANIC_SOURCE) else {
+        return;
+    };
+    let mut s = Session::start(
+        &adapter,
+        launch(&program, &[]),
+        vec![(source.clone(), vec![line(PANIC_RETURN_LINE)])],
+    );
+    let panic = FunctionBreakpoint {
+        name: weep_dap::RUST_PANIC.into(),
+        condition: None,
+    };
+    let other = FunctionBreakpoint {
+        name: "no_such_function_anywhere".into(),
+        condition: None,
+    };
+    let id = s
+        .client
+        .set_function_breakpoints(&[other.clone(), panic.clone()]);
+    let Response::SetFunctionBreakpoints(first) = s.ok(id) else {
+        panic!()
+    };
+    // In the order sent: the adapter's (pending), then the panic's.
+    assert_eq!(first.len(), 2);
+    assert!(!first[0].verified);
+    assert!(first[1].verified, "{first:?}");
+    assert_eq!(first[1].id, s.client.panic_breakpoint_id());
+    let (_, thread) = s.stopped();
+    let list = |s: &mut Session| {
+        let id = s.client.command("breakpoint list weep_rust_panic", None);
+        match s.ok(id) {
+            Response::Evaluate { result, .. } => result,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(list(&mut s).contains("rust_panic"));
+
+    let id = s.client.set_function_breakpoints(&[]);
+    assert_eq!(s.ok(id), Response::SetFunctionBreakpoints(Vec::new()));
+    assert_eq!(s.client.panic_breakpoint_id(), None);
+    assert!(!list(&mut s).contains("regex"));
+
+    let id = s.client.set_function_breakpoints(&[panic]);
+    let Response::SetFunctionBreakpoints(again) = s.ok(id) else {
+        panic!()
+    };
+    assert!(again[0].verified);
+    assert_ne!(again[0].id, first[1].id);
+    let id = s.client.set_breakpoints(&source, &[]);
+    s.ok(id);
+    let id = s.client.resume(thread);
+    s.ok(id);
+    let hit = s.wait("the panic's stop", |e| match e {
+        Event::Stopped {
+            hit_breakpoint_ids, ..
+        } => Some(hit_breakpoint_ids.clone()),
+        _ => None,
+    });
+    assert_eq!(hit, vec![again[0].id.unwrap()]);
+    s.client.stop();
+    s.terminated();
+}
+
+/// `lldb-server` beside lldb-dap (or on `PATH`).
+fn lldb_server(adapter: &AdapterCommand) -> Option<PathBuf> {
+    let beside = adapter
+        .program
+        .canonicalize()
+        .ok()?
+        .parent()?
+        .join("lldb-server");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    weep_dap::find_on_path("lldb-server")
+}
+
+/// Kills what a test started outside the session when it ends, a failed
+/// assertion included: the gdb-remote server and the process it debugs
+/// (left stopped by a detach).
+struct Reaper {
+    server: std::process::Child,
+    pids: Vec<u32>,
+}
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        for pid in &self.pids {
+            let _ = Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+/// Remote debugging: lldb-server starts the C fixture under a gdb-remote
+/// server on a local port; the session attaches there (lldb-dap reports
+/// the attach's SIGSTOP as a stop, over by the time it is read), stops at
+/// a line breakpoint in `main` with its file and variables, and runs the
+/// program to its end.
+#[cfg(target_os = "linux")]
+#[test]
+fn attach_to_a_gdb_remote_server() {
+    let Some(adapter) = adapter() else { return };
+    let Some(server) = lldb_server(&adapter) else {
+        eprintln!("skipped: no lldb-server");
+        return;
+    };
+    let Some((_dir, source, program)) = build_c() else {
+        return;
+    };
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let server = Command::new(server)
+        .arg("gdbserver")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg(&program)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reaper = Reaper {
+        server,
+        pids: Vec::new(),
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let mut s = Session::start(
+        &adapter,
+        Start::Remote {
+            program: Some(program.clone()),
+            host: "127.0.0.1".into(),
+            port,
+        },
+        vec![(source.clone(), vec![line(C_CALL_LINE)])],
+    );
+    assert!(s.client.is_attach());
+    let outcome = s.wait("running or an error", |e| match e {
+        Event::Running => Some(Ok(())),
+        Event::Error(m) if m.starts_with("attach:") => Some(Err(m.clone())),
+        _ => None,
+    });
+    if let Err(e) = outcome {
+        panic!("the remote attach failed: {e}");
+    }
+    let id = s.client.command("process status", None);
+    if let Response::Evaluate { result, .. } = s.ok(id) {
+        let pid = result
+            .split_whitespace()
+            .skip_while(|w| *w != "Process")
+            .nth(1)
+            .and_then(|p| p.parse::<u32>().ok());
+        eprintln!("remote process: {result:?}");
+        reaper.pids.extend(pid);
+    }
+    // Run until the line breakpoint in main, through whatever stops come
+    // first; then on to the end.
+    let mut stops = Vec::new();
+    let mut at_main = false;
+    while stops.len() < 10 {
+        let stop = s.wait("a stop or the exit", |e| match e {
+            Event::Stopped {
+                reason,
+                thread_id,
+                description,
+                ..
+            } => Some(Some((reason.clone(), *thread_id, description.clone()))),
+            Event::Exited(_) => Some(None),
+            _ => None,
+        });
+        let Some((reason, thread, description)) = stop else {
+            break;
+        };
+        stops.push((reason.clone(), description));
+        // The attach's own stop is over by the time it is read (the
+        // configuration resumed the program): its stack is empty.
+        let Some(thread) = thread.filter(|t| *t > 0) else {
+            continue;
+        };
+        let id = s.client.stack_trace(thread);
+        let Ok(Response::StackTrace { frames, .. }) = s.response(id) else {
+            continue;
+        };
+        if frames.is_empty() {
+            continue;
+        }
+        if !at_main && frames.first().is_some_and(|f| f.name.contains("main")) {
+            at_main = true;
+            assert_eq!(frames[0].line, C_CALL_LINE);
+            assert_eq!(frames[0].path.as_deref(), Some(source.as_path()));
+            assert_eq!(s.value("x", frames[0].id), "41");
+            let id = s.client.set_breakpoints(&source, &[]);
+            s.ok(id);
+        }
+        let id = s.client.resume(thread);
+        s.ok(id);
+    }
+    eprintln!("remote stops: {stops:?}");
+    assert!(at_main, "{stops:?}");
+    s.client.stop();
+    s.terminated();
 }

@@ -4,7 +4,9 @@
 //! changed lines for the gutter, its history and its blame, the index for
 //! the Git tool (stage, unstage, commit), push, pull and revert, the line
 //! diff behind the Changed Files tab (ninth pass), and its single hunks
-//! staged, unstaged or reverted through `git apply` (`Repo::stage_hunk`). Everything
+//! staged, unstaged or reverted through `git apply` (`Repo::stage_hunk`).
+//! `conflict` (M10) reads an unmerged file's three stages, merges them
+//! three ways and resolves it region by region, and makes branches. Everything
 //! shells out to the `git` on the path, as Fleet does
 //! (`git.discoverGitManually`); when there is no git, there is no repository
 //! and nothing is coloured.
@@ -14,6 +16,21 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+pub mod blame;
+pub mod branches;
+pub mod conflict;
+pub mod refs;
+pub mod words;
+pub use blame::{age_fade, blame_date, local_offset};
+pub use branches::{BranchRow, RemoteBranch};
+pub use conflict::{
+    has_markers, mark_plan, marker_blocks, merge3, sanitize_branch_name, Chunk, ChunkKind,
+    ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,
+    Region, Resolution, Side, Stages,
+};
+pub use refs::{parse_refs, HistoryRef};
+pub use words::{line_pieces, word_diff, WordChange};
 
 /// What `git status` says about a file, folded to the states Fleet colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -368,29 +385,16 @@ pub struct BlameLine {
     pub short_id: String,
     pub author: String,
     /// `author-time`: unix seconds as parsed; `Repo::blame` replaces it
-    /// with the local day (`2025-12-31`).
+    /// with the local time (`2025-12-31T18:00`).
     pub date: String,
     /// `author-tz`: `+0100`.
     pub tz: String,
     pub summary: String,
     /// An uncommitted line (the all-zero commit).
     pub uncommitted: bool,
-}
-
-impl BlameLine {
-    /// The column's label: `Dec 31, 2025  Author`; nothing for an uncommitted line.
-    pub fn label(&self) -> Option<String> {
-        if self.uncommitted {
-            return None;
-        }
-        // `author-time` seconds in the author's zone until `Repo::blame`
-        // swaps in the local day.
-        let day = match self.date.parse::<i64>() {
-            Ok(t) => format_day(t, &self.tz),
-            Err(_) => format_iso(&self.date),
-        };
-        Some(format!("{day}  {}", self.author))
-    }
+    /// `author-time`, unix seconds, kept once `date` is local (the bar's
+    /// fade by age; `blame::BlameLine::date_label`).
+    pub time: i64,
 }
 
 /// Five NUL-ended fields; the date in the machine's zone, as Fleet shows it
@@ -429,8 +433,8 @@ impl Repo {
         Ok(parse_log(&String::from_utf8_lossy(&out)))
     }
 
-    /// One entry per line of the file as it is on disk, each commit's day
-    /// in the machine's zone.
+    /// One entry per line of the file as it is on disk, each commit's
+    /// time in the machine's zone (`2026-01-01T00:00`).
     pub fn blame(&self, path: &Path) -> Result<Vec<BlameLine>> {
         let rel = self.relative(path);
         let out = git(&self.root, &["blame", "--line-porcelain", "--", &rel])?;
@@ -447,7 +451,7 @@ impl Repo {
                 "log",
                 "--no-walk=unsorted",
                 "--format=%h%x00%ad%x00",
-                "--date=format-local:%Y-%m-%d",
+                "--date=format-local:%Y-%m-%dT%H:%M",
             ];
             args.extend(ids.iter().map(String::as_str));
             if let Ok(out) = git(&self.root, &args) {
@@ -933,6 +937,62 @@ pub fn ranges_touch(a: &Range<usize>, b: &Range<usize>) -> bool {
     }
 }
 
+/// `new` with one change reverted: its rows of `new` take `old`'s rows
+/// back (the old side's "»" in the Changed Files tab, which edits the
+/// document, not the file: the git probe's hunk-05). Rows are `\n`-split
+/// as the tab numbers them, the empty row after a final newline included;
+/// a CR before a newline is dropped, as the document holds LF.
+pub fn revert_change(old: &str, new: &str, change: &Change) -> String {
+    let old = old.replace("\r\n", "\n");
+    let new = new.replace("\r\n", "\n");
+    let old_rows: Vec<&str> = old.split('\n').collect();
+    let mut rows: Vec<&str> = new.split('\n').collect();
+    let clamp = |r: &Range<usize>, len: usize| r.start.min(len)..r.end.min(len);
+    let from = clamp(&change.old, old_rows.len());
+    let to = clamp(&change.new, rows.len());
+    rows.splice(to, old_rows[from].iter().copied());
+    rows.join("\n")
+}
+
+/// `git diff-tree -z --name-status` as entries (committed: neither staged
+/// nor unstaged): `M\0path\0`, `R100\0old\0new\0`.
+pub fn parse_name_status(out: &[u8], root: &Path) -> Vec<StatusEntry> {
+    let mut fields = out
+        .split(|b| *b == 0)
+        .map(|f| String::from_utf8_lossy(f).into_owned());
+    let mut entries = Vec::new();
+    while let Some(code) = fields.next() {
+        let Some(kind) = code.chars().next() else {
+            continue;
+        };
+        let Some(first) = fields.next() else {
+            break;
+        };
+        let (old_path, path) = if matches!(kind, 'R' | 'C') {
+            match fields.next() {
+                Some(new) => (Some(root.join(&first)), new),
+                None => break,
+            }
+        } else {
+            (None, first)
+        };
+        let status = match kind {
+            'A' | 'C' => Status::Added,
+            'D' => Status::Deleted,
+            'R' => Status::Renamed,
+            _ => Status::Modified,
+        };
+        entries.push(StatusEntry {
+            path: root.join(path),
+            status,
+            staged: false,
+            unstaged: false,
+            old_path,
+        });
+    }
+    entries
+}
+
 /// How much of a change the index holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Staging {
@@ -1322,6 +1382,7 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
                     tz: "+0000".to_string(),
                     summary: String::new(),
                     uncommitted: sha.bytes().all(|b| b == b'0'),
+                    time: 0,
                 });
             }
             Some(entry) => {
@@ -1329,6 +1390,7 @@ pub fn parse_blame(out: &str) -> Vec<BlameLine> {
                     entry.author = v.to_string();
                 } else if let Some(v) = line.strip_prefix("author-time ") {
                     entry.date = v.to_string();
+                    entry.time = v.trim().parse().unwrap_or(0);
                 } else if let Some(v) = line.strip_prefix("author-tz ") {
                     entry.tz = v.to_string();
                 } else if let Some(v) = line.strip_prefix("summary ") {
@@ -1368,9 +1430,12 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
         };
         if let Some(status) = Status::from_xy(x, y) {
             // Staged: the index column holds a change (not `?` or `!`).
-            let staged = !matches!(x, b' ' | b'?' | b'!');
+            // An unmerged path has none staged: its columns say what each
+            // side did, and the index holds its stages until it is resolved.
+            let conflict = status == Status::Conflict;
+            let staged = !conflict && !matches!(x, b' ' | b'?' | b'!');
             // The work tree column likewise (`?` is an untracked file).
-            let unstaged = !matches!(y, b' ' | b'!');
+            let unstaged = conflict || !matches!(y, b' ' | b'!');
             entries.push(StatusEntry {
                 path: root.join(path),
                 status,
@@ -1412,6 +1477,49 @@ impl Repo {
     /// `git commit -m` with what the index holds.
     pub fn commit(&self, message: &str) -> Result<()> {
         git(&self.root, &["commit", "--quiet", "-m", message]).map(|_| ())
+    }
+
+    /// The Git tool's "Amend Commit": `git commit --amend` with what the
+    /// index holds and `message` in place of the last commit's.
+    pub fn commit_amend(&self, message: &str) -> Result<()> {
+        git(
+            &self.root,
+            &[
+                "commit",
+                "--quiet",
+                "--amend",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        )
+        .map(|_| ())
+    }
+
+    /// The files the last commit changed, for the Git tool's "Changes from
+    /// HEAD" while "Amend Commit" is on (`git diff-tree`, renames found).
+    pub fn head_changes(&self) -> Result<Vec<StatusEntry>> {
+        let out = git(
+            &self.root,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "-M",
+                "-z",
+                "--name-status",
+                "HEAD",
+            ],
+        )?;
+        Ok(parse_name_status(&out, &self.root))
+    }
+
+    /// The last commit's whole message (what "Amend Commit" puts in the
+    /// commit field), without its trailing newlines; None before the first.
+    pub fn last_commit_message(&self) -> Option<String> {
+        let out = git(&self.root, &["log", "-1", "--format=%B"]).ok()?;
+        Some(String::from_utf8_lossy(&out).trim_end().to_string())
     }
 
     /// How many commits HEAD has (the "unsynced" count without an upstream).
@@ -1618,9 +1726,12 @@ mod tests {
         assert_eq!(lines[0].tz, "+0100");
         assert_eq!(lines[0].summary, "First");
         assert!(!lines[0].uncommitted);
-        assert_eq!(lines[0].label().as_deref(), Some("Nov 2, 2025  Ada"));
+        assert_eq!(lines[0].time, 1_762_074_000);
+        // Nov 2, 2025, seen a year later.
+        let later = 1_762_074_000 + 400 * 86_400;
+        assert_eq!(lines[0].date_label(later).as_deref(), Some("Nov 2, 2025"));
         assert!(lines[1].uncommitted);
-        assert_eq!(lines[1].label(), None);
+        assert_eq!(lines[1].date_label(later), None);
     }
 
     #[test]
@@ -2324,5 +2435,73 @@ mod tests {
         let (entry, changes) = t.changes("moved.txt");
         repo.stage_hunk(&entry, &changes[0]).unwrap();
         assert_eq!(t.index("moved.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
+    }
+
+    /// Each change of a line diff reverted alone, by the rows the Changed
+    /// Files tab numbers (the empty row after a final newline included).
+    #[test]
+    fn reverts_one_change_in_a_text() {
+        let old = "a\nb\nc\nd\n";
+        let new = "a\nB\nc\nx\ny\nd\n";
+        let split = |t: &str| t.split('\n').map(str::to_string).collect::<Vec<_>>();
+        let changes = changes_from_ops(&diff_lines(&split(old), &split(new)));
+        assert_eq!(changes.len(), 2);
+        assert_eq!(revert_change(old, new, &changes[0]), "a\nb\nc\nx\ny\nd\n");
+        assert_eq!(revert_change(old, new, &changes[1]), "a\nB\nc\nd\n");
+        // A deletion comes back; an added last line goes, newline and all.
+        let deleted = Change {
+            old: 1..2,
+            new: 1..1,
+        };
+        assert_eq!(revert_change("a\nb\nc", "a\nc", &deleted), "a\nb\nc");
+        let added = Change {
+            old: 1..1,
+            new: 1..3,
+        };
+        assert_eq!(revert_change("a", "a\nb\n", &added), "a");
+        // CRLF on disk: the document's LF text comes back.
+        let crlf = Change {
+            old: 1..2,
+            new: 1..2,
+        };
+        assert_eq!(revert_change("a\r\nb\r\n", "a\nB\n", &crlf), "a\nb\n");
+    }
+
+    #[test]
+    fn parses_name_status() {
+        let root = Path::new("/r");
+        let e = parse_name_status(b"M\0src/a.rs\0R087\0old.txt\0new.txt\0D\0gone\0", root);
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].status, Status::Modified);
+        assert_eq!(e[1].status, Status::Renamed);
+        assert_eq!(e[1].path, root.join("new.txt"));
+        assert_eq!(e[1].old_path, Some(root.join("old.txt")));
+        assert_eq!(e[2].status, Status::Deleted);
+    }
+
+    /// "Amend Commit": the last commit's message, then the commit replaced
+    /// with the index and a new message (one commit still).
+    #[test]
+    fn amends_the_last_commit() {
+        let Some(t) = TestRepo::new(&[("a.txt", "a\n")]) else {
+            return;
+        };
+        let repo = &t.repo;
+        assert_eq!(repo.last_commit_message().as_deref(), Some("one"));
+        // The root commit's files, for "Changes from HEAD".
+        let head = repo.head_changes().unwrap();
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].path, repo.root.join("a.txt"));
+        assert_eq!(head[0].status, Status::Added);
+        t.write("a.txt", "b\n");
+        t.git(&["add", "a.txt"]);
+        repo.commit_amend("one, amended\n\nwith a body").unwrap();
+        assert_eq!(repo.commit_count(), 1);
+        assert_eq!(
+            repo.last_commit_message().as_deref(),
+            Some("one, amended\n\nwith a body")
+        );
+        assert_eq!(t.git(&["show", "HEAD:a.txt"]), "b\n");
+        assert!(repo.status().unwrap().is_empty());
     }
 }

@@ -13,6 +13,10 @@ members = [
     "crates/weep-run",
     "crates/weep-lsp",
     "crates/weep-dap",
+    "crates/weep-crates",
+    "crates/weep-cargo",
+    "crates/weep-toolchain",
+    "crates/weep-history",
     "crates/ztracing",
 ]
 
@@ -35,6 +39,10 @@ weep-terminal = { path = "crates/weep-terminal" }
 weep-run = { path = "crates/weep-run" }
 weep-lsp = { path = "crates/weep-lsp" }
 weep-dap = { path = "crates/weep-dap" }
+weep-crates = { path = "crates/weep-crates" }
+weep-cargo = { path = "crates/weep-cargo" }
+weep-toolchain = { path = "crates/weep-toolchain" }
+weep-history = { path = "crates/weep-history" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -63,6 +71,11 @@ futures = "0.3"
 lsp-types = "0.95"
 # A run's process group and SIGCHLD on Unix (gpui depends on it already).
 libc = "0.2"
+# Cargo's version requirements (MIT/Apache-2.0): the crate cargo itself matches with.
+semver = "1"
+# The crates.io sparse index over HTTPS for weep-crates (MIT/Apache-2.0; rustls with ring and
+# webpki-roots, CDLA-Permissive-2.0). Blocking, small, no async runtime.
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.

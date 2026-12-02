@@ -1,0 +1,32 @@
+{
+  "name": "confirm-check",
+  "about": "M10 (Linux), the search-forms lane: the Git Push dialog's 'Do not ask again' check box (Fleet's Git Revert dialog has the same row), unticked, then ticked by a click; Escape leaves without pushing. The fixture is `make-conflicts.py hunks` (one commit ahead of a local bare origin), the steps to Push are hunks.json's.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "manual": ["Make the fixture anew before each run: `python3 make-conflicts.py hunks $S/fx/hunks`.", "WEEP: run with `xprobe.py --hide cargo,rust-analyzer,rustup`, as `hunks`."],
+  "steps": {
+    "fleet": [
+      ["wait", 2000], ["key", "escape"], ["wait", 500],
+      ["move", 138, 55], ["click"], ["wait", 1500],
+      ["move", 326, 489], ["click"], ["wait", 1500], ["shot", "push"],
+      ["move", 428, 156], ["click"], ["wait", 800], ["move", 640, 600], ["wait", 600], ["shot", "ticked"],
+      ["key", "escape"], ["wait", 500]
+    ],
+    "weep": [
+      ["wait", 2000],
+      ["move", 138, 55], ["click"], ["wait", 1500],
+      ["move", 320, 482], ["click"], ["wait", 2000], ["shot", "push"],
+      ["move", 428, 156], ["click"], ["wait", 800], ["move", 640, 600], ["wait", 600], ["shot", "ticked"],
+      ["key", "escape"], ["wait", 500]
+    ]
+  },
+  "scans": [
+    {"name": "dialog column (x=428)", "axis": "y", "at": 428, "from": 40, "to": 240, "edges": ["dialog top", "check top", "check bottom", "dialog bottom"]},
+    {"name": "check row (y=156)", "axis": "x", "at": 156, "from": 380, "to": 480, "edges": ["dialog left", "check left", "check right"]},
+    {"name": "buttons column (x=735)", "axis": "y", "at": 735, "from": 140, "to": 240, "edges": ["Cancel top", "Cancel bottom", "dialog bottom"]}
+  ],
+  "samples": [
+    {"name": "check fill", "at": [428, 156], "key": "checkbox.off.background.default"}
+  ]
+}

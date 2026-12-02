@@ -10,11 +10,16 @@ pub mod analysis;
 mod buffer;
 mod editor;
 pub mod indent;
+pub mod rename;
 pub mod search;
+mod session;
+pub mod snippet;
 
 pub use buffer::{normalise_endings, Buffer, CharKind, Edit, EditText, Piece, Point};
 pub use editor::{Cursor, Selection, TextEditor};
 pub use indent::Indent;
+pub use rename::{Lost, Rename};
+pub use session::{prefix_before, Jump, Session};
 
 /// Spaces per tab stop, the Fleet default ("Indent: 4 spaces").
 pub const TAB_WIDTH: usize = 4;

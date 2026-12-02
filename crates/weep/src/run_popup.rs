@@ -193,20 +193,20 @@ impl GutterRunRow {
 
 /// The run icon's menu's closing line (twenty-fourth pass: "⇧Click on icon
 /// to Run, ⌥Click to Debug" in `text.tertiary`), the modifiers spelled as
-/// the platform's chords are ("Shift+Click", "Alt+Click" off macOS:
-/// estimate, Fleet's Windows and Linux menus unprobed). A row WEEP cannot
-/// debug keeps the first half (estimate).
-pub fn gutter_run_hint(debug: bool, platform: Platform) -> String {
+/// the platform's chords are ("Shift+Click on icon to Run, Alt+Click to
+/// Debug" on Linux, M10 pass). Fleet shows the whole line on a run.json
+/// `command` row too, whose menu has no Debug row, so `_debug` changes
+/// nothing (it was an estimate that a row without Debug kept half).
+pub fn gutter_run_hint(_debug: bool, platform: Platform) -> String {
     let click = |modifier: &str| {
         let chord = crate::keymap::presentable_on(&format!("{modifier}-a"), platform);
         format!("{}Click", chord.strip_suffix('A').unwrap_or(&chord))
     };
-    let run = format!("{} on icon to Run", click("shift"));
-    if debug {
-        format!("{run}, {} to Debug", click("alt"))
-    } else {
-        run
-    }
+    format!(
+        "{} on icon to Run, {} to Debug",
+        click("shift"),
+        click("alt")
+    )
 }
 
 /// The run icon's menu: Run, and Debug where WEEP can debug it (a run.json
@@ -989,7 +989,7 @@ mod tests {
         );
         assert_eq!(
             gutter_run_hint(false, Platform::Linux),
-            "Shift+Click on icon to Run"
+            "Shift+Click on icon to Run, Alt+Click to Debug"
         );
         assert_eq!(Run.icon().0, "weep/run-gutter");
         assert_eq!(Debug.icon().0, "expui/run/debug");

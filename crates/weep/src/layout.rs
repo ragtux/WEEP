@@ -132,6 +132,30 @@ fn exceptions_from_json(value: Option<&Value>) -> Vec<ExceptionBreakpoint> {
         .collect()
 }
 
+fn session_json(roots: &[PathBuf]) -> Value {
+    Value::Array(
+        roots
+            .iter()
+            .map(|p| Value::String(p.display().to_string()))
+            .collect(),
+    )
+}
+
+/// The roots of a `session.json`; anything else in it is skipped.
+fn session_from_json(text: Option<&str>) -> Vec<PathBuf> {
+    let value = text.and_then(|t| serde_json::from_str::<Value>(t).ok());
+    let Some(Value::Array(items)) = value.as_ref().and_then(|v| v.get("workspaces")) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in items.iter().filter_map(Value::as_str).map(PathBuf::from) {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -246,7 +270,8 @@ impl Layout {
     }
 
     /// The workspace's entry, keeping what `previous` holds that this
-    /// struct does not (the breakpoints and exception breakpoints, M8).
+    /// struct does not (the breakpoints and exception breakpoints, M8; the
+    /// Cargo tool's feature choices, M9).
     fn entry_json(&self, previous: Option<&Value>) -> Value {
         let panel = |p: PanelLayout| json!({"open": p.open, "size": p.size});
         let recent: Vec<Value> = self
@@ -264,7 +289,12 @@ impl Layout {
             "smartMode": self.smart_mode,
             "opened": now_secs(),
         });
-        for key in ["breakpoints", "exceptionBreakpoints"] {
+        for key in [
+            "breakpoints",
+            "exceptionBreakpoints",
+            "cargoFeatures",
+            "notificationsMuted",
+        ] {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
             }
@@ -301,6 +331,36 @@ impl Layout {
         Self::save_key(root, "exceptionBreakpoints", exceptions_to_json(list));
     }
 
+    /// The Cargo tool's feature choices `layout.json` holds for `root`
+    /// (M9), as `weep_cargo::features::FeatureState::to_json` wrote them;
+    /// `None` while the user has chosen none.
+    pub fn load_cargo_features(root: &Path) -> Option<Value> {
+        let all = Self::read_all();
+        all.get(&root.display().to_string())?
+            .get("cargoFeatures")
+            .cloned()
+    }
+
+    /// Writes `root`'s feature choices, as [`Self::save_breakpoints`].
+    pub fn save_cargo_features(root: &Path, value: Value) {
+        Self::save_key(root, "cargoFeatures", value);
+    }
+
+    /// M10: "Mute All Notifications" as the workspace was left with it
+    /// (Fleet has no settings key for it; it is kept as the Goto preview's
+    /// state is, per workspace).
+    pub fn load_notifications_muted(root: &Path) -> bool {
+        Self::read_all()
+            .get(&root.display().to_string())
+            .and_then(|e| e.get("notificationsMuted"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn save_notifications_muted(root: &Path, muted: bool) {
+        Self::save_key(root, "notificationsMuted", Value::Bool(muted));
+    }
+
     fn save_key(root: &Path, name: &str, value: Value) {
         let Some(path) = Self::file() else { return };
         let mut all = Self::read_all();
@@ -325,6 +385,40 @@ impl Layout {
         }
     }
 
+    /// M10: "Remove from Recents" on the startup page: the root's entry
+    /// goes, and with it what the workspace was left with.
+    pub fn forget(root: &Path) {
+        let Some(path) = Self::file() else { return };
+        let mut all = Self::read_all();
+        if all.remove(&root.display().to_string()).is_some() {
+            Self::write_all(&path, all);
+        }
+    }
+
+    /// M10: `session.json` beside `layout.json`, the workspaces open when
+    /// WEEP last quit (`restoreWorkspacesOnStartup` reopens them).
+    fn session_file() -> Option<PathBuf> {
+        weep_settings::weep_config_dir().map(|d| d.join("session.json"))
+    }
+
+    pub fn save_session(roots: &[PathBuf]) {
+        let Some(path) = Self::session_file() else {
+            return;
+        };
+        let mut all = Map::new();
+        all.insert("workspaces".into(), session_json(roots));
+        Self::write_all(&path, all);
+    }
+
+    /// The last session's workspaces still on disk, in the order they opened.
+    pub fn session() -> Vec<PathBuf> {
+        let text = Self::session_file().and_then(|p| std::fs::read_to_string(p).ok());
+        session_from_json(text.as_deref())
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect()
+    }
+
     /// Every workspace root the file knows, most recently opened first,
     /// those still on disk.
     pub fn recent_workspaces() -> Vec<PathBuf> {
@@ -345,6 +439,20 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_round_trips_once_per_root() {
+        let roots = vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")];
+        let text = json!({"workspaces": session_json(&roots)}).to_string();
+        assert_eq!(session_from_json(Some(&text)), roots);
+        let doubled = r#"{"workspaces": ["/w/a", 3, "/w/a", "/w/c"]}"#;
+        assert_eq!(
+            session_from_json(Some(doubled)),
+            vec![PathBuf::from("/w/a"), PathBuf::from("/w/c")]
+        );
+        assert!(session_from_json(Some("not json")).is_empty());
+        assert!(session_from_json(None).is_empty());
+    }
 
     fn saved() -> Vec<SavedBreakpoint> {
         vec![
@@ -424,8 +532,14 @@ mod tests {
             "left": {},
             "breakpoints": breakpoints_to_json(&saved()),
             "exceptionBreakpoints": exceptions_to_json(&exceptions()),
+            "cargoFeatures": {"all": false, "enabled": ["serde"]},
+            "notificationsMuted": true,
         });
         let entry = Layout::fresh().entry_json(Some(&previous));
+        // M9: the Cargo tool's feature choices are kept as they are.
+        assert_eq!(entry.get("cargoFeatures"), previous.get("cargoFeatures"));
+        // M10: so is the notifications' mute.
+        assert_eq!(entry.get("notificationsMuted"), Some(&Value::Bool(true)));
         assert_eq!(breakpoints_from_json(entry.get("breakpoints")), saved());
         assert_eq!(
             exceptions_from_json(entry.get("exceptionBreakpoints")),

@@ -404,7 +404,7 @@ durable snapshot of its entity store, and three entities describe the M3 tools:
 | --- | --- | --- |
 | `fleet.frontend.ui.gotoPanel.GotoPanelViewState` | `isPreviewHidden` false, `isPreviewHorizontal` false, `splitRatioHorizontal` 0.33, `splitRatioVertical` 0.5, `queryHistoryMap` `{"Goto": ["main.rs"]}` | the preview shows by default, beside the list, the list taking 0.33 of the width (`GOTO_LIST_SHARE`); `gotoPreviewHidden` persisted per workspace in `layout.json` |
 | `fleet.frontend.navigation.RecentNavigationEntity` | `title`, `iconKey` (`icons.file-types.rust`), `key` (a file address), `location` (document + caret offsets), `timestamp` (a counter), `reachable` | the recent files, most recent first, lead the empty Everything and Files lists; kept in `layout.json` as `recent` |
-| Search tool tab (`viewTypeId` `text-search`) | `query` `{text, caseSensitive, words, regex, order 0, limit 100, rootDirectory null, path "", mask ""}`, `replacement`, `searchMode` `FIND`, `hasCloseButton` false | the same toggles, the file mask, the limit of 100 and a replace mode; `order`, `rootDirectory` and `path` are not exposed yet |
+| Search tool tab (`viewTypeId` `text-search`) | `query` `{text, caseSensitive, words, regex, order 0, limit 100, rootDirectory null, path "", mask ""}`, `replacement`, `searchMode` `FIND`, `hasCloseButton` false | the same toggles, the file mask, the limit of 100 and a replace mode; `order`, `rootDirectory` and `path` are not exposed yet (M10 forms: `path` is the "In folder" field of Filter: Scope) |
 
 The resolved keymap (`localStorage/keymap.0.json`, 241 entries) gives the
 chords' presentable spelling (`Ctrl+Alt+Down`), which the menus and the
@@ -483,9 +483,11 @@ Still estimated after this pass: the preview box's radius (6) and its
 breadcrumb line (24); the outline's indent (24); the confirm dialog (twice the
 scene's click on a tree row left the keyboard in Fleet's editor, so
 Shift+Delete cut a line there instead, undone each time; Fleet's tree takes
-the focus on some other event, to be found before the dialog can be shot);
-toasts and the Notifications tool, which no probe step triggers; the Search
-tool in the panel, which no chord opens. The Fleet shots carried over to WEEP
+the focus on some other event, to be found before the dialog can be shot;
+settled by the M10 pass: a folder's Delete... from the menu);
+toasts and the Notifications tool, which no probe step triggers (settled by
+the M10 pass); the Search tool in the panel, which no chord opens (its form
+recorded in the M10 pass). The Fleet shots carried over to WEEP
 with no change to the bundled themes: every colour read off them resolved to
 a key already in use.
 
@@ -545,7 +547,7 @@ at once through `settings::set_value`, "Edit in settings.json" links for the
 list-valued keys, and the search with per-section counts and highlights.
 Not built: the Plugins page, the modified-value mark (WEEP has no record of
 which value the user set), the AI page, the workspace scope (WEEP writes the
-global file only).
+global file only). (The workspace scope is built in M10: "M10 forms: start-forms".)
 
 ### The dialogs scene
 
@@ -563,7 +565,8 @@ global file only).
   (`FileTree::start_rename`; the prompt stays for a file the tree cannot show).
 - **The confirm dialog** (Delete) was not captured: the Delete row in the
   tree's context menu did not open it under the driver. The scene now
-  walks the menu with the keyboard; it needs another run.
+  walks the menu with the keyboard; it needs another run. (Settled by the
+  M10 pass: a folder's Delete asks, a file's does not.)
 - **"File has been changed on disk"** appeared when the fixture was
   restored under Fleet with `main.rs` edited: not a `banner.*` band but a
   pill in the popup colours (`#252629`, border, shadow) centred over the
@@ -648,9 +651,9 @@ Fleet carried out at once.
 | `autoSave` | the General page's dropdown holds Off, On focus change, After delay; choosing each writes `"autoSave": "Off"`, `"OnFocus"`, `"AfterDelay"` to Fleet's `settings.json` (read off the file after each pick). Default `OnFocus`. |
 | modified value | a 2 px bar at the card's left edge (690.67–692.67), 24 tall and centred on the row, `#BD8128` (not `settings.modified.indicator`'s `#CDA261`; no key matches, so WEEP uses that key as the nearest, an estimate) |
 | dropdown list | opens under the control: left 2.33 outside the control, 4.67 wider, top 3.33 under the control's bottom; `popup.background`, 4.67 padding, rows 26.67 apart with a 24 px wash inset 4 for the chosen row in `listItem.background.focused` (`#194474` over the popup) |
-| shortcut overlay | with `showShortcuts` on, a pill 146.67 × 56 centred on the window (567.33–714 at 1280), its bottom 64 above the window's edge, radius about 8; `#B8B9B9` with the chord in `#090909` at about 18 px (cap height 13.3). Neither `shortcut.background` (`#FFFFFF21`) nor `shortcut.text` gives these, so the colours are read off the shot (estimate) |
+| shortcut overlay | with `showShortcuts` on, a pill 146.67 × 56 centred on the window (567.33–714 at 1280), its bottom 64 above the window's edge, radius about 8; `#B8B9B9` with the chord in `#090909` at about 18 px (cap height 13.3). Neither `shortcut.background` (`#FFFFFF21`) nor `shortcut.text` gives these; `toast.background` over the island and `toast.text` do (M10 pass, settled) |
 | History tool | a "Search commits" field 13.33–361.33 × 76–100 (24 tall), a filter row at y 118 of three chips with chevrons ("main", the folder or file, "all users"; 22–66.67, 80.67–272, 285.33–352.67), then commit rows: a 6.67 px grey dot at x 25.33 (`#69696B`, taken as `text.tertiary`, estimate), the summary at x 44 in `#E0E1E4` on the row's first line (centre 150), the author and date on a secondary second line (centre 169); `git/file-history` opens a second History tab filtered to the file (the folder chip reads the file's name, the tab gets a close box) |
-| Delete | "Delete..." on a file removes it at once; no dialog appeared in three runs, so WEEP drops its confirmation and sends the file to the system trash (the folder case was not tried, estimate) |
+| Delete | "Delete..." on a file removes it at once; no dialog appeared in three runs, so WEEP drops its confirmation and sends the file to the system trash (the folder case: Fleet asks, "Delete Folder", M10 pass) |
 | folder menu | New File..., New Folder..., sep, Find in Files... Ctrl+Shift+F, Open In ›, sep, Rename... F2, Delete... Shift+Delete, sep, Cut, Copy, Copy Path, Copy Relative Path, Paste, sep, Git › (no Open in Split) |
 | Text Search, idle | with nothing typed the popup is its fields only: it ends 16.67 under the folder row (64.67–188 at 1280 × 800); WEEP had kept the empty list and preview, and its folder and mask fields had collapsed (gpui's `flex_none` keeps the zero flex basis `flex_1` sets, so `.w()` was ignored until a basis was given) |
 
@@ -720,7 +723,7 @@ Goto Actions, while `Ctrl+Shift+G, Ctrl+Shift+A` is bound in the keymap).
 | diff columns | old text 6 in, its numbers ending 24 before the 2 px separator, the new numbers ending 34.67 after it, the new text 42.67 after it; the separator at the card's middle | 7.33, 22, 35.33, 42 |
 | diff pairing | git's own hunks (`git diff -U0 -M HEAD`) pair the rows, WEEP's Myers diff only for `diff/two-files` and `diff/with-clipboard`; the trailing empty line after a final newline is paired as context. Against HEAD the fixture's README gains a blank line and "Modified after the commit." (git's `+22,2`); Fleet aligns the blank with the old text's trailing line and shows one added line plus the trailing row washed, WEEP shows both as added | one added row |
 | washes | `diff.added` (`#14835E33`), `diff.deleted`, `diff.modified` from the theme's text attributes; an added row's old side is washed too with `»` at its number column; a changed row's new side carries the file's staging checkbox (it stages the whole file: hunks are not staged on their own, estimate; since "Single hunks staged" (2026-12-01) each change's first row stages that change) | `#172E29`, `»`, the hunk checkbox |
-| fold | a 1 px zigzag in `separator.default` across the row's middle (Fleet's dashed wave; amplitude and period estimates) | a wavy separator |
+| fold | a 1 px zigzag in `separator.default` across the row's middle (Fleet's dashed wave; amplitude and period estimates; settled by the M10 git pass: a sine, period 20, amplitude 2.5, one device px) | a wavy separator |
 | diff menu | "Copy Ctrl+C" with the row's text | the same |
 | line-status popup | Diff opens the Changed Files tab on the file with its card open, as does a double click on a Git tool row, `git/interline-toolbar/show-diff` and `new-diff-tab-tool`; one tab per workspace, custom diffs in tabs of their own | |
 | Push | `git/push` through the tool's button or the chord; with `git.push.confirm` a dialog "Push 1 commit to a new remote branch?" (Push, Cancel; the label reads "to origin/main" with an upstream, estimate); the report as a notification and in the tool | the button |
@@ -751,7 +754,7 @@ folder. Logical px at 1.5 device px per px; the shell is pwsh 7.6.9.
 | right-click menu | Ask AI (Ctrl+.), Fix Command (Ctrl+Shift+., greyed), New Terminal (Ctrl+Shift+`), New Terminal With Profile..., Find (Ctrl+F), Copy (Ctrl+Shift+C, greyed without a selection), Paste (Ctrl+Shift+V), Select All (Ctrl+Shift+A), Clear (greyed in the shot), Page Up (Shift+Page Up), Page Down (Shift+Page Down), Line Up (Alt+Up), Line Down (Alt+Down) | the same without the AI rows (Find, the search bar, added later: see below) |
 | toggle | Ctrl+` on a focused terminal hides the bottom panel; Ctrl+` again shows it with the terminal focused (its tab blue) | the same |
 | output | paths in the output are painted blue (`#2A60D5`-ish) as links | plain text |
-| empty editor | Fleet's empty state is three cards (Ctrl+K Go To..., Ctrl+Shift+K Actions..., Ctrl+N New File...) over "No recent files" and "Search files with 'Goto' or create a new file", recentred when the bottom panel hides; a click there leaves the focus in the terminal | WEEP's two lines (M3 leftover) |
+| empty editor | Fleet's empty state is three cards (Ctrl+K Go To..., Ctrl+Shift+K Actions..., Ctrl+N New File...) over "No recent files" and "Search files with 'Goto' or create a new file", recentred when the bottom panel hides; a click there leaves the focus in the terminal | WEEP's two lines (M3 leftover); settled: the tiles and the recent files are built ("M10 forms: start-forms") |
 
 Two things about the keys came out of the pass. gpui on Windows and Linux
 reports a shifted symbol key as the shifted character without Shift, so
@@ -761,7 +764,7 @@ before). And the bundled `assets/keymap/default.json` is a 182-row subset of
 Fleet's 280-row file; the five terminal rows were added verbatim.
 
 Later (2026-12-01), the terminal's search bar, the menu's Find row, was
-built without a Fleet shot of it (Fleet is not on the machine that built
+built without a Fleet shot of it (shot in the M10 editor pass, Linux: see there) (Fleet is not on the machine that built
 it; WEEP's bar was looked at on a screen afterwards, below). What is Fleet's: the row's
 action is `find` with its chord (Ctrl+F on Windows and Linux, as the menu
 showed; Cmd+F on a Mac, where Ctrl+F stays the shell's), as Fleet's keymap
@@ -826,9 +829,9 @@ editor and bottom islands' left edge is 376 in this layout.
 | problems widget (click, Ctrl+E) | the badge becomes a "2 errors" tag (53.33 wide for 48 of text) 8 before two 20 px buttons (sliders, close with "Close Problems Escape"); a popup-coloured card 358.67 wide with its right edge 11.33 in from the island's and its border at 108, 1.33 of padding inside: 36 px rows with a red error icon 8 in, the message 36 in and `:line` 9.33 from the right; the row at the caret expanded to 71.33 in `card.expanded.error` colours, its border on the card's edge, with "No fixes available" under the message; "Next Problem Ctrl+E   Previous Problem Ctrl+Shift+E" in small text right-aligned 18.67 in from the card, 8.67 under it | the same within 1.33 (the card's edges exact); the hint text's size is an estimate (10.33 from the width ratio) and WEEP's "2 errors" tag is 4.67 wider than Fleet's; WEEP's messages are tree-sitter's ("Syntax error", "Missing ']'") where Fleet says "Bad token", and tree-sitter flags the first stray comma where Fleet flags the second |
 | Ctrl+E | the caret moves to the next problem (2:10) and the widget opens on it | the same (2:9, the parser's choice) |
 | error markup | a 2 px underline (`problem.error`'s colour) under the token, ending 0.67 above the row's bottom, one cell wide for a missing token; a 2 px mark on the scrollbar in `problem.error`'s `scrollbarMarkColor` | the same within 0.7 |
-| hover over an error | nothing new in the shot (the widget was open); `editor.showTooltipOnHover` stays an estimate | a tooltip-coloured pill with the message after `editor.hoverTooltipDelayMs` (estimate) |
+| hover over an error | nothing new in the shot (the widget was open); `editor.showTooltipOnHover` stays an estimate (M10 pass: a popup-coloured card under the token's line, icon and message) | a tooltip-coloured pill with the message after `editor.hoverTooltipDelayMs` → Fleet's card, settled ("M10 forms: problems-forms") |
 | run.json gutter hover | the fold chevrons on every foldable row, as batch 5 showed; no breakpoint hint while the pointer is in the text | the same (the hint now needs the pointer in the gutter) |
-| gutter-click | the click landed on the fold chevron, so a click on the icon itself is unprobed | a click on the icon runs the row (estimate) |
+| gutter-click | the click landed on the fold chevron, so a click on the icon itself is unprobed (M10 pass: a menu, Run 'name' and the Shift/Alt hint) | a click on the icon opens the run icon's menu (M8), the hint whole since the M10 pass |
 
 What the Fleet side also showed: `command` rows run without Smart Mode
 through `cmd /c ...` on Windows; the status bar keeps the editor's caret
@@ -860,7 +863,7 @@ side is shot; the colours are Fleet's keys.
 | problems | the server's diagnostics replace the parser's errors once it published for the file: `problem.warning` (`#FACB66`, 2 px), `problem.warning.weak` (`Neutral_80`), `problem.info` (1 px) underlines and marks beside `problem.error`'s; the badge and the widget's tag follow the worst severity (`problemsWidget.tag.warning.*`, `.weakWarning.*`), the expanded card its colours (`problemsWidget.card.expanded.warning|weakWarning.*`); the quick fixes of the expanded problem as 18 px rows in `link.text.default` under its message where "No fixes available" stood |
 | usages, several declarations | the Goto frame (680 wide at 64.67) with a title row ("Usages of Record", the count at the right) and 26 px rows: the file icon, the line's text, `src/main.rs:13` right-aligned in `listItem.text.secondary`; the active file's rows first, then by file and line |
 | rename | a field over the name, built later with estimates ("Inline rename" below; it was a prompt under the toolbar when this pass ran); the server's edit lands in the open documents (one undo step each) and the files on disk |
-| quick fixes | Alt+Enter: a context menu at the caret's top-left with the server's actions (disabled ones greyed); Shift+Alt+Enter applies the preferred one, else the first quick fix |
+| quick fixes | Alt+Enter: a context menu at the caret's top-left with the server's actions (disabled ones greyed); Shift+Alt+Enter applies the preferred one, else the first quick fix (M10: Fleet's popup, "M10 forms: problems-forms") |
 
 What the WEEP run also showed: rust-analyzer loads the fixture in about
 ten seconds on this machine (the lightning's ring and tooltip meanwhile);
@@ -898,6 +901,10 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 
 ### Inlay hints (built 2026-12-01, not compared with Fleet)
 
+The M10 pass ("M10 pass: Smart Mode") settled the colour and measured the
+gaps; "M10 forms: inlay-forms" built the gaps and settled the font, the
+background, the padding and the caret; the other rows stand.
+
 From Fleet: the hints are inside the line, italic, in the secondary text
 colour (the row above), and a label of 37 chars is whole. The themes have no
 key for them, so the colour is `text.secondary`. The documentation names one
@@ -911,15 +918,15 @@ Everything else is an estimate:
 |---|---|
 | `editor.showInlayHints` not set | on (the pass showed hints; that its settings left the key out is not recorded) |
 | `editor.showInlayHints` changed | off hides the hints at once and asks the server for none; on asks for the open files' |
-| font | the editor's face, size and weight, in italic |
-| background | none |
-| padding | one space of the editor font, only on the sides where the server asks for it |
+| font | the editor's face, size and weight, in italic (settled: Fleet's hint glyphs are 7.8 apart at 13 px, as the code's) |
+| background | none (settled) |
+| padding | settled (M10 forms: inlay-forms): a space of the editor font on the right where the server asks for it; on the left, `: ` for a hint of the text before it (a chain's type, a closing brace's name) and a space otherwise; and Fleet's pixel gaps past the cells (`INLAY_HINT_GAP_*`) |
 | long labels | cut short with `…` past 60 chars (`INLAY_HINT_MAX_CHARS`); with soft wrap on, the hints on either side of a char also take at most a third of the row |
 | soft wrap | a type stays on the row of the char before it, a parameter's name on the row of the char after it; a hint never breaks |
 | tabs | as wide as without the hints before them |
 | order at one offset | types, then parameter names, else the server's order |
 | a hint of no kind | goes with the text before it when the server pads its left alone, else with the text after it |
-| caret at a hint | before a type, after a parameter's name (with both there, before the type); typed text goes there. Block and underline carets too, so one before a type covers the type's first cell |
+| caret at a hint | settled (M10 forms: inlay-forms): before every hint at its char, a type's gap too (`x\|: i32`, `f(\|k: 1)`); typed text goes there. Block and underline carets too |
 | Left and Right | a hint is no stop |
 | Up and Down | keep the caret's place as drawn, hints counted; add-caret-above and below too. A place inside a hint is the hint's offset |
 | a click on a hint | its offset; on a type that ends a wrapped row, the row's last char, as the row's end is drawn on the next one |
@@ -1016,7 +1023,7 @@ names the file; `~/.fleet` is not read), now the only one the driver writes.
 | code vision 6 s after launch | "4 implementations" | "0 implementations" (not reproduced in the seventeenth pass) |
 | `editor.renderWhitespace` | Settings shows a dropdown, All or None, and writes `"All"`; `true` draws nothing | the scene wrote `true` → `"All"` on both sides (WEEP reads any value but none/off) |
 | rendered space | a 1.5 dot centred in the space's cell (480-481.5 × 87-88.5 between "short" and "line"), `#4B4B4D` (`editor.whitespaceIndicator`) | the `·` glyph, 3 × 2.5 → a 1.5 dot centred in the cell (`WHITESPACE_DOT`): the same pixels |
-| `editor.caretShape` | a dropdown of Block, Outline, Underline, Vertical (the default) and VerticalThin, written as shown | Settings wrote `"Line"` for Vertical → `"Vertical"`; Outline and VerticalThin are not drawn (open) |
+| `editor.caretShape` | a dropdown of Block, Outline, Underline, Vertical (the default) and VerticalThin, written as shown | Settings wrote `"Line"` for Vertical → `"Vertical"`; Outline and VerticalThin are not drawn (open; settled in the M10 editor pass: both drawn) |
 | soft wrap of the 300-column line | 104 columns here: `col001 … col015` fill the first row, the second starts with the space before `col016` and keeps its trailing space, the third starts at `col030` | a blank that crosses the limit now starts the next row (`wrap_points`, tested on this line); WEEP still counted more columns in the same window (106, its width less the gutter, the scroll bar thumb and the text offset; recorded here as 105 at first) → `WRAP_RESERVE` (seventeenth pass) |
 | block caret | a filled cell under the caret (on the wrapped row's leading space) | the same shape |
 | ruler at 80, relative numbers | the ruler at x 1062.5; the caret line's own number, 1 and 2 around it | the same |
@@ -1259,6 +1266,11 @@ context menu; tooltips now draw nothing while a menu is open.
 
 ## Jump to, built without Fleet
 
+The M10 pass ("M10 pass: Smart Mode") measured the card: the frame, the
+title, the placeholder, the body, the error and when it shows are settled
+there and replace the first six rows below; `goto/line` is in Fleet's
+navigation history. The rows on how a value is read stand as estimates.
+
 `goto/line` as the card the thirteenth pass saw (`crates/weep/src/jump_to.rs`),
 in place of the prompt. No new probe ran. What Fleet showed is the Goto frame,
 the title "Jump to", the 28 px field, and the error's words under a dot; that
@@ -1285,6 +1297,9 @@ an estimate:
 | navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
 
 ## Run icons in Rust sources (built 2026-12-01, no Fleet pass)
+
+The M10 pass ("M10 pass: Smart Mode") saw Fleet's: the lines, the icon, the
+names, the menu and the doctest's line are settled as WEEP has them.
 
 Built without Fleet. Known from the passes above: the green triangle at
 `fn main` (thirteenth), the menu, its hint and the clicks there, and the name
@@ -1350,6 +1365,15 @@ Not looked at: the tui skin's icon, an icon with a breakpoint on its row,
 `rust-analyzer.runnables.command`, a whole file that is a test module.
 
 ## Inline rename (built 2026-12-01, no Fleet pass)
+
+Superseded (M10): WEEP now edits the name in the text, in Fleet's form; "M10 forms: rename"
+has what was measured and what stays an estimate. The table below is the field's, kept for
+the record.
+
+The M10 pass ("M10 pass: Smart Mode") shot Fleet's: it edits the name in the
+text, inside a frame with a halo, with a pill after the line. WEEP's field
+over the name is a different form; what was taken over and what is open is
+in that pass's table.
 
 Fleet's inline rename was never shot: how it looks and behaves here is an
 estimate, apart from the names of its keys. `editor.rename.current` and
@@ -1426,10 +1450,10 @@ output was on hand), so none is bound.
 
 | element | WEEP now | source |
 |---|---|---|
-| hunk checkbox | one per change (a run of changed rows), on its first row in the new numbers' column, the other rows of the change keeping their numbers; a deletion's empty new side carries it too. The ninth pass's 14 px checkbox (`git_tool::checkbox`), no new theme key | the form is Fleet's; one per change rather than one per row is an estimate |
+| hunk checkbox | one per change (a run of changed rows), on its first row in the new numbers' column, the other rows of the change keeping their numbers; a deletion's empty new side carries it too. The ninth pass's 14 px checkbox (`git_tool::checkbox`), no new theme key | the form is Fleet's; one per change rather than one per row: settled by the M10 git pass (Fleet draws one per change, 14 px) |
 | its state | checked when the index holds all of the change, indeterminate (the header's `–`) when part, empty when none: the change against HEAD set against git's `-U0` hunks HEAD→index and index→work tree. Where those have no hunk (git paired the rows otherwise, a binary file) the box shows and toggles the file, as before | estimate |
 | a click | stages what of the change is unstaged (`git apply --cached --unidiff-zero` of those hunks), or unstages it when all is staged (`--reverse`); an untracked file's one change adds the file. git runs off the main thread, then the tab and the Git tool refresh | estimate |
-| revert one change | `Repo::revert_hunk` (unstage, then `git apply --reverse` on disk) is built and tested; no control calls it, Fleet's form for it in this tab being unknown | not built in the view |
+| revert one change | `Repo::revert_hunk` (unstage, then `git apply --reverse` on disk) is built and tested; no control calls it | built in the view as Fleet does it, an edit of the document (M10 forms: diff-forms); `revert_hunk` stays in the library |
 | tui skin | `[x]`, `[-]` or `[ ]` in place of the new side's number on the change's first row, clickable, in `text.secondary` | WEEP's own |
 
 Looked at on WEEP's own screen (2026-12-01, Linux, a scratch repository
@@ -1454,6 +1478,562 @@ change ("+2" and an empty added row 2 with its own number for a one-line
 file); a file on one side only now has no such row (`diff_view::phantoms`).
 
 Not looked at: a rename, CRLF, a binary file, the History tool's diff.
+
+## M9 skeleton: the Rust tools' empty tools (built 2026-12-01, no Fleet pass)
+
+Fleet has none of M9's surfaces (`docs/rust-tools.md`), so nothing here was or can be
+measured against it. The skeleton adds seven tools that open as the measured empty tool
+(`empty_state.rs`, twenty-fourth pass) and no new size: `metrics` is unchanged. Estimates,
+all WEEP's own:
+
+- The tools' names and their place in the chooser's alphabetical list: Call Hierarchy,
+  Cargo, Coverage, Disassembly, Memory, Parallel Stacks, Tests.
+- Their icons, WEEP's drawings on the 16-unit grid (`assets/icons/weep`: `tests`,
+  `hierarchy`, `cargo`, `coverage`, `memory`, `disassembly`, `stacks`), shown at 24 px in
+  the empty tool as the Breakpoints ring and the bug are.
+- Their empty-state titles and descriptions, and the tui glyphs (`✓ ≡ ◆ ▌ ▒ ≣ ╦`, each
+  checked to be in the bundled JetBrains Mono).
+- The panel each opens in (`workbench::tool_side`): Tests, Memory and Disassembly below,
+  by the run tools; Call Hierarchy, Cargo, Coverage and Parallel Stacks on the right, by
+  the Debug tool. Once open, a tool stays in the panel the user put it in, as M8's do.
+- The titles of the 22 new actions in Go to Action ("Jump to Tests Tool" after batch 13's
+  "Jump to X Tool"; "Show Comparison Failure" for Fleet's own
+  `run/test/show-comparison-failure`, whose title in Fleet is unprobed).
+- The status bar's linter item (drawn only once the lsp lane has something to say): plain
+  status text left of the line ending in the Fleet skin, a ` text ` segment before the
+  others in the tui skin. Not seen yet: nothing sets it.
+
+Looked at on a virtual X display (Mesa's software Vulkan, 1300x820, dark theme) in both
+skins: every tool opens from its Go to Action row as the empty tool. In the tui skin, four
+tools in the right panel overflow its tab row, which does not scroll (as before M9).
+
+## M9, the editor's annotations (built 2026-12-01, no Fleet pass)
+
+Fleet draws none of these, so every form here is WEEP's own and an estimate
+(`docs/rust-tools.md`, "Lane editor (phase 2)"; `editor/annotate.rs`, `editor/expansion.rs`).
+
+- **Line-end notes**: the editor's font and size, regular weight, two cells after the row's
+  last glyph and two cells apart, in the problem's underline colour (`problem.error`,
+  `.warning.weak`, `.info` underline colours as text). Cut with `…`; not drawn
+  under six cells of room. A warning's note is `terminal.ansiColors.foreground.ansiYellow`
+  (M10 light pass, an estimate): Fleet's light `problem.warning` underline, `#CD984D`, is
+  2.6:1 as text on the white island; the terminal's yellow is `#81712F` there (4.8:1) and
+  `#FAD075` in dark, next to the underline's `#FACB66`.
+- **Related spans**: an underline half as thick as a problem's (`PROBLEM_UNDERLINE / 2`,
+  as `problem.info` already is), dotted on the tui grid.
+- **Gutter marks**: WEEP's drawings `mark-implemented`, `mark-implementing`,
+  `mark-recursive` (16-unit grid, 1 px strokes) in the run icon's 16 px box at
+  `RUN_ICON_X`, in place of the line number; `icon.background.green` for the two
+  implementation marks, `icon.background.blue` for recursion. Tui: `↓ ↑ ∞` (JetBrains Mono
+  has no loop arrow).
+- **Coverage stripes**: new sizes `COVERAGE_STRIPE_X = 57.33` and
+  `COVERAGE_STRIPE_WIDTH = 2.67` (2 device px at 150 %, ending 2 px before the text at
+  `GUTTER_WIDTH`; it moves right with the gutter when the line count widens it).
+  `icon.background.green`, `.yellow`, `.red` for covered, partial, missed. Tui: the right
+  third of the line-status cell.
+- **Macro expansion popup**: the documentation popup's frame and sizes (`smart_popup_*`,
+  `completion_gap_y`), a title row in `text.secondary`, a `popup.separator` line, the code
+  in the editor's font at `smart_popup_line` a row; the words "Expansion of name!" and
+  "1-13 of 44".
+- **Settings rows**: "Show problems at line ends", "Show implementation and recursion marks
+  in the gutter", "Show coverage in the gutter" (Editor, Appearance); "Run tests with",
+  "Look up crates on crates.io" (Tools, Run and Debug).
+
+Looked at on a virtual X display in both skins (dark; the gutter and the notes also light
+and with soft wrap). M10 (2026-12-02): all five in light in both skins from the real lanes'
+feeds, and the shared paths again in dark (`docs/rust-tools.md`, "Light-theme pass").
+
+## M9: the Tests tool (built 2026-12-01, no Fleet pass)
+
+Fleet has no test tool, so `test_tool.rs` is put together from measured pieces and adds no
+size to `metrics`. What is reused: the tree's rows (`TREE_ROW_HEIGHT`, the inset and radius
+of the wash, `TREE_INDENT` a level), the Debug tool's row padding and chevron gap, the
+Breakpoints tool's title row (`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`), the Debug tool's
+toolbar buttons (`DEBUG_TOOLBAR_BUTTON`, `DEBUG_TOOLBAR_GAP`) and splitter
+(`DEBUG_SPLITTER`, `DEBUG_SPLITTER_GAP`), the run tool's text, padding and wrap. Estimates,
+all WEEP's own:
+
+- The arrangement: counts and buttons in the title row, the splitter under it filling as
+  tests end (`icon.green`, `icon.red` once a test failed), the tree on 40% of the width
+  (`TREE_SHARE`, a ratio in `test_tool.rs`) and the output beside it; under 560 px at zoom 1
+  (`STACK_BELOW`) the output goes under the tree, each on half the height.
+- The states' marks: WEEP's check in `icon.green`, expui's `general/close` in `icon.red`
+  (expui's filled status discs lose their marks in gpui's one-colour masks), `general/refresh`
+  in `icon.blue` while running, `general/hide` ignored, WEEP's ring waiting, `run/stop`
+  stopped, the last three in `icon.secondary`.
+- The buttons' icons: `run/rerun`, the same in `icon.red` for the failed tests, `run/stop`,
+  WEEP's arrows, WEEP's diff mark, `run/debug`.
+- The words: `10 failed`, `5 passed`, `2 ignored`, `6 stopped`, `17 of 18 tests, 2.9 s`; a
+  time as `12 ms`, `1.25 s`, `2 m 05 s`; "Not run yet", "Ignored: why", "No output".
+- A single package's row is left out of the tree; everything starts unfolded; a finished run
+  with failures selects the first failed test; a run does not take the focus.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins with a workspace of two
+packages and failing tests: a run from the Run & Debug popup, the line filling, Stop, the
+console under the run's row, a test's panic, Enter jumping to the panic's line, Show
+Comparison Failure as a diff tab, Rerun Failed Tests. Not seen: the narrow (stacked) form,
+Debug from the tree (no lldb-dap on the display's PATH), the light theme. M10 (2026-12-02):
+the tree, a panic and the comparison tab in light, both skins; nothing changed.
+
+## M9: the Cargo tool, the Coverage tool, apply fix (built 2026-12-01, no Fleet pass)
+
+Fleet has neither tool nor the fix, so the cargo lane's surfaces are put together from
+measured pieces and add no size to `metrics`. Reused: the tree's rows (`TREE_ROW_HEIGHT`, the
+wash's inset and radius, `TREE_INDENT` a level), the Debug tool's row padding and chevron gap
+and section title, the Breakpoints tool's title row (`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`,
+`BREAKPOINTS_COUNT_GAP`), Git's 14.67 px check box, the run tool's 28 px buttons and text.
+Estimates, all WEEP's own:
+
+- Cargo tool: the header `Packages N` with Refresh (`run/rerun`) and `general/moreHorizontal`
+  (the features' presets); packages with WEEP's cargo mark; target icons `nodes/module` lib,
+  `nodes/function` proc-macro, WEEP's console bin, WEEP's Rust file example, WEEP's tests mark
+  test, WEEP's stacks mark bench, `toolwindows/build` build script; WEEP's sliders for the
+  Features group; Run (WEEP's gutter run icon) and Debug (`run/debug`) in `icon.green` at a
+  target's right end, shown on hover and on the selected row, 20 px boxes; a locked feature's
+  check box at half opacity, its name in `list.text.secondary`; the caveats in `text.tertiary`
+  under the list; a lone package starts unfolded, the Features group folded.
+- The words: "Packages", "Features 2 of 4 on", "example, needs extra", "listed by default, app
+  depends on it", "Reading the workspace…", "cargo metadata failed", the menu's "Enable All
+  Features", "Disable Default Features", "Reset Features to Cargo's Defaults", the target menu's
+  "Run/Build/Test/Bench 'name'", "Debug 'name'", "Run Unit Tests", "Open Source File".
+- Coverage tool: the header `Coverage` with the totals and Run (`run/rerun`) and Clear
+  (`general/delete`); the numbers' columns 5 and 3.6 UI font sizes wide; the grades (80 % and up
+  `text.positive`, under 50 % `text.dangerous`); the state line's words ("Running X under
+  coverage…", "X, through cargo llvm-cov / -C instrument-coverage", "Tests failed; the table
+  covers what ran."); the empty tool's "Coverage cannot run" with the reason and a "Run with
+  Coverage" button; a row opens its file at the first missed line.
+- Apply fix: a row `Apply fix: <help>` in `link` under the diagnostic (RustRover puts a chip at
+  the end of the help line), `Fix applied: …` in `text.positive`, `Fix not applied: <why>` in
+  `text.dangerous`; the header keeps the configured command line, without the
+  `--message-format` WEEP adds.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins with a two-package
+workspace: the tree folded and unfolded, features ticked (settings and layout.json written),
+the presets' menu, a target's Run and Debug on hover, a test target run (taken into the Tests
+tool), a bin run with its warnings and fix rows, a fix applied to a closed file, a stale one
+refused with its notification, one applied to an open document (dirty, the file untouched),
+coverage of `cargo test --workspace` (the table; the editor lane's stripes showed in the tui
+skin), coverage without llvm-cov (the empty tool's reason), a failed `cargo metadata`. Not
+seen: the light theme, cargo-llvm-cov's route in the app (tested in `weep-cargo` only), a
+caveat-free state after a reset, Debug actually started from the tool (no lldb-dap on the
+display's PATH). M10 (2026-12-02): the Cargo tool with its check boxes, a bin run's fix row and
+a coverage table with stripes in light, both skins; nothing changed.
+
+## M9: Memory, Disassembly, Parallel Stacks, data breakpoints (built 2026-12-01, no Fleet pass)
+
+Fleet's debugger has none of these (`docs/rust-tools.md`, "Lane dap"), so they are put
+together from measured pieces and add no size to `metrics`. Reused: the run tool's output
+text (`terminal_text`: the terminal's font size and line spacing) for the Memory and
+Disassembly rows, `RUN_TOOL_PAD_X` for their side padding, the Breakpoints tool's title row
+(`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`) for the Memory field's row, the Debug tool's tree
+rows (`TREE_ROW_HEIGHT`, inset and radius of the wash, `DEBUG_ROW_PAD`, `DEBUG_INDENT` a
+level, the tui's two cells) for Parallel Stacks, the Breakpoints tool's rows, dot size and
+check box for the data breakpoints. Estimates, all WEEP's own:
+
+- **Memory**: the field 220 px wide at zoom 1 (`MEMORY_FIELD_WIDTH` in `memory_tool.rs`), its
+  frame `input.border` on `input.background`, rounded 4; the caption "counter at 0x7FFF…"
+  after it in `text.secondary`, a failure in `text.dangerous`. A row is `address  8 bytes  8
+  bytes  ascii` in the mono font: the address in `line.number`, the ASCII column in
+  `text.secondary`, a byte changed since the last stop in the `git.modified` text colour, an
+  unreadable byte `??` in `text.disabled`. Pages of 1024 bytes, 2048 rows each way.
+- **Disassembly**: `→ address  bytes (21 columns, cut)  instruction`; the frame's instruction
+  on `debug.currentFrame`; source rows `main.rs:14  helper(&mut v);` in `text.secondary`; the
+  bytes in `text.disabled`, a branch's `; symbol at file` comment in `text.secondary`. 40
+  instructions before the frame's, 120 in all.
+- **Parallel Stacks**: a group's head semibold (`Thread 1 "m9fx"`, `3 threads: 2, 3, 4`),
+  its frames one level in, a child group one level further; `function  main.rs:23` with the
+  place in `text.secondary`, library frames all in `text.secondary`; the selected frame on
+  `list.background.selected`. Names lose their legacy `::h<hash>`.
+- **Data breakpoints** (Breakpoints tool): a group "Data Breakpoints" and its count after the
+  line breakpoints; the line breakpoint's 10 px dot made a square (radius 20 %), hollow when
+  off, `breakpoint.unverified` when the adapter refused it; the access ("Write", "Read",
+  "Read/Write") where a line breakpoint's folder is. Tui `■ □`. The Debug tool's row menu adds
+  "Show in Memory" and "Add Data Breakpoint (Write | Read | Read/Write)"; the stop reads
+  "Data breakpoint: counter (Write)" in the exception's place and colour.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins in a real stopped
+session (nixpkgs' lldb-dap 21.1.8): Show in Memory on a local, its bytes, then a resume to a
+data breakpoint's stop with the changed bytes marked; the Disassembly tool at the stop and
+after a frame picked in Parallel Stacks, an instruction step with the tool focused; Parallel
+Stacks with four threads (main, and three workers merged then parted); the Breakpoints tool
+with a line and a data breakpoint. Not seen: the light theme, an unreadable page on screen
+(tested in code), the Memory tool's field used by hand.
+
+M10 light pass (2026-12-02): the row tints above (`editor.lineNumber.default`,
+`text.secondary`, `text.disabled`) had never shown in any theme: gpui blends a highlight's
+colour over the text colour, and those keys are translucent, so they came out as
+`text.primary`. Each is now laid over `island.background` before it is handed to the text
+(`memory_tool::styled`, shared by the three tools). Seen after in light and dark, both skins,
+with the data breakpoint's stop.
+
+## Three-way diff, built without Fleet (2026-12-02, M10), then reworked to Fleet's form
+
+First built from Fleet's data alone (the key `git.enable3WayDiffView`, the
+`diff.conflict*` and `diff.*.resolved` text attributes, no action id for
+any of it). The git probe lane then ran Fleet 1.48 headless on a stopped
+merge and a stopped rebase; its notes and shots (`merge-01`..`merge-24`,
+`rebase-01`..`rebase-04`, kept beside the probe's other shots) replaced
+nearly every estimate of the first build. What WEEP does now, and where
+each part comes from:
+
+| element | WEEP now | source |
+|---|---|---|
+| the key | read, and without effect: a conflicted file's card is the three panes whatever it says, as in Fleet 1.48, which showed the same card with the key true and false. With it off WEEP therefore does nothing different (the first build kept the plain diff with markers then; that form is gone) | measured: merge-23, merge-24 |
+| toolbar | the branch tag reads "Merging", in a rebase "Rebasing feature" (the branch being rebased); its menu is then one row, "Resolve Conflicts...". "Cherry-picking" and "Reverting" for those operations, and what the row opens (the Changed Files tab on the first conflicted file) | measured: merge-01, merge-13, rebase-03; the two other words and the row's target are estimates |
+| Git tool, the field | holds the subject of the commit merged or replayed when the operation stops (Fleet's "Feature changes", not git's `MERGE_MSG`), unless something was typed | measured: merge-02, rebase-01 |
+| Git tool, the buttons | "Continue" and "Abort" in Commit's place, "Skip" between them in a rebase, then the options button; Continue is disabled while a conflict is left (no fill, a 1 px `button.secondary.border.disabled` border, `button.secondary.text.disabled`). Each acts at once, no dialog: Continue commits a merge with the field's text (two parents) and continues a rebase, Abort undoes the operation | measured: merge-02, merge-17, merge-19, merge-22, rebase-01, rebase-04. The buttons' gap is the tool's own 8 (Fleet 8.5) |
+| Git tool, the sections | "Resolve conflicts N" in the header's place with a 12 px `icon.background.red` circle and a white "!" before it and no checkbox; its rows: "!" in `icon.background.yellow`, the name in `editor.gitDiff.text.conflict`, no checkbox, one click opens the file's card; then "Changed files N" as a second header in the list. While a conflict is left no checkbox shows anywhere (the tool, the tab's header, the cards, the changes) | measured: merge-02, merge-03, merge-17 |
+| the card's header | no checkbox (the icon stands in its place); the pencil and a secondary "Mark Resolved" in Revert's place, 109 wide; collapsed conflicted files the same on 42 px rows | measured: merge-03; the 109 and the icon's gap to the name are read off the shot, not in the notes |
+| the panes' header | a 36 px `background.secondary` row under the 6 px strip; per pane a 22 px secondary button 7 in: "Accept '<ours>' ⌄", "Merge Simple Changes" (disabled, border only, when no simple change is left), "Accept '<theirs>' ⌄". The names are the stopped operation's: HEAD's branch and the branch merged; in a rebase the branch rebased onto and the branch rebased | measured: merge-03, rebase-02. For a cherry-pick or revert the right name is the commit's short id, and without an operation (a stash popped) "ours" and "theirs": estimates |
+| the Accept menus | two rows under the button: "Accept All from 'main' And Mark As Resolved" and "Accept Non-Conflicting Changes from 'main'", the second disabled when that side has none | measured: merge-05, merge-06, merge-16. WEEP's menu is its ordinary menu at the button's bottom left corner (Fleet's is 1.5 lower and 0.5 left, and pushed left to stay in the window) |
+| the panes | three, each a third of the card, 2 px rules in the window's colour between: ours, the result, theirs. 22 px rows; ours' text 6.5 in and its numbers right-aligned 16.5 from the pane's right edge; the result's and theirs' numbers right-aligned 35.33 in, text at 42 (Fleet 35.5 and 41.5 in the middle, about 31 and 37 on the right: "about" in the notes, so the two-pane diff's own constants stand). Rows are aligned: a pane with fewer lines in a change gets empty rows. Nothing folds | measured: merge-03 |
+| the result | starts as the merge base's text (git's file with its markers is not shown and not read); the middle pane shows it | measured: merge-03, merge-09 |
+| a change's washes | a conflict `diff.conflict` on the three panes; a change one side made alone `diff.modified` on that side and on the result; each a rect of radius 4 inset 6 from its pane's edges over that pane's own rows (an empty side is one empty washed row) | measured: merge-03, merge-10, merge-11 |
+| the arrows | on a change's first row the number gives way to "»" (ours) or "«" (theirs), in `text.primary`, a 15 x 16 hover square centred 22 from the pane's inner edge; a click puts that side's lines in the result in place of the base's. A change with a result has no arrows (either side's) | measured: merge-04, merge-08. **Settled** (merge-editor lane, merge-25): after "»" the other arrow is gone, hovered too; Fleet has no "both" control, both sides are had by typing in the result. A conflict typed into keeps its wash and both arrows (merge-27) |
+| a change with a result | no wash on the sides, a line at its top there (`diff.conflict.resolved`'s border colour; for a simple change `diff.modified.resolved`'s); **no wash on the result's rows** (what merge-08 showed blue was the focused caret's line, `#152639`; merge-25 has `#18191B` there); a 3 px `editor.gitDiff.background.modified` bar at the pane's left edge beside every result row that differs from the base, typed rows too (the result editor's line status, merge-25, merge-27) | measured: merge-08, merge-14, merge-25, merge-27. The line is 0.5 logical px in Fleet (1 device px at scale 2) and `MERGE_RESOLVED_LINE` is 0.5 here, whatever the display rounds it to; the simple change's line colour is an estimate |
+| "Merge Simple Changes" | every change one side made alone goes into the result | measured: merge-14 |
+| "Mark Resolved" | **settled by the merge-editor lane's second pass** (below, "M10 forms: merge-editor"): with nothing chosen (the result is the base's text) the work tree's file is added as git left it and nothing is written, for every kind; with anything chosen or typed the result is written as it is (a conflict nothing was accepted for keeps the base's lines) and added, an empty result as an empty file. The card becomes the two-pane diff against HEAD | measured: merge-12, merge-15, the merge-editor lane's `resolve-*` |
+| the whole-file kinds | both added, deleted by us, deleted by them (and the rename kinds `AU`, `UA`, `DD`): one conflict over the file, the missing side one empty washed row with its arrow, the base in the middle (empty when there is none) | measured: merge-09, merge-10, merge-11; the rename kinds are estimates by the same rule |
+| tui skin | three columns of cells with two rules joining the box; a row of `[ Accept 'main' ▾ ]`, `[ Merge Simple Changes ]`, `[ Accept 'feature' ▾ ]`; ours' numbers at its column's right edge; "»" and "«" in the number cells; a wash fills its column's cells (no inset, no rounding, no resolved line, no bar); `[ Open ] [ Mark Resolved ]` in the top edge; the Git tool has `[ Continue ] [ Abort ]`, a "Resolve conflicts" section and no marks while a conflict is left | WEEP's own |
+
+**The middle pane is an editor now** (M10 forms: merge-editor, below):
+the earlier gap is closed, and so are the chips on the marker blocks of the
+conflicted file opened in an editor (merge-20, merge-21).
+
+**While the result and the file are two texts, nothing typed is overwritten
+without a word** (WEEP's own rule, 2026-12-02; Fleet needs none, its result
+pane being the editor). "Mark Resolved" and "Accept All from" first ask
+whether the work tree's file is still what git's merge left
+(`weep_git::Repo::work_untouched`: `git merge-file` run again on the three
+stages and compared, line endings and the markers' labels aside; in doubt
+the answer is "typed in"). Then (`weep_git::mark_plan`): an untouched file
+takes the card's result, as in Fleet; a file edited by hand, with nothing
+chosen in the card and no marker left, is itself the result and is added as
+it is; a file edited by hand that still has a marker, or one edited by hand
+while the card holds choices too, is not written at all, and a notification
+says so and what to do. "Accept All from" a side refuses a hand-edited file
+the same way. The card's result is also kept beside the repository
+(`.git/weep/result-<base>-<ours>-<theirs>`, written with every choice,
+removed when the file is resolved), so closing the tab or WEEP loses
+nothing. Seen on WEEP's screen: a file resolved by hand was added with its
+hand text, a file with a hand edit and a choice in the card was left
+untouched under the notification, and a second WEEP showed the first one's
+choice.
+
+Also not built: a rename
+followed across the three stages; Fleet's defect of a second "Failed to
+merge" toast after Continue (not a form to copy).
+
+The merge is WEEP's (`weep_git::merge3`: a diff3 by lines over the index's
+three stages; a conflict is the whole region both sides changed, no longer
+narrowed). Whether Fleet cuts every file exactly where WEEP does was not
+compared; on the probe's `main.rs` (two conflicts, one change each side
+alone) Fleet's shot shows the regions a diff3 gives.
+
+### The fixture
+
+`tools`-free, as a snippet (the probe lane's own is `make-conflicts.py`
+beside its notes). **The identity goes in the repository's own config**:
+Continue commits with it, in Fleet and in WEEP.
+
+```sh
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=true
+git init -q -b trunk; git config core.autocrlf false; git config commit.gpgsign false
+git config user.name Probe; git config user.email probe@example.com
+printf '[package]\nname = "probe"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nserde = "1.0"\nanyhow = "1.0"\n\n[features]\ndefault = []\nextra = []\n\n[profile.release]\nopt-level = 3\nlto = false\ndebug = false\nstrip = false\n' > both.toml
+printf 'one\ntwo\nthree\n' > other.txt; printf 'plain\n' > clean.txt
+printf 'kept\nchanged by us\n' > deleted-by-them.txt; printf 'kept\nchanged by them\n' > deleted-by-us.txt
+printf '\000\001base' > blob.bin
+git add -A; git commit -q -m base
+
+git checkout -q -b feature                                 # theirs
+sed -i 's/version = "0.1.0"/version = "0.3.0"/; s/anyhow = "1.0"/anyhow = "1.0"\nthiserror = "2"/; s/lto = false/lto = "fat"/; s/strip = false/strip = "symbols"/' both.toml
+printf 'one\nTWO theirs\nthree\n' > other.txt; printf 'plain\nfeature line\n' > clean.txt
+git rm -q deleted-by-them.txt; printf 'kept\nCHANGED by them\n' > deleted-by-us.txt
+printf 'shared\nTHEIRS\n' > added.txt; printf '\000\001theirs' > blob.bin
+git add -A; git commit -q -m "Feature changes"
+
+git checkout -q trunk                                      # ours
+sed -i 's/version = "0.1.0"/version = "0.2.0"/; s/edition = "2021"/edition = "2024"/; s/lto = false/lto = "thin"/' both.toml
+printf 'one\nTWO ours\nthree\n' > other.txt
+printf 'kept\nCHANGED by us\n' > deleted-by-them.txt; git rm -q deleted-by-us.txt
+printf 'shared\nOURS\n' > added.txt; printf '\000\001ours' > blob.bin
+git add -A; git commit -q -m "Trunk changes"
+
+git merge feature        # stops: UU both.toml other.txt blob.bin, AA added.txt, UD, DU, M clean.txt
+# for a rebase instead: git checkout -q feature; git rebase trunk
+```
+
+`both.toml` has two conflicts (the version with the edition; `lto`) and two
+changes of theirs alone (`thiserror` added, `strip` changed).
+
+### What a Fleet shot would still settle
+
+- A cherry-pick and a revert stopped on a conflict: the tag's text, the
+  buttons, the right pane's name (`git cherry-pick feature` on the fixture
+  before the merge; `git revert` of a commit the next one touched).
+- The tag's "Resolve Conflicts...": click it with the Changed Files tab
+  closed and shoot what opens.
+- ~~"Mark Resolved" on a deleted-by-them file after "«"~~ settled: an empty file is
+  written and added, not the deletion (merge-editor lane, `resolve-g07`).
+- A simple change accepted, zoomed: the colour of the line at its top.
+- A conflict whose two sides share lines in the middle (both rewrite a
+  function, keeping its last line): whether Fleet shows one conflict or two.
+- `core.autocrlf` on: what "Mark Resolved" writes (WEEP writes the index's
+  LF text and adds it).
+
+## Create New Branch, built without Fleet (2026-12-02, M10), then reworked to Fleet's form
+
+The git probe lane's shots `branch-01`..`branch-11` settled the prompt and
+the menu.
+
+| element | WEEP now | source |
+|---|---|---|
+| the ids | `git/new-branch` for the row, `git/branches` for the menu | the git plugin's `documentation.yaml`; no chord in Fleet's keymap |
+| the tag's menu | "Create New Branch..." with a + icon; the current branch first with "●", then the other local branches by name, each with "↑n ↓m" ("↑0 ↓0" without an upstream too); then "Remote Branches ›": "Fetch", a separator, the remote branches (a click checks out the local branch of that name) | measured: branch-02, branch-03, branch-08. Not built: the submenu's Search field, `origin/HEAD`'s row, the counts in secondary text (they are part of the label), the row's "⋮" button and its "Checkout 'feature'" tooltip (branch-10), Fleet's 205 px width (the menu sizes to its rows) |
+| checkout from the menu | at once; a toast with the green check: "Checked out feature successfully" over git's line "Switched to branch 'feature'" | measured: branch-11 |
+| the prompt | under the toolbar, 679 wide, 64.67 from the top (Fleet 64.5; `PROMPT_WIDTH` is now 679 for every prompt, the notes calling it "like Fleet's other prompts"); a bold title "Create branch and checkout" 16.5 in; the 28 px field 7.5 in with the focus border and outline, placeholder "Enter branch name"; under it "Branch will be created from 'main'" in secondary text; 123 tall | measured: branch-04 |
+| a name that exists | Enter keeps the prompt open and adds a row: a 12 px `icon.background.red` circle with a white "!" 9.5 in and "Branch 'feature' already exists" in primary text; the prompt is then 4 taller. Nothing is checked while typing | measured: branch-05, branch-09 |
+| a name git would refuse | not refused: made into one git takes, each run of forbidden characters and each `..` becoming one `_` ("bad name.." makes `bad_name_`), then created | measured: branch-06, branch-07, for that one name; `weep_git::sanitize_branch_name`'s other rules (a leading `-`, `.lock`, a trailing `/`, `@{`) are estimates, each tested against `git check-ref-format --branch` |
+| what it makes | a branch from the current one, checked out (`git checkout -b`), the work tree's changes carried along; the toast "Checked out f successfully" over "Switched to a new branch 'f'"; the tag follows | measured: branch-07 |
+| an empty field | Enter keeps the prompt open (the error row repeats the placeholder) | estimate, not shot |
+| what git still refuses | a notification "Cannot create branch" with git's sentence | WEEP's |
+| `git/branches` | the same menu under the toolbar's middle | estimate |
+| tui skin | the prompt's box with the hint as a row under the field and the error as a row with a red `!` | WEEP's own |
+
+What a Fleet shot would still settle: Enter on an empty field; the "⋮"
+button's menu (the notes could not open it); the Search field's behaviour;
+a name of only forbidden characters.
+
+## M10 pass: Smart Mode (2026-12-02, Linux, headless, 2 device px per logical px)
+
+Fleet 1.48.261 with Smart Mode on (`xprobe.py --trust`, its own rust-analyzer
+2025-01-28, proc macros off for the run) beside WEEP (rust-analyzer 2026-06-01)
+on virtual displays, the fixture's `src/main.rs` and, for the run icons and code
+vision, the fixture with three files more (a `src/lib.rs` with a doctest, a
+trait with two impls, a test module with a nested one, a `harness = false`
+bench, and `rust-analyzer.lens.references.*` on in `.fleet/settings.json`;
+`tools/fleet-probe/fixture-tests.py` adds them). The `smart` scene now runs to its end
+on both. Fleet's shots are in the session's `fleet-shots/smart-probe/`. Values
+in logical px.
+
+Two things about Fleet's server colour every row below: it does not resolve the
+standard library of this machine's toolchain (the hint on `for i` reads
+`<Range<i32> as IntoIterator>::Item`, as on the Mac), and both servers warn
+"Variable `None` should have snake_case name" at 34:9, which is the warning the
+problem rows use. WEEP's server did not always send it: it was there in the first
+session and missing in the scene's three runs 45 to 60 s after the window, so the
+scene's WEEP shots of the quick fixes and the problem card are empty.
+
+| surface | Fleet | WEEP before → now |
+|---|---|---|
+| Jump to, the card | the Goto frame, 211 tall (border at 64 and 275), title in `text.bright`, the field's box 108 to 136, placeholder "line : col"; under the field a body with one line in its middle (ink 204 to 214.5, centred on x 640) in `text.tertiary`: "Go to line:column in \`main.rs\` from 1 to 37" (`jump0-81.png`); with no file open "Open a file to go to a line" | the card ended 10 under the field, placeholder "Line:Column", title in the popup's text colour → the same body and words (`JUMP_TO_*`), border 64.5 and 275, field 109 to 137, the line's ink 204 to 214.5 as Fleet's (`smart-weep-jump-to.png`); "Open a file…" is not built (WEEP opens no card without an editor) |
+| Jump to, a bad value | nothing while it is typed; after Enter the hint gives way to a 13 px disc and, 9.5 after it, "12:x doesn't match the (+/-)line:(+/-)column pattern", both in the text's colour, centred; it stays as the text is changed; Escape closes the card (`jerr-81.png`, `smart-fleet-jump-to-error.png`). With no file: "Can't perform 'go to line' — no active file or editor" | a red dot and red words under the field, as typed → Fleet's form and rule (`jump_to.rs`) |
+| Jump to, Enter too soon | Enter within about half a second of the last typed char reads the value as it was before: a good "29:23" gives "doesn't match…" with no value named, and the card keeps the error. This is what derailed the thirteenth pass's run, not a stray space | (WEEP reads the field at Enter) |
+| Jump to and history | `back` after a jump returns to the caret's place before it (37:1 after "99:999", which clamps to the last line): `goto/line` is recorded | not recorded (open) |
+| go to declaration | the caret at the name's start (25:13 from 29:23), the line centred, no flash; `back` returns | the same |
+| go to declaration on the declaration | the usages panel, as find usages (`declondecl-81.png`) | nothing → the usages (`workspace/smart.rs`, `goto_definition`) |
+| several declarations | not reached: rust-analyzer gave one target wherever asked | WEEP's `list_popup` stays an estimate |
+| find usages | the fifteenth pass's inline panel, here too: "Usages 6 in 1 file", the file row with its count, the rows with the matched word washed, the preview with its footer and cross; an "open in tool" mark at the right end of the list's header; Escape closes it | the same panel; the mark is still not drawn (open) |
+| code vision, two lenses | "2 implementations \| 2 references": 10 between the two texts' ink, in its middle a 1 px rule in `editor.interline.separator` (`#3F4042` drawn), 12 tall from 6 under the row's top (`lib-81.png`) | 12 apart, no rule → 9 between advances and the rule (`CODE_VISION_GAP`, `CODE_VISION_SEPARATOR_*`); not seen on WEEP's screen (its server was not made to send two lenses) |
+| code vision, hover and click | the hovered lens in `editor.interline.text.hovered` (`#4B8DEC`); a click opens the usages panel titled "Implementations 2 in 1 file", its rows the impls' first lines without a wash (the match is the whole block, which the preview washes) (`lens-click-81.png`) | the same panel and title; WEEP washes the whole row's text (open, small) |
+| inlay hints, look | the editor's face and size in italic, in `editor.interline.text.default` (`#68696A` on the editor), no background | `text.secondary` (`#909192`) → `editor.interline.text.default` |
+| inlay hints, gaps | a type hint starts 4 px after the name (`second : i32`: the name's cell ends at 578.9, the colon's ink starts at 584.5 where a cell would put it at 580.5) and the text after it follows 0.5 later than a cell would; a parameter hint starts in its cell and the argument follows a space and 4.5 px after it (`tests-81.png`, line 37) | whole cells, none of the 4 px → Fleet's gaps in pixels ("M10 forms: inlay-forms") |
+| inlay hints, hover | nothing in 2.5 s over a type hint or a parameter hint; clickable parts not tried | tooltips where the server sends them (M9); unchanged |
+| inline rename, how it opens | F2 sent by xdotool did nothing in Fleet (nor did F9); "Rename Symbol... F2" from Actions opened it | |
+| inline rename, the look | the name itself in the text, selected (`rename.selectOnRename`), in a frame: 1 px in `editor.rename.current`'s border colour around the name's cells and the row's height (1 px outside the cells at the sides, on the row's edges above and below), 2 px of halo outside it (`#253347` on the line), the line in the unfocused current-line wash `#28292B`. After the line's end, 8 from its last char, a pill 18 tall with round ends: 1 px `editor.renamePostline.border`, `editor.renamePostline.background`, "Renaming 'index'" in `.description.text` 8 in, "3 usages" in `.usages.text`, a 12 px settings mark (889 to 1053 for that text). The other occurrences keep the word-under-caret wash (`#363739`), not `editor.rename.entries` (`rename-open-81.png`) | a field over the name with a 1 px frame, the others in `editor.rename.entries` green → the halo (`RENAME_HALO`) and the others in the occurrence wash, neither seen on WEEP's screen (xdotool's F2 reaches neither editor, and opened from Actions the field showed no frame in the shot); the frame is still 1 px taller than the row at each end; the pill is not built (open) |
+| inline rename, typing | the text itself is edited: the line moves over, the frame follows the new name, the pill stays, the other occurrences keep the old name until Enter, which renames them all at once (the changed lines get their gutter marks); a name inside a macro's arguments stayed (proc macros off) | the field covers what follows and the line does not move (open: Fleet edits in place, a rebuild of `editor/rename.rs`) |
+| inline rename, Escape | with the name still selected the first Escape only drops the selection; the next ends the rename. After typing, one Escape ends it and the typed text stays, the others untouched | one Escape closes the field and nothing is changed (open, with the row above) |
+| `rename.autoRenameOnTyping` | typing into a declaration's name without the action started nothing in 2.5 s, with the key at its default; what it does is still unknown for a server-backed language | not built; unchanged |
+| run icons in Rust sources | the green triangle on the test module's `mod` line, on each test's `fn` line (not the attribute's), on a nested module, on an ignored test, and for the doctest on the doc comment's first line: where WEEP has them (`tests-81.png`, `lib-81.png`). Hover: "Run 'test tests::adds' Ctrl+Shift+R". Click: "Run 'test tests::adds'" Ctrl+Shift+R, "Debug 'test tests::adds'" Alt+Shift+R, "Shift+Click on icon to Run, Alt+Click to Debug"; a module is 'test-mod tests' (`ticon-menu-81.png`) | the same places, names, menu and hint: settled. The bench's icon and a file that is a test module were not looked at |
+| quick fixes (Alt+Enter) | (stepped by hand; in the scene's runs the popup did not open on Fleet) a card under the caret's row: a header with the warning's mark and its message in semibold, a rule, the fixes as rows (the first selected: "Rename to none", "Import \`core::option::Option::None\`", "Add braces to arm expression"), a footer strip "Preview fix Ctrl+P", and under the card a second one with the fixed line ("34 none => eprintln!…", the changed word washed) (`quickfix-popup-81.png`) | a context menu of the server's actions → Fleet's card with the header, the rows, the footer and the preview ("M10 forms: problems-forms") |
+| `show-quick-fixes-preview` | the footer's Ctrl+P; the preview card was already shown when the popup opened. Not in the Actions list | built: Ctrl+P while the popup is open toggles the preview |
+| problem card, expanded | the row at the caret in the warning's colours with its border, the message wrapped over two lines, `:34` at the right, and the first fix as a split button ("Rename to none", a chevron for the rest) (`widget2.png`, `smart-fleet-problem-card.png`) | the message on one line cut with `…` and "No fixes available" (WEEP's server attaches no fix to this warning); a fix is a link row → the wrapping and the split button ("M10 forms: problems-forms") |
+| hover over a warning | nothing in 2.5 s (the problems-forms pass found the card after 4 s with `hover`: the scene's pointer had not settled) | Fleet's card ("M10 forms: problems-forms") |
+| Smart Mode popup | a card under the lightning: "Smart Mode is on", "Analyzes code to provide completion, error detection, fixes, and refactorings", a "Disable" button (focused); the lightning is a filled bolt in the enabled colour, and a filled button under the card (`card-81.png`) | the same card and words (`w-card.png`); WEEP's idle bolt is an outline |
+| `complete-statement` | "Complete Statement" Ctrl+Shift+Enter; in a Rust file it answers with a tooltip "Completion failed" under the caret | not built: nothing to take for Rust |
+| `go-to-next\|prev-history-item` | no action named "History Item" in the Actions list with an editor focused: not an editor action | not built; what the items are stays unknown |
+| completion popup | none within 6 s of `index.` on a new line (the thirteenth pass's measurements stand) | |
+
+Platform notes: Fleet's lightning is at x 997 here (its window buttons follow
+it), WEEP's at 1134; the `smart` scene has `weep_linux` steps for that.
+
+### The debugger (M8) on this machine
+
+Fleet's Rust debugger is not here. "Debug 'test tests::adds'" built the test
+(a run tab "test tests::adds" with `cargo test --package probe-fixture --lib
+--message-format=json-diagnostic-rendered-ansi --no-run`) and then failed:
+"LLDB Debugger could not be downloaded nor it was found in
+~/.cache/JetBrains/Fleet/debug_server/rust-debugger". Fleet wants
+`rust-debugger-2023-02-13.tar.zst` from
+`plugins.jetbrains.com/fleet-parts/rust-debugger/linux_x64/`; the user's cache
+has no `debug_server` folder and the probes run offline, so whether it can
+still be had was not tried. Quick evaluate, the breakpoint properties and the
+twenty-third pass's estimates stay as they are (the Mac passes are their only
+Fleet source).
+
+## M10 forms: Smart Mode (2026-12-02, Linux, headless)
+
+What the Smart Mode pass left "not seen" or open, looked at again on WEEP's
+screen beside Fleet's shots (the session's `fleet-shots/smart-probe/`; WEEP's
+in the lane's scratch folder). Values in logical px.
+
+| what | Fleet | WEEP, seen |
+|---|---|---|
+| rename frame | halo 2 px outside the row at both ends (372 to 374 and 396 to 398 for the row 374 to 396, `#1B293D` on the editor), the 1 px border on the row's first and last pixel rows, the selection between; at the sides the border 1 px outside the name's cells with the halo beyond (`rename-open-81.png`) | the same structure (`v-rename.png`: halo 411 to 413, border 413 to 414, fill, border 434 to 435, halo 435 to 437 for the row 413 to 435; sides 528.5 halo, 530.5 border). Two corrections after the first look: the frame was 1 px taller than the row at each end (`RENAME_OUTSET` now at the sides only), and the selection hid the border above and below (the line is painted again over it). The last pass's "no frame in the shot" was not a defect: the action is "Rename Symbol..." in Fleet's Actions list and was "Rename..." in WEEP's, so the probe's typed title found nothing; WEEP's title is now Fleet's |
+| other occurrences in a rename | the word-under-caret wash `#363739` | `#363739` (`q1.png`, row 469) |
+| code vision, two lenses | ink 447.5 to 527, rule 531.5 to 532.5, ink from 537; the rule 324 to 336 (`lib-81.png`) | ink 447.5 to 526, rule 530.5 to 531.5 (`#404142`), ink from 536, the rule 324 to 336 (`q4.png`; WEEP's text is 1 px narrower, the gaps are Fleet's 4.5, 1, 4.5). WEEP's server sends the second lens with `rust-analyzer.lens.references.*` in WEEP's settings.json |
+| code vision click | rows of an "Implementations" panel plain when the match is the whole block | plain (`usages.rs`, `row_is_washed`, tested; `v-lens.png`); a word in a line keeps its wash |
+| inlay hints' colour | `#68696A` | `#69696B` (`q3.png`: `editor.interline.text.default` over the editor, one step of rounding) |
+| lightning, Smart Mode on | a filled bolt in the enabled colour (`smart-fleet-main.png`); an outline while off | filled while on or starting (`weep/lightning-filled`, the outer contour of the expui bolt: Fleet's own bolt is squatter, its shape is not copied), the outline while off or failed (`v-lib.png`) |
+| Jump to with no file | the card with "Open a file to go to a line" in the body; Enter on a good value: "Can't perform 'go to line' — no active file or editor" after the disc; a bad value is named as with a file | the same card and words (`v-nofile.png`, `v-nofile-err.png`; `jump_to.rs`, `answer`, tested) |
+| `goto/line` and `back` | `back` returns from a jump | recorded in the navigation history: 37:15, `back`, 1:1 (`v-j1.png`, `v-back.png`) |
+| Jump to in the tui skin and the light theme | | looked at: the tui card shows the error after Enter under its rule (`v-jump-err-tui.png`), the light card has the body, the hint and the disc in the theme's colours (`v-jump-err-light.png`) |
+
+Function keys: xdotool, asked for the keysym `F2`, held Alt for it on these
+displays, so neither editor ever got a plain F2 or F9 in the earlier pass.
+`xprobe.py` sends F1 to F12 by keycode now; F2 opens the rename in both
+(`v-f2-81.png`, `v-f2-181.png`).
+
+Still open after this lane, none of it started:
+
+- **The inline rename in Fleet's form** (built by the rename-forms lane: "M10 forms:
+  rename"). It can be had without giving up what
+  the field was chosen for, by making the rename a tracked range in the
+  buffer instead of a field: the name's range follows the buffer's edit log
+  as a view's selections do, typing is the editor's own (so wrapping, hints,
+  carets, clicks and the input method need nothing new), the frame and the
+  pill are drawn from that range, the other occurrences' ranges follow the
+  same log, the rename ends when a caret leaves the range or an edit lands
+  outside it, and Enter first puts the old name back (so the text is again
+  the one `prepareRename` was asked about), asks the server with the typed
+  name and applies its edit, the three as one undo step. That is a rebuild
+  of `editor/rename.rs`, `editor/name_edit.rs` and
+  `workspace/smart/rename.rs` with new drawing in the editor's element; this
+  lane did not have the room left to build and verify it in both skins, and
+  a half form was not shipped. The snippets lane's `weep_text::Session` is
+  snippet-shaped (tabstops, instances, mirrors) and is not in this lane's
+  tree; what the rename needs of it is only the range-through-the-edit-log
+  step. Fleet's measurements for the frame, the pill and Escape's two steps
+  are in "M10 pass: Smart Mode".
+- **Inlay hints' gaps in pixels**: built by the inlay-forms lane ("M10 forms:
+  inlay-forms").
+- **The usages panel's "open in tool" mark**: Fleet's click on it was not
+  probed (which tool opens), so nothing was drawn.
+
+## M10 forms: rename (2026-12-02, Linux, headless)
+
+The inline rename rebuilt in Fleet's form: the name is edited in the text itself
+(`weep_text::Rename`, `editor/rename.rs`, `workspace/smart/rename.rs`; the field and
+`editor/name_edit.rs` are gone). Fleet 1.48 on display 97 (`--trust`), WEEP on 197, the
+fixture's `src/main.rs`; Fleet's new shots are in the session's `fleet-shots/rename-forms/`,
+WEEP's in `rename-forms-lane/` (`v2-*.png` Fleet skin, dark; `vtl-*.png` tui skin, light).
+Values in logical px.
+
+What Fleet does, seen (the rows the earlier passes left open):
+
+| what | Fleet | WEEP now |
+|---|---|---|
+| typing | the text itself is edited, the line moves over; the other occurrences keep the old name and the word-under-caret wash until Enter; the pill keeps the old name (`rename-pill-at-edge.png`) | the same (`v2-typed.png`) |
+| the server meanwhile | the hints of the lines that use the name stay while a new name is typed (`auto-rename-on-typing-true.png`, line 27 keeps `k:` `v:`) and go once the rename ends with it (`auto-rename-escape-keeps-text.png`): the typed name reaches the server only then | the document's changes are held back from the server while the rename runs, and nothing is asked about the file; they are sent when it ends (`v2-esc2.png`: the same hints go) |
+| Escape | with the name selected, the first drops the selection (the caret at the name's end, the frame stays: `rename-escape-1-drops-selection.png`), the next ends it (`rename-escape-2-ends.png`); after typing, one Escape ends it and **the typed text stays** (`auto-rename-escape-keeps-text.png`) | the same (`v2-esc1.png`, `v2-esc2.png`). The previous lane's design had Escape restore the old name; Fleet keeps the text, and WEEP follows Fleet: the typed name is then an ordinary edit (dirty, sent, undone by one undo) |
+| Enter | every occurrence renamed at once, the caret at the new name's end (25:19); **one undo** brings the old name back everywhere (`auto-rename-enter.png`, `auto-rename-one-undo.png`) | the rename's own typing is undone (the text is again the one `prepareRename` was asked about, under the same server version: nothing is sent), the server asked with the typed name, its edit applied: one undo step (`weep_text::rename` tests; seen on screen: one Ctrl+Z gave `index` back on all five lines) |
+| the caret keys | Home goes to the name's start, End to its end, Left at the start and Right at the end stay, Down stays (`rename-home-name-start.png`, `rename-end-key-name-end.png`, `rename-down-stays.png`) | the caret keys stop at the name's ends; Up, Down, Page Up/Down, Tab, Shift+Tab, the new-line keys and adding carets do nothing |
+| a click | inside the name moves the caret; outside ends the rename, the typed text kept (`rename-click-outside-ends.png`, `rename-click-outside-keeps-typed.png`) | the same (`v2-click-out.png`); so does any caret or edit outside the name, an undo past its start, the focus leaving the editor, another tab or split |
+| F2 during a rename | nothing | nothing |
+| the pill's settings mark | opens the Settings tab at its General page (`rename-pill-mark-opens-settings.png`); no tooltip in 1.5 s | opens the Settings tab (`open-settings`), which ends the rename |
+| the pill at the window's edge | not moved: cut off at the editor's edge (`rename-pill-at-edge.png`) | the same (`v2-edge.png`) |
+| a wrapped line | the line is not wrapped again while the rename runs (it runs past the edge, the pill out of view), and wraps once it ends (`rename-no-rewrap.png`, `rename-ended-rewraps.png`) | the line wraps as it is typed and the pill follows the line's last row (a difference, kept: freezing the wrap would need a second layout) |
+| `rename.selectOnRename: false` | the caret stays where it was in the name (`rename-select-off-caret-stays.png`), typed text goes there | the same |
+| the line's wash | the unfocused current-line wash `#28292B` while the rename runs | the same (`v2-open.png`) |
+| `rename.autoRenameOnTyping` | unset: typing into a declaration's name starts nothing (`auto-rename-default-off.png`; Settings has no row for it, `settings-rename-search.png`). `true`: typing into a declaration's name (at its end or inside it) starts a rename at once, the pill reading "Auto renaming 'index'"; typing into a usage starts none (`auto-rename-not-at-usage.png`); deleting back to the old name keeps it open | not built (off in Fleet unless set; it needs the server to say a name is a declaration before the first typed char is applied) |
+
+The pill, measured on `smart-probe/rename-open-81.png` (row 374 to 396) and WEEP's
+`v2-open.png` (row 622.5 to 644.5, WEEP's text 2.5 left of Fleet's on this line, so
+WEEP's x below are shifted by 2.5):
+
+| edge | Fleet | WEEP |
+|---|---|---|
+| top, bottom | 376.5, 393.5 (17 tall, 2.5 under the row's top) | 625, 642 (2.5 under 622.5) |
+| left | 889 (4 after the `;`'s cell, 6.5 after its ink) | 889 |
+| "Renaming 'index'" ink | 897.5 to 979.5 | 897.5 to 980 |
+| "3 usages" ink | 985 to 1028 | 985 to 1029 ("4 usages": WEEP's server counts the `index` in `println!`) |
+| settings mark ink | about 1033.5 to 1046 | 1034.5 to 1044.5 (the expui `settings.svg`, not Fleet's own) |
+| right end | 1054.5 | 1054.5 |
+| frame | halo 372 to 374, border 374 to 375 ... 395 to 396, halo to 398 | halo 620.5 to 622.5, border 622.5 to 623.5 ... 643.5 to 644.5, halo to 646.5 |
+
+Constants: `RENAME_PILL_GAP` 4, `RENAME_PILL_HEIGHT` 17, `RENAME_PILL_PAD` 8,
+`RENAME_PILL_PAD_END` 9, `RENAME_PILL_TEXT_GAP` 4, `RENAME_PILL_ICON` 12 (measured);
+`RENAME_PILL_FONT` 10.3 in the UI face (fitted to the description's width, an estimate of
+Fleet's size). Estimates: "1 usage" for one (not seen), the pill's look on a light theme and
+in the tui skin (`vtl-edge.png`: cells after a one-cell gap), what Fleet does when a server
+edit or a reload arrives during a rename (WEEP: a server's edit to the file is refused as
+stale while the name is held back; an edit outside the name ends the rename).
+
+Saves: autosave passes by a document while a rename runs in it; a save of it (Ctrl+S, the
+closing dialogs, format on save) ends the rename first with the typed text kept and sent, so
+what is written and formatted is the text the server has. Not compared with Fleet.
+
+Not done in this lane: **inlay hints' gaps in pixels**, since built by the inlay-forms
+lane ("M10 forms: inlay-forms").
+
+## M10 forms: inlay-forms (2026-12-02, Linux, headless)
+
+Inlay hints spaced by Fleet's pixels instead of whole cells. Fleet 1.48 on display 100
+(`--trust`), WEEP on 200, on the fixture with `fixture-tests.py` and a module of every hint
+kind rust-analyzer sends by default appended to `src/lib.rs` (a method chain over four
+lines, a closure, a const generic, a line of thirteen nested calls, a 34-line module for its
+closing brace; the lane's `add-hints.py`). Fleet's shots are in the session's
+`fleet-shots/inlay-forms/`, WEEP's in `inlay-forms-lane/`. Values in logical px; the cell is
+7.8 (JetBrains Mono at 13).
+
+What Fleet's rust-analyzer (2025-01-28) sends, asked directly over its pipes: types
+`: i32` (kind 1, no padding), chains `Chain` (kind 1, padding left), parameters `by:` (kind
+2, padding right), a const generic's `N:` (kind 2, padding right), a closing brace's
+`mod hints` (no kind, padding left; only past 25 lines), a closure's parameter `: i32`.
+No lifetime, binding-mode, discriminant or adjustment hints with the defaults.
+
+| what | Fleet (`hint-kinds.png`, `tests-81.png`) | WEEP now |
+|---|---|---|
+| a type's gap | the hint starts 4 to 4.5 after the name's cell, the code after it 4.5 to 5 later than cells would put it (`second : i32`, `c : Chain`, `x : i32`) | 4.25 before, 0.25 after (`INLAY_HINT_GAP_BEFORE`, `_AFTER`) |
+| a parameter's gap | the name starts in its cell (no gap before); the argument follows the server's space and 4 to 4.5 more (13 on one line add 4.2 each on average) | 4.25 after (`INLAY_HINT_GAP_PARAMETER`) |
+| a chain's type, a closing brace's name | drawn `: Chain`, `: mod hints`: the server's left padding is `: `, not a space, with the type's gap before it (at a line's end too) | the same (`hint_text`); a label with its own colon keeps a space |
+| font | the editor's face and size in italic, glyphs 7.8 apart as the code's | unchanged |
+| background, radius | none | unchanged |
+| a click | anywhere on a hint, its gap included, is the caret before the hint (`click-type-hint.png`: 73:14 drawn right after `x`; `click-parameter-hint.png`: 73:23 drawn right after `(`, before `value:`); the code's halves as usual | the same |
+| the caret at a hint | before all hints at its char, a type's gap too: after `x` in `x : i32`, after `(` in `(value: 1` | the same; it was after a parameter's name before |
+| Left and Right | a hint is no stop: from after `x`, Right goes before `=`; End stops before a line's last hint (`end-before-chain-hint.png`) | the same |
+| a selection | Shift+Left from before `=` over the hint: the hint washed with the text (`select-across-type-hint.png`) | the same |
+| soft wrap | the line breaks anywhere and the next rows are indented to the line's code; a parameter's name goes to the next row with its argument (`hints-soft-wrap.png`) | the hint as Fleet's; WEEP's rows break after a blank and are not indented (the wrap's form, not the hints', left as it is) |
+
+On screen, WEEP against Fleet's shots at the same lines (the lane's `pairs.py`: each glyph's
+ink left edge, paired in order): `tests-81.png` line 37 against WEEP's (`w-37.png`) within 0.5
+on all 34 glyphs; `hint-kinds.png` lines 65 to 73 and 88 (247 glyphs) within 0.5 but for three
+at 1.0 (the ends of line 71 and one of line 72's 81, where Fleet's per-hint gap wanders by a
+device pixel). Clicks before, on and after both hint kinds (`s-w73.png`), Right and Shift+Left
+across a type and a parameter's name, End before a chain's type, Up from a hinted line, a wrapped row with a
+parameter's name at a row's start (`s-wr.png`), the rename's frame and pill on a hinted line
+and while typing (`s-rn.png`), and a completion's snippet with its tabstops' frames as the
+server's hints come in beside them (`s-sn1.png`) were looked at: each caret, frame, wash and
+underline is on its glyphs. The light theme and the tui skin (whole cells and no gaps, the
+`: ` form kept) were looked at too.
+
+How it is carried: each gap is a char of the hint's text (a space, `inlay::PAD`), and once
+the display line is shaped its glyph is made the gap's width (`inlay::pad_layout`; the
+arithmetic is `pad_glyphs`, tested). Every x the element reads still comes from that one
+shaped line, so the carets, selections, clicks and drags, occurrence and bracket boxes,
+problems and their underlines, the snippet's and the rename's frames, the rename's pill, the
+conflict washes and the line's end notes need nothing new. What counts cells counts a hint as
+its chars without the pads plus the pads in cells (`LineHint::width`): the carets' goals for
+Up, Down and added carets (to the nearest cell), the wrap (whole cells, so a row never runs
+past its width), the indent guides and the code vision's indent. The tui skin has no gaps:
+its hints stay whole cells.
+
+Estimates: the gaps at other `editor.fontSize` values (zoomed, not scaled by the font: only
+13 was shot), the `: ` form for another server's left-padded hints, the gaps of kinds Fleet's
+server did not send here (lifetimes, binding modes, discriminants, adjustments), and where Up
+and Down land when gaps make a caret fall between two cells.
+
 
 ## What the shots showed
 
@@ -1483,3 +2063,1546 @@ in the tree), the light theme's rendering, and anything behind a dialog.
 The Windows pass answered the zoom 1.0 question and gave the harness that
 runs a scene against both editors; the rest is a scene file each (batches
 2–12 in `docs/probe-plan.md`).
+
+## M9: the lsp lane's surfaces (built 2026-12-02, no Fleet pass)
+
+Fleet has no linter item, gutter marks of this kind or call hierarchy tool, so all of this
+is WEEP's own and an estimate. No new size constant: the Call Hierarchy tool's rows are the
+Breakpoints and Debug tools' tree rows (`tree_row_height`, `tree_row_inset`,
+`tree_row_radius`, `debug_row_pad`, `debug_indent`, `debug_chevron_gap`, `icon_size`), its
+header the Breakpoints tool's (`breakpoints_header`, `breakpoints_top`, `panel_pad_x`,
+`debug_section_pad_x`); the tui rows indent two cells a level as the Debug tool's. The
+linter item is the status bar's text item; its menu is `menu.rs`'s. Estimates: the
+header's "Show Callees"/"Show Callers" text button (`[Callees]` in the tui skin), the
+secondary `file:line`, `N calls`, `loading…` texts, the crate name cut at 24 chars, the
+marks' 400 ms delay, at most 4 requests out and 300 per file. M10 (2026-12-02): the linter
+item and menu, the marks and Call Hierarchy seen in light, both skins; nothing changed.
+
+## M10: toolchains (built 2026-12-02, no Fleet pass)
+
+Fleet's `toolchains` key and `select-toolchain` action, built for Rust (`weep-toolchain`,
+`weep-settings::toolchains`, `workspace/toolchains.rs`) without seeing Fleet's.
+
+### What Fleet's data says
+
+- **The key.** `tools/fleet-probe/out/settings.txt:416` lists `toolchains`;
+  `documentation.yaml.md:997` (from `fleet.frontend.resources-1.48.261.jar ::
+  documentation.yaml`) documents it as "Enable toolchains for the folder or its subfolders".
+  No other data gives its value's form or default.
+- **The action.** `actions.txt:323` and `actions-documented.txt:181` list `select-toolchain`;
+  `documentation.yaml.md:853-855` (from `fleet.plugins.toolchain.frontend-1.48.261.jar ::
+  documentation.yaml`): "Show a selector for the toolchain in the current context". No keymap
+  in `out/keymaps/` binds it.
+- **The neighbours** (WEEP builds none): `python.interpreters` "List of the python
+  interpreters installed on your local machine", `nodejs.interpreters` "Node.js
+  interpreters", `java.runtimes` "List of JDKs/JREs homes on the local machine",
+  `php.interpreters` "List of the manually configured PHP interpreters", `xcode.runtimes`
+  "List of the Xcode installations available on your local machine" (lists of what is
+  installed, per language), and `java.terminal.addJavaToolchain` "Add workspace java runtime
+  binaries to 'PATH' environment variable and set properly 'JAVA_HOME'" (the workspace's
+  toolchain reaches the terminal only through a key of the language's own). WEEP's choice is
+  a separate entry per kind, so a list of installed interpreters under a language's key can
+  sit beside it; the terminal is left alone, as Rust has no such key.
+- **The toolchain plugin** (`lib/app/code-cache/*/fleet.plugins.toolchain.{frontend,common,
+  workspace,protocol}-1.48.261.jar` in the unpacked distribution). Its only data files are
+  the `documentation.yaml` above and rhizomedb's entity lists. The jars' file listings (no
+  class file opened) name the parts: the selector is a Goto provider
+  (`ToolchainGotoProvider`, rows `ToolchainItem$SingleEntry` and `ToolchainItem$AddToolchain`:
+  an "add" row); a toolchain is described by `ToolchainKind`, `ToolchainKey` and
+  `ToolchainDescription` (all serialisable); it is bound by media type (`MediaTypeBindRule`,
+  i.e. per language) or by configurator, per host or project root (`HostOrRoot`); a worker
+  keeps a detected default and an override (`DefaultToolchainWorker`: `detectedToolchain`,
+  `overriddenToolchain`); toolchains can come from a setting (`settingToolchainProvider`);
+  and two notifications exist, a missing toolchain and an invalid toolchain setting.
+- **Statistics metadata** (`fleet.reporting.fus.impl-1.48.261.jar :: BundledMetadata_FLT.json`):
+  `toolchains` is among the settings whose values are recorded, checked by a rule of its own
+  (`{util#fleet.settings.toolchains}`), so the value is structured, not an enum; there is a
+  notification category `toolchains`, and a setting `python.show.interpreters.widget` (Python
+  shows its interpreter in a widget, presumably the status bar's).
+- **The user's Fleet** (`~/.config/JetBrains/Fleet/settings.json`, `localStorage/`): no
+  `toolchains` value anywhere.
+
+### What the forms probe saw (Fleet 1.48 on Linux, 2026-12-02)
+
+The forms probe lane ran Fleet headless (`scratchpad/fleet-shots/forms-probe/toolchains.md`,
+shots `toolchains-*.png` beside it; logical px at scale 2). WEEP took from it:
+
+- **Fleet has no Rust toolchain.** With Smart Mode on for Rust, no Rust toolchain shows
+  anywhere: the Settings tool's workspace Toolchains section lists TypeScript and Node.js only
+  (`toolchains-settings-workspace-full.png`), the status bar of `main.rs` has no toolchain
+  item, Go to Action has no `select-toolchain` row (`toolchains-actions-no-match.png`), and
+  Fleet's log binds toolchains for Node.js and npm alone. **The Rust row, and with it every
+  word of it, is WEEP's own**, made in Node.js's form.
+- **The status item** (`toolchains-statusbar-tooltip.png`, `toolchains-popup-node.png`): at
+  the status bar's right end, after the language ("JavaScript Node.js 24.22.3"); tooltip
+  "Select Node.js Interpreter..."; a click opens the selector (its only door: no chord, no
+  Go to Action row). WEEP: "Rust 1.95.0", "Select Rust Toolchain...", at the right end in
+  both skins.
+- **The selector** (`toolchains-popup-node.png`, `toolchains-popup-add-row-selected.png`):
+  the Goto frame, x 300 to 980 (680 wide), top 64; title "Toolchains" (bold) with a back
+  arrow button at the right; a search field (27 px inside its focus ring) that filters; rows
+  at a 26 px pitch with a 24 px wash inset 7.5: row 1 "Add Node.js Interpreter..." with a
+  right-aligned "Edit in settings.json" in `link.text.default`; then each toolchain: a
+  check mark on the current one, "Node.js 24.22.3" and its path in `text.secondary`. The
+  current row is selected first; Up reaches the add row; no download row. WEEP draws it in
+  `toolchain_popup.rs` with the Run & Debug popup's measured pieces on the Goto
+  measurements (`goto_width` 680, `goto_top`, `goto_row_pitch` 26, `goto_row_height` 24,
+  `popup_row_pad_x`), the check `weep/check` in the row's text colour at `icon_size`; WEEP's
+  rows read "Rust 1.100.0" with the path of the toolchain's `cargo`.
+- **"Add Node.js Interpreter..."** opens Fleet's own file chooser
+  (`toolchains-add-interpreter-file-chooser.png`). WEEP has no file chooser: "Add Rust
+  Toolchain..." asks for the folder in the prompt under the toolbar ("Add Toolchain", WEEP's
+  title), adds the toolchain found there (`bin/cargo` or `bin/rustc`) and chooses it.
+- **"Edit in settings.json"** in the selector opens the *global* file with
+  `"nodejs.interpreters": []` (the kind's list of interpreters); the Settings page's "Add
+  toolchain" link opens the *workspace* `.fleet/settings.json` with `"toolchains": []`, the
+  caret in the brackets (`toolchains-settings-add-toolchain-edit-json.png`). Rust has no
+  interpreters key, so WEEP's link does the second: the workspace file with the
+  `toolchains` key present, the caret in its brackets.
+- **Choosing writes nothing** to either settings file; Fleet keeps the binding in its
+  workspace entity store (`localStorage/<host>/workspace/db.1.48.0.json`,
+  `ProvidedToolchainsEntity`). WEEP has no such store, so it keeps its entry
+  (`[{"kind": "rust", "key": ...}]`) in the workspace's `.fleet/settings.json`, the file
+  Fleet's own link names for the key. **The entry's shape stays WEEP's estimate**, and
+  writing it on a choice is WEEP's departure.
+- **The Settings tool** has a workspace-scope Toolchains section ("Add toolchain" with the
+  link, a group per kind with a dropdown "Node.js 24.22.3 Auto-Detected"); the Global scope
+  has none. Not built: WEEP's Settings view shows the Global scope only and its link opens
+  the global file, so `settings_schema.rs` cannot carry a workspace-only section until the
+  view has a workspace scope.
+
+### What WEEP built (and saw on display `:84`)
+
+- **The resolver and the choice**, unchanged from the first pass: with a Rust file in the
+  workspace the item shows `Rust 1.95.0` (nixpkgs' cargo on PATH); choosing the rustup
+  folder's `Rust 1.100.0` wrote the workspace entry, restarted rust-analyzer with `CARGO`,
+  `RUSTC`, `RUSTUP_TOOLCHAIN` and `PATH` of 1.100 (its proc-macro server then from 1.100,
+  `ps`), a `cargo` run row printed `cargo 1.100.0`; choosing the detected one again took the
+  entry out (and the file, when it held nothing else). The choice applies at the next open
+  before the first server starts; a chosen key not on the machine shows `Rust: not found`
+  and a notification; a workspace with no Rust file shows no item, starts nothing, writes
+  nothing.
+- **The selector in Fleet's form**, both skins and the light theme: "Toolchains", the
+  field (typing "rustup" left the add row and the 1.100 row), "Add Rust Toolchain..." with
+  "Edit in settings.json" (it opened `.fleet/settings.json` with `"toolchains": []` and the
+  caret in the brackets), the rows with the check on the one in use. Adding nixpkgs'
+  `rustc-wrapper-1.95.0` folder through the prompt wrote it as the entry and checked it.
+  In the tui skin: a box titled "Toolchains", the `›` field, a rule, then the rows with a
+  `✓` cell, the path dim, the link in the link colour at the add row's end.
+
+No new size or colour: everything above is an existing metric or theme key.
+
+### Estimates, and the Fleet shot that settles each
+
+| Estimate | Fleet steps that settle it |
+|---|---|
+| Any Rust toolchain at all, and its words ("Rust 1.95.0", "Select Rust Toolchain...", "Add Rust Toolchain...") | A Fleet with rustup installed (the probe machine has none): open a cargo workspace, look at `main.rs`'s status bar and the Settings tool's workspace Toolchains section |
+| The entry's shape `[{"kind": "rust", "key": ...}]`, and writing it on a choice (Fleet writes nothing; it keeps the binding in its workspace store) | None can settle it: Fleet stores no choice in settings. What Fleet accepts inside `"toolchains": []` (its completion offers nothing) would need a hand-written entry tried in Fleet and the workspace store read back |
+| The selector's back-arrow button (not drawn) | Click it in Fleet's selector and shoot what it opens |
+| The add row asking for a folder in WEEP's prompt, titled "Add Toolchain" (Fleet: its file chooser) | None: WEEP has no file chooser by decision |
+| The link opening the workspace file with `toolchains` (Fleet's selector link opens the global file with the kind's interpreters key) | Settled for Node.js; a Rust form would need a Fleet that lists Rust |
+| The context: the active file's kind, else the first present; "No toolchains" notification where none is present | Click the Node.js item with `Cargo.toml` active in a workspace that has a `.js` file |
+| The notification for a missing chosen toolchain ("Toolchain not found", WEEP's words; Fleet has an invalid-setting notification) | Put an unknown interpreter into `nodejs.interpreters`, reopen, shoot the toast |
+| A choice restarts the language server | `ps -ef --forest` under Fleet's backend before and after choosing another Node.js |
+| What a choice sets (`CARGO`, `RUSTC`, `RUSTUP_TOOLCHAIN`, `PATH`) | `/proc/<pid>/environ` of a run Fleet starts before and after choosing another Node.js (for `PATH`) |
+| A `rust-toolchain.toml` pin that is not installed as a row "not installed" with the line that installs it (rule 4) | WEEP's own; Fleet shows no download row |
+| The versions asked of the toolchains only once Smart Mode is on or the selector opens (rule 4) | WEEP's own rule |
+
+## Local history and banners (M10, the history lane; built 2026-12-02)
+
+First read from Fleet 1.48.261's data only; then the forms probe ran Fleet headless on Linux
+(2026-12-02; its notes `snapshots.md` and `banners.md` with their shots, in the session's
+`fleet-shots/forms-probe/` scratch folder) and settled what follows under "What the forms
+probe saw". Sources: the unpacked distribution
+(`/nix/store/…-fleet-1.48.261-unpacked/lib/app/code-cache/*/`: jar entries other than
+classes read as data, class files listed by name only, never opened), the probe's
+inventory (`tools/fleet-probe/out/`: `actions.txt`, `actions-documented.txt`,
+`documentation.yaml.md`, `settings.txt`, `theme-colors.txt`, `themes/`, `plugins.txt`) and the
+user's own Fleet folders (read only).
+
+### Local history: what the data says
+
+- **Ids.** `local-history/make-snapshot` ("Creates a new snapshot in a Local History"),
+  `new-snapshots-tool` ("Opens snapshots tool to inspect the local history snapshots"),
+  `jump-to-snapshots-tool`: `fleet.plugins.localHistory.frontend-1.48.261.jar`'s
+  `documentation.yaml`. None has a chord in Fleet's keymaps. **No setting** names local
+  history or snapshots (`settings.txt`, every `documentation.yaml`).
+- **Store.** The plugin's class names: `GitLocalHistory` (`fromPath`,
+  `ensureShadowBranchExists`, `snapshot`, `restore`), `GitCli` (`run`, `writeObject`),
+  `GitTreeNode` (`mktree`, `patchTree`), `GitStatusLine` (`FileChanged`, `FileMoved`),
+  `GitLocalHistorySnapshotResult` = `Success | NoUnsavedChanges | Conflict`. So Fleet keeps
+  snapshots as commits on a shadow branch made with the `git` binary: a snapshot is the whole
+  workspace's tree, the previous tree patched with what changed, open documents written as
+  objects. Scope: **the workspace**, not a file. Taking one when nothing changed makes none.
+- **Tool.** `LocalHistoryCommitList` (its rows have `menuItems` and are fetched as they come
+  into view), `LocalHistoryCommitPresentation`, `RestoreActionButton`,
+  `localHistoryFilePlaque`, `LocalHistoryTabEntity`: the tool is a commit list like the
+  History tool's, a row shows its files as plaques and has a restore button and a menu, and
+  a snapshot opens in a tab. `RestoreDialogEntity`, `RevertDialogKt.FilesToRevert` /
+  `FileItem`, `RestoreDialogType`: a restore asks first in a dialog listing the files.
+  `LocalHistoryRevertHandler`: the restore itself ("revert" in the plugin's names).
+- **Automatic snapshots.** Only the AI plugin takes them (`fleet.plugins.ai.frontend`:
+  `localHistory.AiEditSnapshot`, `makeAiEditSnapshotIfPossible`, `AiChatRestoreState`). No
+  name or setting points at a snapshot on save, on a change on disk or before a git revert,
+  so WEEP takes none of those.
+- **The user's Fleet folders.** No snapshot anywhere: nothing local-history-like in
+  `~/.config/JetBrains/Fleet/localStorage` (its entity stores name no local-history entity)
+  or `~/.cache/JetBrains/Fleet` (`log/fleet.log` never mentions it), and no shadow ref in the
+  workspaces Fleet opened (the WEEP repository has heads, remotes and tags only). The store's
+  location and the branch's name stay unknown.
+
+### Local history: what WEEP built
+
+- `weep-history` (new crate, no gpui, 17 tests): a store per workspace under
+  `<WEEP config>/local-history/workspaces/<root flattened>/`: `index.json` (the root and
+  every snapshot: id, time, zone offset, label, changed and removed files, file count),
+  `<id>/tree.json` (every file with the snapshot holding its bytes, size, mtime) and
+  `<id>/files/…` (the bytes this snapshot saw first). Unchanged files are stored once; a file
+  whose size and mtime match is not read again; deleting a snapshot hands its bytes to the
+  next one using them and recounts that one's changes; `prune` keeps the newest. The walk is
+  the Files tool's (`.gitignore`, `files.exclude`, never the repository folder) with
+  `.gitignore` honoured outside a repository too; files past
+  `localBigFileMinimumThreshold` are left out. Open documents' unsaved text is taken in
+  place of the disk's. The copies `make-snapshot` wrote before M10
+  (`local-history/<file flattened>/<time>-<name>`) stay where they are, unlisted.
+- `local-history/make-snapshot` takes a workspace snapshot; nothing changed answers "No
+  changes since the last snapshot" (Fleet's `NoUnsavedChanges`).
+- The Snapshots tool (`snapshots_tool.rs`, `workspace/snapshots.rs`; both Fleet ids): the
+  History tool's commit rows (`git_commit_*`), the changed files as the first line, the time
+  as the second in Fleet's commit date form (`18:00 Dec 31, 2025`), newest first; a click
+  opens the snapshot against the workspace in the diff view (one card per differing file,
+  the active file's first); the selected row's Restore button; the menu Show Changes,
+  Restore..., Delete...; Delete on the keyboard. Restore asks in the confirm dialog with the
+  files listed, takes a "Before restore" snapshot (WEEP's own, so a file restored on disk can
+  be had back), then writes each file through its open editor as one undo step (the smallest
+  replacement, `minimal_edit`) or on disk; files added since are left. Delete asks in the
+  confirm dialog (dangerous). Empty: Fleet's empty tool with a Make Snapshot button.
+
+### Banners: what the data says
+
+- **Keys.** 16 `banner.*` colours (`theme-colors.txt`): `banner.text`,
+  `banner.background.{info,dangerous,warning,positive,ai,inline}`,
+  `banner.border.{info,dangerous,warning,positive,ai}`, `banner.inline.{background,border,text}`,
+  `banner.secondary.background.error`. `banner.background.inline` and
+  `banner.inline.background` are equal in the dark themes (`LightTint_9`) and differ in the
+  light (`DarkTint_9` against `DarkTint_6`).
+- **Component.** `fleet.compose.theme`: `components.banner.Banner`, `BannerStyle`,
+  `BannerShape`, `InlineBanner`. The devkit Gallery's page `Banners.kt`
+  (`fleet.noria.ui.examples-1.48.261.jar`, `noria/ui/examples/originalSources/`, a source
+  file shipped as data) shows the form: `BannerStyle` = `PRIMARY, DANGEROUS, WARNING,
+  POSITIVE, AI`; a floating banner has a large shadow in `BannerShape`, `text`, an optional
+  `icon`, `showCloseButton`, and `actions`: a plain `Button` and the style's own
+  (`PrimaryButton`, `DangerousButton`, `WarningButton`, `AcceptButton`, the AI button style),
+  or `Link`s; the text may carry a link; there is a min and a max width. `InlineBanner` has
+  text, icon and actions and wraps a long text. The page's spacing: 20 between examples, the
+  variations' labels 76 wide and 24 from the banner.
+- **Uses.** Classes named for banners are all elsewhere: the AI plugin's licensing and
+  connection errors (`AiInlineBanners`, `ConnectionErrorBanner`), the authentication plugin's
+  `InlineBanner`s, Compose previews (`mercury`'s `ComposePreviewBanners`), and the welcome
+  screen's `CustomizeFleetBanner` and `RecruitBanner` in `fleet.supervisor`
+  (`ff.customizeFleetBannerAlwaysVisible` and `ff.recruitBannerVisible` are their feature
+  flags). WEEP has none of these.
+- **Editor messages are not banners.** "File has been changed on disk" is an editor
+  notification (`fleet.frontend.editor.components.EditorNotificationEntity`,
+  `SimpleEditorNotificationEntity`, `fleet.frontend.ui.editor.EditorNotificationView`), and
+  the seventh pass measured it as a popup-coloured pill: that stays as built
+  (`Workspace::render_banner`). A big file opens in its own view
+  (`fleet.frontend.layout.BigFileViewEntity`), not under a banner. Missing toolchains and
+  failed backends are **notifications** (`SharedMissingToolchainNotificationPayloadEntity`,
+  `PythonMissingToolchainExecutableNotificationPayload`,
+  `DownloadBackendNotificationPayloadEntity`, `SharedBackendNotificationPayload`), so M11's
+  missing server or adapter belongs in a notification with actions, not a banner. Nothing
+  names a read-only or deleted-file banner. Notifications and banners do not share a form
+  (the same Gallery's `Toasts.kt` is another component).
+
+### Banners: what WEEP built
+
+- `banner.rs`: the component, both kinds, the five styles, icon, close cross, buttons and
+  links; its colours read once with the theme (`Theme::banner`). The bundled themes gained
+  the `button.{dangerous,warning,positive,ai}.*` keys the styled buttons need (Fleet's
+  values; `make-weep-themes.py`'s prefixes extended, nothing else in the files changed).
+- No editor surface uses it, since Fleet's data gives none that WEEP has. It shows in Fleet's
+  devkit **Gallery tool** (`jump-to-gallery-tool`, `new-gallery-tool`;
+  `fleet.plugins.devkit.frontend`'s documentation.yaml), whose Banners page WEEP draws with
+  the page's three examples (`gallery_tool.rs`), in the bottom panel.
+
+### What the forms probe saw
+
+- **The Snapshots tool cannot be reached in 1.48.** Go to Action lists none of the three ids,
+  Goto's Tools tab has no Snapshots tool, and the ids bound to chords in the user keymap
+  (accepted by Fleet's resolved keymap) do nothing when pressed: no tool, no toast, no log
+  line. No local-history store appeared on disk after edits and saves, so Fleet takes no
+  snapshots by itself either (`snapshots.md`). WEEP's Snapshots tool therefore stands as
+  **WEEP's own design** under Fleet's ids: its rows, place, empty state, menu, restore dialog
+  and delete are WEEP's, built on the History tool's measured rows; none of it has a Fleet
+  shot to compare with, and none can be had.
+- **No `banner.*` band showed in any file state** (`banners.md`): the changed-on-disk pill
+  again (374 x 34, 4.7 under the tab row, as built), a Trust dialog, toasts and
+  notifications. The two `ff.*Banner*` flags showed nothing either. Banners stay as above.
+- What Fleet shows instead, built in M10 (`file_states.rs`, `editor/read_only.rs`):
+  - **A file deleted on disk while open**: the tab's title is struck through, nothing else;
+    the text stays editable (`banners-none-deleted-on-disk-tab-struck.png`). WEEP's disk poll
+    marks the document gone (`Document::check_file`) and the tab draws its title with
+    `line_through` in both skins; it is plain again once the file is back. Measured: nothing
+    but the line. Estimate: the line's 1 px (gpui's) against Fleet's, which looks 1 px at
+    scale 2.
+  - **Typing into a read-only file** (`chmod 444`): a popup-coloured card under the caret's
+    line with a lock and "Read-only file. Changes cannot be made.", until the caret moves
+    (`banners-none-readonly-hint.png`). Measured on the shot (logical px): its left edge on
+    the text column's start, its top on the caret line's bottom, 40 tall with the 1 px
+    `popup.border`, `popup.background`, the lock's 16 px box 11 in from the border, the text
+    (`text.primary`, the UI font) 4 after it, 16 after the text, corners about 4.5
+    (`metrics::READ_ONLY_HINT_*`). WEEP's card on display :85: left on the text column,
+    top on the line's bottom, 40 tall, 304 wide against Fleet's 302.5 (the text's own
+    width). Every edit through the editor is refused (`EditorView::edit`); a save of a
+    read-only document without edits writes nothing. Estimates: the shadow (the popup's),
+    the lock's colour (`icon.primary`), which files count as read-only (no write bit set;
+    a file owned by someone else and not writable is not caught), the poll noticing a
+    `chmod` within a second.
+  - **A file past `localBigFileMinimumThreshold`** (63 MB): the editor area is an empty
+    state, a red error circle, "The file is 60 MB and can take some time to open." and the
+    links "Open in Dolphin" (focused, outlined) and "Open in associated application"; no link
+    opens it anyway (`banners-none-big-file-empty-state.png`). This replaces WEEP's confirm
+    dialog: the file is not read, its tab shows the empty state, "Open in <file manager>"
+    reveals it (`cx.reveal_path`), the second link opens it with the system
+    (`cx.open_with_system`). Measured (logical px, against the editor island): the circle 32
+    across in `icon.background.red` (WEEP draws the 16 px `errorOutline` at 36), its top 63
+    above the island's centre, the text's 20 px line 28 under the icon's box, the links' 20 px
+    lines 8 under it, the focused link outlined 1 px in `border.focused`, links in
+    `link.text.default`, the block centred across. WEEP on :85: the circle 63 above the
+    centre, the outline's top 28 under it against 27 (±1), the text 306 wide against 309.5
+    (font). Estimates: "60" for 63 000 000 bytes read as rounded mebibytes (flooring gives the
+    same here), the file manager's name read from the desktop's default folder handler
+    ("Dolphin" here; Finder, Explorer elsewhere), the tui forms.
+
+### Estimates, and the Fleet shot that would settle each
+
+Every size is made of measured pieces; no new metric constant (the file states' constants
+above are measured). The Gallery's three spacings are the page's own numbers. The Snapshots
+tool's rows below can no longer be settled: Fleet's tool is unreachable, so they are WEEP's
+own.
+
+| Estimate | Settled by | Steps in Fleet |
+|---|---|---|
+| The Snapshots tool's rows: the History tool's two-line commit rows, the dot, the changed files as the first line with `+N`, the time as the second | A shot of the tool with two snapshots | Open a folder, edit a file, Go to Action "Make Local History Snapshot"; edit again and make another; Go to Action "Jump to Snapshots Tool" |
+| Where the tool opens (left panel), its tab's name "Snapshots" and icon | The same shot | As above |
+| The empty state: "No snapshots", its description, the Make Snapshot button | A shot of the tool in a fresh workspace | Open an empty folder, Go to Action "Jump to Snapshots Tool" |
+| The Restore button on the selected row only, as a secondary button | A shot with one row hovered and another selected | In the tool, hover one row, click another |
+| The row menu: Show Changes, Restore..., Delete... | A shot of the menu | Right-click a row |
+| A click opens the diff against the workspace (one card per file, the active file first); the tab's title "Snapshot <time>" | Shots after a click and a double click on a row | Click a row; then double-click one |
+| The restore dialog: its title, the files as lines, Restore and Cancel; WEEP's "Before restore" snapshot | A shot of the dialog, then of the list after the restore | Click a row's restore button; confirm; look at the tool |
+| Delete exists and asks in a dangerous dialog | A shot of the menu, then of what Delete does | Right-click a row; choose Delete if listed |
+| The words after make-snapshot ("Snapshot saved", "No changes since the last snapshot") | A shot of the toast or status after each | Make a snapshot; make another with no edit between |
+| `KEEP` = 100 snapshots, `MAX_FILES` = 20 000 files a snapshot (WEEP's own) | No Fleet shot: Fleet's shadow branch keeps everything | — |
+| The banner's one-line height, paddings, gaps and 24 px buttons (the on-disk pill's), radius and shadow (the popup's), the close cross (16 px `closeSmall` in a 24 px box), the icon before the text | A shot of the Gallery's Banners page at zoom 1.0 | Go to Action "Jump to Gallery Tool" (the devkit plugin ships in 1.48 as `fleet.plugins.devkit.*`; if the action is missing it is internal-only), pick Banners; shoot "Floating Banners", "Inline Banners", "Banner Variations" |
+| The plain button's colours (`button.secondary`, `banner.secondary.background.error` on a dangerous banner) and the icon's (`banner.text`) | The same shots, dark and light | As above, then Settings > Theme > Light |
+| The inline banner's colour (`banner.inline.background`, not `banner.background.inline`) | The light theme's inline banner, where the two keys differ | As above in the light theme |
+| The Gallery tool's place (bottom panel), its "Banners" title row and its section titles | The Gallery shot | As above |
+| The tui forms of all of these | No Fleet shot (WEEP's own skin) | — |
+
+## Snippets (M10, built 2026-12-02; Fleet seen by the forms probe the same day)
+
+First built from Fleet's data alone; then the forms probe ran Fleet 1.48 on Linux
+(`<scratchpad>/fleet-shots/forms-probe/snippets.md` with its `snippets-*.png` shots) and WEEP
+was corrected to what it saw. "Fleet's data" below is the first pass; "What the forms probe
+saw" the second.
+
+### What Fleet's data says
+
+- **Action ids** (`tools/fleet-probe/out/actions.txt`): `insert-snippet`,
+  `editor/next-placeholder`, `editor/previous-placeholder`, `editor/activate-placeholder`,
+  `editor/drop-placeholder`. Only `insert-snippet` is bound (`actions-bound.txt`); none of
+  them has a description in `documentation.yaml`.
+- **Chords** (`keymaps/`): `fleet.json` binds `insert-snippet` to `"key": "ctrl-n"` (every
+  platform). The same file gives Ctrl+N to `new-file` (Cmd+N on macOS), to
+  `debug/add-watch` (Cmd+N on macOS) and on macOS to `arrow-down`; Fleet resolves these by
+  context. Other presets: `ij-classic` `cmd-j`, `vscode` `ctrl-n` (Windows, Linux),
+  `visual-studio` `ctrl-K X` and `ctrl-K ctrl-X`, `eclipse` `shift-ctrl-alt-j` (Windows,
+  Linux), `emacs` `ctrl-j`. The four placeholder ids have no chord in any preset.
+- **The file format**: a `snippets/snippets.json` per language plugin, inside the jars of
+  `/nix/store/…-fleet-1.48.261-unpacked/lib/app/code-cache/*/`:
+  `fleet.plugins.rust.frontend :: fleet/plugins/rust/frontend/snippets/snippets.json`
+  (9 snippets), `fleet.plugins.javascript.frontend :: …/snippets/snippets.json` (44),
+  `fleet.plugins.kotlin.frontend :: …/snippets/snippets.json`. Each is an array of
+  objects with exactly four fields: `prefixes` (an array), `body` (one string), `key` and
+  `description`. The bodies are the TextMate snippet syntax VS Code and the LSP use: `$1`,
+  `${1:text}`, `${1}`, `$0`, `${0}`, and once a variable in a placeholder
+  (`${1:${TM_FILENAME_BASE}}`, javascript). Fleet's own files have no choice and no
+  transform. Nothing of them is copied into WEEP.
+- **The TextMate bundles** (`fleet.plugins.textmate.frontend ::
+  fleet/plugins/textmate/frontend/bundles/*/package.json`) declare VS Code's
+  `contributes.snippets`: `.code-snippets` files (an object keyed by the snippet's name,
+  `prefix` a string or an array, `body` a string or an array of lines, `description`) for
+  bat, coffeescript, c, cpp, csharp, fsharp, groovy, html, java, javascript, markdown,
+  php, powershell, swift, typescript, vb, terraform, twig, asciidoc, and two `.tmSnippet`
+  plists (kotlin). Whether Fleet loads them is not in its data.
+- **Class names** (listed from the jars' indexes, never opened): `fleet.plugins.code.frontend
+  :: fleet/frontend/code/snippets/` holds `TextmateSnippet`, `SnippetParser`, `Placeholder`,
+  `Choice`, `Variable`, `TextMateVariable`, `TmVariableResolveKt`, `Transform`,
+  `FormatString`, `PlaceholderJumping`, `AdvancementDirection`, `SnippetPopupEntity`,
+  `SnippetPopupViewKt`, `SnippetPopupActionIds`, `SnippetBorder`, `SnippetWithPrefix`,
+  `ExternalSnippetsProvider`, `LineIndentation`, `SnippetFormattingKt`; `fleet.common ::
+  fleet/common/document/` has `SnippetPlacementUndoGroupKey` and
+  `SnippetPlaceholderJumpUndoGroupKey`; `fleet.plugins.code.protocol ::
+  fleet/protocol/code/snippets/` has `SnippetsApi` and `PlacementSnippet`. Read as names
+  only: the full TextMate syntax (choices, variables, transforms), the insertion an undo
+  group and the jumps their own, a popup of its own for `insert-snippet`, the tabstops
+  drawn as a border, the indentation adjusted, snippets that also come by prefix.
+- **Where a user's snippets live**: nowhere (the forms probe confirmed it: Fleet has no
+  user snippet file). No `snippets` key in `settings.txt`, no file
+  in the user's `~/.config/JetBrains/Fleet`.
+- **Theme**: the `textAttributes` `snippet` (`border.color`: dark `Neutral_100`, light
+  `DarkTint_18`, dark_purple `LightTint_50`) and `snippet.selected` (`Accent_100`;
+  dark_purple `Violet`) are the tabstops' frames; WEEP's three bundled themes carry both.
+  `weep-theme` now reads a text attribute's `border`. The colour keys `snippet.*`
+  (`background`/`border` `.default`, `.positive`, `.dangerous`, `.ai`; `content.*`) and
+  `snippetProgress.*` (`collapsed`/`expanded` with `.hovered` and `.pressed`,
+  `focusBorder`, `focusOutline`, `content.*`) sit among the AI chat's keys and have `.ai`
+  variants: by their names they are the chat's code blocks and progress cards, not the
+  editor's tabstops (an estimate). WEEP uses neither group.
+- **Settings**: `enableIndenter`'s description names "inserting a snippet" among the edits
+  it indents after. `rust-analyzer.completion.snippets.custom` and
+  `rust-analyzer.completion.callable.snippets` are rust-analyzer's own.
+
+### What the forms probe saw (Fleet 1.48, Linux, 2026-12-02)
+
+Measured; WEEP follows each row (shots named from `fleet-shots/forms-probe/`):
+
+| element | Fleet | shot |
+|---|---|---|
+| `insert-snippet` | no list: it expands the snippet whose prefix ends at the caret, as Tab does; Go to Action shows "Insert Snippet" with the shortcut **Tab**, greyed out (disabled) when no prefix is before the caret | `snippets-action-row-disabled.png`, `snippets-action-enabled-after-prefix.png`, `snippets-rust-for-expanded-with-final-stop.png` |
+| Ctrl+N with nothing to expand | nothing visible in Fleet | notes, "The headline" |
+| where users meet snippets | rows of the completion popup, matched by prefix: the snippet's key as the label, its description after it (`consoleLog Displays a message in the console` for `clo`), also while Smart Mode is starting | `snippets-js-completion-snippet-rows.png` |
+| user snippets | none: no file, no setting, no action edits them | `snippets-settings-search-none.png` |
+| plain text | no snippets: `for` + Tab inserts a tab | `snippets-plaintext-for-tab-nothing.png` |
+| the frames | the text attributes `snippet.selected` (active; its placeholder also selected) and `snippet` (the others): a 1 px line, square corners, the line's full height (22 px at 13 pt), the left edge 1 px left of the first glyph, the right at the last glyph's end; an empty tabstop and `$0` a hollow box one cell wide; boxes on consecutive lines touch; no wash | `snippets-rust-test-expanded.png` |
+| `$0` | framed from the start; Tab from the last tabstop lands there and ends the session | `snippets-rust-for-expanded-with-final-stop.png` |
+| Tab past the last tabstop (no `$0`) | ends the session, the caret stays where that tabstop was | `snippets-rust-tab-past-last-ends.png` |
+| Shift+Tab | the previous tabstop, its text selected | `snippets-rust-shift-tab-back.png` |
+| Escape | ends the session at once, the selection kept | `snippets-escape-ends-keeps-selection.png` |
+| linked tabstops | every occurrence selected and edited live; the first framed as active, the mirror in `snippet`; the status bar reads "2 carets" | `snippets-js-linked-tabstops.png`, `snippets-js-linked-typed.png` |
+| undo | back through the typed text, then the whole expansion in one step, back to the prefix | notes, "Keyboard" |
+| server snippets | rust-analyzer's `insert(k, v)`: the same boxes, Tab to `v`, Tab again out after `)` | `snippets-ra-completion-accepted-insert.png` |
+| `snippet.*`, `snippetProgress.*` colours | painted by nothing reached; the AI chat's cards by their names | notes |
+
+### What WEEP builds
+
+`weep_text::snippet` parses the syntax (tabstops, placeholders, nested placeholders,
+choices, variables with defaults, transforms with `upcase`, `downcase`, `capitalize`,
+`camelcase`, `pascalcase` and the conditionals) and expands it for a caret;
+`weep_text::Session` keeps the tabstops on their text through edits;
+`weep_text::prefix_before` finds the snippet prefix ending at the caret.
+`weep_lsp::snippet::plain` runs on the same parser. `weep_settings::parse_snippets` reads
+both file shapes. In the app (`editor/snippet.rs`):
+
+- `insert-snippet` (Ctrl+N, Fleet's chord, in the editor's context) and Tab expand the
+  snippet whose prefix ends at the caret (at every caret, when all have it), as one undo
+  step back to the prefix. With no prefix, `insert-snippet` lets the chord go on to the next
+  binding, so Ctrl+N is New File there as before (Fleet did nothing visible: a deliberate
+  departure, kept so New File keeps its chord in an editor). Go to Action shows its shortcut
+  as Tab, as Fleet does.
+- Tab's order: the completion popup's item, then a session's next tabstop, then a prefix,
+  then the indent.
+- The file's snippets are completion rows (label the key, the description beside it,
+  matched by the prefix), merged with a server's items, and alone where no server serves
+  the file: on Ctrl+Space and after a typed word, as the server's popup comes. A row
+  accepted runs a session, as a server's snippet item does.
+- The snippets: WEEP's own small Rust and Markdown sets (`crates/weep/assets/snippets/`, in
+  Fleet's shape, of WEEP's own writing), then the user's from `snippets/` in WEEP's config
+  folder (WEEP's own: Fleet has none).
+- WEEP's own `weep/insert-live-template` (no chord) keeps the list built first: the file's
+  snippets in the Goto frame, titled "Insert Live Template" (the IDEs' Insert Live
+  Template, which M12's common tools lists).
+- The frames as measured (`SNIPPET_BORDER`, `SNIPPET_LEFT_OUTSET`); `$0` framed; the
+  active frame on the current tabstop's first occurrence in each copy; several carets show
+  "N carets" in the status bar in place of the line and column.
+
+### Estimates left, and the Fleet shot that settles each
+
+| element | WEEP (estimate) | Fleet shot and steps |
+|---|---|---|
+| Ctrl+N with nothing to expand | New File (Fleet: nothing visible) | the departure is on purpose; to compare, Linux, the caret at a blank line's start, Ctrl+N, then Ctrl+N with the Files tool focused |
+| Go to Action's disabled row | not drawn: WEEP's Actions list has no disabled rows; choosing it without a prefix does nothing | `snippets-action-row-disabled.png` gives the look (greyed text); needs a disabled row in the Goto panel |
+| prefixes with spaces and word bounds | the longest prefix that ends at the caret; one starting with a word char must start a word | Rust `if let` + Tab; `xfor` + Tab |
+| several carets | every caret gets its own copy when all have the prefix; each copy's first occurrence framed as active | two carets after `for` (Ctrl+Alt+Down), Tab, shot |
+| the order of snippet rows among a server's | after the server's on equal scores, matched by prefix | Rust, Smart Mode on, type `for`, shot of the popup (does Fleet's own `for` row show?) |
+| choices | the completion popup lists them; a pick goes to every occurrence | Markdown's fenced code block (bundled data has a choice): an `.md` file, its prefix, Tab, shot |
+| variables | VS Code's list, date ones in UTC; an unknown name inserted as text | a `.js` file named `foo.js`, the snippet with `${1:${TM_FILENAME_BASE}}`, Tab |
+| transforms | a mirror rewritten when the session leaves its tabstop | none in Fleet's data; stays an estimate |
+| leaving by the caret | a caret outside the snippet's text ends the session | a `for` session, click below it, Tab: indent or jump |
+| `editor/drop-placeholder` | ends the session as Escape; `editor/activate-placeholder` not bound | Go to Action in a session: "Drop Placeholder", then "Activate Placeholder" |
+| undo of typing over a placeholder | its own step, the typing after it joins (WEEP's typing rule) | a `for` session, type `abc`, Ctrl+Z, shot |
+| the mirror's one-cell padding | not drawn (the notes saw the mirror box keep a trailing empty cell) | `snippets-js-linked-typed.png` at full size |
+| tui skin | strokes under the cells, an empty stop one cell wide | Fleet has no tui; WEEP's own form |
+
+Colours: the fallbacks of `snippet_border` (`#7A7F86`) and `snippet_selected_border`
+(`#2A7DEB`) are the values the probe measured for the two keys in Fleet Dark.
+
+Looked at on WEEP's own screen (2026-12-02, Xvfb `:83`, a small cargo fixture with
+rust-analyzer, and a Markdown file no server serves), after the correction:
+
+- Ctrl+N at the end of a blank line: New File opened (no prefix).
+- `newtype` typed: rust-analyzer's popup offered the snippet row `newtype  Newtype with a
+  From impl…`; Escape, Tab: the snippet replaced the prefix, `Meters` selected in its three
+  places, the first framed in `snippet.selected`, the rest, the `f64`s and the `$0` box in
+  `snippet`, square and full height; the status bar read "3 carets".
+- `Km` typed changed all three; Tab, Tab: through `f64` to `$0`, frames gone. Undo went
+  back through the typing; the expansion itself is one step back to the prefix (tested).
+- Go to Action "Insert Snippet": the row shows "Tab" at the right.
+- `README.md` (no server): `lin` brought up `link  Link around the selection` alone; Enter
+  inserted `[text](url)` with `text` selected and framed. The same in the tui skin, as
+  strokes; the light theme in `DarkTint_18` and the accent.
+
+Not looked at: a second view of the same file during a session, an input method composing,
+zoom other than 1, a user's `snippets/` folder (the parser is tested on both shapes).
+
+## M10 pass: Fleet's forms for snippets, toolchains, snapshots and banners (2026-12-02, Linux)
+
+Fleet 1.48.261 under `xprobe.py` (displays 90 and 190, scale 2, `--trust` for Smart Mode),
+probed for the three M10 feature lanes before they saw Fleet; no WEEP side. Shots and full
+notes stay in scratch (`fleet-shots/forms-probe/{snippets,toolchains,snapshots,banners}.md`);
+the names below are those shots'. Positions in logical px.
+
+- **Snippets.** `insert-snippet` (Ctrl+N; Go to Action shows it as "Insert Snippet" with the
+  hint "Tab") opens **no list**: it expands the snippet whose prefix ends at the caret and is
+  disabled otherwise (`snippets-action-row-disabled`, `snippets-action-enabled-after-prefix`).
+  Snippets are bundled per language (`fleet/plugins/rust/frontend/snippets/snippets.json`,
+  TextMate `*.code-snippets`); plain text has none; no user snippet file or editing action
+  exists, and the completion popup is where they are offered. Tabstops are painted with the
+  **textAttributes** `snippet.selected` (1 px border `#2A7DEB`, the active one, its text
+  selected with `editor.selection.focused`) and `snippet` (1 px border `#7A7F86`, the others
+  and the empty `$0`, a one-cell box), each box the line's full height (22 at 13 pt), square,
+  no fill (`snippets-rust-test-expanded`, `snippets-rust-for-expanded-with-final-stop`).
+  Tab / Shift+Tab move, Tab past the last stop or Escape ends the session (Escape keeps the
+  selection), the expansion undoes as one step; a linked tabstop is a second caret ("2
+  carets") and mirrors live (`snippets-js-linked-typed`). rust-analyzer completions with
+  placeholders (`insert(k, v)`) use the same boxes. The colour keys `snippet.*` and
+  `snippetProgress.*` were painted by nothing reached: they are the AI chat's code cards.
+- **Toolchains.** No Rust toolchain anywhere (no Settings row, no status-bar widget, no
+  log binding; nixpkgs cargo, no rustup). For Node.js: the status-bar item `Node.js 24.22.3`
+  (tooltip "Select Node.js Interpreter...") opens a Goto-framed popup titled "Toolchains"
+  (x 300 to 980, top 64, field ring 108.5 to 135.5, rows 26 apart with a 24 px
+  `listItem.background.focused` wash inset 7.5; row 1 "Add Node.js Interpreter..." with a
+  right-aligned "Edit in settings.json" link, then the toolchains, the current one with a
+  check mark and its path in the secondary colour; `toolchains-popup-node`). Choosing writes
+  no settings file (the binding is in the workspace entity store); the links insert
+  `"nodejs.interpreters": []` (global file) or `"toolchains": []` (workspace file, from the
+  Settings page's "Add toolchain  Edit in settings.json" row). `select-toolchain` has no
+  chord and no Go to Action row.
+- **Snapshots.** Not reachable: the localHistory plugin is installed but Go to Action and the
+  Tools list have no snapshot entry, and the three ids bound in `user.json` do nothing
+  (`snapshots-tools-list-no-snapshots`, `snapshots-user-chords-no-effect`). No local-history
+  store appeared in the profile after edits and saves. WEEP's Snapshots tool has no Fleet form
+  to copy: all of it is an estimate.
+- **Banners.** No `banner.*` band in any state tried (changed on disk: the known pill;
+  deleted: struck-through tab; read-only: a popup-coloured hint card under the caret line,
+  x 70 to 372.5, y 340 to 379.5, lock icon and "Read-only file. Changes cannot be made.";
+  a 63 MB file: an empty state "The file is 60 MB and can take some time to open." with two
+  links; Smart Mode: toasts; both `ff.*Banner*` flags: nothing seen). The variants
+  (`info`, `warning`, `dangerous`, `positive`, `ai`, `inline`) stay unseen; any band WEEP
+  draws is an estimate.
+
+Platform: all on Linux; nothing here contradicts an earlier measured value (the changed-on-disk
+pill matches the M3 pass). Unprobed: Preview mode after declining trust, Smart Mode failing
+with rust-analyzer off PATH, mixed line endings, a Rust toolchain with rustup present.
+
+## M10 pass: git (2026-12-02, Linux, `xprobe.py`, scale 2)
+
+Fleet 1.48 and WEEP each on its own Xvfb (`--display 89` and `189`), Fleet Dark, both at
+1280 x 800 logical. The fixtures are `tools/fleet-probe/make-conflicts.py merge|rebase|branch|hunks`
+(a merge stopped on UU, AA, DU and UD files; a rebase stopped; branches with a local bare
+origin; one commit ahead with three unstaged changes), the identity set in the repository's
+own config (Fleet commits with it). The shots and a full description of each form are in the
+lane's scratch `fleet-shots/git-probe/` (`NOTES.md`); the `hunks` scene replays the
+Changed Files card and the push dialog on both editors.
+
+| element | Fleet | WEEP now | source |
+|---|---|---|---|
+| per-change checkbox | one per change on its first row in the new side's number column, 14 px (846–860 x 179–193), tooltip "Add"; a click stages that change alone | the same form; 14 px (`DIFF_CHECKBOX`, was 13.33); `hunks` scene: top, bottom within 1 | `hunks-*-card` |
+| Changed Files header | the header checkbox 391–405 x 95–109, the first card 128–168 | was 4 lower: `DIFF_HEADER_TOP` 16 -> 12, now 0 to 1 off | `hunks-*-card` |
+| card checkbox | 9 in from the card (391) | 10.67 in (Windows ninth pass): 2 right, kept as the Windows value (platform difference) | `hunks-*-card` |
+| hunk revert | the old side's "»" on each change's first row (in the number column), tooltip "Revert Ctrl+Shift+G Ctrl+Shift+Z"; reverts in the document, unsaved, no dialog | settled: built to this form (M10 forms: diff-forms) | hunk-01..05 |
+| fold | sine, period 20, amplitude 2.5, one device px, `separator.default` | the same (`paint_wave`, a stroked path) | diff-01 |
+| washes | rounded rects (radius about 4) inset 6 from the card and the separator; word highlights (`diff.*.word`) inside changed lines | settled: built to this form (M10 forms: diff-forms) | hunk-01 |
+| push dialog | "Git Push" / "Do you want to push 1 commit from 'main' to 'origin/main'?" / "Do not ask again" / Cancel, Push (dangerous, focused) / a close x; 400–880 x 64.5–227.5 | the title and question (`GitTool::push_question`), Push dangerous; the frame at the top: 400–880 from 64.5, title ink 89.5–103.5 against 88.5–103, message ink equal; no check box, no x, buttons in WEEP's order: bottom 200 against 227.5 | dialog-01, `hunks-*-push-dialog` |
+| revert dialog | "Git Revert" / "Do you want to revert changes in \`main.rs\`?" / the same frame | the same words; several files "...in N files?" estimate | dialog-03 |
+| confirm dialog frame | as above (both git dialogs) | `DIALOG_WIDTH` 480, `DIALOG_PAD` 20, `DIALOG_TITLE_LINE` 22, `DIALOG_TITLE_FONT` 19 (estimate from the title's ink), `DIALOG_TITLE_GAP` 10.5, hung at `GOTO_TOP` instead of centred, the title regular and the message in the popup's text colour; this applies to every confirm dialog (quit, unsaved), whose Fleet forms were not seen | dialog-01 |
+| three-way conflict view | `NOTES.md` section 1: three panes (ours, the result, theirs), "Accept 'main' ⌄", "Merge Simple Changes", "Accept 'feature' ⌄", "»"/"«" per change, `diff.conflict` / `diff.modified` washes, "Mark Resolved"; `git.enable3WayDiffView` false or true showed the same view | being built by the conflict lane | merge-01..24, rebase-01..04 |
+| Create New Branch | `NOTES.md` section 2: "Create branch and checkout" prompt, "Enter branch name", "Branch will be created from 'main'", "Branch 'x' already exists" on Enter, bad names sanitised | being built by the branch lane | branch-01..11 |
+| Git tool options button | "Group by / Directory", "Amend Commit" | settled: built (M10 forms: diff-forms) | tool-01 |
+| Unsynced commits with an upstream | "Pull & Push"; per branch chip a Push / Pull button and its commits | settled: built (M10 forms: diff-forms) | tool-02 |
+| History chips | each menu starts with a filter field; remote branches listed; "me" in the authors; a "Recent" section for paths | **fixed** (git-forms lane, below): the three filter menus, `* ref` rows, "me", "Recent", `hunks (git root)` | history-01..04 |
+| blame | width follows the text, text 13 in, `text.tertiary`; "16:21" today, "Jan 1" this year; bar 4 px, colour fading with age (today `#9F680C`, 11 months about 25 %) | **fixed** (git-forms lane, below): width follows the text, Fleet's date forms, the 4 px bar fading with age; the text inset kept at the Windows 8.67 | blame-01, -02 |
+| line-status popup | 193 x 31, 37.5 above the hunk, 6.5 in; a modified hunk shows its old lines inline | 198 x 35.33, 39.33 above (Windows measurement): kept, a platform difference to confirm | gutter-01 |
+| stash | no form in Fleet 1.48 (no action id, no menu row; only `git.pull.autostash`) | none | menu-01 |
+
+Platform differences seen (Windows values kept): the line-status popup's size and offset,
+the card checkbox's inset, the blame column's insets.
+
+## M10 forms: diff-forms (Linux, `xprobe.py` displays 96 and 196, scale 2, 2026-12-02)
+
+The hunk revert, the washes, the Git tool's options button and "Unsynced commits" with an
+upstream, rebuilt to the forms the git pass above left "not fixed". Fleet's new shots are in
+the lane's scratch `fleet-shots/diff-forms/` (tool-03..06, branch-12..14); the `hunks` scene
+now shoots the revert arrow hovered and the change reverted on both editors and scans the
+washes (`compare.py tools/fleet-probe/scenes/hunks.json`; run WEEP with
+`--hide cargo,rust-analyzer,rustup`, or its flycheck fills the fixture's tree with `target/`).
+
+| element | Fleet | WEEP now | source |
+|---|---|---|---|
+| hunk revert | the old side's "»" on each change's first row (added, deleted and modified alike), in the old numbers' place; tooltip "Revert Ctrl+Shift+G Ctrl+Shift+Z"; a click reverts the change in the document, unsaved, no dialog, the card following at once; the file need not be open in a tab (the Git tool row reads "main.rs •") | the same: `weep_git::revert_change` (tested) gives the document's new text, set in one edit (one undo step: Ctrl+Z in the editor brought the change back); a file no tab shows gets a document of its own, kept while dirty and written by auto save (`autosave_unshown`), counted by the quit dialog; the card shows each open document's text (`DiffView::set_documents`); a file on one side only (new, deleted) has no "»" (estimate) | hunk-01, -02, -05; `hunks-*-reverted` |
+| "»" | two thin chevrons 9 x 10 in `text.primary`, a 15 x 16 hover square centred on the old numbers' right edge | WEEP's drawing `weep/revert-change` (16 px), the square 15 x 16 at the same place (`DIFF_REVERT_ARROW_*`): within 0.5 | `hunks-*-revert-arrow-hover` |
+| the `git/revert` chord in the tab | (reverts at the caret, presumably: Fleet's panes are editors) | the change last clicked in the tab, else the files as before (estimate: WEEP's panes have no caret) | |
+| washes | a rect over the whole change (a modified change is `diff.modified` on every row, both sides), 7 from the card's outer edge and 6 from the separator, rounded about 4 at the change's ends | the same (`DIFF_WASH_INSET` 6, `DIFF_WASH_EDGE` 7, `DIFF_WASH_RADIUS` 4): old 389–816.5, new 831–1258.5 against Fleet's 389.25–816.5 and 831–1258.5 | hunk-01, `hunks-*-card` |
+| changed words | `diff.*.word` full-row rects (radius about 4) over the wash: `3;` against `333; // changed` | `weep_git::word_diff` (words matched, then punctuation next to a matched word or an end; tested on Fleet's case): the same pieces, old 490.5–506 and new width 117 equal to Fleet's | hunk-01 |
+| separator | at the card's middle (823–825) | was 3.67 right (the old cell's padding counted in its flex basis): now at the middle | `hunks-*-card` |
+| context rows | 4 unchanged rows after a change, 3 before one, the first and last rows always | the same (`DIFF_CONTEXT_AFTER` 4, `DIFF_CONTEXT_LINES` 3; was 3 and 3) | `hunks-fleet-reverted` |
+| hunk checkbox tooltip | "Add" | the same | hunk-03 |
+| options button | sliders; a menu: "Group by" (secondary), "Directory", separator, "Amend Commit", a check before each that is on; the menu stays open after a click | the same rows (the check `weep/check`, blank room when off); WEEP's menu closes after a click (gap: `menu.rs` is another lane's) | tool-01, -03, -04 |
+| grouped by directory | the repository's folder first ("hunks 3 files"), folders before files, a lone-folder chain as one row ("deep/er 1 file"), 16 per level, chevrons, a checkbox per folder over its files | the same (`git_tool::tree_rows`, tested on Fleet's rows); a folder's checkbox stages what is under it; a chevron folds it | tool-03, -05 |
+| Amend Commit | the field takes the last commit's message, the button reads "Amend Commit" and works with nothing staged (`git commit --amend`), a "Changes from HEAD N" section lists the commit's files; after the amend the option is off and the field empty | the same (`Repo::commit_amend`, `last_commit_message`, `head_changes`, tested); unchecking gives the field back what it held (estimate) | tool-04, -06 |
+| Unsynced commits, upstream | "Unsynced commits ↑1 ↓0" with "Pull & Push" at the right; a row per chip: the open local one with its count and Push (disabled at 0) and its commits (blue dots), the closed upstream one (`gitBranchTag.remote.*`) with Pull | the same (`GIT_SYNC_*`, measured from tool-02 within about 1); "Pull & Push" pulls then pushes with no dialog (estimate); a rebase in progress hides the section | tool-02, hunk-05 |
+
+Branch menu (surface 5, not built here: **settled**, built by the branch-menu lane, "M10 forms: branch-menu" below). What
+Fleet showed: hovering a branch row gives it a "⋮" button at its right end (branch-12, -13; the
+"Checkout 'feature'" tooltip goes while the pointer is on the button); a click opens a submenu
+beside the menu: "New Branch from 'feature'", "Compare with Current Branch", "Show Diff with
+Working Tree", separator, "Push", "Fetch" (greyed for a branch without an upstream),
+separator, "Delete" in red (branch-14). The Search field of "Remote Branches ›" was not tried.
+
+Seen and left: Fleet's old-side numbers are left-aligned in their column (WEEP right-aligns
+them); Fleet's card has a 1 px border; WEEP's chord text reads "Ctrl+Shift+G, Ctrl+Shift+Z"
+(with a comma) in the tooltip; a "Commit" button disabled in Fleet is a border only, 63 wide
+(WEEP's is filled, 77).
+
+## M10 pass: workbench (dialogs, toasts, notifications, Goto, Search, Settings, M6 leftovers; Linux, 2026-12-02)
+
+`xprobe.py` on displays 88 and 188, scale 2 (device px ÷ 2), Fleet 1.48.261 in its sandbox.
+Scenes `confirm`, `toast` and `search-tool` are new; `goto`, `popups` and `settings` were run
+again on both editors and `compare.py` run on them (the pass the seventh left open). Shots are in
+the session's scratch (`fleet-shots/workbench-probe/`), not in the repo. Platform note: on Linux
+Fleet's popups and toasts at the toolbar's right end sit 8 from the window's edge where the
+Windows passes measured 6.67 (`NOTIFICATIONS_RIGHT` kept), and its popup borders are one device
+px (0.5 here) where WEEP draws 1 logical px.
+
+**The confirm dialog** (settles the estimates of the sixth and seventh passes). Fleet asks before
+deleting a *folder* ("Delete Folder"); a file's Delete... still goes at once (ninth pass, seen
+again). Reached also as "Git Revert" from the Git tool's row menu (`git.revert.confirm`).
+Shots `confirm-fleet-delete-folder.png`, `confirm-revert.png`, `confirm-fleet-cancel-hovered.png`.
+
+| element | Fleet | WEEP after (`dialog.rs`, `theme.rs` `DIALOG_*`) |
+|---|---|---|
+| frame | 480 wide, centred across the window, top 64 (the Goto popup's), 136 tall for one message line; `popup.background`, `popup.border`, radius 8, the popup shadow; no scrim | 400–880 × 64–201 (the bottom +1: WEEP's 1 px border) |
+| title | regular weight, cap height 14 (≈19 px), `popup.text`, cap 89–103, 20 in | `DIALOG_TITLE_FONT` 19 on a 24 line: cap 89.5–103.5 |
+| close | a 10 px cross (`popup.closeIcon.default`) centred 30 in from the right and the top | `expui/general/close` in a 20 px box in the padding's corner: 847–853 |
+| message | the UI font in `popup.text` (not secondary), cap 123–133 | 11 under the title line, 16 line: cap 123.5–133.5 |
+| buttons | Cancel first, the action last and focused; 24 tall at 156–180, 12 apart, 20 from the right and the bottom; at least 60 wide (Cancel 728–788, Delete 800–860); focused: 1 px `button.<kind>.focusBorder` (`#18191B`) inside, a 2 px `button.<kind>.focusOutline` ring outside (`#D73251` for dangerous); hovered Cancel `#3C3D40` (`button.secondary.background.hovered`) | the callers' list drawn reversed; Cancel 726.5–786.5, Delete 799–859, ring 797.5–861 (−1 to −1.5: text widths); colours equal |
+| Git Revert | "Git Revert", "Do you want to revert changes in \`main.rs\`?", a "Do not ask again" check box (14 px, its label 8 after) above the buttons (the dialog 64–228), Cancel · Revert (dangerous) | the words; the check box built in M10 forms (search-forms, below) |
+| words | "Delete Folder" / "Do you want to delete 'long'? This action cannot be undone." / Cancel · Delete | the same for one folder (WEEP still sends it to the trash); several rows "Delete" / "… N items?" (estimate) |
+
+The bundled themes lacked `button.dangerous.*` (WEEP drew `#C94F4F`); `make-weep-themes.py` now
+keeps that prefix and `toast.`. **A box shadow with no blur paints nothing** under gpui's wgpu
+renderer (Linux and Windows: `fs_shadow` integrates the blur over a range of zero), so every
+focus ring WEEP drew that way was invisible; `dialog::focus_ring` draws the ring as a border
+outside the element, used by `button`, `find::frame` (the find bar, Goto's and Text Search's
+fields), `popup.rs` and `search_tool.rs`. After it the Goto field's ring pairs exactly (106–109,
+136–138) and its fill is clear, as Fleet's (it had been filled with the island's colour to hide
+the shadow).
+
+Not reachable on Linux: `warn.before.quitting` (no quit chord in Fleet's Linux keymap and no
+Exit in its File menu), `git.push.confirm` (Push is disabled without a remote), the big-file
+question (a 2.1 MB file opens without one; `localBigFileMinimumThreshold`'s default stays WEEP's
+20, estimate). **Unsaved changes on closing a tab: Fleet does not ask**: the tab closes, the
+document keeps its edit (the reopened tab shows the dot) and autosave writes it later; WEEP's
+"Save changes before closing?" is a form difference left for the closing code's owner.
+
+**Toasts and the Notifications popup** (settles the estimates of batch 7). A Smart Mode error
+(`--trust` with `RUST_SRC_PATH` pointing nowhere) gives `toast-fleet-*.png`:
+
+| element | Fleet | WEEP after (`notifications.rs`, `NOTIFICATION_*`) |
+|---|---|---|
+| toast | not in a corner: under the bell, flush with the toolbar (top 36), the Notifications popup's width and right edge (952–1272), `popup.background`, `popup.border`, radius and shadow; stays until closed (an error; 25 s and more) | 955–1273.5 × 36.5 (the 3 px are the right margin above); errors stay, others leave after 5 s (estimate) |
+| content | the level's icon 12 in, centred on the first line; text 36 in; the title semibold, at most two lines with an ellipsis; the message in `notification.text.primary` too, at most three; 18 px lines; the first line's top 15 under the toast's | the same; `line_clamp(2)` and `(3)` |
+| hover | a close cross at the top right; the message's box (4 around the text, to 12 from the right) washes `#2E2F32` (`notification.moreButton.background.hovered`) | the same, wash 988–1260.5 against 984–1260 (the margin), 12 under it as Fleet's 11.5 |
+| popup | header 32, the title in regular weight, three icons (a crossed bell, sliders, a bin); a card per notification 6 in from the sides and the separator, filled `#2C2D30` even once read (no key gives it; `notification.background.unread` is `#2E2F32`), with the time ("16:28") and an unread dot at its right | cards in `notification.background.unread`; the title regular; the crossed bell, the time and the dot built in M10 forms (search-forms, below: the `#2C2D30` was the unread fill fading out) |
+| bell | a blue count badge ("1", `#2A7DEB`) on the bell | WEEP's unread dot (M10 forms: Fleet's badge, below) |
+| `toast.*` | `toast.background` (`#FFFFFFB1`) and `toast.text` are the `showShortcuts` pill's colours: over the island they give the `#B8B9B9` and `#090909` the ninth pass read off the shot | `shortcut_overlay_bg/text` read those keys (settled) |
+
+**`compare.py` on the M3 pairs.** `goto`: every edge of the Goto, Files, Actions and Tools lists
+within 0.5 after the ring fix and one change: a list led by a header (Tools' "Active") starts 6
+under the ring, a bare list (Actions) 10; WEEP's Tools list was 4 low (`goto.rs` `list_top`).
+The popup's left edge reads 284.5 against 287 (the shadow, not the frame). Still different and
+not changed (Windows measured otherwise): the filter buttons are outlined on Linux (transparent,
+1 px `#414245` = `toggleButton.off.border.default`; 60, 70, 110.5 wide, 8 apart) where the sixth
+pass saw `button.secondary` fills 10.67 apart; the empty Everything and Files lists showed no
+"Recent" block 1.2 s after opening. `popups`: the tree menu's rows within 1, its width 2 wider in
+WEEP (label widths); a folder's menu had "Open in Split", which Fleet's lacks (fixed). The other
+menus' scans cross other menus (the scene's scan lines suit the tree menu only). `settings`: the
+column, tree selection and card edges within 1; the first control 2 low (card top to control
+17.5 against Fleet's 16 here, 17.33 on Windows: kept); the search field has Fleet's ring and
+WEEP none (that field draws no focus at all; left open); after Page Down Fleet's section tree
+follows the scroll (the selection moves to the page shown), WEEP's stays.
+
+**The Search tool in the panel** (`search-tool-*.png`; the form recorded here, rebuilt in M10 forms: search-forms, below): one field
+under the tab row, focused on opening, with a chevron at its left (it opens a Replace field and
+"Replace All"), the placeholder "Search (Alt+Up for history)" in the UI font, Aa · W · .* inside;
+a sliders button under its right end whose menu is "Filter: Scope, File Mask; Group By: Folder"
+(so the query does have a path scope, behind that menu); "Type a search query to find text in
+files" at the panel's bottom when empty, "Nothing found" with no match; typed, the tab's title
+becomes the query with a magnifier, "8 results in 1 file", then a file row (chevron, icon, name,
+folder, a count badge) over its match lines. Enter puts a newline in the field. WEEP's tool does
+not take the focus on opening and shows its mask field always.
+
+**Goto's typed prefixes.** `#`, `@` and `>` are plain text ("No files found. Use text search or
+enable Smart Mode to search symbols."); `/` matches paths; **`:12` lists the recent files as an
+empty query does and Enter opens the first (the active file) at line 12**. WEEP now does the
+same (`goto.rs` `line_suffix`, also `name:12`; tested as a plain function, not driven).
+
+**Settings.** The scope row's workspace name switches the page to the workspace's settings:
+General (Auto save, Exclude folders from workspace), Toolchains (Add toolchain), Editor ›
+Appearance (Visual guides position) and Code (Reformat code on save), Tools (Gradle, On
+reformat, Files, Run and Debug), and an "Edit in settings.json" link under the tree. "Plugins"
+opens an editor tab: a marketplace search, "Bundled 69", rows with icon, name, vendor and "…",
+a detail pane (Remove, Mark as Required for Workspace). The global tree on Linux: Application
+holds Appearance, Collaboration, Status Bar, Window; AI is last. Defaults read:
+`restoreWorkspacesOnStartup` on, `showEmptyStateOnLastClosedWindow` on (both estimates settled),
+`warn.before.quitting` off, `showShortcuts` off. None of the workspace scope, Plugins or AI is
+built.
+
+**Closing the last window** (`empty-state-last-window.png`): the window stays with a startup page:
+a left list (Workspaces, Connections, COLLABORATION, Join Session; 200 wide at 214), a
+"Workspaces" title with a search icon, three tiles 199 × 76 twelve apart (Open..., Clone from
+Git..., New File; `tileButton.off.background.default`, hovered `tileButton.off.background.hovered`
+`#2C2D2F`), the recent workspaces as 58 px rows (name, path, "⋮"), "Public Preview Version
+1.48.261" at the bottom right. The editor's empty pane has the same tiles (200 × 76, 10 apart:
+"Ctrl+K Go To...", "Ctrl+Shift+K Actions...", "Ctrl+N New File...", the chord in
+`tileButton.off.text.hint.default`) over "No recent files" / "Search files with 'Goto' or create
+a new file", or a "Recent Files" list. WEEP has neither (its pane says "No recent files" and its
+own hint); not built. (Both built, and the workspace scope: "M10 forms: start-forms" below.)
+
+**M6 leftovers.** The problems widget's sliders button opens "Sort by: ✓ Line Number, Severity"
+(built since: "M10 forms: problems-forms"). Hovering an error shows a popup-coloured card, not a tooltip:
+its top on the line's bottom, its left on the underline's (524 × 120–160, 40 tall), the red
+error icon 12 in, the message 8 after it, 12 at the right (built since, "M10 forms: problems-forms"; the pill was the estimate
+it was; `editor.rs` is not this lane's). A click on a run.json row's run icon opens the menu
+"Run 'echo hello'  Ctrl+Shift+R" with "Shift+Click on icon to Run, Alt+Click to Debug" under it,
+on a `command` row too, which has no Debug row; WEEP's hint now always has both halves
+(`run_popup::gutter_run_hint`; the Linux spelling settled). The Run & Debug popup's "…": three
+2 px dots 5 apart centred at 956 (the 16 px `moreHorizontal` shape), 18 from the popup's right
+edge; WEEP's side not re-shot. Build Output: not in Fleet's Tools list without a backend
+(Active: the open tools; New: AI Assistant, Breakpoints, Debug, Debugger Console, Docker, Empty
+Diff, Files, Git, History, Preview, Search, Solution, Symbols, Terminal). `dependsOn` was not
+probed.
+
+## M10 pass: the editor, the find bar and the terminal (Linux, 2026-12-02)
+
+Fleet 1.48 and WEEP side by side through `xprobe.py` (displays 87 and 187, scale 2, zoom 1,
+Fleet in Preview: the scenes press Escape on the Trust dialog). Values are logical px of a
+1280 x 800 window; "Linux alone" marks what only this platform showed. Scenes: `editor`,
+`find`, `find-tab`, `fold`, `wrap`, `surface`, `surface2` (changed, below), and the new
+`caret-outline`, `caret-thin`, `find-selection` and `terminal-linux`. After the fixes
+`editor`, `find` (all five shots), `fold` (all but `folded-caret`, below), `wrap`,
+`caret-outline` and `caret-thin` pass `compare.py`.
+
+**The frame on Linux.**
+
+| what | Fleet (Linux) | WEEP before → now |
+|---|---|---|
+| window's right margin | 8: the editor island and the scrollbar thumb end at 1272 (thumb 1266-1272), like the left margin's 8, as on macOS | 6 (the Windows value, 1274) → 8 on every platform but Windows (`ISLAND_MARGIN_RIGHT`). Platform difference: Windows measured 6 |
+| window border | a 1 device px `#E2E2E2` line on all four edges, inside Fleet's own window (WEEP's window under the same openbox has none, so it is Fleet's drawing, not the window manager's) | none: on Linux WEEP's window is decorated by the system. Platform difference, not drawn |
+| toolbar's right end | three round caption buttons drawn by Fleet, 20 across, centres 1177, 1217 and 1257 (40 apart), filled grey with a white glyph (minimise, maximise, close); the five icons sit left of them (the lightning's ink 991.5-1004) | none: WEEP on Linux asks the system for decorations. Not built (a client-side decorated window on X11 and Wayland, with its resize edges and drag, is more than a constant): a form difference |
+| scans through text | at scale 2 the gaps between glyphs are runs of 2 logical px and more, so `tab row` (y 56) and `root row` (y 87.33) paired glyph edges | a scene defect: those scans moved above the labels (y 46 and 78), the editor column starts at 30 (under the toolbar, where Fleet's moved icons were) |
+| the selected panel tab (Files, its panel unfocused) | a 1 px `tab.border.selected` ring over `tab.background.selected` (`#37383A` round `#28292B`): 14-56 x 42-70 | the ring drawn in `island.background`, so the tab looked 1 smaller each side → `tab.border.selected` |
+| a tab's selected border | 2 device px at scale 2 (1 logical), as at 150 % (1.33) | 1.33 logical, 3 device px at scale 2 → 1 px on whole device pixels (`EDITOR_TAB_BORDER` 1 through `device_line`): 2 device px at both scales; Goto's chips likewise |
+| the opened file in the tree | revealed and selected (`src` expanded, main.rs washed 336-360) in one run, the root row selected and nothing expanded in another (Fleet's own timing) | WEEP opened the file from the command line; the scene now opens it through Goto on both sides |
+
+**The find bar.**
+
+| what | Fleet | WEEP before → now |
+|---|---|---|
+| focused field's halo | 2 px of `inputField.focusOutline.default` (`#224271`) outside the 1 px `#2A7DEB` border: 86-88 and 116-118 down x 1050, 838-840 and 1256-1258 along y 102 | WEEP asked for it as a box shadow with no blur, which gpui's Metal shader draws and its wgpu (Linux) and Direct3D shaders do not (they integrate over a zero-wide Gaussian): no halo on Linux or Windows for any focus outline (find bar, Text Search, prompts, dialogs, the empty panel's button) → `RING_BLUR` (0.01 px) in place of 0, since replaced by `dialog::focus_ring` (a border, no shader behaviour; "M10 forms: editor-probe" below) |
+| the match-box sample at (520, 219) | between `struct` and `Record` on line 7 in Preview; the match box spans 524-570 | WEEP's code vision row pushed line 7 down 22 (WEEP runs Smart Mode, Fleet Preview): a scene defect. The scenes now turn WEEP's code vision, inlay hints, run icons and gutter marks off; the sample moved into the box (548, 210): `#4C5157` on both while it is a match |
+| scrollbar marks under the thumb | the thumb is painted over the marks: the search mark `#D49550` shows as `#DAA367` under it, the caret's `#E0E1E4` as `#E4E5E8` | marks over the thumb → the thumb painted last: the same colours |
+| the replace row's chevron | `icon.secondary` (`#7A7F86`) | `icon.primary` → `icon.secondary` |
+| Replace, Replace All | semibold (1884 lit device px) | regular (1588) → semibold (1949) |
+| "in selection" | no such toggle. A multi-line selection puts its first line into the query ("impl Record {", 1/1) and the whole file is searched ("Record": 3/8) | WEEP searched in the selection silently (1/2) → Fleet's: the first line as the query, no range |
+| the text cover above the field | from 84, 4 above the field's border, its top corners rounded | from 85 (`FIND_BAR_COVER_TOP` 3, square). Linux alone, the Mac measured 3: a platform difference, left |
+| scroll range while the bar is open | 52 px added at the top: the thumb shrinks (522.5 → 495) and starts at 113 with the view unmoved; the first query scrolls into it (the thumb at the top, line 1 below the bar) | the same lines on screen in every `find` shot, but the thumb's length and place differ, and with a multi-line selection WEEP shows line 1 below the bar where Fleet leaves it under. Open (a form; the `find` scan stops short of the thumb) |
+| reopening with a query, the caret on no match | the counter shows "8" (no current match) and the caret stays (`find-selection`, `no-selection`) | 1/8, the caret on line 5's match. Open |
+
+**M2's open list.**
+
+| what | Fleet | WEEP before → now |
+|---|---|---|
+| `Outline` caret (`caret-outline`) | a 1 px frame (2 device px strokes) round the cell after the caret, the full line tall: 461.5-469.5 x 120-142 after `use`, in the caret colour | a 2 px bar → the frame (`CaretShape::Outline`): 461.5-469 x 120-142, crisp where Fleet's strokes are anti-aliased |
+| `VerticalThin` caret (`caret-thin`) | a bar 1 px wide (2 device px), the full line tall | the 2 px bar → 1 px on whole device pixels (`CaretShape::Thin`). Fields, the inline rename and the tui skin draw Outline as Block and Thin as Line; the terminal maps them to a hollow block and a beam |
+| smooth caret | End on line 3: 30 ms after the key Fleet's Outline caret was at 664.5 of its way from 461.5 to 672 (in the VerticalThin run it had already arrived) | jumps. Fleet animates, briefly (well under 100 ms); the curve is not pinned down. Open |
+| breakpoint hint circle | `#55262F` here (the Mac's was `#50252D`), 397.5-409 along y 219 | `#562630`, 398-408.5: within 1 in each channel, no theme key. Fleet hides it once the keyboard moves the caret (`folded-caret`); WEEP keeps it until the pointer moves: open |
+| sticky lines | `main.rs` scrolls far enough: after Ctrl+End and three Ups, line 7 (`pub struct Record {`) sticks over line 9, its border at 97.5 | the same rows, the border at 98, once the scroll margins below were in |
+| caret scroll margins | the caret's row is kept 2 rows above the view's bottom and 1 row under its top as it moves (`thousand.txt`: Page Down and Down leave the row's bottom 44 above the island's; Page Up and Up leave it 22 under the text's top; Ctrl+End on `main.rs` leaves two empty rows under 37) | none → `EDITOR_SCROLL_MARGIN_TOP_LINES` 1 and `EDITOR_SCROLL_MARGIN_BOTTOM_LINES` 2 where the view has room. Page Down itself differs: Fleet moves the caret a page and scrolls only as the margin needs (caret 1 → 33, view 4-35); WEEP scrolls a page with the caret: open |
+| status badge over a wrapped line | the wrapped line's wash is one box over its rows, 382-1266 (clear of the scrollbar's 6), rounded 4 at all four corners; the badge's cut-out has rounded lower corners; no occurrence box | a wash per display row to 1272, each rounded at the left → one box, the scrollbar's width short of the island's edge, rounded at both ends; the cut-out's lower corners rounded (`FILE_STATUS_RADIUS`). WEEP still boxes `col015` (the word before the caret) in the plain-text file, and `use` (a keyword) in `main.rs`, where Fleet boxes neither: open |
+| `editor.guides` ruler | 2 device px (1 logical) at 1061.5-1062.5, `#262729`: white at about 6 % over the island, between `LightTint_4` and `LightTint_7`; no key found | 1 device px of `editor.indentGuide` (`#363739`) at 1062. Stays an estimate |
+| selection ending at the line's end (Shift+End) | ends at 916, 2 past the last character (913.7) | ends at the last character (914). Linux alone; the Windows pass measured the character's edge: a platform difference |
+| status badge | ink to 1251, 21 in from the island's right edge | 1250 (`FILE_STATUS_RIGHT` 22, Windows' 22 on a 1274 island): within 1, left |
+
+**M5, the terminal** (`terminal-linux`; WEEP ran bash, Fleet zsh, each the profile default in
+its sandbox). Fleet's terminal opens and runs offline with the seeded archive; its prompt
+(`user@host:path >`, the path in blue) is not the shell's own, so its shell integration ran.
+
+| what | Fleet | WEEP before → now |
+|---|---|---|
+| search bar | the field without the chevron, 26 wider: 810-1252 x 524-552 (442 wide, 20 from the island's right edge) | the editor's field in the corner, 840-1256 x 523-551 → `FIND_BAR_DETACHED_WIDTH` 442 and `FIND_BAR_DETACHED_RIGHT` 20 (new, measured): 810-1252 |
+| search's first match | "1" then "17" over `seq 1 200`: 1/12, the oldest (line 17, the view scrolled up to it); after Escape the match stays selected | 12/12 (the newest in view), nothing selected after Escape. Open (`weep_terminal::search::seat` and its tests) |
+| wheel, one notch | 30 px, not row-aligned (the rows at 514 move to 544) | 3 rows (66). Open: pixel scrolling |
+| caret | not seen in two shots 600 ms apart with the shell idle | WEEP's bar caret shows. Open |
+| tab tooltip | one line under the tab: "Terminal" and, in secondary text, `zsh /tmp/claude-1000/-home-ragtux-bstore2-rag...` cut with an ellipsis | a box of five lines with the path wrapped. Open (as M5 listed) |
+| close cross hovered | the tooltip "Close Tab Ctrl+F4" under the cross | the tab's tooltip stays. Open |
+| `+` | the tool chooser opens above the `+` when the window has no room below: 496-660 x 160-473 for a `+` at 488-515 x 478.5-506 | it opened downwards, cut by the window → above (`Chooser::bottom`): its bottom at 475 (Fleet 473; its gap is 5.5 against `POPUP_OFFSET_Y` 2). Fleet highlights no row until an arrow key; its list has AI Assistant, Docker, Empty Diff and Preview where WEEP has the M9 tools |
+| empty editor (no file open) | three cards 200 x 76, 10 apart, at 514, 724 and 934 (the group centred on the island), y 214-290, filled `#303133` (white at about 10.6 % over the island, `LightTint_11`; no key found), radius about 4; in each the chord in secondary text (`#9C9C9D`, cap top 233, 16 in) and the label in `#E0E1E4` (261-271): Ctrl+K "Go To...", Ctrl+Shift+K "Actions...", Ctrl+N "New File..."; under them, left-aligned at 531, "No recent files" (341-353) and "Search files with 'Goto' or create a new file" (`#909191`, 363.5-374). The tree's root row is selected but unfocused (`#363739`) | a centred title and "Select a file in the Files panel, or press Ctrl+N for a new one"; the tree focused. Not rebuilt here: recorded for the lane that builds it |
+
+Open from this pass (most settled in "M10 forms: editor-probe" below): Linux's client-side caption, the find bar's scroll inset and reopening
+rule, Page Down, the plain-text and keyword occurrence boxes, the ruler's colour, the smooth
+caret's curve, the hint after typing, and the terminal rows marked open above.
+
+## M10 forms: start-forms (the empty pane, the startup page, the Settings scopes; Linux, 2026-12-02)
+
+Built from the workbench pass's shots and a pass of this lane's own (Fleet 1.48.261 under
+`xprobe.py`, display 94; WEEP on 194; scale 2, logical px; shots in scratch,
+`fleet-shots/start-forms/`, the names below). New metrics in `theme.rs` (`TILE_*`,
+`EMPTY_PANE_*`, `RECENT_*`, `START_*`, `SETTINGS_SCOPE_CHIP_GAP`, `SETTINGS_TREE_LINK_*`); new theme
+keys `tileButton.*` (`make-weep-themes.py` keeps the prefix now). Scene `empty-pane.json`.
+
+**The editor's empty pane** (`workspace/empty_pane.rs`). Fleet: three tiles 200 × 76, 10 apart,
+the row of 620 centred in the island (x 514, 724, 934 at 1280 × 800), radius 6; inside, the chord
+(`tileButton.off.text.hint.default`) on a 16 px line 16 down and 16 in, 12, the label
+(`tileButton.off.text.default`) on a 16 px line, 16 to the bottom; fill
+`tileButton.off.background.default` (`#303133` here), hovered `#2C2D2F`, pressed `#28292B` (the
+`.hovered` and `.pressed` keys; `empty-pane-tile-hovered.png`, `-pressed.png`); a click runs the
+action and leaves a focus ring on the tile (`empty-pane-tile-clicked-goto.png`). The words "Ctrl+K
+Go To...", "Ctrl+Shift+K Actions...", "Ctrl+N New File..." (`goto/everything`, `goto/action`,
+`new-file`; WEEP prints each chord from the keymap). Under the tiles either "No recent files"
+(semibold, **15 px**: its "N" 11 tall, 9.5 wide, the line 104.5 wide; 16 px gave 12, 10, 111) 47
+under the tiles and "Search files with 'Goto' or create a new file" 3.5 under it, both 16 in; or
+"Recent Files" (13 px, `text.secondary`, 8 in) 23 under the tiles, 13 over 32 px rows at a 34
+pitch across the 620, the first one `listItem.background.focused`, radius 4: icon 12 in, the
+name, the full path in the secondary colour shortened in the middle with "..."
+(`empty-pane-recent-2.png`, `-recent-5-no-left-panel.png`); Down moves the wash
+(`-recent-2-down.png`). **Where the column sits** was measured at three island heights (736, 528,
+428: tiles 178, 115.5 and 85.5 under the island's top; `-bottom-panel-*.png`) and with 0, 2 and 5
+recent files: 10 from the top, then 30 % of what is left (`EMPTY_PANE_TOP`, `_TOP_SHARE`), every
+case within 1 px. WEEP after (`empty-pane-weep-*.png` against `-fleet-*.png`, `compare.py`): every
+tile edge within 1 (the tiles 1 lower and, as the island's right edge on Linux, 1 right), the
+chords' and labels' cap tops within 0.5, the title and hint within 0.5, the fills equal in all
+three states; the recent rows' tops within 0.5. In the light theme the fill is clear and
+`tileButton.off.border.default` (`#00000022`) draws the tile; WEEP draws that border over the
+fill. Not built: the focus ring a click leaves on a tile (WEEP's tiles take no focus); the cap of
+10 recent rows is an estimate (Fleet showed all of its five). The tui skin keeps its welcome.
+
+**The startup page** (`start_page.rs`; `startpage-last-window-closed.png`, the workbench pass's
+`empty-state-last-window.png`). Fleet on Linux keeps the window when its last workspace closes:
+one island under a bar, a list 200 wide (rows 28: "Workspaces" selected,
+`listItem.background.selected`, a 16 px outlined folder 9 in, the label 30 in; Connections,
+COLLABORATION, Join Session), 32, a column of 620: "Workspaces" 20 px semibold on a 28 px row with
+a search button at its end, 24, three tiles 198.67 × 76 twelve apart (Open..., Clone from Git...,
+New File, each with its icon on the chord's line), 24, the recent workspaces as 58 px rows (the
+name over the full path, 12 in, `listItem.background.focused` on the selected one; a 20 px "⋮" 12
+from the right, 9 down, whose menu is Open in Dolphin, Copy Path, Rename..., Remove from Recents in
+the dangerous colour; `startpage-row-menu.png`); the version 10 from the island's right. New
+File opens a window with no workspace and an "Untitled1" tab (`startpage-new-file-untitled.png`).
+WEEP: the same, less what it cannot do (Connections and Join Session; Clone from Git..., whose
+place stays empty; Open in Dolphin, Rename...); every measured edge within 1 (the list and the
+row at their places, the tile icon and label within 1, the "⋮" dots within 1; the title's ink 8
+wider at the same height). WEEP's own: Open... asks for a path in a field under the tiles (no
+file chooser), the search button's field filters the rows, New File opens the scratch folder with
+a scratch file, "Version 0.2.0" for Fleet's "Public Preview Version …", "Remove from Recents" in
+the menu's plain colour (WEEP's menu has no dangerous row), the bar has the logo only. Estimates:
+the page's top (152 under the island's, one window height measured), the window it opens in (the
+last workspace window's bounds; X11 placed it elsewhere under Xvfb).
+
+**The two keys.** `showEmptyStateOnLastClosedWindow` (default on): closing the last workspace
+window opens the startup page on every platform; off, Linux and Windows quit as before and macOS
+keeps the app without a window. Closing the startup page itself quits where the platform's
+convention does (not on macOS). `restoreWorkspacesOnStartup` (default on): `weep` with no path
+reopens the workspaces open at the last quit (`session.json` beside `layout.json`; closing the
+last window when that quits counts as the session); none, or the key off: the startup page. With a
+path WEEP opens it as before. Both decided by tested plain functions (`start_page::startup`,
+`after_last`). A workspace is now recent from its opening (its layout entry is written then).
+
+**The Settings tool's workspace scope** (`settings-workspace-scope-*.png`,
+`settings-global-scope.png`; the forms pass's `toolchains-settings-*.png`). Fleet's scope row has
+two chips 4 apart, the shown one filled with the focused tab's colours (`#142F4D`, border
+`#0E4F98`), the other its text alone, both `text.primary`. The workspace scope shows General
+(Auto save; Exclude folders from workspace, `excluded`), Toolchains ("Add toolchain  Edit in
+settings.json"; a group per kind present: TypeScript, Node.js with a dropdown), Editor ›
+Appearance (Visual guides position) and Code (Reformat code on save), Tools › Gradle, On reformat
+(Prettier, ESLint, StyleLint), Files (Exclude), Run and Debug (Reload classes after
+compilation), and "Edit in settings.json" under the page list. WEEP: the scope row as Fleet's
+(chips within 0.5; the column 1.5 right as the island), the workspace scope's pages from
+`settings_schema::WORKSPACE_SECTIONS` without `excluded`, On reformat and Run and Debug (WEEP does
+none of them), the Rust group while a Rust file is in the workspace ("Rust 1.95.0", a click opens
+the Toolchains selector), every control writing the workspace's `.fleet/settings.json`
+(`weep_settings::workspace::set_key`), the modified mark for a key that file sets, the links
+opening that file with the key's `[]` and the caret in it (`prepare_edit`; `toolchains` as the
+selector's link does). `weep-settings` reads the workspace file as a layer over the user's for
+every key (`Settings::with_workspace`, tested); the app keeps one layer per open workspace
+(`settings::for_root`, `for_path`), followed once a second, and reads through it for `autoSave`,
+`editor.formatOnSave`, `files.exclude` (the file index) and the editor's view options
+(`editor.guides` and the rest, by the file's workspace). Still read from the user's settings
+only: the Files tree's and Search tool's `files.exclude`, and every other reader that does not
+know its workspace. The tree's link sits 24 under the last row, 16 in (estimate). Not built: the
+toolchain row as Fleet's dropdown list (WEEP opens its Goto-framed selector), the count on both
+chips while searching (WEEP counts on the shown one).
+
+**The Plugins tab: left out.** Fleet's is a marketplace (`plugins-tab.png`): "Search
+marketplace", "Bundled 69", rows with vendor and "…", a detail pane with Remove and Mark as
+Required for Workspace. WEEP has no plugin system by rule; a read-only list of what is built in
+would have a search over a market that is not there and buttons that cannot work, so the form
+does not carry it honestly. The "Plugins" link stays inert, as it was.
+
+Both skins and the light theme looked at (`w-light-*.png`, `w-sp-tui-light.png` in the lane's
+scratch); the tui startup page is a box (`docs/tui-skin.md`), the tui scope row has both scopes.
+
+
+## M10 forms: search-forms (the Search tool, the notification cards, the confirm check box; Linux, 2026-12-02)
+
+`xprobe.py` on displays 93 and 193, scale 2, Fleet 1.48.261 in its sandbox. Built from the
+workbench pass above, with the states it had no shot of brought up in Fleet first: the sliders
+menu and each of its checks, the Replace row, Group By: Folder, "Nothing found", the folder
+picker, the Notifications popup at 0.2, 0.8, 2.8 and 8.8 s after opening, Mute, and the Push
+dialog's check box ticked. Shots in the session's scratch (`fleet-shots/search-forms/` and the
+lane's `out/`), not in the repo. New scenes: `search-forms.json` (fields and results, scans on
+the field column, the Replace row and the badge column) and `confirm-check.json` (the Push
+dialog on `make-conflicts.py hunks`, scans on the check box and the buttons).
+
+**The Search tool** (`search_tool.rs`; plain logic in `weep-search`'s `tool`: the counter's words,
+the result rows, the window a long line shows, the query history; tested). Fleet's, measured
+from the island (8–368, top 36), and WEEP after, `compare.py` on `search-forms`:
+
+| element | Fleet | WEEP after (`SEARCH_*` in `theme.rs`) |
+|---|---|---|
+| query field | 24 tall at 76–100, 40 under the island's top; 32 in from the island, 6 short of its right; the chevron's 16 px box 2 in; placeholder "Search (Alt+Up for history)" in the UI face (`inputField.hint.default`); focused on opening; Aa · W · .* inside | equal (every edge of the field column +0.0; the ring 38–41 and 361–364 as Fleet's) |
+| Replace row | the chevron opens it and the query keeps the focus; "Replace" field 40–268.5 and "Replace All", a 24 px secondary button 276.5–362, 8 apart; no tooltip on the chevron | field 41–269, button 277–362 |
+| Filter: Scope | an "In folder" field, 28 tall, with a folder button at its right that opens Fleet's own folder picker (Cancel · New Folder · Select) | the field and the button (`weep/folder-outline`); the button opens the platform's folder picker (a folder inside the workspace is written relative to it); the picker's form is not Fleet's (gap) |
+| Filter: File Mask | "File mask: \*.\*", 28 tall, 8 under the field above | equal (field column +0.0) |
+| sliders menu | a 20 px button at the counter row's right end; a popup whose top is the button's and left 0.5 past it, 139 wide, 6 padding: "Filter" and "Group By" headers 30 tall in `text.secondary`, rows 28 with a check column (check 15 in, label 33.5); the hovered row `listItem.background.focused`; it stays open as rows are checked and moves down with the fields | the same (`render_menu`); rows within 1 |
+| counter | 8 under the last field on a 27 px row: "8 results in 1 file", "1 results in 1 file", "21 results in 8 files", "0 results"; ink `#7C7D7F` (= `#FFFFFF6F` over the island, the alpha of `editor.lineNumber.default`, no text key gives it) | the words; `editor.lineNumber.default` |
+| results | 4 under the counter; rows 26 apart, the selection 24 tall inside (`listItem.background.selected`, `listItem.background.focused` once the list is clicked); a header row's chevron 5.5 in and 24 further per level; a **row per match** (a line with two is two rows), its text in the UI face 14 in and 16 further per level, only that match in `search.match.*`; a long line shifts left to show its match, with no ellipsis | equal at the field's level (rows 140–164, the badge 342.5–357.5 against 343–357); how far a long line shifts is an estimate (counted in characters: `SEARCH_CHAR_ADVANCE`, `SEARCH_MATCH_MARGIN`) |
+| file row | chevron, file icon, the name semibold, the folder in `text.secondary`, a count badge: a 16 px pill in `search.counter.background` (`#404142` on the island, `#595A5B` on a selected row), 4 from the row's end | the same; the Rust icon is WEEP's monogram |
+| Group By: Folder | a row for the workspace (`weep/folder-outline`, its name cut off under the badge, no ellipsis), then a folder of several matching files gets its own row (".git/hooks"), a lone file sits under the workspace's row with its folder after its name | the same (the rule for which folders get a row is read off two shots: estimate) |
+| empty | "Type a search query to find text in files" (nothing typed), "Nothing found", in `text.tertiary`, centred 3.5 above the middle of the space under the counter | 446–459 against 446.5–459.5 |
+| tab | the panel tab's title becomes the query after a magnifier | the same (`workspace.rs`, `tool_tab_label`) |
+| history | the placeholder's Alt+Up is `go-to-prev-history-item`, Alt+Down `go-to-next-history-item` in Fleet's keymap; **Alt+Up sent by xdotool did nothing** in Fleet (after typed queries, after Enter, after opening a result; an empty field too), though the same key sent the same way works in WEEP, so Fleet's history fills on something not tried; no shot shows it | bound in the `SearchTool` context (the two chords added to `assets/keymap/default.json` with Fleet's strings; Alt+Up stays `move-line-up` in the editor); a searched query goes in (a query typed on from the last replaces it, no repeats, 50 kept: estimates), Alt+Up steps back from the newest, Alt+Down forward and then to what was typed |
+
+Seen and not built: Fleet searched `.git/hooks` (WEEP's walk skips `.git`); Enter in Fleet's field
+puts a newline (WEEP's opens the selected match); switching panel tabs away and back turned
+Scope and File Mask off in Fleet and kept Group By (WEEP keeps all three); a click on a match
+row in Fleet's grouped list did not open the file in the shot (WEEP opens it).
+
+**The notification cards** (`notifications.rs`, the popup in `workspace/workbench.rs`,
+`NOTIFICATION_*`). The `#2C2D30` the workbench pass read is **the unread fill fading out**:
+`notifications-fleet-fade-t0/t1` (0.2, 0.8 s after opening) show the card in
+`notification.background.unread` over `popup.background` (`#2E2F32`) with a red dot, `t3`
+(2.8 s) and later no fill and no dot, and the bell's badge goes at the same time; reopened, the
+card stays read. So a card reads `NOTIFICATION_READ_MS` (2 s, estimate between 0.8 and 2.8)
+after the popup opens, not on opening.
+
+| element | Fleet | WEEP after |
+|---|---|---|
+| card | unread: `notification.background.unread`; read: no fill; the title's first line centred 17 under the card's top (8 above an 18 px line) | the same; the title's line where Fleet's is |
+| time | "17:08" (the local hour and minute) in a 10 px face (digits 7 tall), `notification.text.secondary`, its right 6 from the card's | the same (`clock`, tested) |
+| unread dot | 4 px, `icon.background.red` (`#E1465E`), its right edge 42 from the card's, the same under "16:11" and "17:08" (a column of its own) | the same; whether an info notification's dot is red too was not seen (estimate: red) |
+| header | the crossed bell (tooltip "Mute All Notifications", then "Unmute All Notifications"), sliders, a bin; 20 px hover box | `weep/notifications-off` (WEEP's own drawing), `weep/sliders-outline`, the bin |
+| muted | the toolbar's bell is crossed; the header button has no fill unless hovered | the same; muted, no toast shows (the cards still come: estimate) |
+| bell badge | a 14 px disc of `icon.background.blue` (`#2A7DEB`) on the 28 px button's top edge, its right 1.5 past the button's, the count white (`text.bright`), about 10 px semibold | `notifications::bell_badge`; "99+" past 99 (estimate) |
+
+The card's close cross on hover takes the place of the time and dot in WEEP (estimate: no shot
+hovers a card). WEEP's popup sits 1.33 right of Fleet's on Linux (the platform difference the
+workbench pass recorded, `NOTIFICATIONS_RIGHT` kept).
+
+**The confirm dialog's check box** (`dialog.rs` `check_box` and `ConfirmDialog::set_check`,
+`workspace/workbench.rs` `confirm_checked`, `DIALOG_CHECK_*`). Fleet's Push dialog has the same
+row as Revert's (`confirm-check-fleet-push`, now reachable: `make-conflicts.py hunks` has a
+remote): 12 under the message's line, a 14 px box at 421–435 × 149–163 in
+`checkbox.off.background.default` inside `checkbox.off.border.default`, "Do not ask again" 8
+after it, the buttons 20 under the row (184–208). Ticked (`confirm-check-fleet-ticked`) it is
+`checkbox.on.background.default` with a white check; the action button keeps the focus ring.
+WEEP: every scan edge of the box and the buttons +0.0, both fills equal. Ticked and confirmed,
+WEEP turns `git.revert.confirm` (Revert) or `git.push.confirm` (Push) off in its settings file;
+Fleet's writing of the key was not watched (no push was made) and Cancel with the box ticked is
+taken to change nothing (estimate).
+
+**Both skins and the light theme**: the light theme looked at for all three (the search tool's
+menu and results, the ticked Push dialog, the popup's unread card); the tui forms are in
+`docs/tui-skin.md` (the menu as two rows under the counter's rule, the dialog's `[ ] Do not ask
+again` row, the muted bell `⊘`), looked at in the tui skin.
+
+## M10 forms: editor-probe (Linux, 2026-12-02)
+
+The forms the M10 editor pass recorded, built on the merged tree and run against Fleet 1.48
+again (displays 87 and 187, scale 2). After it `editor`, `find` (all five shots), `fold`
+(all five, `folded-caret` now too), `wrap`, `caret-outline` and `caret-thin` pass
+`compare.py`; the terminal's search bar is on Fleet's 810-1252 (its top 1 px high: 523
+against 524).
+
+**Focus rings: one mechanism.** The merge kept `dialog::focus_ring` (a border element just
+outside the field's border box) where both lanes had fixed the zero-blur shadow. The `rings`
+scene shoots Goto, Actions, the Settings tab's search field and the find bar on both: every
+halo is on Fleet's pixels (Goto and Actions 306-972 x 106-137.5, Settings 462-1184 x
+114-145.5, find 838-1256 x 86-117.5; the same count of `#224271` pixels each). So
+`RING_BLUR` and its last site (the empty panel's "Open Tool" button, `workspace.rs`) went:
+that button now draws `focus_ring` too, and no focus ring depends on a shader. Fields with
+no ring yet (the Settings tab's text and number controls, the Memory tool's address field,
+the Files tree's rename row, which has the border only) were not shot focused in Fleet, so
+they are left: a gap.
+
+**The find bar.**
+
+| what | Fleet | WEEP now |
+|---|---|---|
+| scroll range while open | the bar's band (52, 86 with the replace row) added above the first line; the view does not move on opening; the thumb shrinks and moves (`find`: 113.5-608) | `Editor::top_inset`: the band is room above the text (the view may scroll to minus the band), the thumb and the marks count it (116-621: the thumb 5 longer, as without the bar: WEEP counts one row less of content and overscroll than Fleet, an older difference). The old push (the editor padded down by 52 once a query was typed) is gone |
+| a row under the band | counts as out of view: a match there is brought into the band's room (the query's first letter matched line 1 under the bar, so Fleet showed line 1 under it) | the same: `center_cursor` and the caret's margins treat the band as covered (`find`'s line positions match in all five shots) |
+| reopening on a kept query | only a match the caret or the selection's start touches is current; elsewhere the counter shows the count ("8") and the caret stays | the same (`first_touching`, tested); the first step from no current match goes from the caret (`step_from`, tested) |
+| a multi-line selection | its first line becomes the query and the selection stays | the same: the seeded text's change event no longer reselects. One run of `find-selection` showed WEEP scrolled into the band after typing the query, the next did not; not reproduced since (typing speed) |
+
+**Page Down and Page Up, the margins.** `scroll` on `long/thousand.txt` and, as the second
+file, `src/main.rs`: a page is the view's rows with a part row counted (32 in 696 px,
+`page_rows`, tested); the caret moves a page and the view scrolls only as the margins need.
+The caret's row lands within 4.5 of Fleet's in all eight shots (Fleet's own offsets are not
+whole rows: 94, 96.5, 710.5, its scroll animation or pixel scroll); the margins (1 row above,
+2 below) hold on the second file. Sticky headers count against the top margin only when they
+lie above the caret's line (Page Up from the end of `main.rs` to line 5 had kept a stale
+`fn main` header's row). Fleet's Ctrl+End on the 1000-line file was still on its way 1.5 s
+later (991-998 on screen): a long jump animates; WEEP jumps.
+
+**Small ones.**
+
+| what | Fleet | WEEP now |
+|---|---|---|
+| occurrence boxes | none in a plain-text file, none on a keyword | `Document::attribute_at` (the innermost painted span, tested): no box without a language or on a `keyword*` key; `caret-outline` and `caret-thin` pass now |
+| breakpoint hint after typing | hidden once the keyboard moves the caret, back when the pointer moves | the same (`after_move` clears the hovered row); `fold`'s `folded-caret` passes |
+| smooth caret | an Outline caret's End on line 15 (876 → 2031 device px), frames 44 ms apart: unmoved at 154 ms, 97.6 % of the way at 198 ms, home at 241 ms; a Block caret jumps (frames 100 ms apart, no frame between) | the caret glides with an ease-out cubic over `CARET_GLIDE_MS` 60 (an estimate within what the frames allow), all shapes but Block, one caret only (`glide_step`, tested); seen mid-glide in WEEP's frames. Fleet's frame rate on Xvfb (44 ms) bounds the measurement |
+| `editor.guides` ruler | 2 device px at 1061.5-1062.5, `#262729` | `device_line` 1 px centred on the column's edge, `editor.indentGuide` at half opacity: the key's white at 0x21 halved over `#18191B` is `#262729` truncated (`#27282A` rounded), within 1 per channel. The blend is an estimate; no key gives it outright |
+
+**The terminal.**
+
+| what | Fleet | WEEP now |
+|---|---|---|
+| search's first match | the oldest (1/12 on `17` over `seq 1 200`), brought to the view's middle | `Search::seat` takes the oldest when there is no previous match; `scroll_to_match` centres a match out of view (`centred_offset`, tested); tests changed to match (`steps_round_and_seats_at_the_oldest`, the shell test) |
+| Escape | the current match stays selected (`17` in `selection.background`) | `Terminal::close_search_selecting` (tested in the shell test) |
+| tab tooltip | one line, "Terminal" and the profile and folder in secondary text cut with an ellipsis, a box 430-833.5 | `Tooltip::one_line` with `TOOLTIP_LINE_MAX_WIDTH` 403.5 (measured): "Terminal bash /tmp/claude-1000/-home-ragtux-bstore2-rag…", box from 431; its top 2-3 lower than Fleet's (within the shot's tolerance, not measured finer) |
+| close cross hovered | "Close Tab Ctrl+F4" under the cross, the cross brighter, no wash | the same tooltip (the chord from the keymap); the wash removed |
+| caret | a bar 2 px wide (878-881 device px solid), the row's full 22, `#E0E1E4`, blinking: 3 to 4 frames on and as many off at 125 ms a frame (about 500 ms each way) with the shell idle | WEEP's bar was the same size and colour but never blinked → `CARET_BLINK_MS` blink, restarted by a key, off with `editor.caretBlinkingEnabled` false |
+| wheel, one notch | 30 px, not row-aligned | not built: pixel scrolling needs the row above the screen in `Snapshot`, the paint, the hit test and the selection all offset by the part row. Left |
+
+**The Linux caption (not built; what it would take).** At the pinned gpui (4ce1874) a
+window asks for client decorations through `WindowOptions::window_decorations` /
+`Window::request_decorations(WindowDecorations::Client)`. Wayland honours it through
+`zxdg_decoration` (the compositor may insist on server-side; GNOME gives client-side
+anyway); X11 honours it only when a compositing manager runs (`client_side_decorations_supported`;
+without one the window stays system-decorated), and `Window::window_decorations()` then reports
+`Decorations::Client { tiling }`. WEEP's Windows caption leans on `WindowControlArea`
+hit-testing (Min, Max, Close, Drag), which only the Windows backend implements: on Linux the
+three buttons need `on_click` handlers calling `window.minimize_window()`,
+`window.zoom_window()` and the window's close, the empty toolbar `window.start_window_move()`
+on a press (WEEP's toolbar already does this for macOS's title bar) and a double click
+`zoom_window()`, a right click `window.show_window_menu(position)` where
+`window_controls().window_menu` says so, and `window_controls()` decides which buttons show.
+Resizing is the app's own: a band along each edge and corner calling
+`window.start_window_resize(ResizeEdge::…)` with the resize cursors, and
+`window.set_client_inset(px)` for the band (and any shadow) outside the drawn window, skipped
+while `tiling` says an edge is tiled or the window is maximised or fullscreen. Fleet's form
+on Linux: three 20 px round buttons (centres 1177, 1217, 1257) and a 1 device px `#E2E2E2`
+border round the window. Estimate of the work: the toolbar's caption branch made
+per-platform, an edge band element in `workspace.rs`, and testing on X11 with and without a
+compositor and on Wayland (GNOME and KDE) by hand, since Xvfb has no compositor and so never
+gives client decorations.
+
+## M10 forms: merge-editor (2026-12-02, Linux, `xprobe.py`, displays 95 and 195)
+
+Fleet 1.48 on the git probe's `make-conflicts.py merge` fixture, then WEEP on the same steps.
+New Fleet shots (scratch, `fleet-shots/merge-editor/`): `tag-01`, `tag-02` (the tag's
+"Resolve Conflicts..."), `merge-25` (» taken, the other arrow hovered), `merge-26` (undo in
+the result pane), `merge-27` (typed into a conflict), `merge-28` (the tab closed and opened
+again), `merge-29`, `merge-30` (the file in an editor, "Accept Both" clicked). WEEP's are
+beside them in `weep/`.
+
+**What Fleet showed.** The result pane is an editor whose text is the merge's own: Ctrl+Z
+there undoes an arrow's accept (merge-26); typing in a conflict leaves it a conflict, washed
+`diff.conflict` with both arrows, the typed rows marked by the 3 px line-status bar
+(merge-27); closing the Changed Files tab and opening the file's card again keeps the typed
+result (merge-28); after "»" the other side's arrow is gone, also under the pointer
+(merge-25), so "both" is had by typing; an accepted change's result rows have **no** wash
+(merge-25; merge-08's blue was the focused caret line). The file opened by the pencil still
+holds git's markers while the card holds its own result (merge-29): two texts in Fleet too.
+A chip replaces its block in the document, unsaved, the caret at the block's start
+(merge-30). The tag's "Resolve Conflicts..." opens a second **Git tool** tab in the left
+panel with the commit field focused and "Resolve conflicts" selected (tag-02), not the
+Changed Files tab.
+
+**Built.**
+
+| element | WEEP now | source |
+|---|---|---|
+| the result | a document of the merge (`diff_view/merge.rs` `MergeResults`: one per conflicted file's three stages, shared by every card, kept with its undo while WEEP runs, written to `.git/weep/result-*` 300 ms after each edit), starting as the base's text | merge-26, merge-28; the delay is WEEP's |
+| the middle pane | an `EditorView` on it, hosted at its full height (`editor/embed.rs`: no vertical scroll of its own, no thumb, no folds, wraps, code vision, inlay hints, breakpoints or run icons; its gutter the card's: numbers right at 35.33, text at 42); caret, typing, undo, indent guides; the right click opens the editor's menu (`DiffViewEvent::EditorMenu`); the caret line only while focused | merge-03, merge-07, merge-08. Relative to the pane the numbers and text sit 0.5 left of Fleet's (number ink 28.5 in against 29); the pane itself is 1 left (the card's thirds, not this lane's) |
+| filler rows | the card's aligned rows: an empty row in the result is an interline block of the editor's display map after the line before it (`Embed::fillers`), or a gap above the editor before its first line. Chosen over padding the sides around a free-running editor because Fleet's middle pane has the gap rows inside the editor: no number, the indent guide broken there (merge-03, rows 15/16) | merge-03 |
+| arrows, "Merge Simple Changes", Accept menus' second rows | edit the document, one undo step each (`Buffer::set_text`, only what differs) | merge-26 |
+| the looks | a change is resolved only when a side's lines (or both) are taken whole (`Merge::is_taken`); typed (`Resolution::Edited`) it stays washed with its arrows; resolved result rows are unwashed; the bar beside every result row that differs from the base (`Merge::changed_rows`) | merge-25, merge-27 |
+| "Mark Resolved" | `Repo::mark_card_resolved` with the document's text: nothing chosen, the file added as it stands; else the document's text (`text_for_file`, the base's line endings) written and added, but never over a file edited by hand (`work_untouched`, `mark_plan`). The file open in an editor with unsaved edits refuses Mark Resolved and Accept All (`MarkPlan::unsaved`), the toast saying so. The second pass below has every kind | Fleet's, below; the guards are WEEP's rule |
+| the editor on a conflicted file | while git holds it unmerged (`Document::merge_conflict`, set with the git status): each marker block's `<<<<<<<` and our lines, their lines and `>>>>>>>`, washed `diff.conflict` (the `=======` and a diff3 `|||||||` part not); a bar in `editor.gitDiff.background.conflict` where the line status stands, the line status itself hidden on the block's rows; chips 8 after the marker text, "Accept Yours" and "Accept Both" on the opening line, "Accept Theirs" on the closing one, 8 apart, solid `editor.gitDiff.background.conflict`, the label 12 px `text.primary` at half strength over it (Fleet's `#BFA477`), 8 padding, 0.5 inside the row; a line-end note gives way to the chips. A click is one undoable edit, caret at the block's start, unsaved | merge-20, merge-21, merge-30; `MARKER_CHIP_*` in `theme.rs` (gap after the text, font, radius and the hover `#9F680C` at 40 % estimates; Fleet's hover is `#67522D`, no key). The bar sits at WEEP's line-status place (the Windows measure, -1.33..3.33); Fleet on Linux draws both at 0..4 |
+| tui skin | the editor's chips as `[ Accept Yours ]` cells in `editor.gitDiff.background.conflict`, the block's rows filling their cells `diff.conflict`; the card's result column stays rows of the document's text (arrows and buttons edit it), **not an editor**: a gap | WEEP's own |
+
+**Not done, said plainly.** The tag's "Resolve Conflicts..." still opens the Changed Files
+tab (Fleet: a Git tool tab, tag-02; the tag menu belongs to the workspace and `git_tool.rs`
+lanes). Not looked at on screen, in Fleet or WEEP: Skip in a rebase, the both-added and binary
+cards with the editor, "Accept All" refused (the same guard as Mark Resolved, which was seen
+refusing over an unsaved editor). The tab does not scroll to follow the hosted editor's caret
+when it leaves the visible part (arrow keys past the bottom). Stale server diagnostics after a
+chip stay at their old offsets until rust-analyzer publishes again.
+
+### Second pass: what "Mark Resolved" stages, every kind (displays 95 and 195)
+
+The walkthrough found that "Mark Resolved" on a modify/delete card with nothing chosen wrote
+the base's text (`gone_them.txt` lost main's edit), and the fixes lane saw Fleet stage the work
+tree's file instead. Fleet 1.48 on a fixture with every kind at once (the session's
+`merge-editor-lane/mk2.py`: `make-conflicts.py merge` plus a second modify/delete pair and
+`old.txt` renamed to `a.txt` on main and to `b.txt` on feature, which gives DD, AU and UA),
+the index (`git ls-files -s`) and the files read before and after each click; shots
+`fleet-shots/merge-editor/resolve-*.png`.
+
+| case | Fleet: the index after, the file | WEEP now |
+|---|---|---|
+| both modified (UU), nothing chosen | stage 0 = the work tree's blob, **git's markers in it** (`6709ccd`); nothing written | the same |
+| both modified, one conflict taken with "»", the rest left | the result written (the base's lines where nothing was taken) and added | the same |
+| both added (AA), nothing chosen | the file with its markers added (`8b4db7f`), as merge-12 | the same |
+| deleted on both (DD, a rename to two names) | the path leaves the index, nothing on disk; the card showed the base in red washes (`resolve-g01`) | the same (`git rm`); the card's washes not compared |
+| added by us (AU), nothing chosen | the file as it stands added (ours' blob) | the same |
+| modify/delete (UD, DU), nothing chosen | the side that kept the file, as on disk (`148e343`, `23d3ab3`; the fixes lane's m01-m04) | the same |
+| modify/delete, the deleting side taken with "«" | **an empty file** written and added (`e69de29`), not the deletion | the same (was: the file removed, an estimate) |
+| modify/delete, the keeping side taken with "»" | that side's text written and added | the same |
+| modify/delete, typed into the result | the typed text written and added ("deleted on main, edited on feature TYPED\nline two") | the same |
+| typed, then undone back to the base | as nothing chosen: the file as git left it (`resolve-g22`) | the same (`result_chosen`: the base's lines, line endings aside) |
+
+So the rule is one: the result is written only when it is no longer the base's text; else
+nothing is written and the work tree's file is added (or its absence). WEEP's own guard on
+top: a result that is chosen is never written over a file edited by hand (refused, the file
+left unmerged), and a file with unsaved edits in an editor refuses either way. A file edited by
+hand with nothing chosen is added as the hand left it, as Fleet would. Tests on real
+repositories: `weep-git` `conflict::tests::marks_resolved_as_fleet_does_for_every_kind`.
+Not run on WEEP's screen this pass (the change is all in `Repo::mark_card_resolved`, which
+the card calls with its document's text).
+
+## M10 forms: problems-forms (2026-12-02, Linux, `xprobe.py` scale 2, displays 92 and 192)
+
+Fleet 1.48.261 with Smart Mode (`--trust`) on the fixture with one error added after the `None`
+warning (`fn extra() -> u32 { let value: u32 = "a string that is certainly not a number of any
+kind"; value }`, line 39), stepped by hand and then as the scene `problems-forms`
+(`tools/fleet-probe/scenes/problems-forms.json`); WEEP the same scene (its server sends no `None`
+warning; a second run adds an unused variable and a second error for the sort). Fleet's shots
+are in the session's `fleet-shots/problems-forms/` (`f-*.png` by hand,
+`problems-forms-fleet-*.png` from the scene), not in the repo. Logical px; Fleet's borders are
+one device px here, WEEP's 1 logical px, so a padding is the measured distance less 1. The new
+sizes are `metrics::PROBLEM_HOVER_*`, `PROBLEMS_EXPANDED_*` (the M10 ones), `PROBLEMS_TAG_GAP`,
+`PROBLEMS_ROW_LINE_GAP`, `SPLIT_BUTTON_*`, `QUICK_FIX_*` and `MENU_HEADER_HEIGHT`; the code is
+`crates/weep/src/editor/problems.rs`, the preview `weep_lsp::preview`.
+
+| surface | Fleet | WEEP now |
+|---|---|---|
+| hover card | the pointer resting on a problem: a popup card (`popup.*`) whose top is the row's bottom and whose left is the hovered char's left (765.5 and 695.5 for chars at 765.8 and 695.6; a card that would leave the window moves left), the filled icon (a red disc with a white "!") in a 16 px box 12 in, the message semibold 8 after it on 20 px lines, 10 above and below (one line: 40 tall, `error-hover.png`), at least 324 wide (a short message: 524-848) else 12 right of its widest line. With Smart Mode a line of links under the message: the primary fix in `link.text.default` with its chord 4 after in `text.tertiary` ("Rewrite as raw string Alt+Shift+Enter"), "All fixes... Alt+Enter" 12 after; then 8 under them a 1 px rule in `popup.border` across the card and the server's documentation of the symbol under it, 12 in (`f-hover-err3/4/5.png`) | the same (`render_problem_hover`): left 766, top on the row's bottom, icon ink 778.5-792 (779-791.5), text 802 (802), rule 58 under the top (58), message ink to 1098 (1098.5); the links 2-5 shorter (text widths), so the card ends at 1171.5 against 1178.5; a link applies the fix, "All fixes..." opens the quick fixes popup under the problem; the documentation is WEEP's hover lines. The pill is gone |
+| chords | Fleet writes "Alt+Shift+Enter", "Alt+Shift+R", "Ctrl+Shift+E": Ctrl, Alt, Shift, and Return as Enter | `keymap::presentable_on` orders the modifiers so and spells Return "Enter" (was "Shift+Alt+Return") |
+| widget header | errors and warnings both: two tags, "1 error" in the error colours and "1 warning" in the warning ones, 4 apart (1079.5-1133.5, 1137.5-1201; `f-widget.png`) | two tags (`PROBLEMS_TAG_GAP`); the "2 errors, 1 warning" estimate is gone. The closed badge with both (a red count with an orange edge behind it, `f-main.png`) is not built |
+| widget rows | the other rows' icons are outlines (`errorOutline`, `warningOutline`); a server's multi-line message on one line ("mismatched types expected \`u32\`, foun..."), cut about 8 before `:39` | outline icons; `problems::one_line`; 6 before `:line` (estimate) |
+| sliders menu | "Sort by" in `text.secondary` over "Line Number" and "Severity", a check before the current one (16 px box 8 into the row, label 4 after it); the frame 1128.5-1268 x 105-203, 3.5 under the button, its right edge 4 inside the island's; the header 29.5 tall; no tooltip on the button in 1.2 s (`problems-sliders-menu.png`, `f-sliders-menu*.png`) | the same through `menu.rs`'s new `MenuEntry::Header` and a check `MenuIcon` (`workspace/smart.rs` `problems_sort_menu`): 106-205.5 (1 lower at the top: WEEP's borders), 1127.5-1270.5 (WEEP's island ends 2 further right, the known platform difference, and the frame is 3 wider) |
+| Severity | errors first, by line within a severity (the error at 39 over the warning at 34, `f-sorted-severity.png`); Ctrl+E still goes by line (34 first, `f-ctrle1.png`); kept for the session | `problems::sorted_order` (tested), a global for every editor (estimate: Fleet has no settings key for it); Ctrl+E unchanged |
+| expanded card | 6.5 past the card at each side (901-1261 on 907.5-1254.5) with a 1 px border; first or last its border over the card's, else on the rows' boundary (145); the filled icon; the message wrapped between words only ("found" / "\`&str\`") on 20 px lines, its first ink 15 under the top; `:39` 16 from the right; the first fix as a split button 20 tall 52 under the top (159-179), 14 over the bottom (86 tall for two lines): `button.dangerous.*` for an error, `button.warning.*` for a warning, the label 8 in, a 1 px `separator.default` 2 short of each end, a chevron box of 19.5; tooltips "Apply Primary Quick Fix Alt+Shift+Enter" and "All Fixes"; the chevron opens the fixes popup (no header) under it, 2 lower, and turns up (`f-ctrle2.png`, `f-split-hover.png`, `f-chev-*.png`) | the same (`render_expanded_problem`): 86 tall, the button 52 under the top, text 946 (946), separator 1082 (1084.5: the label 2.5 narrower), `:39` 17.5 from the right (16.5); wrapping between words by laying the words out in a wrapping row (gpui's own wrap broke before a backtick). The card itself keeps its Windows size (358.67 wide, 11.33 in): on Linux Fleet's is 347 wide, 17.5 in, so WEEP's expanded card is 9 wider (platform difference, not changed). The fixes listed are every code action at the problem (Fleet's: "Extract into variable"... after the fix), the server's preferred or first quick fix first (`problems::primary_first`). Weak warnings and infos take `button.secondary.*` (estimate) |
+| quick fixes popup | Alt+Enter: a card whose left is the caret's x and whose top is the row's bottom: a header 38 from the outer edge (the filled icon 14 in, the message semibold 8 after it, 63.5 of room after the message), a 1 px `popup.separator`, rows of 26 5 under it (the focused wash 24 tall, 6 in from the edges, the label 12.5 into it), 5 under the last row a 27.5 `popup.footer.background` strip with "Preview fix Ctrl+P" 15 in; 469.5 wide for the warning's message (`quickfix-popup-81.png`, `f-qf39*.png`). Up/Down move, Enter applies, Escape closes; disabled actions greyed (not seen) | the same (`render_quick_fixes`): header 38, separator at 38-39, wash 6 under it 24 tall, footer 27 + 1, 181 tall for four rows (Fleet 155 for three). Over the row when there is no room under it (Fleet's own flip was not seen: estimate) |
+| preview | under the popup 10 apart (over it when there is no room under it); its width; the changed lines only (`quickFixes.preview.contextLines` 0), dedented, each with its line number in the new text in the editor's face, the text 8 after it, on the editor's line height 5.5 inside; an inserted word washed `diff.added.word` (`#1C5543` over the card: "r#"), a replaced one `diff.modified.word` (`#164B86`: "none", "const VAR_NAME: &str", the ": " between two changes taken in), an inserted line washed from its first char to its last; with `quickFixes.preview.mergeDeletesInserts` false the deleted words stay in the line in `diff.deleted.word` before the inserted (`f-nomerge-*.png`), so the key's default is true. Shown when the popup opens; Ctrl+P (`show-quick-fixes-preview`) hides and shows it; the chevron popup has it at its left, 10 under its top. None of the `quickFixes.*` keys is on Fleet's Settings pages | the same: the fix's edit resolved first when the server sent none (`codeAction/resolve`, kept for applying), laid out by `weep_lsp::preview` (tested against Fleet's three previews and the unmerged one); the two keys read (`weep-settings`); the hidden state kept for later popups (estimate); Ctrl+P bound in a `QuickFixes` context, so it is `goto/file` elsewhere. `quickFixes.preview.useRealDiff` and `.showByDefault` are not read. The chevron popup's preview width and place are estimates (Fleet's is mostly hidden under the popup) |
+
+What was seen and not built: Fleet's Escape after the chevron's popup left the widget closed in
+the scene's run; Fleet's popup opened on "Extract into constant" once (the selection kept from
+the chevron's popup?); the light theme was looked at on WEEP only. The tui skin: the widget's
+order and a ` ≡ ` sort button on its title, the quick fixes as a box with the preview box under
+it (`docs/tui-skin.md`); its hover stays the one-line tooltip with the message.
+
+## M10 forms: leftovers (2026-12-02, Linux, `xprobe.py` displays 101 and 201, scale 2)
+
+**The terminal's pixel scrolling** (scene `terminal-scroll`; Fleet's shots kept as
+`fleet-shots/leftovers/terminal-scroll-*.png`). Fleet ran zsh, WEEP bash; `seq 1 200` in both.
+
+| what | Fleet (Linux) | WEEP now |
+|---|---|---|
+| the rows' room | 512-772 (260 px: 11 rows of 22 and 18 over); a full-screen program's rows start at its top (`less`: cap tops 518 + 22k) | the same: the view runs to the island's bottom (`TERMINAL_PAD_BOTTOM` 4, an estimate, now 0, measured) |
+| at the bottom with scrollback | the last row ends on 772; the 18 px left over show a part row of the scrollback at the top, cut by 4 (cap tops 514 + 22k) | the same, 513.5 + 22k (`weep_terminal::pixels::place`, tested) |
+| one notch | 30 px, not row-aligned: cap tops 522 (1 notch), 530 (2), 532 (5), 524 (4 after 5 and one back); part rows at the top and bottom | `TERMINAL_WHEEL_LINE_PX` 10 a line gpui reports (3 a notch on Linux): 521.5, 529.5, 531.5, 523.5, all within 0.5. Windows and macOS not seen (estimate: gpui's lines per notch there) |
+| as far back as it goes | (not shot) | the scrollback's first row on the view's top |
+| output arriving while scrolled back | the view keeps its text (`late` lines arrived below); no scroll-to-bottom button in two runs (`late3`, `hov1`, the pointer over the bottom right too) | the view keeps its text (Alacritty's offset follows) except within the first row back (offset 0); WEEP's button still shows: a difference left open, Fleet's `scrollToBottom.*` keys are drawn somewhere not found |
+| a typed key | back to the bottom (`typed` = `long`) | the same |
+| a press and a drag over the part row | the selection starts on the part row (`drag`) | the same row (`Terminal::cell_at`, tested against a shell with the selection's text); Fleet paints a multi-row selection to the row's end, WEEP to the text's end: a form difference left |
+| the wheel over `less` (no mouse mode) | nothing: no arrow keys, the screen unmoved (`less-wheel`) | the same (WEEP sent arrows before); the tui skin keeps arrows and whole rows |
+| the wheel with the mouse asked for (`?1000h`) | one X10 report a notch (`terminal-scroll-mouse`): `ESC [ M a …` for a notch up, 65, where xterm's wheel up is 64 | one report a notch, xterm's buttons (64 up, 65 down; SGR when asked, `keys::wheel_report`, tested). Fleet's 65 for up was not copied: looks like Fleet's own slip, one run |
+
+The search's matches, the caret and the IME box follow the part-row offset (`Snapshot::above`,
+`first_y`; `searches_a_shells_scrollback` and `scrolls_by_pixels` tested). A part row is cut
+at the rows' top (512), not the island's.
+
+**Theme keys.** Every string literal in `crates/` that is a key of Fleet's resolved themes,
+against each bundled theme: 9 colour keys and 10 text attributes missing from all three
+(`dragAndDrop.background`, `.border.default`, `.border.highlight`, `parameterInfo.match.text`,
+`scrollToBottom.gradient1|2.default|hovered`, `settings.modified.indicator`;
+`diff.added|deleted|modified|conflict.resolved`, `diff.conflict`, `editor.rename.current`,
+`editor.rename.entries`, `problem.warning.weak`, `identifier.method.static`,
+`string.formatItem`). Added through `make-weep-themes.py` (its prefixes and attributes) and
+regenerated: only insertions in the three files. Fleet's `dark_purple` has no `scrollToBottom.*`.
+What changes (values against the fallbacks they replaced; looked at as values, not on screen):
+the drop target's border `#2A7DEB` → `#0870E440` (fainter) in dark and light; the parameter
+info's match `#8FBDFF` → `#71A3EF` dark, `#1D61BA` light; the Settings modified mark `#CDA261`
+→ `#BD8128`; the scroll-to-bottom button grey → violet `#685AFB` at 15-30 %; the merge editor's
+resolved borders and conflict wash unchanged in dark, lighter in light (alpha 0x33-0x4D for
+0x80); the inline rename's other entries opaque `#14835E` → `#234939` dark, `#D2E7DB` light; a
+weak warning's underline and scrollbar mark, which cascaded to `problem.warning`'s yellow, now
+grey (`#646B71` dark, `#C3C5C9` light); static methods and format items in Fleet's colours
+instead of their parents'. `editor.rename.current` is a border in Fleet's file; `theme.rs` read
+it as an underline (so dark_purple's `#93A6F5` never showed): now read as a border. A weak
+warning's line-end note was `problem.warning.weak` (1.7:1 on white in light): now
+`text.secondary` (4.7:1 light, 5.6:1 dark), as a warning's note moved to the terminal yellow.
+
+**Resolve Conflicts.** The Merging tag's row opens the Git tool with its commit field focused,
+as Fleet's (`tag-02`); Fleet opened a second Git tab for it, WEEP selects its one Git tool.
+
+## M10: a walk through the merged tree (2026-12-02, Linux, `xprobe.py` display 99)
+
+WEEP only, no Fleet: the merged tree of the seventeen M10 lanes used as a person would, to find
+what broke where lanes met. Release build, scale 2, scratch `WEEP_CONFIG_DIR` and XDG folders
+per run (`XPROBE_KEEP_CONFIG=1`, new in `xprobe.py`, keeps them across launches for session
+restore; a workspace of `-` starts WEEP with no argument; `xprobe.py windows [N]` lists the
+editor's windows and makes the N-th the one later steps go to). Fixtures from
+`make-fixture.py`, `fixture-tests.py` and `make-conflicts.py` (`hunks`, `merge`, `rebase`, a
+local bare origin; `target/` excluded in each clone, else rust-analyzer's check fills the Git
+tool). Results were read off git, the files and `ps`, not the screen alone. Shots in the
+session's scratch, `walkthrough-lane/shots/` (the half-size copies in `shots/v/`).
+
+**Seen working.** The start page with no argument; New File from it (a scratch workspace);
+Ctrl+Q with unsaved edits (the dialog; Save All wrote, Don't Save discarded, the process ended);
+`session.json` and `weep` with no argument reopening one and two windows; closing the last
+window to the start page, Ctrl+Q there writing an empty session; quitting with a run going
+(the run's `sleep` was stopped, no question asked); two windows on one file (autosave on the
+focus change kept them in step). Typing, undo/redo, Tab through completion, a snippet's
+tabstops and a typed prefix, Ctrl+N expanding `impl` and falling through to New File without
+a prefix and in the Files tool, Escape ending the snippet session, the quick fixes, the
+problems widget; Page Down, the find bar's match under its band, a read-only file (the
+tooltip, nothing typed), a file deleted on disk (the struck-through tab), one changed on disk
+(reloaded), one past `localBigFileMinimumThreshold` (the empty state). Smart Mode: completion
+with a snippet item, rename (F2, typing, Enter, one undo for every occurrence; Ctrl+S during a
+rename keeps the typed text and writes it), quick fixes with the preview and Ctrl+P there and
+Go to File elsewhere, the hover card, go to declaration and the inline usages, code vision,
+inlay hints, the toolchain selector from the status item and from Settings' workspace scope
+(choosing 1.100 wrote the workspace entry and restarted rust-analyzer with `CARGO`, `RUSTC`
+and `RUSTUP_TOOLCHAIN` of 1.100, `/proc/<pid>/environ`; choosing back removed it). Git:
+staging, unstaging and reverting single changes ("»" edits the document, undo in the editor
+brings the card's change back), commit, amend, push with "Do not ask again"
+(`git.push.confirm: false` written), pull, a new branch, checkout from the branch menu, a merge
+resolved through the card (arrows, typing in the result, undo, Mark Resolved, Continue: a
+two-parent commit) and through the editor's chips (they show once the git refresh marks the
+file unmerged, a second or two after it opens), one aborted, a rebase with Skip, blame, History.
+Tools: the panel Search tool (history with Alt+Up, replace field), the popup Text Search, Goto
+`file:line`, Snapshots (make, diff, restore with its dialog, delete), toasts, the bell's popup
+and mute, the terminal with its search, Tests from a gutter icon (the tree and the output),
+the Cargo tool. The tui skin and the light theme looked at for the panels, the rename, the
+Changed Files cards and Settings.
+
+**Fixed here** (each small, its cause found):
+
+| what happened | cause | lanes |
+|---|---|---|
+| After Escape on a menu opened without a view to go back to (the branch menu, the linter item's, the terminal tabs', the bottom panel's `+`) no key reached the window, Goto and typing included | the menu kept the focus as it closed; `open_menu` now gives such a menu the view focused as it opened (`ContextMenu::return_focus_or`) | git-forms (branch menu) meeting the menu's older `None` callers |
+| A change's checkbox in Changed Files, while its file's document had an unsaved "»" revert, staged the disk's whole file, the reverted change included (`git diff --cached` showed it), and the card then showed every change staged | `hunk_state` falls back to the file's state while the document differs from the disk, and the click fell through to the file's checkbox; the click now saves the document and stages nothing, the next one stages the change | diff-forms ("»" edits the document) meeting the hunk staging |
+| The conflict card's result did not scroll to follow its caret (typed text went off screen) | the hosted editor never scrolls itself and nothing told the tab; the editor now hands its caret row to the host (`take_embed_reveal`), which scrolls (`editor::follow_in`) | merge-editor |
+| "Mark Resolved" on a closed conflict card did nothing at all | the act needs the card's loaded three panes; the click now opens the card (marking stays the next click, on a result the user has seen) | merge-editor |
+| Typing a space in a comment opened a popup of every snippet | with the server answering nothing, the snippets were added with an empty prefix; now only a typed word or Ctrl+Space brings them | snippets meeting Smart Mode's completion |
+| Goto `lib.rs:30` on a file not yet open put the caret on line 30 and left the view at the top | `center_cursor` returned on a view with no height yet; it now centres at the first frame as `center_cursor_always` does | older, seen through the M10 Goto |
+| The tui panel strip dropped the active tool's tab once five tools did not fit (Snapshots, the lane-reported suspect) | the strip kept tabs from the first while they fitted; the active one now always shows, in place of the last ones (`tui_tabs_shown`, tested) | history (a fifth tool) meeting the tui strip |
+| Ctrl+Enter in the commit field (its placeholder says so) committed nothing | no text field bound it; it submits the field now (Cmd+Enter on macOS) | older |
+| The recent files shown since the last panel change were lost on quit: a restored workspace's empty pane said "No recent files" | the layout was written only on panel and run events; it is written as a window closes and as WEEP quits | start-forms (the empty pane's list) meeting the layout |
+
+The comments that named `local.bigFile.minimumThresholdMb` now name the key WEEP reads,
+Fleet's `localBigFileMinimumThreshold`.
+
+**Open**, most harmful first:
+
+1. A click where the Git tool's options button stood lands on the widened "Amend Commit"
+   button once Amend is on, and amends HEAD at once (a new commit id with nothing staged and
+   the message unchanged; `git log`). Fleet's button moves the same way (diff-forms'
+   `tool-04-amend-checked.png`); whether Fleet's Amend is enabled with nothing staged was not
+   seen. Not changed: the geometry is Fleet's. *Left for the user's decision (fixes lane).*
+2. "Mark Resolved" on a modify/delete conflict nothing was chosen for writes the base's text,
+   dropping the side that edited the file (`gone_them.txt` lost "line two, edited on main").
+   By the merge-editor lane's rule (the result as it stands); now reached only from an open
+   card, where the empty choice is visible. *Settled (merge-editor lane, second pass): WEEP
+   now adds the work tree's file as git left it when nothing was chosen, as Fleet does.*
+3. The Settings tab in a narrow pane (both side panels and the bottom panel open, 528 px):
+   its column is centred and cut on the left, so the page list, the search field and the
+   scope chips cannot be reached (`shots/v/135-settings.png`). *Settled (fixes lane).*
+4. The Notifications popup closes neither with Escape nor when another popup opens; a click
+   on the bell while it is open closes and reopens it (the outside click closes, the bell
+   toggles), so only a click elsewhere closes it. The mute is not kept across a restart.
+   *Settled (fixes lane).*
+5. The Snapshot tab stays on the old diff after its snapshot is restored; clicking the row
+   again says "No differences" and leaves the stale tab. *Settled (fixes lane).*
+6. Enter on the Git tool's selected row does nothing (a double click opens Changed Files).
+   *Settled (fixes lane).*
+7. Goto `main.rs:25:15` (line and column) finds nothing; `:25` works. *Settled (fixes lane).*
+8. Looks: the status bar's breadcrumbs of a scratch file outside the workspace (an absolute
+   path starting "/ /") run under the next item; undo back to the saved text keeps the tab's
+   dirty dot (so quitting asks); a completion popup opened by a typed character stays open
+   after Ctrl+Z removes it; "Group by Directory" with no change shows a root row "hunks 0
+   files"; the big-file state offers "Open in Dolphin" whatever the file manager; in the tui
+   skin the toasts are see-through (the right panel's text shows through them,
+   `shots/v/131-tui-rename.png`); rust-analyzer's "Failed spawning proc-macro server" comes
+   twice per start (this machine's nixpkgs server, not WEEP). *All settled by the fixes lane
+   except the last (not WEEP's); "Open in Dolphin" was right on this KDE machine.*
+
+Not walked: a debug session (no `lldb-dap` on this machine: WEEP's notification says so),
+Alt+click on a run icon (openbox takes Alt+click to move the window; the icon's popup was used),
+Coverage (no `cargo llvm-cov`), the Git menu's rows one by one and History's chips (the
+git-forms lane is on them).
+
+## M10: every scene on the merged tree (2026-12-02, Linux, `xprobe.py`, displays 98 and 198)
+
+The seventeen lanes' patches merged three-way (`m10-base-11`), built once in release, and every
+scene in `tools/fleet-probe/scenes/` played on Fleet 1.48.261 (display 98) and WEEP (198), each
+on a fixture made anew: `make-fixture.py`, or `make-conflicts.py hunks` for `hunks` and
+`confirm-check`; `--trust` for `smart`, `problems-forms` (with its error line appended to
+`src/main.rs`) and Fleet's `toast` (with `RUST_SRC_PATH=/nonexistent/rust-src`); WEEP's `hunks`
+and `confirm-check` with `--hide cargo,rust-analyzer,rustup`. Then `compare.py` on every pair
+with scan lines, fixes, and the changed scenes played again (Fleet's `confirm`, `dialogs`,
+`toast`, `smart`, `problems-forms`, `run`, `goto`, `find-tab`, `terminal-linux`, `fold`, `scroll`
+and `empty-pane` twice, `goto` six times; WEEP's whole list twice and the popup scenes a third
+time after the shadow). Shots in the session's scratch (`scene-verify-lane/out/r1` to `r10`),
+not in the repo.
+
+**What the merge broke: one thing.** `confirm-check` and `hunks` clicked WEEP's Push at
+(133, 482), where the search-forms lane found it; the diff-forms lane rebuilt "Unsynced commits"
+with Push at the row's right end (320, 482), so on the merged tree WEEP's shots had no dialog.
+The scenes' steps are moved (a scene defect born of the two lanes meeting). Nothing else that
+two lanes touched (the focus rings, the dialogs, `editor.rs`, `diff_view.rs`, `theme.rs`) fails
+where it passed before: `rings`, `editor`, `find` (five shots), `fold` (five), `caret-outline`,
+`caret-thin`, `wrap`, `empty-pane`, the frame of `confirm`, the hunk card's washes and words
+(`hunks`, within 1) and the Search tool's fields and rows (`search-forms`) pass as their lanes
+left them.
+
+**Fixed in WEEP (constants and one rule; each measured here):**
+
+| what | Fleet (Linux) | WEEP before → now |
+|---|---|---|
+| panel tabs | a text tab keeps its box whether selected or not: labels at 21, 67, 130.5, 168.5 with Files or Git selected; Files 14-56 around its label; Git 121-157 (a short label's tab is 36 wide, centred); 5 between boxes (`git-fleet-git-tool`, `search-forms-fleet-*`) | the selected tab 6 in, the others 9, so selecting Git moved Files and Search right by 3.5 and gave Git 127-157 → `PANEL_TAB_PAD_X` 6 for all, `PANEL_TAB_MARGIN_RIGHT` 3, `PANEL_TAB_MIN_WIDTH` 36 (`PANEL_TAB_SELECTED_PAD_X`, batch 3's estimate, gone): Git 121-157, Files 14-56 (settled) |
+| popup shadow | 5.5 above the frame, 13.5 at the sides (less near the top corners), 22 below; darkest (`#050505`) under the bottom edge (`goto-fleet-tools`, `confirm-fleet-delete-folder`) | blur 8 offset 2: 14 above, 16 at the sides, 16 below → `POPUP_SHADOW_BLUR` 6.75, `POPUP_SHADOW_OFFSET_Y` 8 (gpui's blur reaches about twice its radius): Goto's side edge 287 against 287 (was 284.5), the dialog's top 57 against 58.5. Every popup shares it; Fleet's tail below is still about 3 longer (settled within that) |
+| file status badge | 21 in from the island's right edge: fill 1231.5-1250.75 on a 1272 island (`run-fleet-clean`) | 22 (Windows' 22 on 1274) → `FILE_STATUS_RIGHT` 21 on Linux, 22 elsewhere (platform difference; the problems widget's header moves with it) |
+| toasts and Notifications | 952-1272: 320 wide, 8 from the window's edge (`toast-fleet-toast`) | 955-1273.5 (Windows' 318.67 and 6.67) → `NOTIFICATIONS_WIDTH` 320 and `NOTIFICATIONS_RIGHT` 8 on Linux (platform difference): 952-1272 |
+| the bell's tooltip | none while the Notifications popup is open, the pointer still on the bell (`dialogs-fleet-notifications`) | "Notifications" over the popup's header → not shown while it is open (`ToolbarState::notifications_open`, both skins) |
+
+**Scene defects fixed** (the steps or the scan lines, never a comparison): `confirm-check`,
+`hunks` (WEEP's Push, above; `hunks` also says WEEP runs with `--hide`, or its flycheck lists
+`target/` in the card); `dialogs` (Linux steps: a fresh tree, notes.txt at 400, Fleet's bell at
+1094 and WEEP's at 1229, the row selected by a click before F2 because Fleet's right click and
+Escape leave the root row selected, no delete step: a file's Delete... has no dialog in Fleet and
+the folder's is `confirm`'s; WEEP no longer opens main.rs, whose reveal moved its rows);
+`popups` (`fleet_linux` without the delete step: the click at 478 fell below the tree and
+Shift+Delete cut line 11 of main.rs in Fleet's editor); `goto` (Fleet waits 3 s after typing,
+clicks the editor before Ctrl+Shift+O: in two runs of six Fleet showed "Open a file to see its
+symbols", and once the Actions list unfiltered at 1.5 s); `empty-pane` (the row scan at 220,
+above the chords, and the column at 520, left of the recent rows' icons); `light` (the tab row
+at 46 and the editor column from 30, as `editor`'s); `search-forms` (the fields column at 260
+between the text and the toggles, to 215; the Replace row at 110; the results column from 132);
+`run` and `smart` (the badge row at 84, above the icon's strokes); `surface` (the selection row at
+78.5, above line 1's glyphs).
+
+**The table** (last runs; "frame" = every edge of the surface the scan names within 1;
+the rest are the reasons a scan still differs):
+
+| scene | shots | result |
+|---|---|---|
+| `caret-outline`, `caret-thin` | 3 + 3 | pass |
+| `editor` | 1 | pass |
+| `empty-pane` | 3 | pass (after the scan fix) |
+| `find` | 5 | pass |
+| `fold` | 5 | pass |
+| `wrap` | 2 | pass |
+| `rings`, `find-selection`, `find-tab`, `gutter`, `splitters`, `surface2`, `terminal-linux` | | no scans; samples equal; looked at: as their lanes recorded |
+| `light` | 5 | 4 pass (after the scan fix); `maximized` is not comparable (the maximised windows differ in size) |
+| `confirm` | 4 | `folder-menu`, `notifications` pass; `delete-folder`, `cancel-hovered`: the frame, the buttons and every fill on Fleet's pixels; left: Cancel 2 wider (728.5 against 726: its label), the scan through the message's glyphs, and Fleet's shadow tail over the tiles (220.5 against 217) |
+| `confirm-check` | 2 | the check box, its row and the buttons +0.0 to +1; left: the column crosses the message's glyphs (Fleet 126.5, WEEP 132) |
+| `dialogs` | 3 | rename: the field on Fleet's row (Fleet's field has no row wash, white text and no VCS mark: form, left); the tree menu within 1 (Cut, Copy and Paste are disabled in WEEP: not built); the scans were for Windows' delete dialog |
+| `hunks` | 5 | the washes, words and check box within 1 (`diff.modified` `#152A44` against `#142A44`: a blend); the push dialog's scans cross its text |
+| `search-forms` | 8 | 5 pass; `menu`, `replace`, `scope`: the column meets the sliders icon, a different drawing (3.5) |
+| `search-tool` | 8 | `empty` pass; the rest: the match fill `#5C4013` against Fleet's `#6C4B18` (below) and rows through text |
+| `goto` | 8 | the field, ring, chips' row and first rows within 0.5; left: WEEP's 1 px popup border (0.5 in Fleet, known), WEEP's preview pane (Fleet shows none in an empty Everything or Files list and when no file is active: form), the Actions list's content (Fleet lists "Close Dialog" first: its actions are the popup's context), Tools' Active order (Fleet's is by use and changed between runs) |
+| `popups` | 8 | `editor-menu` pass; tree menu within 1 but 2 wider (labels); the other menus' entries differ (form); recent workspaces: **Fleet lists no current workspace** ("No recent workspace found") where WEEP lists it (form, left) |
+| `toast` | 3 | the frame 952-1272 after the fix; the messages differ (WEEP's comes from `/proc/self/mem`) |
+| `run` | 18 | `popup-second` pass; the badge within 1 after the fix; left: the gutter scan through line 4's text and the folded `{...}`, Fleet's broken-file badge counts wider |
+| `scroll` | 9 | 7 pass; `end` (Fleet still scrolling 1.5 s after Ctrl+End, known) and `main-end` (4 off, as editor-probe recorded) |
+| `smart` | 17 | content: Fleet's server sends the `None` warning (amber badge), WEEP's does not (known); Jump to's frame within 1 (WEEP's 1 px border); the lightning card is at 997 in Fleet and 1134 in WEEP (known) |
+| `problems-forms` | 9 | content as the lane recorded (one problem in WEEP, two in Fleet); the sliders menu's labels within 0.5 |
+| `settings` | 9 | the column, tree and cards within 2 (the first control 2 low, known); WEEP's General card has a Skin row and no "Enable Vim emulation", and a Smart Mode page in the tree, so every later edge moves; after Page Down Fleet's search field keeps its focus ring, WEEP's loses it |
+| `leftovers` | 6 | Windows scene (attach); the Settings shot lands on Code with a different scroll (WEEP shows the end of the page above) and wider gaps after a described check box (WEEP 72 between "Overrides tab size…" and the next row, Fleet 56): left for the Settings lane |
+| `surface` | 9 | Windows batch 5: Fleet and WEEP reach different states (scroll, caret) from the same steps; `selection` ends 914 against 916 (Fleet's caret drawn after the selection) |
+| `terminal`, `terminal2` | 8 + 7 | `hidden`, `toggled` pass; the rest: the scenes type PowerShell, and the column crosses the shells' text (Fleet zsh, WEEP bash). The terminal lanes still work there: reported, not changed |
+| `git` | 6 of 10 | Windows batch 10 with attach: Fleet's Markdown opens beside a preview and wraps, the scene's README edit is on line 23 not line 1, and its later chords closed Fleet's Git tool. Fleet marks lines 23-24 for the two added lines where git and WEEP mark 22-23 (form, left). Left for the git lanes |
+| `panels`, `tabs` | 7 + 8 | no scans. `panels`: after Alt+3, Alt+2 and Alt+3 Fleet kept both panels open where WEEP closed them (Fleet's toggle may focus an open, unfocused panel: not settled); the drags at Windows' coordinates moved nothing in either. `tabs`: the preview tab's hover sample differs (the scene's own note: WEEP's preview tab sits last) |
+| `git2`, `git3`, `git4` | | Fleet only, ran to their ends |
+| `settings-live`, `splits` | | WEEP only: theme, zoom and font follow the file; one buffer in two splits (Smart Mode's completion opens over the right split while typing) |
+| `debug`, `debug-rest` | 20 + 14 | WEEP only. Fleet's Rust debugger is not on this machine (the Smart Mode pass above: "LLDB Debugger could not be downloaded nor it was found"), and the probes run offline |
+
+Seen and left (forms no lane settled): Fleet's Search tool match fill is `#6C4B18` where
+`search.match.background` (`#9F680C80`) over the island gives WEEP's `#5C4013`; the theme's key
+does not explain Fleet's colour (WEEP's fallback for a missing key is Fleet's `#6C4B18`).
+Fleet's Goto with no recent file is only the header, field and chips; WEEP's shows "Nothing
+found" over a full-height popup with an empty preview. Fleet focuses the Git tool's commit
+field when the tool opens. Text Search in Goto: Fleet's placeholder is "Search (Alt+Up for
+history)", WEEP's "Search in files".
+
+`coverage.py` against `tools/fleet-probe/out/`, before M10 (8d1bc50) → now: actions 162 → 166
+of 203 (82 %), colour keys 211 → 239 of 684 (35 %), text attributes 44 → 54 of 157 (34 %),
+settings keys 107 → 111 of 430 (26 %). What M10 added:
+
+- actions: `go-to-next-history-item`, `go-to-prev-history-item`, `insert-snippet`,
+  `show-quick-fixes-preview`;
+- colour keys: `banner.background.inline`, `banner.inline.background`, `banner.inline.border`,
+  `banner.inline.text`, `banner.secondary.background.error`, `banner.text`,
+  `button.dangerous.focusBorder`, `button.dangerous.focusOutline`, `button.primary.focusBorder`,
+  `button.primary.focusOutline`, `button.secondary.border.disabled`,
+  `button.secondary.focusBorder`, `button.secondary.focusOutline`,
+  `button.secondary.text.disabled`, `editor.gitDiff.background.conflict`,
+  `editor.renamePostline.background`, `editor.renamePostline.border`,
+  `editor.renamePostline.description.text`, `editor.renamePostline.usages.text`,
+  `gitBranchTag.remote.border`, `gitBranchTag.remote.text`, `popup.closeIcon.default`,
+  `tileButton.off.background.default`, `tileButton.off.background.hovered`,
+  `tileButton.off.background.pressed`, `tileButton.off.border.default`,
+  `tileButton.off.text.default`, `tileButton.off.text.hint.default`;
+- text attributes: `diff.added.resolved`, `diff.added.word`, `diff.conflict`,
+  `diff.conflict.resolved`, `diff.deleted.resolved`, `diff.deleted.word`,
+  `diff.modified.resolved`, `diff.modified.word`, `snippet`, `snippet.selected`;
+- settings keys: `python`, `quickFixes.preview.contextLines`,
+  `quickFixes.preview.mergeDeletesInserts`, `toolchains`.
+
+So M10's "every Fleet scene passing" holds for the M10 scenes and the M2 editor scenes; the
+older Windows and Mac scenes (`git`, `panels`, `surface`, `leftovers`, `terminal`, `terminal2`,
+`popups`, `settings`) fail on forms and content recorded above, or on steps written for another
+platform, not on the merge.
+
+### The git-forms lane: what WEEP built against the shots (2026-12-02)
+
+WEEP on its own Xvfb (`xprobe.py --display 91`, scale 2, 1280 x 800) on a repository made like
+the shots' `hunks` (two commits by Probe, "Base" at local midnight on Jan 1 and "Stage one hunk"
+now, cloned from a local bare origin so `origin/HEAD` exists, `feature` at Base, line 4 changed
+and not committed). Positions are WEEP's ink against Fleet's in the same shot coordinates.
+
+| element | Fleet (shot) | WEEP now | source |
+|---|---|---|---|
+| chip menus | a 160 px menu 0.5 under its chip, left edges together; a 24 px field 8 inside (2 px `inputField.focusOutline` ring, 1 px focus border), placeholder "Branch" / "Path" / "Author"; 26 px rows from 7 under the field, text 14 in; 11.5 under the last row (6 with a section) | the same (`ContextMenu::with_filter`, `FILTER_MENU_*`): field border 136–160 both, rows' ink 0.5 to 1 higher, the frame's left 1 left of Fleet's (the chip row, below), bottom 307 against 307.5 | history-02..04 |
+| branch chip rows | `* main`, `feature`, `* origin/HEAD`, `* origin/main`, `origin/feature` | the same words and order (`weep_git::parse_refs`: local first, refs at HEAD's commit first, then by name; the `*` meaning "at HEAD's commit" is the notes' reading) | history-02 |
+| path chip | "Recent" in 10 px `text.tertiary` 8 in, a `popup.border` rule 9 after it to the field's edge; `hunks (git root)` 4 further in | the same, the label 1 lower; typing lists the tracked files that hold the text (estimate: Fleet's typed form was not shot) | history-03 |
+| author chip | "all users", "me", "Probe" | the same; "me" keeps `user.name`'s commits and the chip then reads "me" (estimate) | history-04 |
+| chips | 19 px box `ghostButton.off.background.hovered` while open, the chevron up; label `text.tertiary` 4 in, chevron `icon.primary` 3 after, 2 from the end, boxes 4 apart, the first box at 18 | the same; labels' ink within 1 (main 23 against 22.5, path 82 against 81, author 206 against 204.5); corner radius 4 an estimate | history-01, -02 |
+| blame column | dates right-aligned (ink ending 415), authors from 429, the column ending where the widest author does (465), the bar 471–475, the text `text.tertiary` `#68696A` | 415, 429–464, bar 470.5–474.5, `#69696B`; the inset is the Windows 8.67 (a platform difference kept: Fleet's widest date's ink starts 10.5 in on Linux) and with right-aligned dates the ink lands within 0.5 anyway | blame-01 |
+| blame dates | `16:21` today, `Jan 1` this year, `Dec 31, 2025` before | `weep_git::blame_date` (tested); the machine's offset read off git's `format-local` time of each commit | blame-01, -02 |
+| blame bar | today `#9F680C`, 335 days `#3A2D17` | the same two pixels exactly: `editor.gitDiff.background.blame` at alpha 1 − 0.75 × age / 330 days, floor 0.25 (`BLAME_FADE_*`; the law between the two points is an estimate) | blame-01 |
+| blame chunks | an uncommitted line (4) shows the line status's blue in the bar's place and does not start a chunk (no label on 5); nothing at the island's edge | the same (`blame::chunk_head`; the edge bar is not drawn while the column shows) | blame-01 |
+| current line with blame | the wash from 477 (2 past the bar) | from 476.5 (`BLAME_WASH_GAP` 2) | blame-01 |
+| main menu Git | Commit..., Sync, Push, Pull, Fetch / Show History, New Branch..., Branches... / Current File › (File History, Toggle Git Blame, Compare with Branch..., Compare with Commit...) / Create Git Repository..., Clone...; Push grey with nothing to push; chords "Ctrl+Shift+G Ctrl+Shift+C" (a space between the two chords) | the same rows and order; Sync (`git/pull-and-push`), Fetch (`git/fetch`) and Create Git Repository... (`git/init`, grey inside a repository as in Fleet) built on git; Compare with Branch..., Compare with Commit... and Clone... grey (not built); File History live (Fleet's was grey in the shot, reason unknown); a sequence now prints with a space as Fleet's | menu-01, -02 |
+
+Estimates left: the fade's law between today and 11 months, the chip box's radius, the
+section label's 10 px size (from its 7 px capitals), what the path field lists while typing,
+the chip's label after "me", the tui forms (`docs/tui-skin.md`).
+
+## M10: fixes after the walk (2026-12-02, Linux, `xprobe.py` displays 102 and 202, scale 2)
+
+The walkthrough's open list, each reproduced on the merged tree, fixed small and seen on screen
+(Fleet skin, and the tui skin where the surface has one). Fleet 1.48 was brought up wherever the
+form was a question. Shots in the session's scratch, `fixes-lane/out/` (`f*` Fleet, `w*` WEEP,
+`t*` WEEP's tui skin, `m*` Fleet's merge; half-size copies in `out/v/`).
+
+| defect | Fleet | cause and fix |
+|---|---|---|
+| Settings in a 528 px pane: the column centred and cut on the left | the column takes the pane less 6 at each side, the page list keeps its width, the page gets what is left; "Global" and "Plugins" stay whole, the workspace's name is cut (`f01.png`, `f02.png`: the rule under the scope row 382 to 898 in an island 376 to 904) | the column was a fixed 720; it is now `w_full().max_w(720)` in a pane padded by `SETTINGS_COLUMN_INSET` (6, measured): WEEP's rule 382 to 898, Fleet's to the device px (`w01.png`); "Global" and "Plugins" do not shrink (`w03.png`). The tui form put the search field at no width under the chips in a narrow pane: the workspace's name now gives way (`tui_name_cols`, tested; the field keeps 12 cells down to a 4-cell name, `t03.png`) |
+| The Notifications popup: no Escape, not closed by another popup, the bell's click closed and reopened it | the popup holds the focus: Escape closes it (`f11-bell-esc.png`); a click on the bell closes it (`f12-bell-twice.png`); a click anywhere else only closes it, the toolbar's search icon opening nothing (`f16.png`); Ctrl+K while it is open does nothing (`f13-bell-goto.png`, `f14.png`) | it had no focus and closed on `mouse_down_out`, after which the bell's own click toggled it open. Now it takes a focus handle (`notifications_focus`, key context `Popup`), Escape closes it and gives the focus back; it sits on a window-wide backdrop that swallows a click outside and only closes it (`notifications_backdrop`, both skins: `w10`-`w12`, `w14.png`, `t08`/`t09.png`). One difference kept: when another popup takes the focus (Ctrl+K) WEEP closes it and opens Goto (`w13.png`); Fleet ignores the chord. The mute ("Mute All Notifications") is kept per workspace in `layout.json` as `notificationsMuted`, beside the Goto preview's state (Fleet has no settings key for it); seen kept across a restart with `XPROBE_KEEP_CONFIG=1` (`w16.png`) |
+| The Snapshot tab kept the old diff after a restore; a second click said "No differences" and left it | (WEEP's own tool) | the tab was a static diff. The workspace keeps the snapshot tabs by id (`HistoryState::tabs`); a restore reads every open one again, a snapshot with no difference left closes its tab, one still differing gets its view replaced in place (`replace_diff_tab`), and a click on the row does the same (`load_snapshot_tab`). Seen: restore closed the tab (`w42`-`w44.png`) |
+| Enter on the selected Git tool row did nothing | a click selects the row and opens its card in a preview Changed Files tab; Up and Down move the selection and the preview follows; Enter makes the tab a kept one and focuses it (`f21-git-sel.png`, `f22-git-down.png`, `f23-git-enter.png`) | the row's click never focused the tool and nothing bound Enter. The click focuses it, Enter (`PopupConfirm` in `GitTool`, the commit field keeping its own) opens the card (`w31.png`). Left: the preview-on-click, Up/Down |
+| Goto `main.rs:25:15` found nothing | Fleet listed `main.rs` and opened it at **15:1**, taking the last number as the line (`f30-goto.png`, `f31-goto-enter.png`) | `line_suffix` took only one `:N`. It now takes `:line:column` (tested); WEEP opens at 25:15 (`w21.png`). A difference from Fleet kept on purpose, for the user to overrule |
+| Undo back to the saved text kept the dirty dot | (not looked at in Fleet) | dirty was "an edit since the save" (a version counter). `Buffer` now keeps the saved text (a rope clone, shared nodes) and is dirty while its text differs: undo to the saved text is clean, undo past a save made in the middle of the history is dirty, redo back to it clean again (tested both ways, `dirty_follows_the_saved_text_through_undo_and_redo`); `w22`/`w23.png` |
+| A completion popup stayed after Ctrl+Z took the character that opened it | Ctrl+Z took the typed prefix and the popup (`c4041.png`) | an empty prefix matched everything, so the refilter kept the popup. Undo and Redo now close it and drop an auto popup still waiting (`smart_after_history`); `w24`/`w25.png` (rust-analyzer's popup) |
+| A scratch file's crumbs: an absolute path starting "/ /", running under "cargo check" | not seen | the root's `/` was printed as a crumb, and the right-hand items could shrink and spill left. A file outside the workspace shows its name alone (`path_crumbs`, tested; estimate), the right items keep their width and the crumbs clip before them with at least `status_gap` between (`w60.png`, `w64.png`) |
+| "Group by Directory" with no change: a root row "hunks 0 files" | | `tree_rows` made the root's row for an empty list; no entries, no rows (tested, `w52.png`) |
+| The big-file state's "Open in Dolphin" | | it only looked wrong: Dolphin is this KDE machine's folder handler (`xdg-mime query default inode/directory` → `org.kde.dolphin.desktop`). What was wrong elsewhere: with no desktop session and no `mimeapps.list` default, `xdg-mime` answers the first program that opens folders (RawTherapee here). The name is now taken only from an entry whose `Categories` include `FileManager` (`is_file_manager`, tested), else "File Manager" |
+| tui toasts see-through | | the box was filled with `toast.background`, a tint (`LightTint_69`). The tui toast now takes the popup's fill and text colour, as the Fleet skin's toasts do; opaque and readable in the dark and light themes (`t06`/`t07.png`) |
+
+**"Mark Resolved" on a modify/delete conflict with nothing chosen, in Fleet** (left to the user;
+`make-conflicts.py merge`, `m01`-`m04.png`, the index read before and after). `gone_them.txt`
+(edited on main, deleted on feature): the card's result pane shows the *base*'s two lines and
+both sides are offered; with nothing chosen, Mark Resolved left the work tree's file as git had
+left it (main's text, "line two, edited on main", untouched on disk) and staged it: the index's
+stages 1 and 2 became one stage-0 entry with stage 2's blob (`148e343`, which is the file's
+hash). `gone_us.txt` (deleted on main, edited on feature) the same way: the work tree's file
+(feature's text) staged as is, stage 0 with stage 3's blob (`23d3ab3`). So Fleet's Mark Resolved
+on such a card writes nothing and stages what is on disk, the side that edited the file; it does
+not write the base shown in the result pane. *Settled: WEEP now does the same
+(`Repo::mark_card_resolved`; "M10 forms: merge-editor", the second pass, has every kind).*
+
+**Seen but not looked at further.** In a narrow pane the empty pane's "Go To... / Actions... /
+New File..." cards are centred and cut on the left as Settings was (`w16.png`); not compared with
+Fleet. The mute button's tooltip still says "Mute All Notifications" while hovered after the
+click (it reads the state when the tooltip opens). Fleet's Settings wraps a label that does not
+fit ("Them / e"); WEEP clips it.
+
+**Tests.** `cargo test --workspace --exclude weep`: all 37 suites pass; on the first run
+`weep-run`'s `a_listing_names_the_tests_and_a_refused_run_falls_back` failed once (a package
+listed as `fx_b` where `fx-b` was expected, a real cargo run) and passed on the rerun; this lane
+touched nothing in `weep-run`. `cargo test -p weep`: 361 passed. Clippy clean on `weep` and
+`weep-text`.
+
+## M10 forms: branch-menu (Linux, `xprobe.py` displays 103 and 203, scale 2, 2026-12-02)
+
+Two jobs. First, the git-forms lane's late three-way merge seen running on the merged tree (Fleet
+skin, tui skin, the light theme); then the branch tag's menu rebuilt to the form Fleet showed
+(the diff-forms lane's surface 5, left because `menu.rs` was another lane's). Fleet's new shots
+are the lane's scratch `fleet-shots/branch-menu/` (remote-01..05, more-01..13), on the `hunks`
+fixture with two more branches (`scratch` at main's commit, `unmerged` one commit ahead), the
+identity in the repository's config and a local bare origin.
+
+### The merge, seen running
+
+| surface | seen | result |
+|---|---|---|
+| History chips | branch, path, author: each opens with its field focused; typing filters (`unm` left `unmerged`; `main` in the path field listed `src/main.rs`); arrows and Enter choose; the list followed (`unmerged`: 3 commits, as `git log unmerged`; "me" kept Probe's); Escape closed and Ctrl+K opened Goto after; a click outside closed and Ctrl+Shift+K opened Actions after; light theme and tui alike | as built |
+| blame | old (Jan 1), today (13:21) and uncommitted (line 4: the blue bar, no label on 5) lines, a soft-wrapped line under the current-line wash starting past the bar, inlay hints and the line-status bar beside; toggled off; tui alike | as built |
+| main menu Git | Fetch, Pull, Sync (a pull and a push against the bare remote: `git log` shows the merge pushed), Branches... opened the branch menu, Push grey with nothing to push and live one commit ahead, Compare with Branch.../Commit... and Clone... grey, Create Git Repository... grey in a repository; Escape returned the keys | as built; Sync's pull stops on git's "divergent branches" without `pull.rebase` set (git's own answer, shown as git wrote it) |
+| editor menu, "Refactor ›", problems "Sort by", Git tool options, terminal tab menu | open, arrows, Escape, keys after | as built |
+| branch menu after Escape with nothing focused | Escape (or a row) left the focus on the closed menu, no key reached the window | **fixed**: `ContextMenu::restore_focus` blurs the window when the menu had no view to go back to (the branch tag over an empty pane) |
+| Remote Branches › | listed `origin` for `origin/HEAD` (`refname:short` shortens it to the remote's name), a row that checked out "origin" | **fixed** with the rebuild below (`refname:lstrip=2`) |
+
+Seen and left (not the merge, other lanes' files): Goto opened over an empty pane and closed with
+Escape leaves no key reaching the window until a click (the same dead focus, in the Goto popup);
+the problems widget draws over the Goto popup where they overlap; a toast's unbreakable line
+("... -> origin/main") runs past its right edge; the success toast's icon is a filled green
+circle where Fleet's has a check (the expui icon's check is lost to the one-colour mask).
+
+### The branch menu
+
+| element | Fleet (shot) | WEEP now | source |
+|---|---|---|---|
+| order | the current branch, then the ones checked out most recently, then the rest newest commit first (`scratch`, `fromscratch`, `main`, `feature` after checking out `fromscratch`, `main`, `scratch`); remote branches: `origin/HEAD`, then newest commit first | the same (`weep_git::branches::order_branches`, `checkout_order` from HEAD's reflog; `parse_remote_branches`; tested) | more-09, remote-01 |
+| rows | the blue dot centred 8 into the icon place, names 4 right of "Create New Branch..." (a 20 px dot place), "↑0 ↓0" in `text.secondary` 6 after the name's ink, "Remote Branches ›" in the names' column | the same (`RowExtra`: `detail`, `dot`, `icon_room`; `MENU_DOT_SLOT`, `MENU_DETAIL_GAP`; a submenu row joins the column when a row keeps the room) | more-09, remote-01 |
+| "⋮" | on the hovered row, a 20 px square 4 in from the row's top, 8 from its end, `moreVertical`; `ghostButton.off.background.hovered` (`#FFFFFF16`) under the pointer | the same (`RowExtra::more`, `MENU_MORE_BUTTON`; radius 4 an estimate); the widest row keeps 24 before it (`MENU_MORE_GAP`, more-02: 24.5); Fleet hid the "⋮" in two shots with its menu open and showed it in a third: WEEP shows it on the selected row | more-01..03, diff-forms branch-12..14 |
+| tooltip | "Checkout 'feature'" under the pointer over the row, none over the "⋮", none on the current branch | the same (`Tooltip::in_menu`, which shows while a menu does); 4 lower than Fleet's (the tooltip's offset, measured on Windows) | more-01, more-09 |
+| a branch's "⋮" | "New Branch from 'x'", "Compare with Current Branch", "Show Diff with Working Tree", rule, Push, Fetch, rule, Delete in `#D73251` | the same rows; New Branch opens the branch prompt "Branch will be created from 'x'" and makes the branch there (`Repo::create_branch_from`); the two Compare rows grey: Fleet opens a Compare tool (a tree of the changed files, more-13) WEEP lacks, as the main menu's "Compare with Branch..." is grey; Delete's colour is `button.dangerous.background.default`'s value (no menu key; the key is an estimate) | more-03, -08, -13 |
+| Push, Fetch | without an upstream: Push live, Fetch grey; with one and nothing to push: Push grey, Fetch live | the same (`BranchRow::can_push`, `can_fetch`); Push to the upstream at once, Fetch the upstream's branch from its remote (`Repo::push_branch`, `fetch_branch`) | more-03, -07 |
+| "Push to a New Remote Branch" | Push without an upstream asks: the title, "Branch name", a field holding the branch's name, Cancel / Push (primary, unfocused while the field has the keys), no close cross; Enter pushes with the upstream set, toast "Pushed successfully" | the dialog with a field (`ConfirmDialog::set_field`, `DIALOG_FIELD_GAP` 8 an estimate) on WEEP's confirm dialog: its title is larger, it has the close cross and is 10 taller (the frame other lanes measured, left); the push sets the upstream (`git push --set-upstream origin x:name`); the toast is WEEP's "Push" with git's report | more-05, -06 |
+| Delete | no question, an unmerged branch too (`git branch -D`); toast "Deleted branch 'x'" with "Restore" in `link.text.default` under the title (line centres 28.5 apart); Restore brings the branch back at its commit and takes the notification away, no toast | the same (`Repo::delete_branch`, `restore_branch`; `Notifications::push_with_link`, `NOTIFICATION_LINK_GAP` 10.5); the link is in the toast and in the Notifications popup's card (and in the tui toast) | more-04, -11, -12 |
+| the current branch's "⋮" | Push (grey at ↑0), Pull, Pull & Push, Fetch, with their chords | the same rows (the Git actions) | more-10 |
+| "Remote Branches ›" | a submenu headed by a search row: the magnifier at the rows' inset, "Search", a rule, then Fetch, a rule, the remote branches with their counts; 203.5 wide typed into or not; frame 46.5 above the parent row's top | `MenuEntry::filtered_submenu` (a filter menu in the search row's form, `popup_field_height` and the pads of the tool chooser's): the same rows; `SEARCH_MENU_MIN_WIDTH` 203.5; its first row is level with the parent row (44.5 above: 2 lower than Fleet, whose rule is not known); remote rows show the counts of the local branch tracking them, "↑0 ↓0" else (estimate: Fleet's were all zero) | remote-01 |
+| typing in it | hovering the row opens it without the keys (Fleet's typing then went nowhere and closed it); a click in the field (WEEP: also Right) gives them; typing keeps the rows holding the text, separators and Fetch go, the first row selected, the matched letters washed; Escape clears the text keeping the selected row; a second Escape closes every menu | the same, but for the matched letters' wash (not built); Enter checks the row's branch out | remote-02..05 |
+
+New constants: `MENU_MORE_BUTTON`, `MENU_MORE_RADIUS` (estimate), `MENU_DOT`, `MENU_DOT_SLOT`,
+`MENU_DETAIL_GAP`, `MENU_MORE_GAP`, `SEARCH_MENU_MIN_WIDTH` (a least width: estimate),
+`DIALOG_FIELD_GAP` (estimate), `NOTIFICATION_LINK_GAP`. Not seen in Fleet: what a click on
+`origin/HEAD` does (WEEP checks out the branch it points at), the "⋮" from the keyboard, Fleet's
+light-theme Delete colour, the toast after New Branch from a branch with an upstream.

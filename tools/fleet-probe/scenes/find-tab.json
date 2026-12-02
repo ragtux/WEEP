@@ -40,6 +40,7 @@
     ],
     "weep": [
       ["wait", 1000],
+      ["weep-settings", {"editor.showCodeVision": false, "editor.showInlayHints": false, "editor.renderRunInGutter": false, "weep.editor.showGutterMarks": false}], ["wait", 1500],
       ["key", "ctrl+home"], ["wait", 300],
       ["key", "ctrl+f"], ["wait", 800], ["type", "Record"], ["wait", 800], ["shot", "f0"],
       ["key", "tab"], ["wait", 400], ["shot", "f1"],

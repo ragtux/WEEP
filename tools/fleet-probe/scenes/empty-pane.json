@@ -1,0 +1,34 @@
+{
+  "name": "empty-pane",
+  "about": "M10 (start-forms, Linux): the editor's empty pane with no recent file (the three tiles over 'No recent files'), the first tile hovered, then with two recent files (Cargo.toml and .gitignore opened from the tree and closed: 'Recent Files' and its rows). Fleet presses Escape on its Trust dialog first.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 4000,
+  "steps": {
+    "fleet": [
+      ["key", "escape"], ["wait", 1000], ["move", 700, 700], ["wait", 500],
+      ["shot", "empty"],
+      ["move", 600, 250], ["wait", 800], ["shot", "tile-hovered"],
+      ["move", 80, 375], ["click", "double"], ["wait", 1500],
+      ["move", 80, 330], ["click", "double"], ["wait", 1500],
+      ["key", "ctrl+w"], ["wait", 700], ["key", "ctrl+w"], ["wait", 1000],
+      ["move", 700, 700], ["wait", 500], ["shot", "recent"]
+    ],
+    "weep": [
+      ["move", 700, 700], ["wait", 500],
+      ["shot", "empty"],
+      ["move", 600, 250], ["wait", 800], ["shot", "tile-hovered"],
+      ["move", 80, 374], ["click", "double"], ["wait", 1500],
+      ["move", 80, 321], ["click", "double"], ["wait", 1500],
+      ["key", "ctrl+w"], ["wait", 700], ["key", "ctrl+w"], ["wait", 1000],
+      ["move", 700, 700], ["wait", 500], ["shot", "recent"]
+    ]
+  },
+  "scans": [
+    {"name": "tiles row (y=220, above the chords: at 235 the scan crossed their glyphs)", "axis": "x", "at": 220, "from": 380, "to": 1270, "edges": ["tile 1 left", "tile 1 right", "tile 2 left", "tile 2 right", "tile 3 left", "tile 3 right"]},
+    {"name": "tile column (x=520, left of the recent rows' icons: the paths differ with the fixture's folder)", "axis": "y", "at": 520, "from": 40, "to": 420, "edges": ["tiles top", "tiles bottom", "recent row top", "recent row bottom"]}
+  ],
+  "samples": [
+    {"name": "tile fill", "at": [700, 220], "key": "tileButton.off.background.default"}
+  ]
+}

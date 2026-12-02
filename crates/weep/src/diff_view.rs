@@ -9,17 +9,26 @@
 //! first row carrying a checkbox in the new numbers' column that stages or
 //! unstages that change alone (`weep_git::Repo::stage_hunk`). Collapsed
 //! files are 42 px rows. `diff/two-files` and `diff/with-clipboard` show
-//! the same view over two texts of their own.
+//! the same view over two texts of their own. A conflicted file's card
+//! shows Fleet's three panes instead (`diff_view/merge.rs`), whatever
+//! `git.enable3WayDiffView` says: Fleet 1.48 showed the same card with the
+//! key true and false (the git probe's merge-23, merge-24).
 
+use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
 use crate::editor::{styled_line, TextMetrics};
 use crate::git_tool::{checkbox, status_text_color, tui_list, CheckState};
+use crate::keymap::hint_for;
 use crate::skin::{self, Cell, RowScroll, Skin};
-use crate::theme::{metrics::DIFF_CONTEXT_LINES, Metrics, Theme};
+use crate::theme::{
+    metrics::{DIFF_CONTEXT_AFTER, DIFF_CONTEXT_LINES},
+    Metrics, Theme,
+};
+use crate::tooltip::Tooltip;
 use gpui::{
     canvas, div, point, prelude::*, px, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, Hsla, MouseButton, Path as GpuiPath, Pixels, Point, ScrollHandle, SharedString,
-    StyledText, TextRun, Window,
+    Focusable, Hsla, MouseButton, Pixels, Point, ScrollHandle, SharedString, StyledText, TextRun,
+    Window,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,14 +39,43 @@ use weep_git::{
 };
 use weep_syntax::{Highlighter, Language, Span};
 
+mod merge;
+pub use merge::MergeAct;
+use merge::{MergeCard, MergeEditor};
+
+/// Finds the document an editor has open for a path, if any.
+pub type OpenDocuments = Rc<dyn Fn(&Path, &App) -> Option<gpui::Entity<crate::document::Document>>>;
+
 #[derive(Clone, Debug)]
 pub enum DiffViewEvent {
+    /// git refused something the view asked for: a notification.
+    Failed { title: String, message: String },
+    /// An Accept button of a conflicted card: its two-row menu, hung at
+    /// `position`; the workspace asks `merge_menu` for the rows.
+    MergeMenu {
+        position: Point<Pixels>,
+        card: usize,
+        side: weep_git::Side,
+    },
     /// Files were staged or unstaged: the workspace re-reads git.
     Changed,
     /// The pencil: open the file in an editor.
     Open(PathBuf),
     /// The Revert button: the workspace confirms (`git.revert.confirm`) and reverts.
     Revert(StatusEntry),
+    /// A right click in a conflicted card's result pane: the editor's own
+    /// menu, for that editor (Fleet's merge-07).
+    EditorMenu {
+        editor: gpui::Entity<crate::editor::EditorView>,
+        position: Point<Pixels>,
+    },
+    /// A change's "»": the file's document takes `text` in one edit, if it
+    /// still holds `shown` (what the card was built from).
+    RevertChange {
+        path: PathBuf,
+        shown: String,
+        text: String,
+    },
     /// A right click on a diff row: the one-row "Copy" menu (ninth pass).
     ContextMenu {
         position: Point<Pixels>,
@@ -91,9 +129,100 @@ enum DiffRow {
         new: Option<Side>,
         changed: bool,
         hunk: Option<usize>,
+        /// A changed row's change, and how it looks.
+        look: Option<RowLook>,
     },
     /// An unchanged run of this many lines folded away.
     Collapsed(usize),
+}
+
+/// What a change is: lines only the new text has, only the old one, or
+/// lines of both. The whole change takes one wash (Fleet's hunk-01: a
+/// change of a line replaced by three is blue on all its rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Added,
+    Deleted,
+    Modified,
+}
+
+/// A changed row's place in its change and the changed words on it, as
+/// byte ranges of each side's display text with their tone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowLook {
+    change: usize,
+    tone: Tone,
+    first: bool,
+    last: bool,
+    old_words: Vec<(std::ops::Range<usize>, Tone)>,
+    new_words: Vec<(std::ops::Range<usize>, Tone)>,
+}
+
+impl Tone {
+    fn wash(self, theme: &Theme) -> Hsla {
+        match self {
+            Tone::Added => theme.diff_added_bg,
+            Tone::Deleted => theme.diff_deleted_bg,
+            Tone::Modified => theme.diff_modified_bg,
+        }
+    }
+
+    fn word(self, theme: &Theme) -> Hsla {
+        match self {
+            Tone::Added => theme.diff_added_word,
+            Tone::Deleted => theme.diff_deleted_word,
+            Tone::Modified => theme.diff_modified_word,
+        }
+    }
+}
+
+/// The changed words of one change: its old rows' texts and its new rows'
+/// (display texts), each row's word ranges with their tone. A piece with
+/// nothing on the other side is an insertion (`diff.added.word`) or a
+/// deletion; one with both is `diff.modified.word` (estimate: Fleet's shot
+/// has only the modified kind). A change on one side only has none: its
+/// rows are all new or all gone.
+#[allow(clippy::type_complexity)]
+fn change_words(
+    old: &[&str],
+    new: &[&str],
+) -> (
+    Vec<Vec<(std::ops::Range<usize>, Tone)>>,
+    Vec<Vec<(std::ops::Range<usize>, Tone)>>,
+) {
+    if old.is_empty() || new.is_empty() {
+        return (vec![Vec::new(); old.len()], vec![Vec::new(); new.len()]);
+    }
+    let (a, b) = (old.join("\n"), new.join("\n"));
+    let changes = weep_git::word_diff(&a, &b);
+    let tone = |c: &weep_git::WordChange| match (c.old.is_empty(), c.new.is_empty()) {
+        (true, _) => Tone::Added,
+        (_, true) => Tone::Deleted,
+        _ => Tone::Modified,
+    };
+    let side = |text: &str, ranges: Vec<(std::ops::Range<usize>, Tone)>| {
+        let mut rows: Vec<Vec<(std::ops::Range<usize>, Tone)>> =
+            vec![Vec::new(); text.split('\n').count()];
+        for (range, tone) in ranges.into_iter().filter(|(r, _)| !r.is_empty()) {
+            for (row, pieces) in weep_git::line_pieces(text, &[range])
+                .into_iter()
+                .enumerate()
+            {
+                rows[row].extend(pieces.into_iter().map(|p| (p, tone)));
+            }
+        }
+        rows
+    };
+    (
+        side(
+            &a,
+            changes.iter().map(|c| (c.old.clone(), tone(c))).collect(),
+        ),
+        side(
+            &b,
+            changes.iter().map(|c| (c.new.clone(), tone(c))).collect(),
+        ),
+    )
 }
 
 /// A changed file's two texts and git's hunks for it, read on the
@@ -105,10 +234,31 @@ struct Loaded {
     hunks: Option<Vec<weep_git::Hunk>>,
     /// The staged and unstaged hunks, for each change's checkbox.
     index: Option<IndexDiff>,
+    /// An unmerged file's stages merged three ways, when conflicts show
+    /// in three panes; the card draws this and none of the above.
+    conflict: Option<weep_git::FileConflict>,
 }
 
 impl Loaded {
-    fn read(repo: &Repo, entry: &StatusEntry) -> Loaded {
+    fn read(repo: &Repo, entry: &StatusEntry, three_way: bool) -> Loaded {
+        if three_way && entry.status == Status::Conflict {
+            // The result kept beside the repository, if the card was
+            // worked on before (in this tab or an earlier one).
+            let kept = repo
+                .stages(&entry.path)
+                .ok()
+                .flatten()
+                .and_then(|stages| repo.load_result(&stages));
+            if let Ok(Some(conflict)) = repo.conflict(&entry.path, kept.as_deref()) {
+                return Loaded {
+                    old: None,
+                    new: None,
+                    hunks: None,
+                    index: None,
+                    conflict: Some(conflict),
+                };
+            }
+        }
         let old = match entry.status {
             Status::Untracked | Status::Added => None,
             Status::Renamed => entry.old_path.as_deref().and_then(|p| repo.head_text(p)),
@@ -123,6 +273,7 @@ impl Loaded {
             new,
             hunks: repo.file_diff(entry).ok(),
             index: repo.index_diff(entry).ok(),
+            conflict: None,
         }
     }
 }
@@ -136,6 +287,17 @@ pub struct DiffView {
     rows: HashMap<String, Vec<DiffRow>>,
     /// The open cards' changes, by key, in the order of the rows' `hunk`.
     changes: HashMap<String, Vec<Change>>,
+    /// The open cards of conflicted files shown in three panes, by key.
+    merges: HashMap<String, MergeCard>,
+    /// The editors on the conflicted cards' results, by key (the results
+    /// themselves are `merge::MergeResults`' documents).
+    merge_editors: HashMap<String, MergeEditor>,
+    /// The workspace's open documents, for the work tree's file of a
+    /// conflict: its unsaved edits are never written over.
+    open_documents: Option<OpenDocuments>,
+    /// The merge or rebase that stopped: its sides' names for the Accept
+    /// buttons.
+    merge_state: Option<weep_git::MergeState>,
     /// The open cards' texts, by key; cleared by every refresh and read
     /// again for the cards that are open.
     loaded: HashMap<String, Loaded>,
@@ -158,6 +320,30 @@ pub struct DiffView {
     tui_scroll: RowScroll,
     /// The box `expand` opened, for the tui skin to scroll to its top.
     tui_reveal: Option<String>,
+    /// The open documents' texts and what the cards showed of them.
+    docs: DocTexts,
+    /// The mono font's advance at the diff's size, as last rendered: where
+    /// the changed words' rects stand.
+    advance: f32,
+}
+
+/// The tab follows the open documents, as Fleet's does: a card shows a
+/// file's document when one is open, so a change reverted from the card
+/// (an edit of the document) leaves it at once, unsaved (hunk-05).
+#[derive(Default)]
+struct DocTexts {
+    /// Each open document's text, by path, as the workspace hands them.
+    live: HashMap<PathBuf, String>,
+    /// The two texts each repository card's rows were built from, by key.
+    shown: HashMap<String, (String, String)>,
+    /// The change last clicked, `(card, change)`: what the `git/revert`
+    /// chord reverts while the tab has the focus.
+    current: Option<(usize, usize)>,
+}
+
+/// Two texts alike but for CRLF (the document holds LF).
+fn same_text(a: &str, b: &str) -> bool {
+    a == b || a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -178,6 +364,10 @@ impl DiffView {
             expanded: Vec::new(),
             rows: HashMap::new(),
             changes: HashMap::new(),
+            merges: HashMap::new(),
+            merge_editors: HashMap::new(),
+            open_documents: None,
+            merge_state: None,
             loaded: HashMap::new(),
             load_generation: 0,
             refreshing: false,
@@ -190,6 +380,8 @@ impl DiffView {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             tui_reveal: None,
+            docs: DocTexts::default(),
+            advance: 0.,
         };
         view.refresh(cx);
         view
@@ -204,6 +396,10 @@ impl DiffView {
             sources,
             rows: HashMap::new(),
             changes: HashMap::new(),
+            merges: HashMap::new(),
+            merge_editors: HashMap::new(),
+            open_documents: None,
+            merge_state: None,
             loaded: HashMap::new(),
             load_generation: 0,
             refreshing: false,
@@ -216,9 +412,16 @@ impl DiffView {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             tui_reveal: None,
+            docs: DocTexts::default(),
+            advance: 0.,
         };
         view.rebuild(cx);
         view
+    }
+
+    /// How the view finds the workspace's open documents.
+    pub fn set_open_documents(&mut self, find: OpenDocuments) {
+        self.open_documents = Some(find);
     }
 
     pub fn is_changed_files(&self) -> bool {
@@ -244,10 +447,18 @@ impl DiffView {
         }
         self.refreshing = true;
         cx.spawn(async move |this, cx| {
-            let entries = cx
-                .background_spawn(async move { repo.status_entries().unwrap_or_default() })
+            let (entries, state) = cx
+                .background_spawn(async move {
+                    let entries = repo.status_entries().unwrap_or_default();
+                    let conflicts = entries.iter().any(|e| e.status == Status::Conflict);
+                    let state = conflicts.then(|| repo.merge_state()).flatten();
+                    (entries, state)
+                })
                 .await;
-            let _ = this.update(cx, |this, cx| this.apply_entries(entries, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.merge_state = state;
+                this.apply_entries(entries, cx)
+            });
         })
         .detach();
     }
@@ -332,12 +543,13 @@ impl DiffView {
             return;
         };
         let generation = self.load_generation;
+        let three_way = true;
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
                     missing
                         .into_iter()
-                        .map(|(key, entry)| (key, Loaded::read(&repo, &entry)))
+                        .map(|(key, entry)| (key, Loaded::read(&repo, &entry, three_way)))
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -389,21 +601,46 @@ impl DiffView {
 
     /// Computes the rows of every open card whose texts have been read.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.rows.clear();
-        self.changes.clear();
+        // An open card that is being read again keeps its rows meanwhile:
+        // each choice in a conflict, each change staged, reads the file
+        // again, and a card emptied in between moves everything below it
+        // under the pointer.
+        let waiting: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| {
+                s.entry.is_some()
+                    && self.expanded.contains(&s.key)
+                    && !self.loaded.contains_key(&s.key)
+            })
+            .map(|s| s.key.clone())
+            .collect();
+        self.rows.retain(|key, _| waiting.contains(key));
+        self.changes.retain(|key, _| waiting.contains(key));
+        self.merges.retain(|key, _| waiting.contains(key));
         let theme = cx.global::<Theme>().clone();
         for ix in 0..self.sources.len() {
             let key = self.sources[ix].key.clone();
             if !self.expanded.contains(&key) {
                 continue;
             }
-            let Some((old, new, hunks)) = self.texts(ix) else {
-                continue;
-            };
             let language = self.sources[ix]
                 .path
                 .as_deref()
                 .and_then(Language::from_path);
+            // A conflict in three panes.
+            if let Some(conflict) = self.loaded.get(&key).and_then(|l| l.conflict.clone()) {
+                // The result so far is the document of these stages.
+                let card = self.merge_card(&key, conflict, language, &theme, cx);
+                self.rows.remove(&key);
+                self.changes.remove(&key);
+                self.merges.insert(key, card);
+                continue;
+            }
+            let Some((old, new, hunks)) = self.texts(ix) else {
+                continue;
+            };
+            self.merges.remove(&key);
             let mut old_lines = old.as_deref().map(lines).unwrap_or_default();
             let mut new_lines = new.as_deref().map(lines).unwrap_or_default();
             let old_spans = old
@@ -438,24 +675,7 @@ impl DiffView {
                 (None, None) => {}
             }
             let side = |lines: &[Line], spans: &[Span], row: usize| -> Side {
-                let line = &lines[row];
-                let local: Vec<(std::ops::Range<usize>, &'static str)> = spans
-                    .iter()
-                    .filter(|s| s.range.start < line.end && s.range.end > line.start)
-                    .map(|s| {
-                        (
-                            s.range.start.max(line.start) - line.start
-                                ..s.range.end.min(line.end) - line.start,
-                            s.attribute,
-                        )
-                    })
-                    .collect();
-                let (text, runs) = styled_line(&line.text, &local, &theme, cx);
-                Side {
-                    number: row + 1,
-                    text: text.into(),
-                    runs,
-                }
+                styled_side(lines, spans, row, &theme, cx)
             };
             let rows = build_rows(&ops, |op| match op {
                 LineOp::Keep(o, n) => (
@@ -466,10 +686,100 @@ impl DiffView {
                 LineOp::Add(n) => (None, Some(side(&new_lines, &new_spans, n))),
             });
             self.rows.insert(key.clone(), rows);
+            // What a change's "»" reverts against: a tracked file's two texts.
+            match (old, new) {
+                (Some(old), Some(new)) if self.sources[ix].entry.is_some() => {
+                    self.docs.shown.insert(key.clone(), (old, new));
+                }
+                _ => {
+                    self.docs.shown.remove(&key);
+                }
+            }
             // The same runs `build_rows` numbers: one change per run.
             self.changes.insert(key, changes_from_ops(&ops));
         }
+        let merges = &self.merges;
+        self.merge_editors.retain(|key, _| merges.contains_key(key));
+        let changes = &self.changes;
+        self.docs.shown.retain(|key, _| changes.contains_key(key));
         cx.notify();
+    }
+
+    /// The open documents' texts, by path (the workspace hands every one
+    /// with each git refresh); the open cards follow them.
+    pub fn set_documents(&mut self, live: HashMap<PathBuf, String>, cx: &mut Context<Self>) {
+        if live != self.docs.live {
+            self.docs.live = live;
+            self.rebuild(cx);
+        }
+    }
+
+    /// One document's text after an edit (None once it is closed).
+    pub fn set_document(&mut self, path: PathBuf, text: Option<String>, cx: &mut Context<Self>) {
+        if self.docs.live.get(&path) == text.as_ref() {
+            return;
+        }
+        match text {
+            Some(text) => self.docs.live.insert(path.clone(), text),
+            None => self.docs.live.remove(&path),
+        };
+        if self
+            .key_of(&path)
+            .is_some_and(|key| self.expanded.contains(&key))
+        {
+            self.rebuild(cx);
+        }
+    }
+
+    /// The open document's text in place of the disk's, when it differs.
+    fn unsaved_text(&self, ix: usize) -> Option<&String> {
+        let source = &self.sources[ix];
+        let disk = self.loaded.get(&source.key)?.new.as_deref()?;
+        let live = self.docs.live.get(source.path.as_ref()?)?;
+        (!same_text(live, disk)).then_some(live)
+    }
+
+    /// Whether card `ix`'s changes have a "»": a tracked file of the
+    /// repository on both sides, outside a merge.
+    fn revertable(&self, ix: usize) -> bool {
+        let source = &self.sources[ix];
+        source.path.is_some()
+            && !Self::is_conflict(source)
+            && !self.merging()
+            && self.docs.shown.contains_key(&source.key)
+    }
+
+    /// The old side's "»": change `change` of card `ix` reverted in the
+    /// file's document (one undo step, left unsaved), with no dialog
+    /// (hunk-05); the workspace opens a document when none is.
+    fn revert_change(&mut self, ix: usize, change: usize, cx: &mut Context<Self>) {
+        if !self.revertable(ix) {
+            return;
+        }
+        let source = &self.sources[ix];
+        let (Some(path), Some((old, new)), Some(change)) = (
+            source.path.clone(),
+            self.docs.shown.get(&source.key),
+            self.changes.get(&source.key).and_then(|c| c.get(change)),
+        ) else {
+            return;
+        };
+        let text = weep_git::revert_change(old, new, change);
+        let shown = new.clone();
+        self.docs.current = None;
+        cx.emit(DiffViewEvent::RevertChange { path, shown, text });
+    }
+
+    /// `git/revert` with the tab focused: the change last clicked, else
+    /// the files (the workspace's own handler).
+    fn revert_current(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.docs.current {
+            Some((ix, change)) if ix < self.sources.len() && self.revertable(ix) => {
+                self.revert_change(ix, change, cx);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The two texts of a source and git's hunks: its own texts, or what
@@ -484,6 +794,10 @@ impl DiffView {
             return Some((source.old.clone(), source.new.clone(), None));
         }
         let loaded = self.loaded.get(&source.key)?;
+        // An edited document: WEEP's own pairing, git's hunks being the disk's.
+        if let Some(live) = self.unsaved_text(ix) {
+            return Some((loaded.old.clone(), Some(live.clone()), None));
+        }
         Some((loaded.old.clone(), loaded.new.clone(), loaded.hunks.clone()))
     }
 
@@ -491,6 +805,18 @@ impl DiffView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        // A conflict is not staged, it is marked resolved (the tui skin's
+        // button comes this way; Fleet's card has no checkbox for it).
+        if entry.status == Status::Conflict {
+            let card = self
+                .sources
+                .iter()
+                .position(|s| s.path.as_deref() == Some(entry.path.as_path()));
+            if let Some(card) = card {
+                self.merge_act(card, MergeAct::MarkResolved, cx);
+            }
+            return;
+        }
         let result = if entry.fully_staged() {
             repo.unstage(&[entry.path])
         } else {
@@ -508,9 +834,11 @@ impl DiffView {
     /// paired differently), where the checkbox stages the file.
     fn hunk_state(&self, ix: usize, hunk: usize) -> (CheckState, Option<Staging>) {
         let source = &self.sources[ix];
+        // git's index diffs number the disk's rows, not an edited document's.
         let staging = self
             .loaded
             .get(&source.key)
+            .filter(|_| self.unsaved_text(ix).is_none())
             .and_then(|l| l.index.as_ref())
             .zip(self.changes.get(&source.key).and_then(|c| c.get(hunk)))
             .and_then(|(diff, change)| diff.staging(change));
@@ -533,6 +861,30 @@ impl DiffView {
         let Some(entry) = self.sources[ix].entry.clone() else {
             return;
         };
+        // The card shows the document's edits (a "»" leaves one unsaved),
+        // git's hunks number the disk's rows: the click saves the document,
+        // and the next stages the change on what the card shows then.
+        // Without this the click fell through to the file's checkbox and
+        // staged the disk's whole file, the reverted change too (M10
+        // walkthrough).
+        if self.unsaved_text(ix).is_some() {
+            let path = self.sources[ix].path.clone();
+            let document = self
+                .open_documents
+                .clone()
+                .zip(path.clone())
+                .and_then(|(find, path)| find(&path, cx));
+            if let (Some(document), Some(path)) = (document, path) {
+                let settings = crate::settings::for_path(cx, &path).clone();
+                document.update(cx, |doc, cx| {
+                    if let Err(e) = doc.save(&[], &settings, cx) {
+                        eprintln!("weep: {e:#}");
+                    }
+                });
+            }
+            cx.emit(DiffViewEvent::Changed);
+            return;
+        }
         let (state, staging) = self.hunk_state(ix, hunk);
         let change = self
             .changes
@@ -566,11 +918,16 @@ impl DiffView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
+        // Not the conflicts: adding one says it is resolved, markers and all.
         let entries: Vec<&StatusEntry> = self
             .sources
             .iter()
             .filter_map(|s| s.entry.as_ref())
+            .filter(|e| e.status != Status::Conflict)
             .collect();
+        if entries.is_empty() {
+            return;
+        }
         let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
         let result = if entries.iter().all(|e| e.fully_staged()) {
             repo.unstage(&paths)
@@ -582,6 +939,54 @@ impl DiffView {
         }
         cx.emit(DiffViewEvent::Changed);
     }
+}
+
+/// One line of a text as a diff row's half: its number and its text in
+/// the file's syntax colours.
+fn styled_side(lines: &[Line], spans: &[Span], row: usize, theme: &Theme, cx: &App) -> Side {
+    let line = &lines[row];
+    let local: Vec<(std::ops::Range<usize>, &'static str)> = spans
+        .iter()
+        .filter(|s| s.range.start < line.end && s.range.end > line.start)
+        .map(|s| {
+            (
+                s.range.start.max(line.start) - line.start..s.range.end.min(line.end) - line.start,
+                s.attribute,
+            )
+        })
+        .collect();
+    let (text, runs) = styled_line(&line.text, &local, theme, cx);
+    Side {
+        number: row + 1,
+        text: text.into(),
+        runs,
+    }
+}
+
+/// Fleet's disabled secondary button (the Git tool's Continue while a
+/// conflict is left, "Merge Simple Changes" with none): no fill, a 1 px
+/// `button.secondary.border.disabled` border, the label in
+/// `button.secondary.text.disabled`; it takes no click.
+pub(crate) fn disabled_button(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(m.button_height))
+        .px(px(m.text_button_pad_x + m.button_pad_x))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.button_radius))
+        .border_1()
+        .border_color(theme.button_secondary_border_disabled)
+        .text_color(theme.button_secondary_text_disabled)
+        .whitespace_nowrap()
+        .child(label)
 }
 
 /// A line of a text with its byte range in it.
@@ -638,8 +1043,10 @@ fn phantoms(old: Option<&str>, new: Option<&str>) -> (Option<Line>, Option<Line>
 
 /// Pairs the diff's ops into side-by-side rows: a run of removes and adds
 /// becomes max(removes, adds) rows; unchanged lines stay only within
-/// `DIFF_CONTEXT_LINES` of a change (and the first line, which Fleet's shot
-/// keeps, estimate), the rest folding into one `Collapsed` row.
+/// `DIFF_CONTEXT_AFTER` rows after a change or `DIFF_CONTEXT_LINES` before
+/// one, and the first and last rows always (Fleet's `hunks` card: lines
+/// 11-14 after the added pair, 17-19 before the deleted line, the last
+/// row 28 after the fold), the rest folding into one `Collapsed` row.
 fn build_rows(
     ops: &[LineOp],
     mut make: impl FnMut(LineOp) -> (Option<Side>, Option<Side>),
@@ -651,12 +1058,12 @@ fn build_rows(
         .collect();
     let any_change = changed.iter().any(|c| *c);
     let visible = |i: usize| -> bool {
-        if !any_change || i == 0 {
+        if !any_change || i == 0 || i + 1 == n {
             return true;
         }
-        let lo = i.saturating_sub(DIFF_CONTEXT_LINES);
-        let hi = (i + DIFF_CONTEXT_LINES).min(n - 1);
-        (lo..=hi).any(|j| changed[j])
+        let after = (i.saturating_sub(DIFF_CONTEXT_AFTER)..i).any(|j| changed[j]);
+        let before = (i + 1..=(i + DIFF_CONTEXT_LINES).min(n - 1)).any(|j| changed[j]);
+        after || before
     };
     let mut rows = Vec::new();
     let mut i = 0;
@@ -674,14 +1081,41 @@ fn build_rows(
                 i += 1;
             }
             let count = removes.len().max(adds.len());
+            let tone = match (removes.is_empty(), adds.is_empty()) {
+                (true, _) => Tone::Added,
+                (_, true) => Tone::Deleted,
+                _ => Tone::Modified,
+            };
+            let texts = |sides: &[Option<Side>]| -> Vec<String> {
+                sides
+                    .iter()
+                    .map(|s| s.as_ref().map(|s| s.text.to_string()).unwrap_or_default())
+                    .collect()
+            };
+            let (old_texts, new_texts) = (texts(&removes), texts(&adds));
+            let (mut old_words, mut new_words) = change_words(
+                &old_texts.iter().map(String::as_str).collect::<Vec<_>>(),
+                &new_texts.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
             let mut removes = removes.into_iter();
             let mut adds = adds.into_iter();
             for r in 0..count {
+                let take = |words: &mut Vec<Vec<_>>| {
+                    words.get_mut(r).map(std::mem::take).unwrap_or_default()
+                };
                 rows.push(DiffRow::Pair {
                     old: removes.next().flatten(),
                     new: adds.next().flatten(),
                     changed: true,
                     hunk: (r == 0).then_some(hunk),
+                    look: Some(RowLook {
+                        change: hunk,
+                        tone,
+                        first: r == 0,
+                        last: r + 1 == count,
+                        old_words: take(&mut old_words),
+                        new_words: take(&mut new_words),
+                    }),
                 });
             }
             hunk += 1;
@@ -692,6 +1126,7 @@ fn build_rows(
                 new,
                 changed: false,
                 hunk: None,
+                look: None,
             });
             i += 1;
         } else {
@@ -713,6 +1148,13 @@ impl Render for DiffView {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let font_size = TextMetrics::current(cx).font_size;
+        self.advance = {
+            let text = cx.text_system();
+            let id = text.resolve_font(&gpui::font(theme.mono_font.clone()));
+            text.advance(id, px(font_size), 'W')
+                .map(|s| f32::from(s.width))
+                .unwrap_or(font_size * 0.6)
+        };
         let entity = cx.entity();
         let entries: Vec<&StatusEntry> = self
             .sources
@@ -740,7 +1182,7 @@ impl Render for DiffView {
             .flex()
             .items_center()
             .gap(px(m.git_count_gap))
-            .when(self.is_changed_files(), |d| {
+            .when(self.is_changed_files() && !self.merging(), |d| {
                 d.child(
                     checkbox("diff-check-all", all, &theme, &m)
                         .size(px(m.diff_checkbox))
@@ -764,6 +1206,11 @@ impl Render for DiffView {
 
         div()
             .key_context("DiffView")
+            .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
+                if !this.revert_current(cx) {
+                    cx.propagate();
+                }
+            }))
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
@@ -825,6 +1272,8 @@ impl DiffView {
                 .into()
             });
         let folder: Option<SharedString> = source.folder.clone().map(Into::into);
+        // A conflict in three panes: what is left of it after the name.
+        let merge_card = self.merges.get(&source.key).filter(|_| open);
         let key = source.key.clone();
         let toggle = entity.clone();
         let (check_x, icon_x) = if open {
@@ -860,7 +1309,12 @@ impl DiffView {
                 let key = key.clone();
                 toggle.update(cx, |this, cx| this.toggle_expanded(key, cx));
             });
-        if let Some(entry) = source.entry.clone() {
+        // A conflicted file has no checkbox and its icon stands where the
+        // box would; while a conflict is left no file has one (merge-03).
+        let conflict = Self::is_conflict(source);
+        let merging = self.merging();
+        if conflict {
+        } else if let Some(entry) = source.entry.clone().filter(|_| !merging) {
             let stage = entity.clone();
             let state = CheckState::of([&entry]);
             header = header.child(
@@ -884,7 +1338,11 @@ impl DiffView {
         header = header
             .child(
                 div()
-                    .ml(px(icon_x - check_x - m.diff_checkbox))
+                    .ml(px(if conflict {
+                        0.
+                    } else {
+                        icon_x - check_x - m.diff_checkbox
+                    }))
                     .size(px(m.icon_size))
                     .flex_shrink_0()
                     .child(icon(file_icon(&name), m.icon_size, theme.icon_secondary)),
@@ -933,7 +1391,28 @@ impl DiffView {
                     )),
             );
         }
-        if let Some(entry) = source.entry.clone() {
+        if conflict {
+            // "Mark Resolved" in Revert's place (merge-03).
+            let resolve = entity.clone();
+            header = header.child(
+                crate::dialog::button(
+                    ElementId::NamedInteger("diff-mark-resolved".into(), ix as u64),
+                    "Mark Resolved".into(),
+                    crate::dialog::ButtonKind::Secondary,
+                    false,
+                    theme,
+                    m,
+                )
+                .w(px(m.merge_mark_width))
+                .mr(px(m.diff_card_inset / 6.))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    resolve.update(cx, |this, cx| {
+                        this.merge_act(ix, MergeAct::MarkResolved, cx)
+                    });
+                }),
+            );
+        } else if let Some(entry) = source.entry.clone() {
             let revert = entity.clone();
             header = header.child(
                 crate::dialog::button(
@@ -964,18 +1443,22 @@ impl DiffView {
                     .flex_shrink_0()
                     .bg(theme.background_secondary),
             );
-            let body = div()
-                .flex()
-                .flex_col()
-                .font_family(theme.mono_font.clone())
-                .text_size(px(font_size))
-                .line_height(px(m.diff_row))
-                .children(
-                    rows.into_iter()
-                        .flatten()
-                        .enumerate()
-                        .map(|(r, row)| self.render_row(ix, r, row, theme, m, cx)),
-                );
+            let body = match merge_card {
+                Some(merge) => self.merge_body(ix, merge, theme, m, cx),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(font_size))
+                    .line_height(px(m.diff_row))
+                    .children(
+                        rows.into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(r, row)| self.render_row(ix, r, row, theme, m, cx)),
+                    )
+                    .into_any_element(),
+            };
             card = card.child(body);
         }
         card.into_any_element()
@@ -1011,18 +1494,10 @@ impl DiffView {
             DiffRow::Pair {
                 old,
                 new,
-                changed,
                 hunk,
+                look,
+                ..
             } => {
-                let wash: Option<Hsla> = if !changed {
-                    None
-                } else if new.is_some() && old.is_some() {
-                    Some(theme.diff_modified_bg)
-                } else if new.is_some() {
-                    Some(theme.diff_added_bg)
-                } else {
-                    Some(theme.diff_deleted_bg)
-                };
                 let text_of = new
                     .as_ref()
                     .or(old.as_ref())
@@ -1031,6 +1506,7 @@ impl DiffView {
                 let menu = cx.entity();
                 let entry = self.sources[card].entry.as_ref();
                 let stage = cx.entity();
+                let advance = self.advance;
                 let number = |side: &Side| {
                     div()
                         .w(px(m.diff_number_width))
@@ -1048,34 +1524,112 @@ impl DiffView {
                         .text_color(theme.editor_text)
                         .child(StyledText::new(side.text.clone()).with_runs(side.runs.clone()))
                 };
+                // The change's wash, a rect inset from the card's edge and
+                // the separator and rounded at the change's ends, and its
+                // changed words over it (M10 diff forms, hunk-01).
+                let wash = |outer_left: bool| {
+                    look.as_ref().map(|look| {
+                        let (left, right) = if outer_left {
+                            (m.diff_wash_edge, m.diff_wash_inset)
+                        } else {
+                            (m.diff_wash_inset, m.diff_wash_edge)
+                        };
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(left))
+                            .right(px(right))
+                            .bg(look.tone.wash(theme))
+                            .when(look.first, |d| d.rounded_t(px(m.diff_wash_radius)))
+                            .when(look.last, |d| d.rounded_b(px(m.diff_wash_radius)))
+                    })
+                };
+                let words =
+                    |side: Option<&Side>, words: &[(std::ops::Range<usize>, Tone)], x: f32| {
+                        let text = side.map(|s| s.text.clone()).unwrap_or_default();
+                        words
+                            .iter()
+                            .map(|(range, tone)| {
+                                let col = |b: usize| text.get(..b).map_or(0, |t| t.chars().count());
+                                let (start, end) = (col(range.start), col(range.end));
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(x + start as f32 * advance))
+                                    .w(px((end - start) as f32 * advance))
+                                    .rounded(px(m.diff_word_radius))
+                                    .bg(tone.word(theme))
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                let no_words = Vec::new();
+                let (old_words, new_words) = look
+                    .as_ref()
+                    .map_or((&no_words, &no_words), |l| (&l.old_words, &l.new_words));
+                // The change's "»" on its first row, in the old numbers'
+                // place, centred on their right edge (hunk-01, -02): it
+                // reverts the change in the document.
+                let arrow = match (*hunk, self.revertable(card)) {
+                    (Some(h), true) => {
+                        let revert = cx.entity();
+                        let chord = hint_for(cx, "git/revert").unwrap_or_default();
+                        let tooltip = Tooltip::with_shortcut("Revert", chord);
+                        Some(
+                            div()
+                                .id(ElementId::NamedInteger(
+                                    format!("diff-revert-change-{card}").into(),
+                                    r as u64,
+                                ))
+                                .w(px(m.diff_revert_arrow_width))
+                                .h(px(m.diff_revert_arrow_height))
+                                .mt(px((m.diff_row - m.diff_revert_arrow_height) / 2.))
+                                .mr(px(m.diff_old_number_right - m.diff_revert_arrow_width / 2.))
+                                .flex_shrink_0()
+                                .rounded(px(3. * m.zoom))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.ghost_hovered))
+                                // Fleet's "»" is two thin chevrons, 9 x 10
+                                // (hunk-02): WEEP's drawing of them.
+                                .child(icon("weep/revert-change", m.icon_size, theme.text_primary))
+                                .tooltip(tooltip)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    revert.update(cx, |this, cx| this.revert_change(card, h, cx));
+                                }),
+                        )
+                    }
+                    _ => None,
+                };
                 let old_cell = div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_start()
-                    .pl(px(m.diff_old_text_x))
-                    .when_some(wash, |d, w| d.bg(w))
-                    .map(|d| match old {
-                        Some(side) => d
+                    .children(wash(true))
+                    .children(words(old.as_ref(), old_words, m.diff_old_text_x))
+                    // The text's inset as a spacer, not padding: padding
+                    // would add to the cell's flex basis and set the
+                    // separator 3.67 right of the card's middle (seen
+                    // against Fleet's `hunks` card).
+                    .child(div().w(px(m.diff_old_text_x)).flex_shrink_0())
+                    .map(|d| match (old, arrow) {
+                        (Some(side), Some(arrow)) => d.child(text(side)).child(arrow),
+                        (None, Some(arrow)) => d.child(div().flex_1()).child(arrow),
+                        (Some(side), None) => d
                             .child(text(side))
                             .child(number(side).mr(px(m.diff_old_number_right))),
-                        None => d.child(div().flex_1()).when(*changed, |d| {
-                            d.child(
-                                div()
-                                    .w(px(m.diff_number_width))
-                                    .mr(px(m.diff_old_number_right))
-                                    .flex()
-                                    .justify_end()
-                                    .text_color(theme.text_secondary)
-                                    .child("»"),
-                            )
-                        }),
+                        (None, None) => d,
                     });
                 // The change's checkbox on its first row, in the new side's
                 // number column (a deletion's empty new side too): it stages
-                // or unstages that change alone (the box's form is the
-                // ninth pass's; one per change rather than per row, estimate).
-                let hunk_box = match (*hunk, entry.is_some()) {
+                // or unstages that change alone; its tooltip "Add" (hunk-03).
+                let hunk_box = match (*hunk, entry.is_some() && !self.merging()) {
                     (Some(h), true) => {
                         let (state, _) = self.hunk_state(card, h);
                         Some(
@@ -1089,6 +1643,7 @@ impl DiffView {
                                 m,
                             )
                             .size(px(m.diff_checkbox))
+                            .tooltip(Tooltip::text("Add"))
                             .on_click(move |_, _, cx| {
                                 stage.update(cx, |this, cx| this.hunk_toggle(card, h, cx));
                             }),
@@ -1109,11 +1664,13 @@ impl DiffView {
                 let new_text =
                     |side: &Side| text(side).ml(px(m.diff_new_text_x - m.diff_new_number_right));
                 let new_cell = div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_start()
-                    .when_some(wash, |d, w| d.bg(w))
+                    .children(wash(false))
+                    .children(words(new.as_ref(), new_words, m.diff_new_text_x))
                     .map(|d| match (new, hunk_box) {
                         (Some(side), Some(b)) => d.child(column().child(b)).child(new_text(side)),
                         (Some(side), None) => d
@@ -1126,12 +1683,22 @@ impl DiffView {
                         (None, Some(b)) => d.child(column().child(b)),
                         (None, None) => d,
                     });
+                // A click on a change makes it the one `git/revert` reverts.
+                let change = look.as_ref().map(|l| l.change);
+                let focus = self.focus_handle.clone();
+                let current = cx.entity();
                 div()
                     .id(id)
                     .min_h(px(m.diff_row))
                     .flex_shrink_0()
                     .flex()
                     .items_stretch()
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        current.update(cx, |this, _| {
+                            this.docs.current = change.map(|c| (card, c));
+                        });
+                    })
                     .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                         let position = event.position;
                         let text = text_of.clone();
@@ -1153,33 +1720,28 @@ impl DiffView {
     }
 }
 
-/// The fold between unchanged runs: a 1 px zigzag across the row's middle
-/// (Fleet's wavy separator; its amplitude and period are estimates).
+/// The fold between unchanged runs: Fleet's wavy separator (M10 git pass, Linux
+/// at scale 2): a sine across the row's middle with a 20 px period and a
+/// 2.5 px amplitude, one device pixel thick, in `separator.default`.
 fn paint_wave(bounds: gpui::Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let step = px(4.);
-    let amplitude = px(1.5);
-    let thickness = px(1.);
+    const PERIOD: f32 = 20.;
+    const AMPLITUDE: f32 = 2.5;
     let mid = bounds.origin.y + bounds.size.height / 2.;
-    let right = bounds.origin.x + bounds.size.width;
-    let mut x = bounds.origin.x;
-    let mut up = true;
-    let mut top = Vec::new();
-    while x <= right {
-        top.push(point(x, if up { mid - amplitude } else { mid + amplitude }));
-        x += step;
-        up = !up;
+    let width = f32::from(bounds.size.width);
+    let at = |dx: f32| {
+        let phase = dx / PERIOD * std::f32::consts::TAU;
+        point(bounds.origin.x + px(dx), mid - px(AMPLITUDE * phase.sin()))
+    };
+    let mut path = gpui::PathBuilder::stroke(px(1. / window.scale_factor()));
+    path.move_to(at(0.));
+    let mut dx = 1.;
+    while dx <= width {
+        path.line_to(at(dx));
+        dx += 1.;
     }
-    if top.len() < 2 {
-        return;
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
-    let mut path = GpuiPath::new(top[0]);
-    for p in &top[1..] {
-        path.line_to(*p);
-    }
-    for p in top.iter().rev() {
-        path.line_to(point(p.x, p.y + thickness));
-    }
-    window.paint_path(path, color);
 }
 
 // ---- the tui skin ------------------------------------------------------------
@@ -1224,7 +1786,7 @@ impl DiffView {
             .flex_shrink_0()
             .flex()
             .whitespace_nowrap()
-            .when(self.is_changed_files(), |d| {
+            .when(self.is_changed_files() && !self.merging(), |d| {
                 d.child(
                     div()
                         .id("tui-diff-check-all")
@@ -1252,10 +1814,7 @@ impl DiffView {
         if cols >= 12 {
             for source in &self.sources {
                 starts.push(total + 1);
-                total += 1 + tui_box_rows(
-                    self.expanded.contains(&source.key),
-                    self.rows.get(&source.key),
-                );
+                total += 1 + self.tui_len(source);
             }
         }
         if let Some(ix) = self
@@ -1280,7 +1839,7 @@ impl DiffView {
             };
             let open = self.expanded.contains(&source.key);
             let rows = self.rows.get(&source.key);
-            let end = start + tui_box_rows(open, rows);
+            let end = start + self.tui_len(source);
             if end <= top || start > top + visible {
                 continue;
             }
@@ -1291,6 +1850,11 @@ impl DiffView {
         let shift = top - first.unwrap_or(top).min(top);
         div()
             .key_context("DiffView")
+            .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
+                if !this.revert_current(cx) {
+                    cx.propagate();
+                }
+            }))
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
@@ -1328,6 +1892,16 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// A file's box in rows with its frame: a conflict in three panes has
+    /// its own rows under a row of the panes' names.
+    fn tui_len(&self, source: &DiffSource) -> usize {
+        let open = self.expanded.contains(&source.key);
+        match self.merges.get(&source.key) {
+            Some(card) if open => 2 + card.rows_len() + 1,
+            _ => tui_box_rows(open, self.rows.get(&source.key)),
+        }
+    }
+
     /// One file's box, `cols` cells wide: two rows when closed.
     #[allow(clippy::too_many_arguments)]
     fn tui_box(
@@ -1350,6 +1924,7 @@ impl DiffView {
             .map(|e| status_text_color(e.status, theme))
             .unwrap_or(theme.text_primary);
         let (glyph, glyph_color) = skin::file_glyph(&source.title, theme);
+        let merge_card = self.merges.get(&source.key).filter(|_| open);
         let (adds, dels) = rows.map_or((0, 0), |rows| {
             rows.iter().fold((0, 0), |(a, d), row| match row {
                 DiffRow::Pair {
@@ -1401,7 +1976,7 @@ impl DiffView {
                     .clone()
                     .map(|f| span(format!("  {f}"), theme.text_tertiary)),
             )
-            .when(rows.is_some(), |d| {
+            .when(rows.is_some() && merge_card.is_none(), |d| {
                 d.child(span(format!("  +{adds}"), theme.git_added_text))
                     .child(span(format!(" -{dels}"), theme.git_deleted_text))
             })
@@ -1432,7 +2007,23 @@ impl DiffView {
                 }),
             );
         }
-        if let Some(entry) = source.entry.clone() {
+        if Self::is_conflict(source) {
+            let resolve = entity.clone();
+            buttons = buttons.child(gap()).child(
+                skin::button(
+                    ElementId::NamedInteger("tui-diff-mark-resolved".into(), ix as u64),
+                    "Mark Resolved",
+                    false,
+                    theme,
+                    cell,
+                )
+                .on_click(move |_, _, cx| {
+                    resolve.update(cx, |this, cx| {
+                        this.merge_act(ix, MergeAct::MarkResolved, cx)
+                    })
+                }),
+            );
+        } else if let Some(entry) = source.entry.clone() {
             let stage = entity.clone();
             let revert = entity.clone();
             let revert_entry = entry.clone();
@@ -1492,15 +2083,20 @@ impl DiffView {
             .to_string()
             .len()
             .max(3);
-        let (body, body_rows, split): (gpui::AnyElement, usize, bool) = match (open, rows) {
-            (false, _) => (div().into_any_element(), 0, false),
+        // The body, its rows, and the body columns of the rules between panes.
+        let (body, body_rows, rules): (gpui::AnyElement, usize, Vec<usize>) = match (open, rows) {
+            (true, _) if merge_card.is_some() => match merge_card {
+                Some(card) => self.tui_merge(ix, card, inner, cell, theme, cx),
+                None => (div().into_any_element(), 0, Vec::new()),
+            },
+            (false, _) => (div().into_any_element(), 0, Vec::new()),
             (true, None) => (
                 div()
                     .text_color(theme.text_tertiary)
                     .child("Loading…")
                     .into_any_element(),
                 1,
-                false,
+                Vec::new(),
             ),
             (true, Some(rows)) => (
                 div()
@@ -1511,10 +2107,10 @@ impl DiffView {
                     }))
                     .into_any_element(),
                 rows.len().max(1),
-                true,
+                vec![left],
             ),
         };
-        let box_rows = tui_box_rows(open, rows);
+        let box_rows = self.tui_len(source);
         debug_assert_eq!(box_rows, body_rows + 2);
         let color = theme.border;
         let m = *m;
@@ -1530,22 +2126,24 @@ impl DiffView {
             theme,
             m,
         )
-        .when(split, |d| {
+        .when(!rules.is_empty(), |d| {
             d.child(
                 canvas(
                     |_, _, _| (),
                     move |bounds: gpui::Bounds<Pixels>, _, window, _| {
-                        let x = f32::from(bounds.origin.x) + (1 + left) as f32 * cell.w;
                         let top = f32::from(bounds.origin.y);
-                        skin::paint_vline(
-                            window,
-                            x,
-                            top + cell.h / 2.,
-                            top + (box_rows - 1) as f32 * cell.h + cell.h / 2.,
-                            cell,
-                            color,
-                            &m,
-                        );
+                        for rule in &rules {
+                            let x = f32::from(bounds.origin.x) + (1 + rule) as f32 * cell.w;
+                            skin::paint_vline(
+                                window,
+                                x,
+                                top + cell.h / 2.,
+                                top + (box_rows - 1) as f32 * cell.h + cell.h / 2.,
+                                cell,
+                                color,
+                                &m,
+                            );
+                        }
                     },
                 )
                 .absolute()
@@ -1617,18 +2215,13 @@ impl DiffView {
             DiffRow::Pair {
                 old,
                 new,
-                changed,
                 hunk,
+                look,
+                ..
             } => {
-                let wash: Option<Hsla> = if !changed {
-                    None
-                } else if new.is_some() && old.is_some() {
-                    Some(theme.diff_modified_bg)
-                } else if new.is_some() {
-                    Some(theme.diff_added_bg)
-                } else {
-                    Some(theme.diff_deleted_bg)
-                };
+                // The change's wash on whole cells, its changed words as
+                // the cells' background over it.
+                let wash: Option<Hsla> = look.as_ref().map(|l| l.tone.wash(theme));
                 let number = |side: &Side| {
                     div()
                         .w(cell.cols(digits))
@@ -1638,22 +2231,63 @@ impl DiffView {
                         .into_any_element()
                 };
                 // The number column, then the text after a blank cell.
-                let side = |column: gpui::AnyElement, side: Option<&Side>| {
+                let side = |column: gpui::AnyElement,
+                            side: Option<&Side>,
+                            words: &[(std::ops::Range<usize>, Tone)]| {
                     div()
                         .flex()
                         .child(column)
                         .when_some(side, |d, side| {
+                            let runs = word_runs(&side.runs, words, theme);
                             d.child(div().w(px(cell.w)).flex_shrink_0()).child(
-                                div().text_color(theme.editor_text).child(
-                                    StyledText::new(side.text.clone()).with_runs(side.runs.clone()),
-                                ),
+                                div()
+                                    .text_color(theme.editor_text)
+                                    .child(StyledText::new(side.text.clone()).with_runs(runs)),
                             )
                         })
                         .into_any_element()
                 };
+                let no_words = Vec::new();
+                let (old_words, new_words) = look
+                    .as_ref()
+                    .map_or((&no_words, &no_words), |l| (&l.old_words, &l.new_words));
+                // The change's "»" in place of the old side's number on its
+                // first row: it reverts the change in the document.
+                let arrow = match (*hunk, self.revertable(card)) {
+                    (Some(h), true) => {
+                        let revert = cx.entity();
+                        Some(
+                            div()
+                                .w(cell.cols(digits))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger(
+                                            format!("tui-diff-revert-{card}").into(),
+                                            r as u64,
+                                        ))
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .text_color(theme.text_primary)
+                                        .hover(|s| s.bg(theme.list_bg_hovered))
+                                        .on_click(move |_, _, cx| {
+                                            revert.update(cx, |this, cx| {
+                                                this.revert_change(card, h, cx)
+                                            })
+                                        })
+                                        .child("»"),
+                                )
+                                .into_any_element(),
+                        )
+                    }
+                    _ => None,
+                };
                 // The change's mark (`[x]`, `[-]`, `[ ]`) in place of the new
                 // side's number on its first row: it stages the change alone.
-                let mark = match (*hunk, self.sources[card].entry.is_some()) {
+                let boxes = self.sources[card].entry.is_some() && !self.merging();
+                let mark = match (*hunk, boxes) {
                     (Some(h), true) => {
                         let label = match self.hunk_state(card, h).0 {
                             CheckState::All => "[x]",
@@ -1689,10 +2323,14 @@ impl DiffView {
                     }
                     _ => None,
                 };
-                let old_side = old.as_ref().map(|s| side(number(s), Some(s)));
+                let old_side = match (old.as_ref(), arrow) {
+                    (s, Some(arrow)) => Some(side(arrow, s, old_words)),
+                    (Some(s), None) => Some(side(number(s), Some(s), old_words)),
+                    (None, None) => None,
+                };
                 let new_side = match (new.as_ref(), mark) {
-                    (s, Some(mark)) => Some(side(mark, s)),
-                    (Some(s), None) => Some(side(number(s), Some(s))),
+                    (s, Some(mark)) => Some(side(mark, s, new_words)),
+                    (Some(s), None) => Some(side(number(s), Some(s), new_words)),
                     (None, None) => None,
                 };
                 let text_of = new
@@ -1722,6 +2360,46 @@ impl DiffView {
     }
 }
 
+/// A side's text runs with the changed words' background (the tui skin,
+/// where a word is a run of whole cells): each run split at the words' ends.
+fn word_runs(
+    runs: &[TextRun],
+    words: &[(std::ops::Range<usize>, Tone)],
+    theme: &Theme,
+) -> Vec<TextRun> {
+    if words.is_empty() {
+        return runs.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    for run in runs {
+        let end = at + run.len;
+        let mut cuts: Vec<usize> = words
+            .iter()
+            .flat_map(|(r, _)| [r.start, r.end])
+            .filter(|&b| b > at && b < end)
+            .collect();
+        cuts.push(end);
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut from = at;
+        for cut in cuts {
+            let tone = words
+                .iter()
+                .find(|(r, _)| r.start <= from && from < r.end)
+                .map(|(_, tone)| *tone);
+            out.push(TextRun {
+                len: cut - from,
+                background_color: tone.map(|t| t.word(theme)).or(run.background_color),
+                ..run.clone()
+            });
+            from = cut;
+        }
+        at = end;
+    }
+    out
+}
+
 /// A file's box in the tui skin, in rows with its frame: two when closed,
 /// one row inside while its diff loads, else one per diff row.
 fn tui_box_rows(open: bool, rows: Option<&Vec<DiffRow>>) -> usize {
@@ -1748,6 +2426,38 @@ mod tests {
         // New (untracked, added) or deleted: none at all.
         assert_eq!(both(None, Some("brand new\n")), (false, false));
         assert_eq!(both(Some("old\n"), None), (false, false));
+    }
+
+    /// Fleet's hunk-01: `3;` against `333; // changed`, both modified words;
+    /// a change on one side only has no words.
+    #[test]
+    fn a_changes_words_by_row() {
+        let (old, new) = change_words(&["    let v3 = 3;"], &["    let v3 = 333; // changed"]);
+        assert_eq!(old, vec![vec![(13..15, Tone::Modified)]]);
+        assert_eq!(new, vec![vec![(13..28, Tone::Modified)]]);
+        let (old, new) = change_words(&[], &["a", "b"]);
+        assert!(old.is_empty());
+        assert_eq!(new, vec![Vec::new(), Vec::new()]);
+    }
+
+    /// Fleet's `hunks` card: four rows after a change, three before one,
+    /// the first and last rows always.
+    #[test]
+    fn keeps_fleets_context() {
+        // 30 rows, row 9 changed.
+        let mut ops: Vec<LineOp> = (0..30).map(|i| LineOp::Keep(i, i)).collect();
+        ops[9] = LineOp::Remove(9);
+        let rows = build_rows(&ops, |_| (None, None));
+        let kinds: Vec<&str> = rows
+            .iter()
+            .map(|r| match r {
+                DiffRow::Collapsed(_) => "~",
+                DiffRow::Pair { changed: true, .. } => "x",
+                DiffRow::Pair { .. } => ".",
+            })
+            .collect();
+        // 0, fold (1-5), 6 7 8, x, 10 11 12 13, fold (14-28), 29.
+        assert_eq!(kinds.concat(), ".~...x....~.");
     }
 
     /// The rows number each run of changes on its first row, in the order
