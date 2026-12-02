@@ -18,17 +18,94 @@
 //! focus leaving the editor or another tab or split; its document's changes
 //! are then sent. It also ends when the server stops or the file is
 //! another to it ([`held_ended`]).
+//!
+//! Between F2 and the server's answer to `prepareRename` (a few ms when the
+//! server is idle, seconds when it is busy) the keys typed in the editor are
+//! held, not typed into the document ([`Held`]): Fleet types them into the
+//! word and opens its rename on the word with them in it, so what was typed
+//! becomes the new name. Here they are typed into the name once the rename
+//! opens, Enter after them asks for it, Backspace takes back the last one,
+//! Escape gives up; a refusal drops them, which its message says. The wait
+//! is bounded ([`RENAME_WAIT`]): past it the rename is given up, said so,
+//! and the keys are the editor's again.
 
 use super::*;
 use crate::editor::rename::RenameEvent;
-use gpui::{Global, Subscription, WeakEntity};
+use gpui::{Global, Keystroke, Subscription, WeakEntity};
 use weep_lsp::lsp_types::request::DocumentHighlightRequest;
+
+/// How long the keys typed after F2 are held for the server's answer
+/// (estimate: rust-analyzer answers `prepareRename` in under 10 ms when idle,
+/// measured; the walk saw about 2 s while it was busy).
+const RENAME_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct State {
     /// How often `rename` was asked for: only the last answer opens it.
     asked: u64,
     open: Option<Open>,
+    /// The keys typed while `prepareRename` is on its way.
+    held: Option<Held>,
+}
+
+/// The keys typed between F2 and the rename opening, kept from the document.
+struct Held {
+    /// The `asked` number it waits for.
+    number: u64,
+    editor: WeakEntity<EditorView>,
+    typed: String,
+    enter: bool,
+    _keys: Subscription,
+    _bound: Task<()>,
+}
+
+/// What a key typed while the rename waits for the server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeldKey {
+    /// Text, typed into the name once it opens.
+    Text(String),
+    /// Backspace: the last char held taken back.
+    Erase,
+    /// Enter: the rename asked for once the name is typed.
+    Enter,
+    /// Escape: the rename given up.
+    Escape,
+    /// Anything else (the caret keys, chords): dropped, so nothing moves
+    /// or changes under the rename about to open.
+    Other,
+}
+
+fn held_key(k: &Keystroke) -> HeldKey {
+    let m = &k.modifiers;
+    let chord = m.control || m.alt || m.platform || m.function;
+    match k.key.as_str() {
+        _ if chord => HeldKey::Other,
+        "escape" => HeldKey::Escape,
+        "enter" if !m.shift => HeldKey::Enter,
+        "backspace" => HeldKey::Erase,
+        _ => match &k.key_char {
+            Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                HeldKey::Text(text.clone())
+            }
+            _ => HeldKey::Other,
+        },
+    }
+}
+
+/// `key` applied to what is held; `false` when it gives the rename up.
+fn hold(typed: &mut String, enter: &mut bool, key: HeldKey) -> bool {
+    match key {
+        HeldKey::Escape => return false,
+        // Once Enter is in, the name is complete.
+        _ if *enter => {}
+        HeldKey::Text(text) => typed.push_str(&text),
+        HeldKey::Erase => {
+            typed.pop();
+        }
+        HeldKey::Enter => *enter = true,
+        HeldKey::Other => {}
+    }
+    true
 }
 
 /// What a rename is of: a position in a text its server has.
@@ -272,6 +349,7 @@ impl Workspace {
         };
         self.smart.rename.asked += 1;
         let number = self.smart.rename.asked;
+        self.hold_keys(number, &target.editor, cx);
         self.request::<PrepareRenameRequest>(
             located.server,
             lsp::TextDocumentPositionParams {
@@ -312,6 +390,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The keys held for this answer: typed into the name, or dropped
+        // with the refusal.
+        let held = self.smart.rename.held.take_if(|h| h.number == number);
         let newest = number == self.smart.rename.asked;
         let free = self.free_to_rename(&target.editor, window, cx);
         let now = self.sent_text(&target.path, cx);
@@ -366,7 +447,98 @@ impl Workspace {
             _subscriptions: subscriptions,
         });
         self.request_rename_entries(chars, cx);
+        if let Some(held) = held.filter(|h| !h.typed.is_empty() || h.enter) {
+            let editor = self
+                .smart
+                .rename
+                .open
+                .as_ref()
+                .map(|o| o.target.editor.clone());
+            if let Some(editor) = editor {
+                editor.update(cx, |e, cx| {
+                    e.type_into_rename(&held.typed, held.enter, window, cx)
+                });
+            }
+        }
         cx.notify();
+    }
+
+    /// From F2 to the answer, the keys typed in `editor` are held
+    /// ([`Held`]), for [`RENAME_WAIT`] at most.
+    fn hold_keys(&mut self, number: u64, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let workspace = cx.weak_entity();
+        let handle = self.window;
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle {
+                return;
+            }
+            let held = workspace
+                .update(cx, |this, cx| {
+                    this.held_keystroke(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false);
+            if held {
+                cx.stop_propagation();
+            }
+        });
+        let bound = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RENAME_WAIT).await;
+            let _ = this.update(cx, |this, cx| this.rename_wait_over(number, cx));
+        });
+        self.smart.rename.held = Some(Held {
+            number,
+            editor: editor.downgrade(),
+            typed: String::new(),
+            enter: false,
+            _keys: keys,
+            _bound: bound,
+        });
+    }
+
+    /// A key while the rename waits: held when its editor has the focus
+    /// (`true`); with the focus gone the wait ends and keys go on as usual.
+    fn held_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(held) = self.smart.rename.held.as_mut() else {
+            return false;
+        };
+        let focused = held
+            .editor
+            .upgrade()
+            .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(window));
+        if !focused {
+            self.smart.rename.held = None;
+            return false;
+        }
+        if !hold(&mut held.typed, &mut held.enter, held_key(keystroke)) {
+            // Escape: its answer opens nothing.
+            self.smart.rename.held = None;
+            self.smart.rename.asked += 1;
+        }
+        true
+    }
+
+    /// The server has not answered within [`RENAME_WAIT`]: the rename is
+    /// given up (a late answer opens nothing), what was held dropped.
+    fn rename_wait_over(&mut self, number: u64, cx: &mut Context<Self>) {
+        if self
+            .smart
+            .rename
+            .held
+            .take_if(|h| h.number == number)
+            .is_none()
+        {
+            return;
+        }
+        if self.smart.rename.asked == number {
+            self.smart.rename.asked += 1;
+        }
+        let message = "Not renamed: the language server did not answer in time";
+        self.notify(Level::Info, "Rename", Some(message.into()), cx);
     }
 
     /// What the editor of the running rename says.
@@ -735,5 +907,57 @@ mod tests {
         assert_eq!(refused.unwrap_err(), "Invalid name");
         assert!(edit_of(Ok(Value::Null)).is_err());
         assert!(edit_of(Ok(json!("?"))).is_err());
+    }
+
+    fn stroke(key: &str, key_char: Option<&str>, mods: gpui::Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers: mods,
+            key: key.into(),
+            key_char: key_char.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn keys_typed_before_the_rename_opens_are_held_for_its_name() {
+        let none = gpui::Modifiers::default();
+        let shift = gpui::Modifiers::shift();
+        let ctrl = gpui::Modifiers::control();
+        assert_eq!(
+            held_key(&stroke("a", Some("a"), none)),
+            HeldKey::Text("a".into())
+        );
+        assert_eq!(
+            held_key(&stroke("a", Some("A"), shift)),
+            HeldKey::Text("A".into())
+        );
+        assert_eq!(
+            held_key(&stroke("space", Some(" "), none)),
+            HeldKey::Text(" ".into())
+        );
+        assert_eq!(held_key(&stroke("enter", None, none)), HeldKey::Enter);
+        assert_eq!(held_key(&stroke("backspace", None, none)), HeldKey::Erase);
+        assert_eq!(held_key(&stroke("escape", None, none)), HeldKey::Escape);
+        // Ctrl+A (the walk: it selected the whole file) and the caret keys
+        // move nothing under the rename about to open.
+        assert_eq!(held_key(&stroke("a", None, ctrl)), HeldKey::Other);
+        assert_eq!(held_key(&stroke("left", None, none)), HeldKey::Other);
+        assert_eq!(held_key(&stroke("tab", Some("\t"), none)), HeldKey::Other);
+        assert_eq!(held_key(&stroke("enter", None, shift)), HeldKey::Other);
+
+        let (mut typed, mut enter) = (String::new(), false);
+        for key in ["N", "e", "x"] {
+            assert!(hold(&mut typed, &mut enter, HeldKey::Text(key.into())));
+        }
+        assert!(hold(&mut typed, &mut enter, HeldKey::Erase));
+        assert!(hold(&mut typed, &mut enter, HeldKey::Other));
+        assert!(hold(&mut typed, &mut enter, HeldKey::Text("w".into())));
+        assert!(hold(&mut typed, &mut enter, HeldKey::Enter));
+        // After Enter the name is complete.
+        assert!(hold(&mut typed, &mut enter, HeldKey::Text("z".into())));
+        assert_eq!((typed.as_str(), enter), ("New", true));
+        assert!(!hold(&mut typed, &mut enter, HeldKey::Escape));
+        let (mut typed, mut enter) = (String::new(), false);
+        assert!(hold(&mut typed, &mut enter, HeldKey::Erase));
+        assert_eq!(typed, "");
     }
 }

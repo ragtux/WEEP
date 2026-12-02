@@ -271,6 +271,28 @@ impl EditorView {
         cx.notify();
     }
 
+    /// The keys typed between F2 and the rename opening, which the
+    /// workspace held: typed into the name now as they would have been
+    /// (over the name when it opened selected), then Enter when one came.
+    pub fn type_into_rename(
+        &mut self,
+        typed: &str,
+        enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for c in typed.chars() {
+            if !self.live_rename(cx) {
+                return;
+            }
+            let mut buf = [0u8; 4];
+            self.replace_text_in_range(None, c.encode_utf8(&mut buf), window, cx);
+        }
+        if enter {
+            self.rename_enter(cx);
+        }
+    }
+
     /// Enter: the rename is asked for, or ends when the name is the old one.
     fn rename_enter(&mut self, cx: &mut Context<Self>) {
         if !self.live_rename(cx) {

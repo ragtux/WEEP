@@ -4039,7 +4039,7 @@ run tabs) and the light theme for a sample.
 
 **Open**, most harmful first:
 
-1. F2 shows the rename about 2 s later (rust-analyzer's answer); keys typed before it lands go
+1. *(Settled: "Leftovers: fixes after the walk".)* F2 shows the rename about 2 s later (rust-analyzer's answer); keys typed before it lands go
    to the document as plain typing (Ctrl+A then selects the file). Older than the branch.
 2. A click on the sliver of a part row at the terminal's top edge (y ≈ 507 here, just under the
    tab row) left no view taking the keys: what was typed next went nowhere. Cause not found.
@@ -4255,3 +4255,32 @@ Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP)
   `second` window in the page's place. "Add Rust Toolchain..." (`workspace/toolchains.rs`)
   should use the same prompt (a folder with completion is what it asks for); it is left as it
   is.
+
+## Leftovers: fixes after the walk (walk-fixes; Linux, `xprobe.py` displays 124 and 224, scale 2, 2026-12-02)
+
+The walk's six open entries, worst first. Fleet 1.48 seen through `xprobe.py`'s sandbox; the
+server's timing read off a stand-in `rust-analyzer` that logs every LSP message with a timestamp
+and can hold the answer to `prepareRename` back (in Fleet's scratch cache for Fleet, first on
+`PATH` for WEEP). Shots in the session's scratch, `walk-fixes-lane/shots/`.
+
+**1. F2, and the keys typed before the rename opens.** Where the time goes: WEEP sends
+`prepareRename` 6-8 ms after F2 (the pending `didChange` flushed first) and rust-analyzer
+answered in under 1 ms when idle, also right after an edit; `documentHighlight` follows the
+answer by 12 ms. None of the two seconds is WEEP's: they are the server's while it is busy (the
+walk had cargo builds and a debug session going). Fleet, with its server held back 3 s: the
+keys typed meanwhile go into the document at the caret (`RecAord`), and the rename then opens
+on the whole word with them in it ("Renaming 'Record'" over `RecAbcord`), so what was typed
+ends up in the new name; on `u32` (refused: "No references found at position") the typing stayed
+in the file and nothing said why. WEEP now holds the keys from F2 to the answer instead of typing
+them into the document (a keystroke interceptor, `workspace/smart/rename.rs` `Held`): text is
+typed into the name once the rename opens (over the name when `rename.selectOnRename` selects
+it), Enter after it asks for the rename, Backspace takes the last char back, Escape gives up,
+anything else (Ctrl+A, the caret keys, chords) is dropped; focus leaving the editor ends the hold.
+A refusal drops them, and its "Nothing to rename here" says so; the hold lasts 3 s at most
+(`RENAME_WAIT`, an estimate), after which "Not renamed: the language server did not answer in
+time" shows, a late answer opens nothing and keys are the editor's again. Seen with the server
+held 2 s: F2, `Entry` typed at once, then the rename opened with `Entry` and Enter renamed all
+six; F2, `Item` and Enter all typed before the answer renamed all six (read back from disk); F2
+on `pub` with `zz` typed: the notification, nothing typed, the next key typed as usual; held 5 s:
+the bound's message at 3 s and nothing opened at 5 s. Fleet types the early keys into the file
+first, which a refusal leaves there; WEEP does not, by the walk's rule.
