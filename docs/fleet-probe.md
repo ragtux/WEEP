@@ -4050,7 +4050,7 @@ run tabs) and the light theme for a sample.
    pixel scroll).
 5. *(Settled: "Leftovers: fixes after the walk".)* A `workingDir` the run cannot enter (`$PROJECT_DIR$/sub`: WEEP expands no macros) says "Could
    not start: No such file or directory (os error 2)" without naming the folder. Older.
-6. Looks: a debug tab's Stop and Rerun buttons cover its command line in a narrow panel; the
+6. *(Settled, as Fleet's: "Leftovers: fixes after the walk".)* Looks: a debug tab's Stop and Rerun buttons cover its command line in a narrow panel; the
    Markdown layout button sits over the text's last column when the preview is hidden.
 
 Not walked: Alt+click (openbox takes it), the middle button, `less --mouse`,
@@ -4351,3 +4351,18 @@ missing program; WEEP now says "Could not start: the working directory /…/nope
 exist" (or "is not a folder"), naming it, and keeps the OS's words for every other failure
 (`process::spawn_error`). Not settled here: what Fleet does with `$USER_HOME$` when no home is
 known (WEEP leaves it as written).
+
+**6. Looks: left as they are, because Fleet draws them the same.** A run tab's buttons in Fleet
+1.48 sit over the command line's end on their own boxed background, and the command line runs
+on under them and shows again past them (`margs`, whose expanded command line is longer than
+the panel: `…project` under the rerun button, `-` after it); while a row runs, Stop and Rerun
+are one boxed group at the same place (`long`). WEEP's debug tab in the walk's shot is that
+form. The Markdown layout button with the preview hidden: Fleet soft-wraps the text at the
+editor's edge, not before the button, and an unbreakable line's row runs under the button,
+which covers the last columns with its own background (`…qrstuvw` under it, a 300-letter line).
+WEEP's button over the text's last column is that form.
+
+Left after this lane: the 3 s hold before a rename is given up (`RENAME_WAIT`) and the folder
+messages' words are estimates; Fleet's preview could not be seen offline, so where a cross-file
+heading lands in it is the brief's form; `$USER_HOME$` without a known home stays as written
+(not seen in Fleet).
