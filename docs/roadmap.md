@@ -1,13 +1,42 @@
-# Roadmap: WEEP as a Fleet clone
+# Roadmap: a Fleet base, then the JetBrains IDEs' tools
 
-WEEP's first goal is a faithful clone of JetBrains Fleet 1.48 as it behaves
-**without Smart Mode**: the shell, the editor, Files, Search, Goto, Git,
-Terminal, Run, Settings, themes and keymaps. Smart Mode features (completion,
-navigation, refactorings, debugging) come after, fed by LSP and DAP servers
-instead of Fleet's IntelliJ backend. Collaboration, remote workspaces, the
-JetBrains account, AI and telemetry are out of scope.
+Revised 2026-12-02. WEEP has one goal in two phases.
 
-"Faithful" is measured, not felt. Every milestone below ends when:
+**The goal.** One native program a developer can stay in for many languages:
+Fleet's editor and frame, with the tools the other JetBrains IDEs give each
+language added to it, so that the work RustRover, CLion, GoLand, PyCharm,
+WebStorm, IntelliJ IDEA, Rider and DataGrip are each opened for can be done
+in one window.
+
+**Phase 1, the Fleet base (M0 to M8, built).** A faithful clone of JetBrains
+Fleet 1.48: the shell, the editor, Files, Search, Goto, Git, Terminal, Run,
+Settings, themes and keymaps, then Smart Mode and the debugger fed by LSP and
+DAP servers instead of Fleet's IntelliJ backend. Fleet stays the reference
+for every surface Fleet has.
+
+**Phase 2, the IDEs' tools (M9 onward).** What the IDEs have and Fleet lacks,
+taken one language at a time and rebuilt on open servers and tools. M9 (the
+Rust tools, from a probe of RustRover) was the first of these and set the
+method. "Phase 2" below holds the rules, what the IDEs share, and the order.
+
+Collaboration, remote workspaces, the JetBrains account, AI and telemetry are
+out of scope in both phases.
+
+## What stays simple
+
+Fleet's own aim was this one: a light editor that opens at once on a folder
+and becomes an IDE, for whatever language is in it, when Smart Mode goes on.
+Fleet 1.48 already names settings keys for Python, Go, Java, Node.js, PHP,
+.NET and clangd. So phase 2 carries on what Fleet set out to do. What made
+Fleet simple was never a short feature list. It was that the tools stay out
+of sight until asked for, and that there is no project model, no wizard and
+no settings tree per language. Phase 2 keeps that, and "Rules of admission"
+below makes it checkable: with no file of a language in the workspace, WEEP
+looks and costs exactly what the Fleet base does.
+
+## How "done" is measured
+
+In phase 1 "faithful" is measured, not felt. A milestone ends when:
 
 - the probe scenes for its surfaces pass `tools/fleet-probe/compare.py`
   (edges within 1 logical px of Fleet, colours exactly the theme's values),
@@ -16,6 +45,9 @@ JetBrains account, AI and telemetry are out of scope.
 - `docs/fleet-probe.md` records where each new constant came from.
 
 `docs/probe-plan.md` describes the probes and harnesses this depends on.
+
+A phase 2 surface has no Fleet to be measured against, so its test is
+another one ("When a phase 2 milestone ends", below).
 
 ## Where the numbers come from
 
@@ -65,7 +97,7 @@ Kept short on purpose; everything not listed here follows Fleet.
 - **No JVM, no telemetry, no account.** Nothing phones home; nothing needs a
   login.
 
-## Milestones
+## Built so far: the Fleet base (M0 to M8) and M9
 
 Sizes: S is a day or two, M a week, L a few weeks, XL longer.
 
@@ -727,11 +759,408 @@ value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
 (the two lldb tests above); adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
+### M9 Rust tools (L; the first of phase 2; built 2026-12-01 and 02, not against Fleet)
+
+Fleet has none of this. The features come from a probe of JetBrains RustRover
+2026.3.1.1 (outside the repo, `../rust-rover-probe/`), rebuilt on what
+rust-analyzer, lldb-dap and cargo give: RustRover's own engine and debugger
+front end are not used and nothing of it is copied. `docs/rust-tools.md` is
+the milestone's record: the sources, the decisions, each lane's status, what
+was seen on a screen and what is left. Built in two phases by six agents split
+by file ownership: the gpui-free libraries first, then the app over a skeleton
+of shared types, as M8 was. Every form, word and colour of the new surfaces is
+an estimate (`docs/fleet-probe.md`, the M9 sections), made from pieces already
+measured against Fleet. An id Fleet lacks is WEEP's own: an action under
+`weep/`, a settings key under `weep.` (the table is in `docs/rust-tools.md`).
+
+- Done, in the editor: a line's worst problem at its end
+  (`weep.editor.showInlineProblems`) and the related spans of a diagnostic
+  labelled ("value moved here"), rust-analyzer's echo hints left out so an
+  error counts once; gutter marks for implemented, implementing and recursive
+  items (`weep.editor.showGutterMarks`); coverage stripes
+  (`weep.coverage.showInGutter`); the macro expansion popup
+  (`weep/expand-macro`).
+- Done, tools: Tests (`weep-run::testing`: libtest's JSON on a stable
+  toolchain through a runner helper, text as the fallback, nextest; the tree,
+  rerun failed, `run/test/show-comparison-failure` as a diff tab, debug a
+  test); Call Hierarchy; Cargo (`weep-cargo`: packages, targets, features as
+  check boxes written to `rust-analyzer.cargo.features`); Coverage (through
+  `cargo llvm-cov` or the bare llvm tools, a table per file); Memory,
+  Disassembly and Parallel Stacks beside the Debug tool; data breakpoints in
+  the Breakpoints tool.
+- Done, elsewhere: the linter's status and menu in the status bar (check or
+  Clippy, run, cancel; a settings change reaches the running server without a
+  restart); "Apply fix" rows under the compiler's machine-applicable
+  suggestions in a cargo run's output; `Cargo.toml` help (`weep-crates`:
+  version hints, outdated warnings with a fix, completion of names, versions,
+  features and keys, from cargo's local cache alone unless
+  `weep.cargo.registryLookups` is on); a step filter for the standard library
+  and dependencies.
+- Fixed on the way, from M8: the panic breakpoint and the pointer summaries
+  under nixpkgs' lldb-dap (both of M8's failing lldb tests pass), the first
+  stop's stale thread list, another frame's variables shown after selecting a
+  frame.
+
+Left for later: what each lane lists under "Left" in `docs/rust-tools.md`;
+the cargo feature keys are global while the choice is per workspace (WEEP has
+no per-workspace settings file); a cargo run row's output now passes through
+cargo's JSON messages and is not compared with Fleet's run tab again; light
+theme, macOS and Windows unseen; out of scope by design: borrow and type
+errors while typing, Change Signature, full Rust expression evaluation, the
+profiler.
+
+## Phase 2: the IDEs' tools
+
+### The fact that sorts everything
+
+The JetBrains IDEs are one program, the IntelliJ Platform, with a language
+plugin and a customization plugin each. Read off the installs on 2026-12-02
+(bundled plugin folders; eight IDEs on build 263: CLion, DataGrip, GoLand,
+IntelliJ IDEA, PyCharm, Rider, RustRover, WebStorm):
+
+- **48 plugins are in all eight.** Among them the platform's own tools
+  (`platform-structureView`, `-problemView`, `-bookmarks`, `-todo`,
+  `-recentFiles`, `-navbar`, `-testRunner`, `-execution-serviceView`, `-vcs`,
+  `-tasks`, `-structuralSearch`, `-ssh`), `vcs-git`, `terminal`,
+  `DatabaseTools` with `grid-plugin`, `profiler-asyncOne`, `textmate`,
+  `json`, `yaml`, `xml`, `markdown`.
+- **The web stack is in seven of the eight** (JavaScript and its debugger,
+  CSS, HTML, ESLint, React, the HTTP client, Docker, GitHub and GitLab), and
+  in six Node.js, Vue, Tailwind, Prettier and Vite. DataGrip leaves all of
+  them out, GoLand the second group.
+- **What is one IDE's own is small or far off.** RustRover: its
+  customization plugin alone. GoLand 8 plugins, PyCharm 9, WebStorm 8,
+  DataGrip 8, CLion 25 (clangd, the test frameworks, CMake's neighbours,
+  embedded boards), Rider 38 (the .NET front end, game engines, profilers),
+  IntelliJ IDEA 57 (Kotlin, Gradle, Maven, JUnit, then mostly Spring and
+  Jakarta EE).
+
+The same installs' descriptors were then compared id by id (the platform
+diff, `../jetbrains-probe/platform/reports/00-platform-diff.md`; read, never
+run, and no class file opened):
+
+- **The frame is shared, what runs is not.** Of 5,190 action ids, 2,739 are
+  in all eight; of 409 settings pages, 106; of 59 status bar items, 34. But
+  of 130 run configuration types 4 are, of 42 breakpoint types 1, of 2,905
+  inspections 171.
+- **Three slots recur for every language:** a tool window for its build tool
+  or package manager (Cargo, make, Gradle, NuGet, Python Packages, Vcpkg), a
+  status bar item for its toolchain or engine, and one for its checker.
+- **The IDEs run language servers and debug adapters themselves** where
+  JetBrains has no engine of its own to prefer. By the names of the
+  registering classes: the TypeScript server in seven of eight, Tailwind and
+  Vue in six, Pyright, Pyrefly, Ruff, ty and Zuban in PyCharm, and debugpy
+  over DAP in PyCharm with launch providers for pytest, unittest, tox,
+  Django, Flask and FastAPI. Rust, Go, Java, Kotlin, C# and C++ show none.
+- **The IDEs overlap more than their names say.** CLion bundles the Rust
+  plugin and the Python plugin whole.
+
+So "covering the IDEs" is two kinds of work. A **common layer**, built once
+and for every language, and a **language pack** per language, which is small
+where an open server, debug adapter and test runner exist. And as M9 found
+for Rust: the IDEs' language support runs on JetBrains' own engines, not on
+LSP or DAP, so nothing is ported. Each feature is rebuilt on what WEEP's
+servers and the language's own tools give, and what needs the engine is out.
+
+### Rules of admission
+
+A feature from an IDE comes in when it passes all of these.
+
+1. **Fleet first.** Where Fleet 1.48 has the feature, the form, the action id
+   or the settings key, WEEP takes Fleet's. That reaches further than phase 1
+   used: Fleet names `python.*`, `go.*`, `java.*`, `nodejs.*`, `php.*`,
+   `dotnet.*`, `lsp.clangd.*`, `toolchains`, `docker/*` and 26 `dotnet/*`
+   actions (`tools/fleet-probe/out/`). Only what Fleet lacks is WEEP's own,
+   under `weep/` and `weep.`.
+2. **Common before particular.** A tool every IDE has is built once, without
+   a language's name in it. A pack supplies data to it.
+3. **Open data only.** It is built on LSP, DAP, or the language's own tools
+   (the test runner's machine output, the build tool's metadata). What needs
+   a JetBrains engine is out, and the pack's document says so.
+4. **Quiet until needed.** Nothing of a language shows (no tool, menu row,
+   status bar item, settings page or gutter mark) until the workspace holds a
+   file of it. No server starts before Smart Mode is on, no other process
+   before the user asks, nothing goes to the network unless a `weep.` key
+   turns it on, and WEEP downloads no server or adapter by itself: it finds
+   what is installed and says what is missing. Beside the line that installs
+   it, WEEP may offer to run that install into a folder of its own; it does
+   so only on the user's click, once per server, and never updates one
+   unasked (decided 2026-12-02, for the web servers, which no machine has by
+   default).
+5. **Fleet's forms, not the IDE's.** No project model: a folder is opened. No
+   wizard and no tree of modal dialogs. What an IDE asks in a dialog is a
+   JSON file in Fleet's format (as `run.json` is), a list in the Goto frame,
+   a panel between lines, or a tool in a panel with Fleet's empty state. One
+   Settings tool, a page per language only while that language is present.
+6. **Behaviour from the probe, looks from Fleet.** A probe of an IDE says
+   what a feature does: its defaults, its command lines, what is drawn where.
+   Its sizes, colours, words and pictures are not taken. The surface is made
+   of pieces already measured against Fleet, and each new constant is listed
+   as an estimate in `docs/fleet-probe.md`.
+7. **Both skins**, as now.
+8. **No plugin system.** Packs are built in. A pack is data wherever it can
+   be, so a language is not a milestone of new app code.
+
+### What the IDEs share, and its form in WEEP
+
+The platform's concepts, each with the Fleet form that carries it. "Have"
+means built; "Rust" means built for Rust alone and to be made common.
+
+| In every IDE | Fleet's form in WEEP | Status |
+| --- | --- | --- |
+| Tool windows on three sides | Panels as islands with tool tabs and the `+` chooser | Have |
+| Project view | Files | Have |
+| Search Everywhere (files, symbols, actions, text) | Goto with its four tabs | Have; run configurations and Git's commits and branches, in every IDE's, are missing |
+| Find in Files | Text Search, the Search tool | Have |
+| Commit, the Git log, annotate, diff | Git, History, blame, Changed Files | Have; stash, branches and a three-way merge left |
+| Run configurations, the run widget, gutter run icons | `.fleet/run.json`, Run & Debug, the gutter | Have; types beyond `command` and `cargo` come with their packs |
+| The debugger's tool window | Debug, Breakpoints, Debugger Console over DAP | Have |
+| Inspections and Alt+Enter | Diagnostics in the problems widget, quick fixes | Have |
+| Completion, parameter info, quick documentation, inlay hints, code vision | Smart Mode over LSP | Have |
+| Navigation bar | The status bar's symbol crumbs | Have |
+| Status bar: position, line ending, encoding, branch, read-only, indent | The status bar | Have but the read-only mark; the indent to check |
+| Status bar, per language: the toolchain, the checker | The linter's item | Rust (the checker); the toolchain's missing |
+| Code vision: the author from VCS | A code vision row from blame | Missing |
+| The test runner's tree | The Tests tool | Rust |
+| Coverage | The Coverage tool, gutter stripes | Rust |
+| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Rust |
+| Help in the dependency manifest | `Cargo.toml` help | Rust |
+| Hierarchy | Call Hierarchy; type hierarchy missing | Rust |
+| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Missing |
+| Problems for the whole project | A Problems tool beside the per-file widget | Missing |
+| Structure | A Structure tool (`show-file-symbols` is the popup) | Missing |
+| Bookmarks | A Bookmarks tool, gutter marks | Missing |
+| TODO | A TODO tool on Text Search's engine | Missing |
+| Recent locations | Beside `goto/recent-file` | Missing |
+| Local history | `local-history/make-snapshot` writes; no tool lists | Half |
+| Live and postfix templates | Fleet's `insert-snippet` | Missing |
+| Refactor This | The editor menu's Refactor rows, from the server's code actions | Have, as far as each server goes |
+| Database tools and the data grid | None | Missing (its own milestone) |
+| Services (running things, Docker, databases, servers in one tree) | Fleet's `docker/*` ids; nothing built | Missing |
+| The HTTP client | None | Missing |
+| The IntelliJ keymap | Fleet's `intellij` preset | Have; WEEP's own actions take IntelliJ's default chords in that preset |
+
+Left out of the common layer for good: Settings Sync, remote development,
+the AI plugins, the issue-tracker tasks, diagrams, localisation, and the
+plugin marketplace.
+
+### A language pack
+
+A pack is a ladder. A language is useful from the first rung and each rung
+stands on the one below.
+
+| Rung | What | From |
+| --- | --- | --- |
+| 0 Text | Highlighting on Fleet's `textAttributes` keys, folds, symbols, brackets, indent, comment marks | A tree-sitter grammar and its queries |
+| 1 Smart | Diagnostics, completion, navigation, rename, formatting, hints | The language's server or servers, their settings under Fleet's keys |
+| 2 Run | `run.json` types, gutter run icons, the toolchain or interpreter | The language's own tools |
+| 3 Test | The Tests tool | The test runner's machine output |
+| 4 Debug | Breakpoints, stepping, values | A DAP adapter |
+| 5 Build | The build tool's tree, help in the manifest | The build tool's metadata, the registry's index |
+| 6 The IDE's own | What that IDE adds beyond the above, sorted into tiers as RustRover's was | A probe of the IDE |
+
+Rust stands on rung 6 (M7 to M9). JSON, TOML and Markdown on rung 0.
+
+The servers and adapters below are from general knowledge, not from a check
+on this machine, except where the platform diff found the IDE itself running
+one (Python's servers and debugpy, the TypeScript server, Tailwind, Vue). Each pack starts by checking them against what is
+installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
+
+| IDE | Languages | Server, adapter, tests, build (to verify) | Out |
+| --- | --- | --- | --- |
+| RustRover | Rust | rust-analyzer, lldb-dap, libtest and nextest, cargo | Done (M9); its "out by design" list stands |
+| CLion | C, C++ | clangd (Fleet's and CLion's own choice), lldb-dap as now or gdb's DAP, CTest and GoogleTest, CMake's file API and `compile_commands.json` | Embedded boards, the serial monitor, Unreal |
+| GoLand | Go | gopls, `dlv dap`, `go test -json`, `go.mod` | Terraform until asked for |
+| PyCharm, DataSpell | Python | A type-checking server and Ruff (PyCharm itself offers Pyright, Pyrefly, ty and Zuban; the pack picks), debugpy, pytest, `pyproject.toml` with uv, Poetry and pipenv environments | Django and the other frameworks; R; Jupyter notebooks are their own decision |
+| WebStorm | JavaScript, TypeScript, HTML, CSS, then Vue and the rest | The TypeScript server, the HTML, CSS and ESLint servers, Prettier, the JavaScript debugger's DAP, Vitest and Jest, `package.json` scripts | Framework-specific tooling beyond what the servers give; Figma, live edit |
+| IntelliJ IDEA | Java, Kotlin | Eclipse's Java server with its debug adapter, JetBrains' Kotlin server, JUnit, Gradle and Maven | Spring, Jakarta EE, Hibernate, the decompiler, Android |
+| Rider | C#, F# | A Roslyn server, netcoredbg, `dotnet test`, the solution and project files | Unity, Unreal, Godot, XAML preview, dotTrace, dotMemory, dotCover |
+| PhpStorm, RubyMine | PHP, Ruby | Not installed or probed yet | To decide after a probe |
+| DataGrip | SQL and the databases themselves | No server gives this: drivers, an explorer, a console and a data grid of WEEP's own | Cloud explorers, big-data tools |
+| MPS, Android Studio | | | Out: a projectional editor, and an emulator with a layout designer |
+
+### Milestones
+
+Sizes as above. M10 comes first, then M11 and M12 in this order. The
+database tools need neither and can run beside them; the other packs follow
+M12, in the order below.
+
+#### M10 Close the Fleet base (M)
+
+JetBrains stopped Fleet in December 2025, so 1.48 is the last version and a
+running copy is the one thing that cannot be had again later. Before the
+weight moves to phase 2: a Fleet pass over the standing estimates (M2's
+carets and sticky lines; M3's dialogs and toasts; M4's tenth-pass list and
+the hunk checkbox; M7's declaration, usages, diagnostics, inlay hints, inline
+rename and run icons at tests; M5's search bar), and the Fleet features left
+for later that phase 2 leans on: `toolchains` and `select-toolchain`,
+`insert-snippet`, the `banner.*` bands, the snapshots tool, "Create New
+Branch...", the three-way diff. Also M9's surfaces in the light theme and on
+macOS and Windows. Ends with every Fleet scene passing and a Fleet shot on
+file for every surface that will be reused.
+
+#### M11 The language seam (L)
+
+WEEP knows one server, one adapter, one test runner and one build tool, each
+by name. This milestone makes the place a second one goes, with nothing new
+on the screen.
+
+- A language table in a gpui-free crate: names and file patterns, grammar and
+  queries, comment marks, servers, adapter, test runner, build tool,
+  manifest, toolchain kinds, `run.json` types. Rust is its first row, moved
+  in with no change of behaviour.
+- More than one server on a file (a type checker and a linter), their
+  answers merged; a server per workspace root.
+- The seams M9 left Rust-shaped (`rust_tools.rs`, `weep-cargo`,
+  `weep-crates`, `weep-run::testing`) behind what the common tools ask for:
+  a test protocol, a build tool, a manifest.
+- A missing server or adapter: what was looked for, where, and the line that
+  installs it, with an offer to run that line into WEEP's own folder.
+  Nothing downloaded unasked.
+- The table of WEEP's own ids moves out of `docs/rust-tools.md` into a
+  document of its own.
+- Proof: TypeScript and JavaScript to rungs 0 and 1, with a TypeScript
+  server (chosen per project, see the web pack) and ESLint together on one
+  file. It is the first step of the web
+  pack, the second priority, and it tries the seam where it is hardest: two
+  servers on a file. The adapter's side of the seam is not proved here; the
+  web pack's debugger does that.
+
+#### M12 The common tools (L)
+
+The "Missing" and "Rust" rows of the table above that every pack will want:
+Tests, Coverage and the build tool's tool made common; Problems for the
+workspace; Structure; Bookmarks; TODO; type hierarchy and implementations
+for any server; recent locations; the snapshots list; snippets; run
+configurations and Git's commits and branches in Goto; the author as code
+vision; the per-language slots in the language table (the build tool's tool,
+the toolchain's and the checker's status bar items). The list is the
+platform diff's; a live pass on two IDEs at once says what each does, so
+that only what both do is taken as the platform's.
+
+#### The packs (each M to XL)
+
+Each climbs the ladder for its language and ends with its own document, as
+`docs/rust-tools.md` is M9's. The order is the owner's (set 2026-12-02):
+Rust, databases and the web first, then C#, Python, Go and Java.
+
+1. **Rust** (RustRover). Done to rung 6 in M9. What stays is the "Left"
+   lists in `docs/rust-tools.md` and, from the probe's tiers, what was not
+   taken yet: the paste handlers, surround-with and complete statement,
+   structural search and replace, a profiler's views. Rust stays the pack
+   every common tool is tried on first.
+2. **Databases** (DataGrip; XL). Probed 2026-12-02
+   (`../jetbrains-probe/datagrip/reports/00-synthesis.md`; two static lanes
+   and a live one on SQLite, DuckDB and PostgreSQL). No server gives any of
+   this: DataGrip is a JDBC client with its own catalog queries and its own
+   SQL engine per dialect, so nearly all of it is native work that stands
+   alone, and what needs JDBC is out. The cost is breadth (29 DBMSs, 35
+   dialects), not depth, so the pack is three databases done well: SQLite,
+   PostgreSQL and DuckDB (the owner's choice over MySQL, 2026-12-02; DuckDB
+   is embedded, reads CSV and Parquet, and can attach the other two and
+   join across them). MySQL is a later fourth. Fleet has no id or key for any of
+   it; every id is WEEP's own. It needs nothing of M11 or M12, so it can
+   start beside them, straight after M10. In order:
+   1. the connection file, `.fleet/weep.connections.json` with a per-user
+      twin and no password in either: a password is kept in the system's
+      keyring, and asked for each time where there is none;
+   2. drivers and connecting (SQLite and DuckDB compiled in, so no
+      download);
+   3. introspection from each database's own catalog, with a cache;
+   4. the explorer tree;
+   5. the console: a plain `.sql` file in the workspace attached to a
+      connection (none is kept in WEEP's config or opened unasked, as
+      DataGrip's are), the statement at the caret run, an output log, one
+      result tab;
+   6. the grid, read-only, 500 rows a page, also the viewer for CSV files;
+   7. the grid's editing, changes pending until submitted, and only where
+      the row's key is known (DataGrip also edits a join's rows by their old
+      values, unwarned; WEEP does not);
+   8. completion from the schema, then the inspections a syntax tree and
+      the schema can carry (44 of DataGrip's 68).
+
+   Before step 2: check that the driver crate hands up each result
+   column's origin table, without which step 7 cannot be built. Out: exact
+   errors in every dialect, the 13 inspections that need a type system,
+   database debuggers, any database reached only through JDBC. All eight
+   IDEs bundle these tools, so every later pack gains from them.
+3. **Web** (WebStorm, and what seven of eight IDEs bundle; XL). Probed
+   2026-12-02 (`../jetbrains-probe/webstorm/reports/00-synthesis.md`; two
+   static lanes and a live one). After M11, whose proof is its first step.
+   WebStorm runs two engines on every file: its own, for navigation,
+   refactorings, the formatter and most inspections, and a TypeScript
+   service for errors, types, completion and hints. WEEP has the second
+   kind only, and here it is strong: of 74 language features 38 ride on
+   what the open servers send, 21 are native work, 15 need WebStorm's
+   engine. Around the code (running, tests, debugging, linters) nothing
+   needs it. Fleet already has the `run.json` types (`npm`, `node`, `jest`,
+   `vitest`, `mocha`, `nodeAttach`, `browser`) and the keys (`nodejs.*`,
+   `prettier.*`). In order:
+   1. JavaScript, TypeScript and TSX at rungs 0 and 1. The server is a
+      rule, not a name: TypeScript 7 ships no `tsserver` and offers no
+      refactorings or type hierarchy yet, and every framework plugin needs
+      a TypeScript 6, so `vtsls` over a TypeScript 6 is the default, the
+      project's own compiler is used where it has one, and the TypeScript 7
+      server is a choice (all checked against the packages);
+   2. ESLint as a second server on the file, Prettier on its CLI, and the
+      on-save pipeline (Stylelint, ESLint, Prettier, in that order, all
+      off by default as in WebStorm);
+   3. HTML, CSS and JSON through their servers, with CSS and script inside
+      HTML;
+   4. `package.json`: scripts as run icons, the Node runtime as the
+      toolchain, version help on the pattern of `weep-crates`;
+   5. tests: WEEP's own small reporter for each runner (Vitest, Jest,
+      Mocha, node:test), shipped with WEEP and passed to the user's test
+      run as WebStorm passes its own, since the runners' own outputs are
+      uneven, with those outputs as the fallback; the gutter icons from the
+      syntax tree;
+   6. debugging Node and Chrome through vscode-js-debug over DAP, which
+      needs a session per child process in `weep-dap`;
+   7. the frameworks, a server each, in the owner's order: Vue, Tailwind,
+      Svelte, Astro. React needs nothing beyond TypeScript. Angular is not
+      planned (its server needs a TypeScript 6 beside it).
+
+   Out: the refactoring dialogs (Change Signature, Pull Up, Extract
+   Superclass, Safe Delete), about 110 of WebStorm's intentions, its
+   formatter's 250 options (Prettier stands in; without it the TypeScript
+   server's formatter), Live Edit. None of these servers is on a machine
+   by default, which is what rule 4's asked-for install is for.
+4. **C# and F#** (Rider; XL). Where the open servers are furthest behind
+   JetBrains' engine, with Java: it starts with a written list of what will
+   be missing. Fleet's 26 `dotnet/*` actions and 8 keys are the forms.
+5. **Python** (PyCharm; L). The first pack where the interpreter is a choice
+   per workspace. The servers and the adapter are ones PyCharm runs too.
+6. **Go** (GoLand; M). One server, one adapter, JSON from the test runner:
+   the plainest full climb.
+7. **Java and Kotlin** (IntelliJ IDEA; XL). As C#: a list of what will be
+   missing first.
+
+**Services** (L: Docker under Fleet's `docker/*` ids, an HTTP client) goes
+beside the web pack, where it is used most. C and C++ (CLion), PHP and Ruby
+are not in the order: C and C++ would be cheap to rungs 1 and 4 (clangd, the
+adapter WEEP already runs) if wanted; PHP and Ruby wait for an install to
+probe.
+
+### When a phase 2 milestone ends
+
+- The library side is a gpui-free crate tested against the real server,
+  adapter or tool, as every crate is now.
+- Every id of WEEP's own is in the ids table; every new constant is listed
+  as an estimate in `docs/fleet-probe.md`.
+- Each surface has been looked at on a screen, in both skins, and the
+  milestone's document says what was seen and what is left.
+- **The quiet test:** on the Fleet fixture, with no file of the new
+  language, every Fleet scene still passes `compare.py` and no process the
+  Fleet base does not start is started. This is rule 4, measured.
+- The pack's document lists what is out and why.
+
 ### Later or never
 
 Vim mode (`vim.*`, 21 keys, a plugin in Fleet too), Markdown preview and the
-`markdown/*` actions (small, can slot into M3), spellchecker, Docker, SSH
-and WSL workspaces, collaboration, AI, Toolbox, plugin management, surveys.
+`markdown/*` actions (small, can slot into M10), spellchecker, SSH and WSL
+workspaces, a profiler's flame graph, Jupyter notebooks, TextMate grammars
+as a fallback for languages without a tree-sitter one; never: collaboration,
+AI, Toolbox, a plugin marketplace, surveys, Android, MPS, game engines.
 
 ## Working order inside a milestone
 
@@ -742,3 +1171,8 @@ and WSL workspaces, collaboration, AI, Toolbox, plugin management, surveys.
 3. Build the surface reading only Fleet keys (the lint in the probe plan
    rejects hard-coded colours).
 4. Run the scene comparison; fix the constant, not the comparison.
+
+In phase 2 the order is the same with other sources: Fleet's inventory first
+for an id or key Fleet already has, then the probe of the IDE
+(`docs/probe-plan.md`, "Probing the IDEs"), then the library crate against
+the real tool, then the app, then the quiet test.

@@ -4,7 +4,7 @@
 
 <h1 align="center">WEEP</h1>
 
-<p align="center"><strong>Fleet's shape, native.</strong></p>
+<p align="center"><strong>Fleet's shape, the IDEs' tools, native.</strong></p>
 
 <p align="center">
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
@@ -32,6 +32,15 @@ loaded unchanged, and every size and color read off a running copy rather than g
 No JVM, no account, no telemetry. It is an independent project and is not affiliated with
 JetBrains.
 
+Fleet is the base, not the end. The goal is one program to stay in for many languages:
+onto Fleet's frame come the tools the other JetBrains IDEs give each language (RustRover's
+for Rust first, then DataGrip's for databases and WebStorm's for the web, then Rider's,
+PyCharm's, GoLand's and IntelliJ IDEA's), rebuilt on
+open language servers, debug adapters and each language's own tools. They stay out of
+sight until a file of their language is in the workspace, so an empty WEEP is still the
+light editor Fleet set out to be. Today Rust is the one language with more than
+highlighting; see the [roadmap](#roadmap).
+
 <img src="docs/img/app/workspace.png" alt="The WEEP window on its own repository on macOS: the Files tool on the left with git status, a Rust file from the language-server crate in the editor, the Git tool docked below with a commit field, changed files and unsynced commits, and Text Search results for 'edit' grouped by file on the right.">
 
 *WEEP on its own source: the Files tree with git status, a Rust file in the editor, the Git
@@ -40,13 +49,17 @@ right — Fleet's islands at Fleet's sizes, in Fleet Dark's colors, on macOS.*
 
 ## Status
 
-Milestones M0 to M6 built, M7's first pass and M8 built. WEEP clones Fleet 1.48 as it behaves without
+Milestones M0 to M6 built, M7's first pass, M8 and M9 built. WEEP clones Fleet 1.48 as it behaves without
 Smart Mode first — the shell, the editor, Files, Goto, Search, Git, Terminal, Run, Settings,
 themes and keymaps — and then adds Smart Mode through language servers in place of Fleet's
 IntelliJ backend. The first Smart Mode pass is in, through rust-analyzer, which is also
 what Fleet's own Rust Smart Mode runs. Against the tables Fleet 1.48.261 ships, WEEP binds
 145 of its 203 default-chord action ids, reads 104 of its 430 `settings.json` keys and
-paints 199 of its 684 theme color keys.
+paints 199 of its 684 theme color keys. M9, the first step past Fleet, adds the Rust
+tools Fleet lacks, after a probe of RustRover: a test runner, call hierarchy, a Cargo
+tool, coverage, `Cargo.toml` help, and memory, disassembly and parallel stacks in the
+debugger. None of those could be measured against Fleet; they are built from pieces that
+were.
 
 > **Keep your work in version control.** WEEP is v0.2.0, a pre-release. It saves
 > files in place and autosaves by default, as Fleet does; many sizes on the newest surfaces
@@ -196,9 +209,13 @@ from `~/.config/weep/keymaps/`. `weep --help` prints every flag.
 | `weep-terminal` | A shell on a PTY through `alacritty_terminal` |
 | `weep-run` | Fleet's `.fleet/run.json` and the processes it starts |
 | `weep-lsp` | A language server on its pipes: transport, requests, positions, edits, semantic tokens |
+| `weep-dap` | A debug adapter on its pipes: breakpoints, stepping, memory, disassembly, every thread's stack |
+| `weep-cargo` | Cargo for the Rust tools: metadata, features, compiler messages, coverage |
+| `weep-crates` | `Cargo.toml` help from the crates.io index and cargo's own cache |
 
-Every crate but `weep` is free of gpui and tested on its own — git, the terminal and run
-against the real binaries, and `weep-lsp` against a real rust-analyzer.
+Every crate but `weep` is free of gpui and tested on its own — git, the terminal, run and
+cargo against the real binaries, `weep-lsp` against a real rust-analyzer and `weep-dap`
+against a real lldb-dap.
 
 ## Roadmap
 
@@ -213,9 +230,20 @@ against the real binaries, and `weep-lsp` against a real rust-analyzer.
 | M6 Run and problems | `.fleet/run.json`, the Run tool, the problems widget | Built |
 | M7 Smart Mode via LSP | Diagnostics, completion, navigation, rename, quick fixes, formatting | First pass built |
 | M8 Debugger via DAP | Breakpoints, the debug tools | Built; batch 13 run on Fleet |
+| M9 Rust tools | Tests, call hierarchy, Cargo, coverage, `Cargo.toml` help, debugger views | Built; not against Fleet, which has none of it |
+| M10 Close the Fleet base | A Fleet pass over the standing estimates; toolchains, snippets, the three-way diff | Next |
+| M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Planned |
+| M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Planned |
+| Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Planned, in that order; databases can start beside M11 |
+
+M0 to M8 are the Fleet base, measured against Fleet. From M9 on WEEP takes what the other
+JetBrains IDEs have and Fleet lacks. Those IDEs are one platform with a language plugin
+each (48 bundled plugins are common to the eight installs compared), so the work is a
+common layer built once and a pack per language. A feature comes in only on open servers
+and tools, in Fleet's forms, and unseen until its language is present.
 
 The milestones, what each covers and what is left in each live in `docs/roadmap.md`; how Fleet
-is probed is `docs/probe-plan.md`. The manual is published at [weep.cc](https://weep.cc),
+and the IDEs are probed is `docs/probe-plan.md`. The manual is published at [weep.cc](https://weep.cc),
 built from `site/` in this repository.
 
 ## Licenses

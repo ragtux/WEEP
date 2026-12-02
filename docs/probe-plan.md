@@ -251,6 +251,56 @@ Each batch produces rows in `fleet-probe.md`, constants in
 | 12 | Smart Mode | M7 | Completion popup rows and documentation pane, parameter info, quick-fix menu, code vision line, lightning states. | Scene: `scenes/smart.json`, run on WEEP and played into the open Fleet with `attach` 2026-11-03 (thirteenth pass: the lightning, the completion popup, the documentation pane, the parameter card and the Smart Mode card measured; the declaration, usages and diagnostics shots still to catch after the Jump-to prompt derailed the run). |
 | 13 | Debugger | M8 | Gutter breakpoint (enabled, disabled, hovered), the execution line, the Debug tool's frames, variables (one expanded) and watches, the Debugger Console's output and an evaluated expression, the Breakpoints tool, the floating debug panel and its tooltips, quick evaluate and the value on hover, the attach dialog. | Scene: `scenes/debug.json` (written 2026-11-04, not run yet: its coordinates are estimates to correct from the first shots; the fixture's `misc/debuggee.rs` and its `debug fixture` cargo row are what it stops in). |
 
+## Probing the IDEs (phase 2)
+
+Phase 2 of the roadmap takes features from the other JetBrains IDEs. They
+are probed for what a feature does, never for how it looks: WEEP's looks
+stay Fleet's (the roadmap's rule 6). The method is the RustRover probe's
+(`../rust-rover-probe/`, its `reports/00-synthesis.md` and
+`live/README.md`), made general.
+
+- **Where.** Outside this repo: `../jetbrains-probe/<ide>/`, and
+  `../jetbrains-probe/platform/` for what they share, each laid out as the
+  RustRover one: `reports/`, `raw/`, `scripts/`, `live/`, `help/`. The
+  installs are Toolbox's (`~/.local/share/JetBrains/Toolbox/apps/<ide>`).
+  JetBrains' help pages and screenshots of the IDEs are their copyrighted
+  material: read them there, copy no text or image into this repo.
+- **Clean room.** As for RustRover: descriptors, message bundles, keymaps,
+  schemes, shipped scripts and config files are read; no class file is.
+- **Step 0, the platform diff.** Before any one IDE: what the installs
+  share. Done 2026-12-02 as a static pass over ten installs (eight on
+  build 263): every XML descriptor in every jar, compared id by id for
+  plugins, tool windows, actions and groups, status bar items, settings
+  pages, run configuration and breakpoint types, Search Everywhere,
+  languages, inspections, and the servers and adapters the IDEs plug into
+  the platform's own LSP and DAP clients. Each id is "in all eight", "in
+  most", "in some" or "one IDE's own". The report is
+  `../jetbrains-probe/platform/reports/00-platform-diff.md`, the tables
+  `raw/diff-*.tsv`, and `scripts/extract.py` then `diff.py` regenerate
+  them (run again when PhpStorm or RubyMine is installed). What all share
+  is the common layer's task list (M12); what one has alone is its pack's
+  rung 6. Left of step 0: ids are not yet matched to their labels, what
+  is registered in code (the Run, Debug, Find, Services and Build tool
+  windows, the main toolbar, menu contents, every default) needs the live
+  pass, and the platform's 1,276 common actions are not yet held against
+  Fleet's ids and WEEP's own.
+- **Static pass, then live pass**, per IDE. Live on a hidden virtual display
+  with a scratch profile, never the user's desktop or profile; `strace` for
+  the command lines the IDE starts. Where the two disagree the live pass
+  wins. Each claim is tagged read, observed, inferred or recalled.
+- **The report sorts by cost to WEEP**, not by the IDE's menus: tier 1 is
+  presentation over data WEEP's server, adapter or the language's tools
+  already give, tier 2 is native work that stands alone, tier 3 needs the
+  IDE's engine and is out.
+- **Then the open side is checked on this machine**: that the server has the
+  request, the adapter the capability, the test runner the output, in the
+  versions installed. The probe's columns about them are general knowledge
+  until then.
+- **Fleet first.** For each feature the probe turns up, look in
+  `tools/fleet-probe/out/actions.txt` and `settings.txt` before naming
+  anything: Fleet 1.48 has ids and keys for several languages WEEP has not
+  reached.
+
 ## What the probes cannot settle
 
 Behaviour that depends on Fleet's backend (semantic colours, completion
