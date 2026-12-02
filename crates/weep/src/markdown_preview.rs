@@ -9,7 +9,8 @@
 //! source line: the caret's line while `markdown.preview.scroll.on.editor.
 //! selection` is on (brought into view when it leaves it), and the editor's
 //! top line as it scrolls. A click on a link scrolls the preview (`#anchor`),
-//! opens a file in WEEP (a path, `#anchors` dropped) or hands an `http`,
+//! opens a file in WEEP (a path; with `#anchor` at that heading, found by
+//! the same [`Markdown::anchor_line`]) or hands an `http`,
 //! `https` or `mailto` URL to the desktop's handler; other schemes and
 //! folders do nothing. Nothing is fetched: an image shows only when it is
 //! a raster file inside the workspace (read from disk by gpui); a remote
@@ -46,8 +47,9 @@ use weep_syntax::{Highlighter, Language, Span};
 
 /// What the preview asks of the workspace.
 pub enum PreviewEvent {
-    /// A link to a file: open it in WEEP.
-    OpenFile(PathBuf),
+    /// A link to a file: open it in WEEP, at the heading its `#anchor`
+    /// names when it has one.
+    OpenFile(PathBuf, Option<String>),
 }
 
 pub struct MarkdownPreview {
@@ -70,6 +72,10 @@ pub struct MarkdownPreview {
     start: Option<usize>,
     /// Images' pixel sizes, read from their headers once.
     image_sizes: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
+    /// The source line a link's `#anchor` brought the preview to: it stays
+    /// there while the editor settles round that line, until the caret
+    /// leaves it.
+    anchored: Option<usize>,
     _watch: Vec<Subscription>,
 }
 
@@ -101,13 +107,14 @@ pub enum LinkTarget {
     Anchor(String),
     /// Something the system opens (a web page, a mail).
     Url(String),
-    /// A file WEEP opens.
-    File(PathBuf),
+    /// A file WEEP opens, and the part after its `#` (a heading's anchor
+    /// in a Markdown file), if any.
+    File(PathBuf, Option<String>),
 }
 
 /// Sorts a link's destination: `#x` an anchor here, a URL scheme the
-/// browser's, anything else a path relative to `base` (its own `#x`
-/// dropped, `%20` decoded).
+/// browser's, anything else a path relative to `base` (`%20` decoded, its
+/// `#x` kept beside it).
 pub fn link_target(dest: &str, base: Option<&Path>) -> Option<LinkTarget> {
     let dest = dest.trim();
     if dest.is_empty() {
@@ -123,7 +130,8 @@ pub fn link_target(dest: &str, base: Option<&Path>) -> Option<LinkTarget> {
                 .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
         if is_scheme {
             if let Some(path) = dest.strip_prefix("file://") {
-                return Some(LinkTarget::File(PathBuf::from(decode(path))));
+                let (path, anchor) = split_anchor(path);
+                return Some(LinkTarget::File(PathBuf::from(decode(path)), anchor));
             }
             return Some(LinkTarget::Url(dest.to_string()));
         }
@@ -131,15 +139,27 @@ pub fn link_target(dest: &str, base: Option<&Path>) -> Option<LinkTarget> {
     if dest.starts_with("www.") {
         return Some(LinkTarget::Url(format!("https://{dest}")));
     }
-    let path = dest.split(['#', '?']).next().unwrap_or("");
+    let (path, anchor) = split_anchor(dest);
+    let path = path.split('?').next().unwrap_or("");
     if path.is_empty() {
         return None;
     }
     let path = PathBuf::from(decode(path));
-    Some(LinkTarget::File(normalize(&match base {
-        Some(base) if path.is_relative() => base.join(path),
-        _ => path,
-    })))
+    Some(LinkTarget::File(
+        normalize(&match base {
+            Some(base) if path.is_relative() => base.join(path),
+            _ => path,
+        }),
+        anchor,
+    ))
+}
+
+/// A destination and the part after its `#`, when that is not empty.
+fn split_anchor(dest: &str) -> (&str, Option<String>) {
+    match dest.split_once('#') {
+        Some((path, anchor)) => (path, (!anchor.is_empty()).then(|| anchor.to_string())),
+        None => (dest, None),
+    }
 }
 
 /// `a/./b/../c` as `a/c`, without the disk (a file opens under one name).
@@ -182,7 +202,7 @@ fn decode(s: &str) -> String {
 /// A local image's file, or `None` for a remote one (drawn as a placeholder).
 pub fn image_path(src: &str, base: Option<&Path>) -> Option<PathBuf> {
     match link_target(src, base)? {
-        LinkTarget::File(p) => Some(p),
+        LinkTarget::File(p, _) => Some(p),
         LinkTarget::Url(_) | LinkTarget::Anchor(_) => None,
     }
 }
@@ -255,6 +275,7 @@ impl MarkdownPreview {
             followed,
             start: Some(followed.1),
             image_sizes: RefCell::default(),
+            anchored: None,
             _watch: watch,
         }
     }
@@ -304,6 +325,13 @@ impl MarkdownPreview {
     /// is on), else its top line when it scrolled.
     fn follow(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
         let (caret, top) = editor.update(cx, |e, cx| (e.cursor_position(cx).row, e.top_row()));
+        // A heading a link went to holds the preview until the caret leaves
+        // its line (the editor centring it would move it off).
+        self.anchored = self.anchored.filter(|line| *line == caret);
+        if self.anchored.is_some() {
+            self.followed = (caret, top);
+            return;
+        }
         let by_caret = self
             .settings(cx)
             .markdown_preview_scroll_on_editor_selection();
@@ -313,6 +341,16 @@ impl MarkdownPreview {
             self.scroll_to_line(top, false);
         }
         self.followed = (caret, top);
+        cx.notify();
+    }
+
+    /// A link's `#anchor` in this file: its heading's `line` at the top,
+    /// held there while the caret stays on it.
+    pub fn show_anchor(&mut self, line: usize, cx: &mut Context<Self>) {
+        // Done once the blocks are laid out (a preview just made has not
+        // been), in place of the editor's top row a new preview starts at.
+        self.anchored = Some(line);
+        self.start = Some(line);
         cx.notify();
     }
 
@@ -355,8 +393,10 @@ impl MarkdownPreview {
             }
             Some(LinkTarget::Url(url)) if openable_url(&url) => cx.open_url(&url),
             Some(LinkTarget::Url(_)) => {}
-            Some(LinkTarget::File(path)) if path.is_file() => cx.emit(PreviewEvent::OpenFile(path)),
-            Some(LinkTarget::File(_)) | None => {}
+            Some(LinkTarget::File(path, anchor)) if path.is_file() => {
+                cx.emit(PreviewEvent::OpenFile(path, anchor))
+            }
+            Some(LinkTarget::File(..)) | None => {}
         }
     }
 }
@@ -1121,24 +1161,45 @@ mod tests {
         );
         assert_eq!(
             link_target("roadmap.md#m3", Some(base)),
-            Some(LinkTarget::File(PathBuf::from("/w/docs/roadmap.md")))
+            Some(LinkTarget::File(
+                PathBuf::from("/w/docs/roadmap.md"),
+                Some("m3".into())
+            ))
+        );
+        assert_eq!(
+            link_target("guide.md?x=1#second-part", Some(base)),
+            Some(LinkTarget::File(
+                PathBuf::from("/w/docs/guide.md"),
+                Some("second-part".into())
+            ))
+        );
+        assert_eq!(
+            link_target("guide.md#", Some(base)),
+            Some(LinkTarget::File(PathBuf::from("/w/docs/guide.md"), None))
+        );
+        assert_eq!(
+            link_target("file:///tmp/a.md#%C3%BCber", None),
+            Some(LinkTarget::File(
+                PathBuf::from("/tmp/a.md"),
+                Some("%C3%BCber".into())
+            ))
         );
         assert_eq!(
             link_target("../CLAUDE%20x.md", Some(base)),
-            Some(LinkTarget::File(PathBuf::from("/w/CLAUDE x.md")))
+            Some(LinkTarget::File(PathBuf::from("/w/CLAUDE x.md"), None))
         );
         assert_eq!(
             link_target("/abs/f.rs", Some(base)),
-            Some(LinkTarget::File(PathBuf::from("/abs/f.rs")))
+            Some(LinkTarget::File(PathBuf::from("/abs/f.rs"), None))
         );
         assert_eq!(
             link_target("file:///tmp/a.md", None),
-            Some(LinkTarget::File(PathBuf::from("/tmp/a.md")))
+            Some(LinkTarget::File(PathBuf::from("/tmp/a.md"), None))
         );
         // A Windows drive is a path, not a scheme.
         assert!(matches!(
             link_target("C:/x.md", None),
-            Some(LinkTarget::File(_))
+            Some(LinkTarget::File(..))
         ));
         assert_eq!(link_target("", None), None);
         assert_eq!(image_path("https://x/y.png", Some(base)), None);

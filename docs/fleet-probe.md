@@ -4043,7 +4043,7 @@ run tabs) and the light theme for a sample.
    to the document as plain typing (Ctrl+A then selects the file). Older than the branch.
 2. *(Settled: "Leftovers: fixes after the walk".)* A click on the sliver of a part row at the terminal's top edge (y ≈ 507 here, just under the
    tab row) left no view taking the keys: what was typed next went nowhere. Cause not found.
-3. A link to another file with an anchor (`guide.md#second-part`) opens the file at its top:
+3. *(Settled: "Leftovers: fixes after the walk".)* A link to another file with an anchor (`guide.md#second-part`) opens the file at its top:
    the preview drops the fragment (markdown-port, by its doc).
 4. *(Settled: "Leftovers: fixes after the walk".)* A wrapped absolute path whose first row is scrolled above the view shows the rest as plain
    text and cannot be Ctrl+clicked (links read the rows on screen; terminal-port meeting M10's
@@ -4321,14 +4321,19 @@ file link. It now keeps it (`LinkTarget::File(path, anchor)`); the workspace ope
 for a Markdown file, takes the heading's line from `Markdown::anchor_line`, the function the
 preview's own `#anchor` links already use (GitHub's slugs, repeats numbered `-1`, `-2`, any
 script, `%`-escapes decoded; tested in `weep-markdown`): the caret goes to that line, centred,
-and the file's preview, when it shows, scrolls the heading to its top and stays there while the
-editor settles round it, until the caret leaves the line (a new preview parses its file first and
-does the scroll after its first layout). A missing anchor opens the file at its top. Fleet could
+and the file's preview scrolls the heading to its top once laid out, in place of the editor's
+top row a preview otherwise starts at (the editor gaps lane's start, kept for every other open),
+and stays there while the editor settles round it, until the caret leaves the line. A missing
+anchor opens the file at its top. In "Show Preview Only" the preview scrolls the same and the
+text stays out of reach (the editor gaps lane's rule: the focus goes to the preview). Fleet could
 not be looked at: offline its preview (JCEF) shows only its spinner (as the markdown-port lane
-found), so the form is the brief's. Seen: `other.md`'s `guide.md#second-part` opened `guide.md`
-at 183:1 with "Second part" in the preview (Fleet skin, and the tui skin with the heading on the
-preview's last rows, where the file ends); `uni.md#über-straße-1` went to the second
-"Über Straße" (48:1); `guide.md#nope` opened it at 1:1.
+found), so the form is the brief's. Seen on the branch with the editor gaps lane's preview:
+`other.md`'s `guide.md#second-part` opened `guide.md` at 183:1 with "Second part" in the
+preview, also with `guide.md`'s preview already shown Below, Only (then `zzz`, Enter, Backspace,
+Ctrl+S left the file's checksum as it was) and on the Right; `uni.md#über-straße-1` went to the
+second "Über Straße" (87:1, its heading at the preview's top); `guide.md#nope` opened it at 1:1;
+a plain open of `long.md` started its preview at the editor's top row. The tui skin: the same
+three links in its one layout (it has no layout buttons).
 
 **5. `workingDir` and Fleet's variables.** Fleet's data documents no list: the only variables in
 its bundled files are `$PROJECT_DIR$` and `$USER_HOME$`, in the Java plugin's `run.json`

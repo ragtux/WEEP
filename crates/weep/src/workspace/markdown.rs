@@ -97,8 +97,11 @@ impl Workspace {
         let root = Some(self.root.clone());
         let view = cx.new(|cx| MarkdownPreview::new(editor, root, cx));
         cx.subscribe(&view, |this, _, event: &PreviewEvent, cx| match event {
-            PreviewEvent::OpenFile(path) => {
+            PreviewEvent::OpenFile(path, anchor) => {
                 this.open_path(path.clone(), false, cx);
+                if let Some(anchor) = anchor {
+                    this.go_to_anchor(path, anchor, cx);
+                }
                 this.focus_active_editor(cx);
             }
         })
@@ -160,6 +163,32 @@ impl Workspace {
                 let preview = p.view.read(cx).focus_handle(cx);
                 window.defer(cx, move |window, cx| preview.focus(window, cx));
             }
+        }
+    }
+
+    /// A link's `#anchor` in the Markdown file just opened at `path`: the
+    /// caret to its heading's line, by the rule the preview's own `#anchor`
+    /// links use (`Markdown::anchor_line`: GitHub's slugs, repeats
+    /// numbered, any script), and the file's preview scrolled to it when it
+    /// shows; with no such heading, the file's top.
+    fn go_to_anchor(&mut self, path: &Path, anchor: &str, cx: &mut Context<Self>) {
+        // A big file asks first: no editor of it yet.
+        let Some(editor) = self
+            .active_editor()
+            .filter(|e| e.read(cx).path(cx).as_deref() == Some(path))
+            .cloned()
+        else {
+            return;
+        };
+        if !is_markdown(&editor, cx) {
+            return;
+        }
+        let text = editor.read(cx).document.read(cx).buffer.text();
+        let line = weep_markdown::parse(&text).anchor_line(anchor);
+        editor.update(cx, |e, cx| e.goto(line.unwrap_or(0), 0, cx));
+        if let Some(preview) = self.markdown.views.get(&editor.entity_id()) {
+            let line = line.unwrap_or(0);
+            preview.view.update(cx, |p, cx| p.show_anchor(line, cx));
         }
     }
 
