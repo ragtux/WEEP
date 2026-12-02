@@ -3639,7 +3639,7 @@ again in Fleet's form; what it had not:
   with a message: not Fleet's.
 - **Not built**: Fleet's empty Text Search under a scope that finds nothing shrinks the popup to
   "Nothing found" over a `link.text` "Search in the whole project" (`f04b`); WEEP's keeps its
-  height and says "No results". Fleet's `open` (Ctrl+O in its keymap) and
+  height and says "No results" (settled: "Leftover gaps: start-gaps"). Fleet's `open` (Ctrl+O in its keymap) and
   `empty-workspace/initiate-opening-file-or-folder` stay unbound: Fleet answers them with its own
   file picker, and WEEP's departure (a path field, the startup page's "Open...") has no place in
   a workspace window yet.
@@ -4209,3 +4209,18 @@ Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP)
   the wash move only before). Seen on display 221 in both skins (`w-tui-keys.png`,
   `w-fleet-keys.png`, `w-enter-tabs.png`): three files opened and closed, a click on the pane,
   Down Down to `Cargo.toml`, Up to `notes.txt`, Enter opened `notes.txt`.
+- **Text Search that finds nothing** (Fleet `f-ts1` to `f-ts8`, WEEP `w-fleet-ts*`, `w-tui-ts*`).
+  Fleet's Goto Text Search with a query and no match drops its count row and shrinks to the
+  fields and "Nothing found" (`text.tertiary`), with or without a scope: 232 tall at 1280 × 800
+  (the folder row's bottom at 172, the popup's at 296), the words centred, cap top 233.5. With a
+  filter set a link in `link.text.default` sits on a line 18 under the words (cap tops 225.5 and
+  243.5), its words by the filter: "Search in the whole project" ("In folder"), "Search without
+  file mask" (the mask), "Search without filters" (both); a click empties those fields, the
+  folder field keeping the focus, and searches again (21 results back). The panel's Search tool
+  says "Nothing found" in its own space with no link, scoped or not (`f-st4`, `f-st5`), as WEEP's
+  already did. WEEP: the same (`weep_search::Widen`, tested; `SEARCH_NOTHING_*` in `theme.rs`):
+  the popup's bottom edge on Fleet's (device row 592), the words' and the link's ink within 0.5
+  (cap tops 450 / 487 device against 451 / 487, unscoped 468 against 467), the link's colour
+  equal; blank while the next search runs, so typing does not make the popup jump. The tui skin:
+  the box shrinks to the fields over the rule and the two rows, `Nothing found` in
+  `text_tertiary` and the link in `link`, each centred, a click on the link as above.

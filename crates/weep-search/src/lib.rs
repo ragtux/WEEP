@@ -23,4 +23,4 @@ pub mod tool;
 pub use files::FileIndex;
 pub use fuzzy::{fuzzy_match, FuzzyMatch};
 pub use grep::{match_chars, scope_text, FileMatches, GrepOptions, GrepQuery, LineMatch, Results};
-pub use tool::{counter, match_window, result_rows, QueryHistory, ResultRow};
+pub use tool::{counter, match_window, result_rows, QueryHistory, ResultRow, Widen};

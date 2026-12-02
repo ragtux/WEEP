@@ -193,7 +193,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - The preview, when on, is a second box region on the right, split from the list by a vertical
   rule joining the frame (`┬ │ ┴`), showing the file's lines with line numbers on the grid.
 - The bottom edge carries key hints: ` ↵ open  ⇥ preview  esc close `. Empty: `Nothing found`
-  centred in `text_tertiary`.
+  centred in `text_tertiary`. Text Search that found nothing: the box shrinks to its fields,
+  the rule (no count in it) and `Nothing found`, with a filter set over Fleet's link on the next
+  row in `link` (`Search in the whole project`, `Search without file mask`, `Search without
+  filters`), which empties those fields and searches again.
 - The run popup (Run & Debug): no tabs, `Run & Debug` in the top edge; the configuration at
   run.json's caret first; the selected row ends in `[ Run ↩ ] [ Debug ⌥↩ ] ⋯` (Debug on `cargo`
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the

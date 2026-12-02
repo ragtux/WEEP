@@ -1632,11 +1632,12 @@ impl GotoPanel {
         );
         out.push(
             div()
-                .h(px(if self.search_idle(cx) {
+                .h(px(if self.search_idle(cx) || self.search_nothing(cx) {
                     0.
                 } else {
                     m.search_count_row
                 }))
+                .overflow_hidden()
                 .px(px(m.goto_pad - 1. + m.popup_row_pad_x))
                 .flex_shrink_0()
                 .flex()
@@ -1660,6 +1661,40 @@ impl GotoPanel {
         self.mode == GotoMode::TextSearch
             && self.search.results.is_empty()
             && self.input.read(cx).text().trim().is_empty()
+    }
+
+    /// Text Search with a query and no match (or none yet while the next
+    /// search runs): Fleet's popup shrinks to "Nothing found" under the
+    /// fields, with no count row (start-gaps lane).
+    fn search_nothing(&self, cx: &App) -> bool {
+        self.mode == GotoMode::TextSearch
+            && self.search.results.is_empty()
+            && self.search.error.is_none()
+            && !self.input.read(cx).text().trim().is_empty()
+    }
+
+    /// The link under "Nothing found" when a filter is set.
+    fn widen(&self, cx: &App) -> Option<weep_search::Widen> {
+        weep_search::Widen::of(
+            self.search.folder.read(cx).text(),
+            self.search.mask.read(cx).text(),
+        )
+    }
+
+    /// The link's click: the filters it names emptied, the search run again.
+    fn widen_search(&mut self, widen: weep_search::Widen, cx: &mut Context<Self>) {
+        let (folder, mask) = widen.clears();
+        if folder {
+            self.search
+                .folder
+                .update(cx, |f, cx| f.set_text_at_end("", cx));
+        }
+        if mask {
+            self.search
+                .mask
+                .update(cx, |f, cx| f.set_text_at_end("", cx));
+        }
+        self.search_now(cx);
     }
 
     fn list_top(&self, m: &Metrics, idle: bool) -> f32 {
@@ -1722,10 +1757,13 @@ impl Render for GotoPanel {
         let left = (viewport.width - width) / 2.;
         let max_height = px(m.goto_max_height).min(viewport.height - px(m.goto_top) - margin);
         let idle = self.search_idle(cx);
-        let list_top = self.list_top(&m, idle);
+        let nothing = self.search_nothing(cx);
+        let list_top = self.list_top(&m, idle || nothing);
         let rows_height = self.rows_height(&m);
-        let full = self.mode.full_height() && !idle;
-        let height = if full {
+        let full = self.mode.full_height() && !idle && !nothing;
+        let height = if nothing {
+            px(list_top + m.search_nothing_height + 2.).min(max_height)
+        } else if full {
             max_height
         } else {
             let bottom = if idle {
@@ -1752,7 +1790,9 @@ impl Render for GotoPanel {
         } else {
             0.
         };
-        let list_height = if full {
+        let list_height = if nothing {
+            m.search_nothing_height
+        } else if full {
             (avail - preview_height - if show_preview { m.goto_block_gap } else { 0. }).max(0.)
         } else {
             rows_height
@@ -1768,6 +1808,39 @@ impl Render for GotoPanel {
         let empty_text: SharedString = match self.mode {
             GotoMode::TextSearch => "".into(),
             _ => "Nothing found".into(),
+        };
+        // Text Search that found nothing: the words, and with a filter set
+        // Fleet's link that drops it (`link.text.default`); blank while the
+        // next search runs.
+        let nothing_lines: Vec<gpui::AnyElement> = if nothing && !self.search.searching {
+            let line = || {
+                div()
+                    .h(px(m.search_nothing_line))
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+            };
+            let mut lines = vec![line()
+                .text_color(theme.text_tertiary)
+                .child("Nothing found")
+                .into_any_element()];
+            if let Some(widen) = self.widen(cx) {
+                let click = cx.entity();
+                lines.push(
+                    line()
+                        .id("goto-widen")
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .child(widen.label())
+                        .on_click(move |_, _, cx| {
+                            click.update(cx, |this, cx| this.widen_search(widen, cx))
+                        })
+                        .into_any_element(),
+                );
+            }
+            lines
+        } else {
+            Vec::new()
         };
         let crumbs = self.breadcrumb();
         let preview = self.preview.clone();
@@ -1847,7 +1920,14 @@ impl Render for GotoPanel {
                         .h(px(list_height))
                         .flex_shrink_0()
                         .map(|d| {
-                            if empty {
+                            if nothing {
+                                d.pt(px(m.search_nothing_drop))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .children(nothing_lines)
+                            } else if empty {
                                 d.flex()
                                     .items_center()
                                     .justify_center()
@@ -2207,7 +2287,8 @@ impl GotoPanel {
         let cell = Cell::current(cx);
         let bg = theme.popup_goto_bg;
         let idle = self.search_idle(cx);
-        let full = self.mode.full_height() && !idle;
+        let nothing = self.search_nothing(cx);
+        let full = self.mode.full_height() && !idle && !nothing;
         let show_preview = full && !self.sources.preview_hidden && self.mode.has_preview();
         let all_cols = Cell::fit(window.viewport_size().width, cell.w);
         let share = if show_preview { 0.8 } else { 0.6 };
@@ -2225,16 +2306,20 @@ impl GotoPanel {
             rule_title = Some(text.clone());
             shown.remove(0);
         }
-        if self.mode == GotoMode::TextSearch {
+        if self.mode == GotoMode::TextSearch && !nothing {
             let count = self.count_text(cx);
             rule_title = (!count.is_empty()).then_some(count);
         }
+        // Nothing found: its line, and the link's when a filter is set.
+        let widen = if nothing { self.widen(cx) } else { None };
         let head = self.render_tui_head(window, &theme, cell, cx);
         let head_rows = head.len();
         let max_rows = tui_max_rows(cell, &m, window);
         let room = max_rows.saturating_sub(head_rows + 3).max(1);
         let list_rows = if idle {
             0
+        } else if nothing {
+            1 + usize::from(widen.is_some())
         } else if full {
             room
         } else {
@@ -2318,7 +2403,30 @@ impl GotoPanel {
                 }
             }))
             .map(|d| {
-                if empty && self.mode != GotoMode::TextSearch {
+                if nothing {
+                    let click = entity.clone();
+                    let searching = self.search.searching;
+                    d.items_center()
+                        .when(!searching, |d| {
+                            d.child(
+                                div()
+                                    .h(px(cell.h))
+                                    .text_color(theme.text_tertiary)
+                                    .child("Nothing found"),
+                            )
+                        })
+                        .children(widen.filter(|_| !searching).map(|widen| {
+                            div()
+                                .id("goto-widen")
+                                .h(px(cell.h))
+                                .text_color(theme.link)
+                                .cursor_pointer()
+                                .child(widen.label())
+                                .on_click(move |_, _, cx| {
+                                    click.update(cx, |this, cx| this.widen_search(widen, cx))
+                                })
+                        }))
+                } else if empty && self.mode != GotoMode::TextSearch {
                     d.items_center()
                         .justify_center()
                         .text_color(theme.text_tertiary)

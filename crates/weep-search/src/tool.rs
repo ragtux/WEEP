@@ -253,10 +253,68 @@ impl QueryHistory {
     }
 }
 
+/// The link under Goto's "Nothing found" when the search had a filter:
+/// Fleet's words, and the fields a click empties (the search then runs
+/// again without them). The Search tool in a panel shows no link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widen {
+    /// "In folder" was set: "Search in the whole project".
+    WholeProject,
+    /// The file mask was set: "Search without file mask".
+    WithoutMask,
+    /// Both: "Search without filters".
+    WithoutFilters,
+}
+
+impl Widen {
+    /// What `folder` and `mask` (the fields' text) call for; None with
+    /// neither set (Fleet's "Nothing found" stands alone then).
+    pub fn of(folder: &str, mask: &str) -> Option<Widen> {
+        match (!folder.trim().is_empty(), !mask.trim().is_empty()) {
+            (true, true) => Some(Widen::WithoutFilters),
+            (true, false) => Some(Widen::WholeProject),
+            (false, true) => Some(Widen::WithoutMask),
+            (false, false) => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Widen::WholeProject => "Search in the whole project",
+            Widen::WithoutMask => "Search without file mask",
+            Widen::WithoutFilters => "Search without filters",
+        }
+    }
+
+    /// Whether a click empties the folder field and the mask field.
+    pub fn clears(self) -> (bool, bool) {
+        match self {
+            Widen::WholeProject => (true, false),
+            Widen::WithoutMask => (false, true),
+            Widen::WithoutFilters => (true, true),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::grep::LineMatch;
+
+    #[test]
+    fn nothing_found_offers_to_drop_the_filters_set() {
+        assert_eq!(Widen::of("", ""), None);
+        assert_eq!(Widen::of("  ", ""), None);
+        let folder = Widen::of("nope", "").unwrap();
+        assert_eq!(folder.label(), "Search in the whole project");
+        assert_eq!(folder.clears(), (true, false));
+        let mask = Widen::of("", "*.zz").unwrap();
+        assert_eq!(mask.label(), "Search without file mask");
+        assert_eq!(mask.clears(), (false, true));
+        let both = Widen::of("nope", "*.zz").unwrap();
+        assert_eq!(both.label(), "Search without filters");
+        assert_eq!(both.clears(), (true, true));
+    }
 
     fn file(path: &str, lines: &[(usize, usize)]) -> FileMatches {
         FileMatches {

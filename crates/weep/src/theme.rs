@@ -1163,6 +1163,16 @@ pub mod metrics {
     /// Text Search with nothing typed: the popup ends 16.67 under the folder
     /// row (ninth pass: 170.67 to 187.33).
     pub const SEARCH_IDLE_BOTTOM_PAD: f32 = 16.67;
+    /// Text Search that found nothing (start-gaps lane, `f-ts2`, `f-ts4`):
+    /// no count row, the popup ends 123 under the folder row (172 to 295
+    /// inside the border: the popup 232 tall at 1280 × 800), "Nothing found"
+    /// (`text.tertiary`) centred 6.5 under that space's middle (cap top
+    /// 233.5), with a filter set over Fleet's link (`link.text.default`) on
+    /// a second line 18 under it (cap tops 225.5 and 243.5). The drop is
+    /// taken as 13 of top padding.
+    pub const SEARCH_NOTHING_HEIGHT: f32 = 123.;
+    pub const SEARCH_NOTHING_LINE: f32 = 18.;
+    pub const SEARCH_NOTHING_DROP: f32 = 13.;
     pub const GOTO_BUTTONS_PAD: f32 = 11.33;
     pub const GOTO_BUTTON_GAP: f32 = 8.67;
     /// Estimates left in the Goto panel: the preview box's radius and its
@@ -2174,6 +2184,9 @@ scaled_metrics!(
     search_mask_width = SEARCH_MASK_WIDTH,
     search_count_row = SEARCH_COUNT_ROW,
     search_idle_bottom_pad = SEARCH_IDLE_BOTTOM_PAD,
+    search_nothing_height = SEARCH_NOTHING_HEIGHT,
+    search_nothing_line = SEARCH_NOTHING_LINE,
+    search_nothing_drop = SEARCH_NOTHING_DROP,
     goto_buttons_pad = GOTO_BUTTONS_PAD,
     goto_button_gap = GOTO_BUTTON_GAP,
     goto_preview_radius = GOTO_PREVIEW_RADIUS,
