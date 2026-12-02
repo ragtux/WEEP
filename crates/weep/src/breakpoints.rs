@@ -13,8 +13,9 @@
 //! `Document::edit`): each sits on its line's start, so lines inserted or
 //! deleted above move it, and it goes away with its line when an edit
 //! deletes the line's whole text together with a line break
-//! ([`follow`]); undoing that edit brings it back ([`Removed`], kept by the
-//! document), and a move-line carries it with its text. A workspace keeps
+//! ([`follow`]); undoing that edit brings it back, as redoing an undo that
+//! deleted it does ([`Removed`], kept by the document), and a move-line
+//! carries it with its text. A workspace keeps
 //! its breakpoints and exception breakpoints across launches in
 //! `layout.json` ([`persist`]).
 
@@ -650,8 +651,11 @@ fn find_line(buffer: &Buffer, region: &Range<usize>, text: &str, near: usize) ->
 }
 
 /// The breakpoints edits deleted with their lines, kept per document
-/// (`Document` holds one) until the undo step that deleted them is undone,
-/// which brings them back, or that step leaves the undo stack.
+/// (`Document` holds one) until the edit is taken back, which brings them
+/// back, or can no longer be: an edit or a redo of undo step `n` deleted
+/// it, and undoing step `n` brings it back while the step is on the undo
+/// stack; an undo of step `n` deleted it, and redoing step `n` brings it
+/// back while the step is on the redo stack (a new edit clears that).
 #[derive(Clone, Debug, Default)]
 pub struct Removed {
     entries: Vec<RemovedBreakpoint>,
@@ -666,8 +670,12 @@ struct RemovedBreakpoint {
     distance: usize,
     /// The line's text, checked before it comes back.
     text: String,
-    /// The undo step that deleted it (its index in the buffer's undo stack).
+    /// The step whose undo or redo brings it back (its index in the
+    /// buffer's undo stack once it is there).
     step: usize,
+    /// Deleted by the undo of `step`, so its redo brings it back; else
+    /// deleted by `step` itself, so its undo does.
+    undone: bool,
 }
 
 impl Removed {
@@ -711,12 +719,13 @@ impl Before {
 }
 
 /// The list after the edits `buffer` made since `before`: lines moved,
-/// deleted ones kept in `removed` under the step that deleted them, and,
-/// when the edit was the undo of a step, the breakpoints that step deleted
-/// back on their lines.
+/// deleted ones kept in `removed` under the step whose undo or redo takes
+/// the deletion back, and, when the edit was the undo or the redo of a
+/// step, the breakpoints the opposite move of that step deleted back on
+/// their lines.
 fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<LineBreakpoint> {
     let depth = buffer.undo_depth();
-    let Some(edits) = buffer.edits_since(before.version) else {
+    let Some(edits) = buffer.edits_with_text_since(before.version) else {
         // Too many edits for the log: the lines stay, within the text.
         removed.entries.clear();
         let last = buffer.line_count().saturating_sub(1);
@@ -729,6 +738,13 @@ fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<
             })
             .collect();
     };
+    // An undo lowers the depth by one and nothing else does; a redo raises
+    // it by one with history edits, a new step with typed ones (which also
+    // empty the redo stack).
+    let typed = edits.iter().any(|(_, text)| !text.history);
+    let undo = depth + 1 == before.depth;
+    let redo = !typed && !edits.is_empty() && depth == before.depth + 1;
+    let edits: Vec<Edit> = edits.into_iter().map(|(edit, _)| edit).collect();
     for r in &mut removed.entries {
         r.anchor = edits.iter().fold(r.anchor, |p, e| e.adjust(p));
     }
@@ -749,33 +765,75 @@ fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<
                 anchor,
                 distance,
                 text,
-                step: depth.saturating_sub(1),
+                // The undo of step `depth` deleted it, so its redo brings
+                // it back; else the step now on top did (an edit grouped
+                // into it too), so its undo does.
+                step: if undo { depth } else { depth.saturating_sub(1) },
+                undone: undo,
             }),
         }
     }
-    if depth + 1 == before.depth {
-        // The undo of step `depth`: what it deleted comes back where the
-        // text did, if the line reads as it did.
+    // The undo of step `depth`, or the redo of step `depth - 1`: what the
+    // opposite move deleted comes back where the text did, if the line
+    // reads as it did.
+    let back = if undo {
+        Some((depth, false))
+    } else if redo {
+        Some((depth - 1, true))
+    } else {
+        None
+    };
+    if let Some((step, undone)) = back {
+        // The text the undo or redo put in, in offsets after all of it: a
+        // line whose anchor a replacement since moved (a move-line undone
+        // first) is looked for there, nearest its anchor.
+        let inserted: Vec<Range<usize>> = edits
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.new_len > 0)
+            .map(|(ix, e)| {
+                let after = &edits[ix + 1..];
+                let start = after.iter().fold(e.offset, |p, x| x.adjust(p));
+                let end = after.iter().fold(e.offset + e.new_len, |p, x| x.adjust(p));
+                start..end.max(start)
+            })
+            .collect();
         let len = buffer.len_chars();
-        for r in removed.entries.iter().filter(|r| r.step == depth) {
-            let start = r.anchor + r.distance;
-            if start > len {
-                continue;
-            }
+        for r in removed
+            .entries
+            .iter()
+            .filter(|r| r.step == step && r.undone == undone)
+        {
+            let start = (r.anchor + r.distance).min(len);
             let at = buffer.offset_to_point(start);
-            if at.column == 0 && buffer.line(at.row) == r.text {
+            let row = if at.column == 0 && buffer.line(at.row) == r.text {
+                Some(at.row)
+            } else {
+                inserted
+                    .iter()
+                    .filter_map(|region| find_line(buffer, region, &r.text, at.row))
+                    .min_by_key(|row| row.abs_diff(at.row))
+            };
+            if let Some(row) = row {
                 moved.push(LineBreakpoint {
-                    line: at.row,
+                    line: row,
                     verified: None,
                     ..r.breakpoint.clone()
                 });
             }
         }
     }
-    // Steps no longer on the undo stack take their breakpoints with them; a
-    // line the undo itself deleted is not kept (a redo does not bring it).
-    removed.entries.retain(|r| r.step < depth);
-    if depth + 1 != before.depth && depth > 0 {
+    // Steps no longer on the undo stack take the breakpoints their undo
+    // would bring; steps no longer on the redo stack (redone, or dropped by
+    // a new edit) those their redo would.
+    removed.entries.retain(|r| {
+        if r.undone {
+            r.step >= depth && !typed
+        } else {
+            r.step < depth
+        }
+    });
+    if undo || depth > 0 {
         removed.entries.extend(deleted);
     }
     moved
@@ -1382,6 +1440,114 @@ mod tests {
         assert_eq!(d.lines(), vec![2]);
         d.edit(|c, b| c.insert(b, "y"));
         assert!(d.removed.is_empty());
+    }
+
+    #[test]
+    fn redo_brings_back_a_breakpoint_an_undo_deleted() {
+        let mut d = Doc::new(CODE, &[1]);
+        // A line typed, a breakpoint put on it, then the typing undone.
+        d.edit(|c, b| {
+            c.goto(b, 4, 0);
+            c.insert(b, "    let d = 4;\n")
+        });
+        d.list.push(LineBreakpoint {
+            condition: Some("d > 3".into()),
+            ..LineBreakpoint::at(4)
+        });
+        d.edit(|c, b| c.undo(b));
+        assert_eq!(d.buffer.text(), CODE);
+        assert_eq!(d.lines(), vec![1]);
+        d.edit(|c, b| c.redo(b));
+        assert_eq!(d.lines(), vec![1, 4]);
+        assert_eq!(d.list[1].condition.as_deref(), Some("d > 3"));
+        // Both ways again.
+        d.edit(|c, b| c.undo(b));
+        assert_eq!(d.lines(), vec![1]);
+        d.edit(|c, b| c.redo(b));
+        assert_eq!(d.lines(), vec![1, 4]);
+        assert!(d.removed.is_empty());
+    }
+
+    #[test]
+    fn delete_undo_redo_undo_with_several_breakpoints() {
+        let mut d = Doc::new(CODE, &[1, 2, 3]);
+        d.list[1].enabled = false;
+        d.list[2].log_message = Some("c = {c}".into());
+        // `let b` and `let c` deleted together.
+        d.edit(|c, b| {
+            let start = b.line_to_char(2);
+            let end = b.line_to_char(3) + 3;
+            c.select(b, start, end);
+            c.delete_line(b)
+        });
+        assert_eq!(d.lines(), vec![1]);
+        for _ in 0..2 {
+            d.edit(|c, b| c.undo(b));
+            assert_eq!(d.buffer.text(), CODE);
+            assert_eq!(d.lines(), vec![1, 2, 3]);
+            assert!(!d.list[1].enabled);
+            assert_eq!(d.list[2].log_message.as_deref(), Some("c = {c}"));
+            d.edit(|c, b| c.redo(b));
+            assert_eq!(d.lines(), vec![1]);
+        }
+        d.edit(|c, b| c.undo(b));
+        assert_eq!(d.lines(), vec![1, 2, 3]);
+        assert!(d.removed.is_empty());
+    }
+
+    #[test]
+    fn undo_and_redo_through_a_move_line() {
+        let mut d = Doc::new(CODE, &[1, 2, 3]);
+        d.list[2].condition = Some("c > 0".into());
+        // `let b` deleted, then `let c` (now row 2) moved above `let a`.
+        d.edit(|c, b| {
+            c.goto(b, 2, 4);
+            c.delete_line(b)
+        });
+        assert_eq!(d.lines(), vec![1, 2]);
+        d.edit(|c, b| {
+            c.goto(b, 2, 4);
+            c.move_line(b, true)
+        });
+        assert_eq!(d.buffer.line(1), "    let c = 3;");
+        assert_eq!(d.list[0].condition.as_deref(), Some("c > 0"));
+        let moved = d.buffer.text();
+        // Both undone: every breakpoint where it began.
+        d.edit(|c, b| c.undo(b));
+        d.edit(|c, b| c.undo(b));
+        assert_eq!(d.buffer.text(), CODE);
+        assert_eq!(d.lines(), vec![1, 2, 3]);
+        assert_eq!(d.list[2].condition.as_deref(), Some("c > 0"));
+        // Both redone: `let b`'s goes again, `let c`'s moves with its text.
+        d.edit(|c, b| c.redo(b));
+        d.edit(|c, b| c.redo(b));
+        assert_eq!(d.buffer.text(), moved);
+        assert_eq!(d.lines(), vec![1, 2]);
+        assert_eq!(d.list[0].condition.as_deref(), Some("c > 0"));
+        // And back once more.
+        d.edit(|c, b| c.undo(b));
+        d.edit(|c, b| c.undo(b));
+        assert_eq!(d.lines(), vec![1, 2, 3]);
+        assert_eq!(d.list[2].condition.as_deref(), Some("c > 0"));
+    }
+
+    #[test]
+    fn a_new_edit_after_an_undo_forgets_what_a_redo_would_bring() {
+        let mut d = Doc::new(CODE, &[]);
+        d.edit(|c, b| {
+            c.goto(b, 4, 0);
+            c.insert(b, "    let d = 4;\n")
+        });
+        d.list.push(LineBreakpoint::at(4));
+        d.edit(|c, b| c.undo(b));
+        assert!(!d.removed.is_empty());
+        // Moving the caret (no edit) keeps it; typing drops the redo.
+        d.edit(|c, b| c.goto(b, 0, 0));
+        assert!(!d.removed.is_empty());
+        d.edit(|c, b| c.insert(b, "x"));
+        assert!(d.removed.is_empty());
+        d.edit(|c, b| c.redo(b));
+        assert!(d.lines().is_empty());
     }
 
     #[test]

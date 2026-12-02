@@ -3774,3 +3774,8 @@ the quit, as before), and a quit stops everything and starts nothing (seen: `lin
 `build`). A test configuration the Tests tool runs (M9) does not run its `dependsOn`. The tui
 skin shows the chain's command lines as rows on the grid with no gap (`run_tool::render_tui`).
 New constant: `RUN_TOOL_STEP_GAP` (measured).
+
+Also ported in this lane, from `6f2d98f`: a breakpoint whose line an undo deleted comes back on
+the redo (`breakpoints::Removed`, tested in the store's plain style). No Fleet pass: Fleet's
+debugger cannot run here, and the behaviour has no form of its own (the gutter's breakpoint as
+M10 drew it).

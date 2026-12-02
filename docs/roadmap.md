@@ -767,8 +767,14 @@ configurations.
   and batch 13b as `debug-rest` (twenty-fourth). Fleet 1.48's quick evaluate
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
+- Done later (ported leftovers, run-port): undo and redo are symmetric for
+  breakpoints: a line an undo deleted (the typing of a line that then got a
+  breakpoint) brings its breakpoint back on the redo, as the undo of a
+  delete did, each while its step is on its stack (a new typed edit forgets
+  the redo's), and a line coming back after a move-line was undone first is
+  found by its text in what the undo or redo put in (`breakpoints::Removed`).
 
-Left for later: redo bringing back a breakpoint an undo deleted; Rust's
+Left for later: Rust's
 value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
 (the two lldb tests above); adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
