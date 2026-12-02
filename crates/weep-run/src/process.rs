@@ -98,6 +98,17 @@ impl LeftRuns {
     }
 }
 
+/// Why a run could not start, naming the working directory when it is the
+/// cause (the OS says only "No such file or directory" for a missing folder
+/// and a missing program alike).
+pub fn spawn_error(error: &std::io::Error, cwd: &std::path::Path) -> String {
+    match std::fs::metadata(cwd) {
+        Err(_) => format!("the working directory {} does not exist", cwd.display()),
+        Ok(m) if !m.is_dir() => format!("the working directory {} is not a folder", cwd.display()),
+        Ok(_) => error.to_string(),
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -137,7 +148,7 @@ impl Run {
                 });
             }
         }
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let mut child = cmd.spawn().map_err(|e| spawn_error(&e, &command.cwd))?;
         let pid = child.id();
         let (tx, rx) = channel();
         let output: Output = Arc::new(Mutex::new(Some(Sink {
@@ -758,7 +769,19 @@ mod tests {
         }
         let mut gone = shell("echo hi");
         gone.cwd = root.join("gone");
-        assert!(Run::spawn(&gone, || {}).is_err());
+        let error = Run::spawn(&gone, || {}).err().unwrap();
+        let gone_dir = root.join("gone");
+        assert_eq!(
+            error,
+            format!(
+                "the working directory {} does not exist",
+                gone_dir.display()
+            )
+        );
+        std::fs::write(root.join("plain"), "").unwrap();
+        gone.cwd = root.join("plain");
+        let error = Run::spawn(&gone, || {}).err().unwrap();
+        assert!(error.contains("is not a folder"), "{error}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

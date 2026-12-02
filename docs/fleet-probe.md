@@ -4048,7 +4048,7 @@ run tabs) and the light theme for a sample.
 4. *(Settled: "Leftovers: fixes after the walk".)* A wrapped absolute path whose first row is scrolled above the view shows the rest as plain
    text and cannot be Ctrl+clicked (links read the rows on screen; terminal-port meeting M10's
    pixel scroll).
-5. A `workingDir` the run cannot enter (`$PROJECT_DIR$/sub`: WEEP expands no macros) says "Could
+5. *(Settled: "Leftovers: fixes after the walk".)* A `workingDir` the run cannot enter (`$PROJECT_DIR$/sub`: WEEP expands no macros) says "Could
    not start: No such file or directory (os error 2)" without naming the folder. Older.
 6. Looks: a debug tab's Stop and Rerun buttons cover its command line in a narrow panel; the
    Markdown layout button sits over the text's last column when the preview is hidden.
@@ -4315,3 +4315,39 @@ first row at the view's bottom, a plain click handed the whole URL (to `/end`) t
 `xdg-open`; the tui skin, the second row of a path at the frame's top, Ctrl+click opened 5:1.
 Fleet was not looked at for this: its terminal reads a wrapped path whole (terminal-port lane),
 and a link that vanishes when its first row scrolls off is a defect, not a form.
+
+**4. A link to another file's heading.** The preview's `link_target` dropped the `#` part of a
+file link. It now keeps it (`LinkTarget::File(path, anchor)`); the workspace opens the file and,
+for a Markdown file, takes the heading's line from `Markdown::anchor_line`, the function the
+preview's own `#anchor` links already use (GitHub's slugs, repeats numbered `-1`, `-2`, any
+script, `%`-escapes decoded; tested in `weep-markdown`): the caret goes to that line, centred,
+and the file's preview, when it shows, scrolls the heading to its top and stays there while the
+editor settles round it, until the caret leaves the line (a new preview parses its file first and
+does the scroll after its first layout). A missing anchor opens the file at its top. Fleet could
+not be looked at: offline its preview (JCEF) shows only its spinner (as the markdown-port lane
+found), so the form is the brief's. Seen: `other.md`'s `guide.md#second-part` opened `guide.md`
+at 183:1 with "Second part" in the preview (Fleet skin, and the tui skin with the heading on the
+preview's last rows, where the file ends); `uni.md#über-straße-1` went to the second
+"Über Straße" (48:1); `guide.md#nope` opened it at 1:1.
+
+**5. `workingDir` and Fleet's variables.** Fleet's data documents no list: the only variables in
+its bundled files are `$PROJECT_DIR$` and `$USER_HOME$`, in the Java plugin's `run.json`
+examples (`documentation.yaml`); the run plugin's own documentation names none. So Fleet was run:
+a fixture whose rows print what they get to files (`printf '%s|' "$@"`, `env`, `pwd`), every
+field tried, each row started from the Run popup. Fleet expanded `$PROJECT_DIR$` and
+`$WORKSPACE_DIR$` (both the workspace's folder) and `$USER_HOME$` (the home), inside a longer
+string too (`a$PROJECT_DIR$b`), in `program`, `args`, `cargoArgs` (`cargo locate-project
+--manifest-path $PROJECT_DIR$/Cargo.toml` found it), `workingDir`, `environment`'s values and
+`environmentFile`'s path, but not inside the environment file (`V=$PROJECT_DIR$` arrived as
+written); the command line at the output's top shows the expanded words. Left as written:
+`$FOO$`, `$HOME$`, `$PROJECT_NAME$`, `$FileDir$`, `$ProjectFileDir$`, `${PROJECT_DIR}`, `$$`,
+`$PROJECT_DIR`. WEEP now expands exactly those three, in `weep-run`
+(`config::expand_variables`, applied by `RunConfig::command`, which every run goes through: the
+popup's rows, a chain's dependencies, the gutter's rows made in memory, the debugger's and the
+Tests tool's), tested; the same fixture run in WEEP wrote the same files as Fleet's. A
+`workingDir` that cannot be entered: Fleet said "Error: Failed to spawn command 'sh': No such
+file or directory (os error 2)", which names the program, not the folder, the same words as a
+missing program; WEEP now says "Could not start: the working directory /…/nope/dir does not
+exist" (or "is not a folder"), naming it, and keeps the OS's words for every other failure
+(`process::spawn_error`). Not settled here: what Fleet does with `$USER_HOME$` when no home is
+known (WEEP leaves it as written).

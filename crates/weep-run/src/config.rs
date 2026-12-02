@@ -262,11 +262,50 @@ pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The variables Fleet 1.48 expands in a row's strings (seen by running
+/// rows that print them, 2026-12-02): `$PROJECT_DIR$` and `$WORKSPACE_DIR$`,
+/// the workspace's folder, and `$USER_HOME$`, the user's home, anywhere in
+/// `program`, `args`, `cargoArgs`, `workingDir`, `environment`'s values and
+/// `environmentFile`'s path (not inside that file). Anything else
+/// (`$FOO$`, `$HOME$`, `${PROJECT_DIR}`) is left as written, as Fleet does.
+pub fn expand_variables(text: &str, root: &Path, home: Option<&Path>) -> String {
+    if !text.contains('$') {
+        return text.to_string();
+    }
+    let root = root.display().to_string();
+    let mut out = text
+        .replace("$PROJECT_DIR$", &root)
+        .replace("$WORKSPACE_DIR$", &root);
+    if let Some(home) = home {
+        out = out.replace("$USER_HOME$", &home.display().to_string());
+    }
+    out
+}
+
+/// The user's home, for `$USER_HOME$`.
+fn user_home() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 impl RunConfig {
     /// The command for this configuration in workspace `root`, with
     /// `default_env_file` (`run.environmentFile`) read when the row names
     /// none of its own. Types WEEP cannot run give an error naming them.
     pub fn command(&self, root: &Path, default_env_file: Option<&Path>) -> Result<Command, String> {
+        self.command_with_home(root, default_env_file, user_home().as_deref())
+    }
+
+    /// [`RunConfig::command`] with the home `$USER_HOME$` stands for.
+    pub fn command_with_home(
+        &self,
+        root: &Path,
+        default_env_file: Option<&Path>,
+        home: Option<&Path>,
+    ) -> Result<Command, String> {
+        let x = |text: &str| expand_variables(text, root, home);
         let (program, args) = match self.kind.as_str() {
             "command" => {
                 let program = self
@@ -274,9 +313,15 @@ impl RunConfig {
                     .clone()
                     .filter(|p| !p.is_empty())
                     .ok_or_else(|| format!("'{}' has no program", self.name))?;
-                (program, self.args.clone())
+                (
+                    x(&program),
+                    self.args.iter().map(|a| x(a)).collect::<Vec<_>>(),
+                )
             }
-            "cargo" => ("cargo".to_string(), self.cargo_args.clone()),
+            "cargo" => (
+                "cargo".to_string(),
+                self.cargo_args.iter().map(|a| x(a)).collect(),
+            ),
             "" => {
                 return Err(format!("'{}' has no type", self.name));
             }
@@ -289,7 +334,8 @@ impl RunConfig {
         };
         let cwd = match &self.working_dir {
             Some(dir) if !dir.is_empty() => {
-                let p = Path::new(dir);
+                let dir = x(dir);
+                let p = Path::new(&dir);
                 if p.is_absolute() {
                     p.to_path_buf()
                 } else {
@@ -304,7 +350,8 @@ impl RunConfig {
             .as_deref()
             .filter(|f| !f.is_empty())
             .map(|f| {
-                let p = Path::new(f);
+                let f = x(f);
+                let p = Path::new(&f);
                 if p.is_absolute() {
                     p.to_path_buf()
                 } else {
@@ -319,7 +366,7 @@ impl RunConfig {
         }
         for (k, v) in &self.environment {
             env.retain(|(ek, _)| ek != k);
-            env.push((k.clone(), v.clone()));
+            env.push((k.clone(), x(v)));
         }
         let display = std::iter::once(program.as_str())
             .chain(args.iter().map(String::as_str))
@@ -396,6 +443,66 @@ mod tests {
         let broken =
             "{\"configurations\": [{\"type\": \"a\", \"args\": [\"{\"]}, {\"type\": \"b\"}";
         assert_eq!(config_lines(broken), vec![Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn fleets_variables_are_expanded_and_nothing_else() {
+        let root = Path::new("/w");
+        let home = Some(Path::new("/home/u"));
+        let x = |t: &str| expand_variables(t, root, home);
+        // What Fleet 1.48 printed for each, run from the Run popup.
+        assert_eq!(x("$PROJECT_DIR$"), "/w");
+        assert_eq!(x("$WORKSPACE_DIR$/sub"), "/w/sub");
+        assert_eq!(x("$USER_HOME$"), "/home/u");
+        assert_eq!(x("a$PROJECT_DIR$b"), "a/wb");
+        for kept in [
+            "$FOO$",
+            "$HOME$",
+            "$PROJECT_NAME$",
+            "$FileDir$",
+            "${PROJECT_DIR}",
+            "$$",
+            "$PROJECT_DIR",
+        ] {
+            assert_eq!(x(kept), kept);
+        }
+        assert_eq!(expand_variables("$USER_HOME$", root, None), "$USER_HOME$");
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("vars.env"), "V=$PROJECT_DIR$\n").unwrap();
+        let row: RunConfig = serde_json::from_value(serde_json::json!({
+            "type": "command",
+            "name": "m",
+            "program": "$PROJECT_DIR$/tool.sh",
+            "args": ["$USER_HOME$", "$FOO$"],
+            "workingDir": "$PROJECT_DIR$/sub",
+            "environment": {"P": "$WORKSPACE_DIR$"},
+            "environmentFile": "$PROJECT_DIR$/vars.env",
+        }))
+        .unwrap();
+        let c = row.command_with_home(root, None, home).unwrap();
+        let r = root.display();
+        assert_eq!(c.program, format!("{r}/tool.sh"));
+        assert_eq!(c.args, vec!["/home/u", "$FOO$"]);
+        assert_eq!(c.cwd, root.join("sub"));
+        // The file is found; its own text is not expanded (Fleet: V stayed).
+        assert_eq!(
+            c.env,
+            vec![
+                ("V".to_string(), "$PROJECT_DIR$".to_string()),
+                ("P".to_string(), r.to_string())
+            ]
+        );
+        assert_eq!(c.display, format!("{r}/tool.sh /home/u $FOO$"));
+        let cargo: RunConfig = serde_json::from_value(serde_json::json!({
+            "type": "cargo",
+            "name": "c",
+            "cargoArgs": ["run", "--manifest-path", "$PROJECT_DIR$/Cargo.toml"],
+        }))
+        .unwrap();
+        let c = cargo.command_with_home(root, None, home).unwrap();
+        assert_eq!(c.args[2], format!("{r}/Cargo.toml"));
     }
 
     #[test]
