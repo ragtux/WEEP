@@ -48,6 +48,22 @@ use weep_terminal::{
     Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
 };
 
+/// Escape is the terminal's own key: it goes to the shell or the program
+/// running in it, and to the editor only as `terminal.enableFocusEditorOnEsc`
+/// says (`TerminalView::key_down`). Without this the keymap's Escape for
+/// `focus-editor`, bound in the whole workspace and tried before the
+/// terminal's key handler, took the focus to the editor, so vim and less
+/// never saw an Escape and the keys typed next went into the file.
+/// The find bar the terminal hosts keeps its Escape: its field's context is
+/// deeper.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([gpui::KeyBinding::new(
+        "escape",
+        gpui::NoAction,
+        Some("Terminal"),
+    )]);
+}
+
 #[derive(Clone, Debug)]
 pub enum TerminalEvent {
     /// The shell ended: the tab closes.

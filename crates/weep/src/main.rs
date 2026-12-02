@@ -416,6 +416,7 @@ fn main() {
             file_tree::bind_keys(cx);
             input::bind_keys(cx);
             find::bind_keys(cx);
+            terminal::bind_keys(cx);
             // M8: the Debug, Breakpoints and Debugger Console tools' keys.
             debug_tool::bind_keys(cx);
             // M8: the Run & Debug popup's Alt+Enter (batch 13).
