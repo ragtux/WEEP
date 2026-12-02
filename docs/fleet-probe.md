@@ -3906,3 +3906,71 @@ shot for links (estimate). The tui skin's terminal shows and opens them the same
 seen in Fleet: the pointer's shape (WEEP's pointing hand over a link a click opens: estimate),
 OSC 8 hyperlinks (WEEP: underlined, opened by a click), `~/` paths, a link under a program's
 mouse mode (WEEP: Ctrl+click is the program's, as Fleet reported it).
+
+## Leftovers: a walk through the branch (walk2; Linux, `xprobe.py` display 123, scale 2, 2026-12-02)
+
+WEEP only, no Fleet: the `leftovers` branch (the six port lanes picked together) used as a person
+would, release build, scratch `WEEP_CONFIG_DIR` and XDG folders, a fixture of `make-fixture.py`
+plus `dependsOn` chains (`lint` → `build` → `deploy`, `failing` → `after fail`, `long` →
+`after long`, a step with its own `workingDir`, a cargo row with a compile error and then a
+warning with a fix, a debug row on `lint`), Markdown files with local, missing and remote
+images and links between files, and shell scripts printing URLs and paths. Results read off the
+files, the run log the steps append to, `pgrep`, the stand-in `xdg-open`'s log and the
+clipboard (`xclip` on the run's display). Shots in the session's scratch,
+`walk2-lane/shots/` (half-size copies in `shots/v/`).
+
+**Seen working.** Run tool: `deploy`'s chain in one tab, a block per step, in order (the log's
+timestamps); Rerun mid-chain (one `sleep` left, the chain from the start); closing the tab
+mid-chain (the step killed, the next never started); a step's own `workingDir` resolving its
+relative path, the next step resolving against the root; a click on a step's path opening it at
+2:3 and on its URL going to `xdg-open`; cargo's rendered error with `src/main.rs:37:18`
+underlined, then a warning's "Apply fix" row beside its link, clicked: the file on disk lost its
+`mut`, the row turned "Fix applied". Debug: `debug fixture` from the popup (Alt+Enter) with
+nixpkgs' lldb-dap ran `lint` in a tab, then stopped at a breakpoint on a line typed, undone and
+redone (the redo brought the breakpoint back, and lldb-dap stopped there); Stop ended lldb-dap
+and the debuggee (`pgrep`). Terminal: the wheel by pixels with part rows; typing while scrolled
+back snaps to the bottom; nvim with `mouse=a`: the wheel scrolled it, a click moved its caret,
+Shift+drag selected WEEP's way and Ctrl+Shift+C copied it ("Record {", read back with xclip);
+URLs and `src/main.rs:3:1` underlined, an absolute path in the link colour and opened by
+Ctrl+click (also in the tui skin), the terminal's find bar and its Escape. Markdown: the preview
+with the local image, a missing image's box turning into the image once the file was copied in,
+the remote one as a box, `#anchor` scrolling the preview, `other.md` opening from a link, Alt+P
+in the editor; `markdown/*` chords in a Markdown file (Ctrl+B, Ctrl+I, Ctrl+Shift+U read back
+from disk), and the same chords' other actions elsewhere (Ctrl+B went to the declaration in
+Rust, Ctrl+Shift+U toggled case, Ctrl+Shift+C copied in the terminal). Smart Mode after the
+servers port: inlay hints, code vision, the run gutter, go to declaration, the inline rename
+(five usages, one undo). Editor: Ctrl+Shift+Enter during a rename does nothing; in the commit
+field and the find bar's field it does nothing and reaches no editor; Home and End in those
+fields. Text Search from the Files tool's "Find in Files..." on `docs` (11 results in one
+file), then Ctrl+Shift+F elsewhere opened unscoped. The tui skin (preview, terminal links,
+run tabs) and the light theme for a sample.
+
+**Fixed here** (each small, its cause found):
+
+| what happened | cause | lanes |
+|---|---|---|
+| Escape in the terminal moved the focus to the editor, with nvim or less running too: they never got an Escape, and the keys typed next (`:q`, a command) went into the open file | the keymap's `focus-editor` on Escape, bound in the whole workspace, is tried by gpui before the terminal's key handler, so `terminal.enableFocusEditorOnEsc` (false by default) never decided; Escape is now disabled for bindings in the terminal's context (gpui's `NoAction`), and the handler decides | older (M5's binding), met through the mouse port's full-screen programs |
+| Alt+P in the terminal never reached the shell or vim (`cat -v` showed nothing), and with a Markdown tab active it hid and showed that file's preview | `toggle-split-preview` is bound in the whole workspace and kept the key everywhere; it now acts only with the focus in the active Markdown editor or its preview and passes the key on elsewhere | markdown-port meeting the terminal |
+| Ctrl+Shift+Enter did nothing at all in a plain text file (the smart-port table says: the line below) | `complete-statement` returned for a file without a grammar and still held the chord; it now opens the line below | smart-port |
+| Ctrl+A during the inline rename selected the whole file; typing replaced it and the rename ended (Ctrl+S then wrote `Entry;` as `src/main.rs`) | the rename caught the caret keys but not Select All; Select All now selects the name (estimate: Fleet's form not seen) | older (M10 rename), met through `complete-statement` in a rename |
+
+**Open**, most harmful first:
+
+1. F2 shows the rename about 2 s later (rust-analyzer's answer); keys typed before it lands go
+   to the document as plain typing (Ctrl+A then selects the file). Older than the branch.
+2. A click on the sliver of a part row at the terminal's top edge (y ≈ 507 here, just under the
+   tab row) left no view taking the keys: what was typed next went nowhere. Cause not found.
+3. A link to another file with an anchor (`guide.md#second-part`) opens the file at its top:
+   the preview drops the fragment (markdown-port, by its doc).
+4. A wrapped absolute path whose first row is scrolled above the view shows the rest as plain
+   text and cannot be Ctrl+clicked (links read the rows on screen; terminal-port meeting M10's
+   pixel scroll).
+5. A `workingDir` the run cannot enter (`$PROJECT_DIR$/sub`: WEEP expands no macros) says "Could
+   not start: No such file or directory (os error 2)" without naming the folder. Older.
+6. Looks: a debug tab's Stop and Rerun buttons cover its command line in a narrow panel; the
+   Markdown layout button sits over the text's last column when the preview is hidden.
+
+Not walked: Alt+click (openbox takes it), the middle button, `less --mouse`,
+a chain closed by closing the window, a file renamed or deleted under an open preview, the
+very long Markdown file. In the other lanes' hands (noted only): stop-on-failure (`after fail`
+ran after `failing` exited 3, as Fleet), the scoped search's empty form.
