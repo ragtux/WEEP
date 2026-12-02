@@ -213,6 +213,32 @@ action_table! {
     "debug/console/jump-to-tool" => DebugConsoleJumpToTool, WORKSPACE;
     "debug/console/new-tool" => DebugConsoleNewTool, WORKSPACE;
     "debugger/attach-to-process" => DebuggerAttachToProcess, WORKSPACE;
+    // M9: the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"). Fleet's
+    // id where it has one (`run/test/show-comparison-failure`), else WEEP's
+    // own under `weep/`, which no Fleet id uses. None has a chord in the
+    // bundled keymap; a user's keymap.json may give one.
+    "weep/tests/jump-to-tool" => TestsJumpToTool, WORKSPACE;
+    "weep/tests/rerun-failed" => TestsRerunFailed, WORKSPACE;
+    "run/test/show-comparison-failure" => TestShowComparisonFailure, WORKSPACE;
+    "weep/call-hierarchy" => CallHierarchy, EDITOR;
+    "weep/call-hierarchy/jump-to-tool" => CallHierarchyJumpToTool, WORKSPACE;
+    "weep/expand-macro" => ExpandMacro, EDITOR;
+    "weep/go-to-implementations" => GoToImplementations, EDITOR;
+    "weep/linter/run" => LinterRun, WORKSPACE;
+    "weep/linter/cancel" => LinterCancel, WORKSPACE;
+    "weep/linter/use-check" => LinterUseCheck, WORKSPACE;
+    "weep/linter/use-clippy" => LinterUseClippy, WORKSPACE;
+    "weep/debug/memory/jump-to-tool" => DebugMemoryJumpToTool, WORKSPACE;
+    "weep/debug/disassembly/jump-to-tool" => DebugDisassemblyJumpToTool, WORKSPACE;
+    "weep/debug/parallel-stacks/jump-to-tool" => DebugParallelStacksJumpToTool, WORKSPACE;
+    "weep/debug/add-data-breakpoint" => DebugAddDataBreakpoint, WORKSPACE;
+    "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
+    "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
+    "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
+    "weep/coverage/run" => CoverageRun, WORKSPACE;
+    "weep/coverage/clear" => CoverageClear, WORKSPACE;
+    "weep/run/apply-fix" => RunApplyFix, WORKSPACE;
 
     "arrow-up" => MoveUp, EDITOR;
     "arrow-down" => MoveDown, EDITOR;
@@ -421,6 +447,31 @@ pub fn action_title(id: &str) -> String {
         "debug/console/jump-to-tool" => Some("Jump to Debugger Console Tool"),
         "debug/console/new-tool" => Some("New Debugger Console Tool"),
         "debugger/attach-to-process" => Some("Attach to Process..."),
+        // M9: WEEP's own words (Fleet has none of these surfaces), the
+        // tools' rows in the form batch 13 settled ("Jump to X Tool").
+        "weep/tests/jump-to-tool" => Some("Jump to Tests Tool"),
+        "weep/tests/rerun-failed" => Some("Rerun Failed Tests"),
+        // Estimate: IntelliJ's title (Fleet's unprobed).
+        "run/test/show-comparison-failure" => Some("Show Comparison Failure"),
+        "weep/call-hierarchy" => Some("Call Hierarchy"),
+        "weep/call-hierarchy/jump-to-tool" => Some("Jump to Call Hierarchy Tool"),
+        "weep/expand-macro" => Some("Expand Macro"),
+        "weep/go-to-implementations" => Some("Go to Implementations"),
+        "weep/linter/run" => Some("Run Linter"),
+        "weep/linter/cancel" => Some("Cancel Linter"),
+        "weep/linter/use-check" => Some("Lint with cargo check"),
+        "weep/linter/use-clippy" => Some("Lint with Clippy"),
+        "weep/debug/memory/jump-to-tool" => Some("Jump to Memory Tool"),
+        "weep/debug/disassembly/jump-to-tool" => Some("Jump to Disassembly Tool"),
+        "weep/debug/parallel-stacks/jump-to-tool" => Some("Jump to Parallel Stacks Tool"),
+        "weep/debug/add-data-breakpoint" => Some("Add Data Breakpoint"),
+        "weep/debug/show-in-memory" => Some("Show in Memory"),
+        "weep/cargo/jump-to-tool" => Some("Jump to Cargo Tool"),
+        "weep/cargo/refresh" => Some("Refresh Cargo Projects"),
+        "weep/coverage/jump-to-tool" => Some("Jump to Coverage Tool"),
+        "weep/coverage/run" => Some("Run with Coverage"),
+        "weep/coverage/clear" => Some("Clear Coverage"),
+        "weep/run/apply-fix" => Some("Apply Suggested Fix"),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -700,6 +751,33 @@ mod tests {
         }
         // DebugRestart is WEEP's own, not in the table.
         assert!(action_for("debug/restart").is_none());
+    }
+
+    /// M9 (`docs/rust-tools.md`, decision 1): an id Fleet lacks is WEEP's
+    /// own under `weep/`; none of them is titled by its last segment alone.
+    #[test]
+    fn rust_tool_ids_are_fleets_or_weeps_own() {
+        let own: Vec<&str> = ACTION_IDS
+            .iter()
+            .copied()
+            .filter(|id| id.starts_with("weep/"))
+            .collect();
+        assert_eq!(own.len(), 21);
+        for id in &own {
+            assert!(action_for(id).is_some(), "{id}");
+            assert_ne!(action_title(id), "Jump to Tool", "{id}");
+        }
+        // Fleet's own id for the assert diff.
+        assert!(action_for("run/test/show-comparison-failure").is_some());
+        assert_eq!(
+            action_title("weep/tests/jump-to-tool"),
+            "Jump to Tests Tool"
+        );
+        // The three that read the caret need an editor focused.
+        assert!(is_editor_action("weep/call-hierarchy"));
+        assert!(is_editor_action("weep/expand-macro"));
+        assert!(is_editor_action("weep/go-to-implementations"));
+        assert!(!is_editor_action("weep/cargo/jump-to-tool"));
     }
 
     #[test]

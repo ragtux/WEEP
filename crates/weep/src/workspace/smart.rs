@@ -13,6 +13,9 @@
 //! documents' problems and the semantic tokens as their highlighting
 //! (`editor.semanticHighlighting`).
 
+pub(super) mod flycheck; // M9: the linter's state and control
+pub(super) mod hierarchy; // M9: call hierarchy
+pub(super) mod marks; // M9: gutter marks, related spans, macro expansion
 pub(super) mod runnables;
 
 use super::closing::FormatReply;
@@ -231,6 +234,8 @@ pub(super) struct SmartMode {
     /// after a newer one and must not replace it.
     lens_order: HashMap<PathBuf, (u64, u64)>,
     inlay: inlay::InlayRequests,
+    /// M9: the gutter marks' requests (`smart/marks.rs`).
+    marks: marks::MarkRequests,
     /// The inline rename.
     rename: rename::State,
     /// The code actions behind the quick-fix menu and the problem card's
@@ -264,6 +269,7 @@ impl SmartMode {
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
             inlay: Default::default(),
+            marks: Default::default(),
             rename: Default::default(),
             fix_actions: Vec::new(),
             completion_items: Vec::new(),
@@ -716,6 +722,7 @@ impl Workspace {
                     self.request_run_icons(&path, cx);
                     self.request_semantic_tokens(&path, cx);
                     self.request_code_vision(&path, cx);
+                    self.request_gutter_marks(&path, cx);
                     self.request_inlay_hints(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
@@ -746,6 +753,12 @@ impl Workspace {
                 done,
             } => {
                 let server = &mut self.smart.servers[ix];
+                // M9: a check's progress is the linter's (`Client::flycheck`,
+                // `smart/flycheck.rs`), not the indexing the lightning shows.
+                if weep_lsp::flycheck::is_flycheck(&token) {
+                    cx.notify();
+                    return false;
+                }
                 server.progress.retain(|p| p.0 != token);
                 if !done {
                     server.progress.push((token, title, message, percentage));
@@ -800,6 +813,7 @@ impl Workspace {
                 for path in paths {
                     self.request_run_icons(&path, cx);
                     self.request_code_vision(&path, cx);
+                    self.request_gutter_marks(&path, cx);
                 }
             }
             Event::RefreshInlayHints => {
@@ -939,6 +953,7 @@ impl Workspace {
             self.request_run_icons(&path, cx);
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
+            self.request_gutter_marks(&path, cx);
             self.request_inlay_hints(&path, cx);
         }
     }
@@ -977,6 +992,7 @@ impl Workspace {
         self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
         self.request_code_vision(&path, cx);
+        self.request_gutter_marks(&path, cx);
         self.request_inlay_hints(&path, cx);
     }
 
@@ -1022,6 +1038,7 @@ impl Workspace {
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
         self.smart.inlay.forget(path);
+        self.smart.marks.forget(path);
     }
 
     /// A file or folder moved: the servers hear `didClose` for the open
@@ -1059,6 +1076,10 @@ impl Workspace {
         editor: &Entity<EditorView>,
         cx: &mut Context<Self>,
     ) {
+        // M9: a Cargo.toml's view is set up by the crates lane.
+        if self.manifest_editor_created(editor, cx) {
+            return;
+        }
         let language = editor.read(cx).language(cx);
         let on = self.smart.enabled
             && language
@@ -1105,22 +1126,32 @@ impl Workspace {
         // is read against the current text as an approximation.
         let buffer_version = synced.buffer_version;
         let index = LineIndex::new(&synced.text);
-        let problems: Vec<Problem> = params
-            .diagnostics
+        // M9: rust-analyzer's echo and macro-call hints are left out, and
+        // the related spans become labels (`smart/marks.rs`).
+        let (kept, labels) = marks::split_diagnostics(params.diagnostics, &params.uri, &index, enc);
+        let problems: Vec<Problem> = kept
             .into_iter()
-            .map(|d| {
-                let tags = d.tags.clone().unwrap_or_default();
-                Problem {
-                    range: index.range(d.range, enc),
-                    message: d.message.clone(),
-                    severity: severity_of(&d),
-                    unused: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
-                    deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
-                    diagnostic: Some(d),
-                }
-            })
+            .map(
+                |marks::Kept {
+                     diagnostic: d,
+                     range,
+                 }| {
+                    let tags = d.tags.clone().unwrap_or_default();
+                    Problem {
+                        range,
+                        message: d.message.clone(),
+                        severity: severity_of(&d),
+                        unused: tags.contains(&lsp::DiagnosticTag::UNNECESSARY),
+                        deprecated: tags.contains(&lsp::DiagnosticTag::DEPRECATED),
+                        diagnostic: Some(d),
+                    }
+                },
+            )
             .collect();
-        doc.update(cx, |d, cx| d.set_diagnostics(buffer_version, problems, cx));
+        doc.update(cx, |d, cx| {
+            d.set_diagnostics(buffer_version, problems, cx);
+            d.set_span_labels(buffer_version, labels, cx);
+        });
     }
 
     /// Asks for the file's semantic tokens 250 ms after the last change
@@ -1560,6 +1591,19 @@ impl Workspace {
             {
                 self.close_usages(cx);
             }
+            // M9: a Cargo.toml's completion is the crates lane's
+            // (`workspace/manifest.rs`), no server's.
+            EditorEvent::Completion { explicit }
+                if self.manifest_completion(editor, *explicit, cx) => {}
+            // M9: a manifest's view has no server; its accepted and
+            // resolved completions and its problems' fixes are answered by
+            // the crates lane's own subscription (`manifest_editor_event`),
+            // so none of them is asked of a server here.
+            EditorEvent::Accepted { .. }
+            | EditorEvent::ResolveCompletion(_)
+            | EditorEvent::ProblemFixes(_)
+            | EditorEvent::ApplyProblemFix { .. }
+                if self.manifest_owns(editor) => {}
             EditorEvent::Completion { explicit } => self.request_completion(editor, *explicit, cx),
             EditorEvent::SignatureHelp => self.request_signature(editor, cx),
             // M8: while a debug session is stopped, the pointer's hover is the
@@ -2565,6 +2609,10 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
+        // M9: a Cargo.toml's fix is the crates lane's.
+        if self.manifest_primary_fix(&editor, cx) {
+            return;
+        }
         let range = editor.update(cx, |e, cx| e.selection_range(cx));
         self.request_code_actions(
             &editor,

@@ -45,7 +45,7 @@ pub(super) fn toggle_hints(cx: &App) -> [Option<SharedString>; 3] {
 /// Fleet's fresh window puts Files, Search, Git and History on the left;
 /// the run-time tools below; the rest on the right (estimate). M8 (batch
 /// 13): the Debug tool opens in the right panel, Breakpoints beside it; the
-/// Debugger Console below, by the session's run tab.
+/// Debugger Console below, by the session's run tab. M9's tools: see the arm.
 pub(super) fn tool_side(tool: Tool) -> Side {
     match tool {
         Tool::Files | Tool::Search | Tool::Git | Tool::History | Tool::Snapshots => Side::Left,
@@ -54,6 +54,11 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         }
         Tool::Debug | Tool::Breakpoints => Side::Right,
         Tool::Notifications | Tool::Preview => Side::Right,
+        // M9 (estimates, Fleet has none of these): what a run fills below,
+        // by the run tools; what describes the code or the stopped program
+        // on the right, by the Debug tool.
+        Tool::Tests | Tool::Memory | Tool::Disassembly => Side::Bottom,
+        Tool::CallHierarchy | Tool::Cargo | Tool::Coverage | Tool::ParallelStacks => Side::Right,
     }
 }
 
@@ -641,7 +646,7 @@ impl Workspace {
     }
 
     /// Adds a diff view as a tab of the active split and shows it.
-    fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
+    pub(super) fn open_diff_tab(&mut self, view: Entity<DiffView>, cx: &mut Context<Self>) {
         cx.subscribe(&view, |this, _, event: &DiffViewEvent, cx| match event {
             DiffViewEvent::Changed => {
                 this.refresh_git(cx);

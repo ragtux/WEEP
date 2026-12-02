@@ -991,6 +991,12 @@ pub mod metrics {
     pub const QUICK_EVAL_INDENT: f32 = 16.;
     pub const QUICK_EVAL_MAX_ROWS: f32 = 12.;
     pub const QUICK_EVAL_MIN_WIDTH: f32 = 240.;
+    /// M9 (estimates, Fleet has no coverage): a coverage stripe in the
+    /// gutter, from the island's left as the gutter's other parts are: 2
+    /// device px at 150 % wide, ending 2 px before the text (`GUTTER_WIDTH`),
+    /// right of the fold chevron's box (40 to 56).
+    pub const COVERAGE_STRIPE_X: f32 = 57.33;
+    pub const COVERAGE_STRIPE_WIDTH: f32 = 2.67;
 }
 
 macro_rules! scaled_metrics {
@@ -1116,6 +1122,8 @@ scaled_metrics!(
     line_status_popup_height = LINE_STATUS_POPUP_HEIGHT,
     tooltip_shortcut_gap = TOOLTIP_SHORTCUT_GAP,
     run_icon_x = RUN_ICON_X,
+    coverage_stripe_x = COVERAGE_STRIPE_X,
+    coverage_stripe_width = COVERAGE_STRIPE_WIDTH,
     run_icon_menu_dx = RUN_ICON_MENU_DX,
     run_icon_menu_dy = RUN_ICON_MENU_DY,
     file_status_size = FILE_STATUS_SIZE,

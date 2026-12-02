@@ -13,7 +13,9 @@
 //! shaped each frame, so the cost is the viewport, not the file. Inlay
 //! hints are in the text the shaper gets, never in the buffer (`inlay`).
 
+mod annotate; // M9: line-end notes, gutter marks, coverage stripes
 pub mod debug; // M8: quick evaluate (agent E)
+mod expansion; // M9: the macro expansion popup
 mod inlay;
 pub mod name_edit;
 pub mod rename;
@@ -81,6 +83,14 @@ pub enum EditorEvent {
     /// Escape in the editor while an interline view (the inline usages) is
     /// open: the workspace closes it.
     CloseInterline,
+    /// M9: a click on a gutter mark (`annotations::GutterMark`, as
+    /// `Document::gutter_marks` gave it), the pointer at `anchor` in the
+    /// window: the workspace asks the server what it leads to
+    /// (`workspace/smart/marks.rs`).
+    GutterMark {
+        mark: crate::annotations::GutterMark,
+        anchor: Point<Pixels>,
+    },
     /// A click on a code vision entry (`editor.showCodeVision`): the lens
     /// above buffer row `row`; the workspace runs its command.
     CodeVision {
@@ -144,6 +154,10 @@ pub struct TextMetrics {
     pub current_line_left: f32,
     pub current_line_radius: f32,
     pub run_icon_x: f32,
+    /// M9: a coverage stripe's left edge from the island's and its width
+    /// (the right third of the line-status cell on the tui grid).
+    pub coverage_x: f32,
+    pub coverage_width: f32,
     pub problem_underline: f32,
     pub problem_underline_bottom: f32,
     pub line_status_x: f32,
@@ -324,6 +338,11 @@ struct ViewOptions {
     inlay_hints: bool,
     /// M8: `editor.showBreakpoints`.
     show_breakpoints: bool,
+    /// M9, WEEP's own: `weep.editor.showInlineProblems`,
+    /// `weep.editor.showGutterMarks`, `weep.coverage.showInGutter`.
+    inline_problems: bool,
+    gutter_marks: bool,
+    coverage: bool,
 }
 
 impl ViewOptions {
@@ -358,6 +377,9 @@ impl ViewOptions {
             code_vision: settings.editor_show_code_vision(),
             inlay_hints: settings.editor_show_inlay_hints(),
             show_breakpoints: settings.editor_show_breakpoints(),
+            inline_problems: settings.weep_editor_show_inline_problems(),
+            gutter_marks: settings.weep_editor_show_gutter_marks(),
+            coverage: settings.weep_coverage_show_in_gutter(),
         }
     }
 
@@ -409,6 +431,8 @@ impl TextMetrics {
             current_line_left: m.current_line_left,
             current_line_radius: m.current_line_radius,
             run_icon_x: m.run_icon_x,
+            coverage_x: m.coverage_stripe_x,
+            coverage_width: m.coverage_stripe_width,
             problem_underline: m.problem_underline,
             problem_underline_bottom: m.problem_underline_bottom,
             line_status_x: m.line_status_x,
@@ -458,6 +482,7 @@ impl TextMetrics {
         let shift = (right - self.gutter_number_right).max(0.);
         self.gutter_number_right += shift;
         self.fold_chevron_x += shift;
+        self.coverage_x += shift;
         self.gutter_width += shift;
         self
     }
@@ -479,6 +504,8 @@ impl TextMetrics {
         self.line_status_hover_width = w;
         self.line_status_active_width = w;
         self.line_status_hit = 0.;
+        self.coverage_x = col(1 + digits) + w * 2. / 3.;
+        self.coverage_width = w / 3.;
         self.fold_chevron_x = col(2 + digits);
         self.gutter_width = col(digits + TUI_GUTTER_EXTRA);
         self.icon_size = w;
@@ -969,6 +996,11 @@ pub struct EditorView {
     debug_watch: Option<gpui::Subscription>,
     /// M7: the inline rename, while its field is open here.
     rename: Option<rename::Renaming>,
+    /// M9: the macro expansion on show (`editor/expansion.rs`).
+    macro_expansion: Option<expansion::Expansion>,
+    /// M9: the gutter marks as last laid out, by buffer row (rows with a
+    /// run icon have none), for clicks and tooltips.
+    gutter_marks: Vec<(usize, crate::annotations::GutterMark)>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1088,8 +1120,11 @@ impl EditorView {
             blame_hovered: false,
             debug_watch: None,
             rename: None,
+            macro_expansion: None,
+            gutter_marks: Vec::new(),
         };
         view.watch_debugger(cx);
+        view.watch_coverage(cx);
         view
     }
 
@@ -2990,6 +3025,16 @@ impl EditorView {
                 return Hit::RunIcon(*ix);
             }
         }
+        // M9: a gutter mark, in the run icon's place.
+        if self.options.gutter_marks
+            && seg == 0
+            && x_in >= run_left
+            && x_in < run_left + px(self.tm.icon_size)
+        {
+            if let Some(ix) = self.gutter_marks.iter().position(|(r, _)| *r == row) {
+                return Hit::GutterMark(ix);
+            }
+        }
         if on_spot {
             return Hit::Breakpoint(row);
         }
@@ -3055,6 +3100,8 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        // M9: a click in the text closes the macro expansion.
+        self.close_macro_expansion(cx);
         let hit = self.hit(event.position, window, cx);
         let shift = event.modifiers.shift;
         let alt = event.modifiers.alt;
@@ -3117,6 +3164,14 @@ impl EditorView {
                 });
             }
             Hit::Breakpoint(row) => self.toggle_breakpoints(&[row], cx),
+            // M9: the workspace asks the server where the mark leads; a
+            // list opens where a run icon's menu does.
+            Hit::GutterMark(ix) => {
+                if let Some((_, mark)) = self.gutter_marks.get(ix).cloned() {
+                    let anchor = self.run_icon_menu_anchor(event.position, cx);
+                    cx.emit(EditorEvent::GutterMark { mark, anchor });
+                }
+            }
             Hit::CodeVision(row, ix) => {
                 let lens = self
                     .document
@@ -4006,6 +4061,8 @@ enum Hit {
     Gap,
     /// M8: the breakpoint spot of a buffer row's gutter (the hint's place).
     Breakpoint(usize),
+    /// M9: a gutter mark (its index in `EditorView::gutter_marks`).
+    GutterMark(usize),
 }
 
 /// Whether a hunk's rows hold `row`; a deletion sits on the row after it.
@@ -4495,6 +4552,8 @@ impl EditorView {
             None => self.render_smart(window, cx),
         };
         let breakpoint_tips = self.render_breakpoint_tips(cx);
+        let mark_tips = self.render_mark_tips(cx);
+        let expansion = self.render_macro_expansion(window, cx);
         // The badge, the widget and the hover tooltip come after the
         // element, so they paint over its washes.
         div()
@@ -4572,8 +4631,10 @@ impl EditorView {
             })
             .children(self.render_interline(cx))
             .children(breakpoint_tips)
+            .children(mark_tips)
             .children(problems)
             .children(smart)
+            .children(expansion)
     }
 }
 
@@ -4873,6 +4934,9 @@ enum BoxKind {
     SearchMatch,
     /// A problem's underline (`problem.error`, `.warning`, `.warning.weak`, `.info`).
     Problem(Severity),
+    /// M9: a span related to a problem (`annotations::SpanLabel`): a thin
+    /// underline in its severity's colour, dotted on the tui grid.
+    Related(Severity),
 }
 
 /// The folded mark on a head row: the display byte it sits after, and the
@@ -4899,6 +4963,12 @@ struct LaidOutRow {
     chevron: Option<bool>,
     /// The row carries a run icon (`run_rows`).
     run_icon: bool,
+    /// M9: the row's gutter mark (none beside a run icon), the notes after
+    /// its last glyph with their x from the row's text start, and its
+    /// coverage stripe (`editor/annotate.rs`).
+    mark: Option<crate::annotations::MarkKind>,
+    end_note: Option<(Pixels, ShapedLine)>,
+    coverage: Option<crate::annotations::Covered>,
     folded: Option<FoldedMarkLayout>,
     /// Display byte offsets of the spaces, for the whitespace dots.
     spaces: Vec<usize>,
@@ -5032,6 +5102,9 @@ impl Element for EditorElement {
         if self.editor.read(cx).bare {
             options.file_status = false;
             options.scrollbar_marks = false;
+            options.inline_problems = false;
+            options.gutter_marks = false;
+            options.coverage = false;
         }
         let mut tm = TextMetrics::current(cx);
         let lines = self.editor.read(cx).document.read(cx).buffer.line_count();
@@ -5157,6 +5230,13 @@ impl Element for EditorElement {
             )
         });
         let run_rows: Vec<(usize, usize)> = self.editor.update(cx, |e, cx| e.run_rows(cx));
+        // M9: a coverage run this document has not looked at yet: the
+        // store's generation and this file's lines in it.
+        let new_coverage = options
+            .coverage
+            .then(|| annotate::new_coverage(&document, cx))
+            .flatten();
+        let mut gutter_marks: Vec<(usize, crate::annotations::GutterMark)> = Vec::new();
         let (breakpoints, execution) = self
             .editor
             .read(cx)
@@ -5299,7 +5379,59 @@ impl Element for EditorElement {
             // wide when the parser's missing token has no width, and a mark
             // on the scrollbar; the server's diagnostics once it published,
             // else the parser's errors while `editor.markupWithoutSmartMode`.
-            for p in doc.problems(options.markup).to_vec() {
+            let problems = doc.problems(options.markup).to_vec();
+            // M9 (`editor/annotate.rs`): the notes after each row's end, the
+            // related spans' underlines, the gutter marks, the coverage.
+            let len_chars = doc.buffer.len_chars();
+            let notes = if options.inline_problems {
+                let row_of = |offset: usize| doc.buffer.offset_to_point(offset.min(len_chars)).row;
+                let labels = doc.span_labels();
+                for label in labels.iter().filter(|l| !l.range.is_empty()) {
+                    boxes.push((label.range.clone(), BoxKind::Related(label.severity)));
+                }
+                let rows = |items: Vec<(usize, Severity, &str)>| -> Vec<(usize, Severity, String)> {
+                    items
+                        .into_iter()
+                        .map(|(o, s, t)| (row_of(o), s, t.to_string()))
+                        .collect()
+                };
+                annotate::row_notes(
+                    &rows(
+                        problems
+                            .iter()
+                            .map(|p| (p.range.start, p.severity, p.message.as_str()))
+                            .collect(),
+                    ),
+                    &rows(
+                        labels
+                            .iter()
+                            .map(|l| (l.range.start, l.severity, l.text.as_str()))
+                            .collect(),
+                    ),
+                )
+            } else {
+                Default::default()
+            };
+            if options.gutter_marks {
+                let placed: Vec<(usize, crate::annotations::GutterMark)> = doc
+                    .gutter_marks()
+                    .into_iter()
+                    .map(|m| (doc.buffer.offset_to_point(m.offset.min(len_chars)).row, m))
+                    .filter(|(row, _)| {
+                        !(options.run_in_gutter && run_rows.iter().any(|(r, _)| r == row))
+                    })
+                    .collect();
+                gutter_marks = annotate::row_marks(placed);
+            }
+            if let Some((generation, file)) = &new_coverage {
+                doc.set_coverage(*generation, file.as_ref());
+            }
+            let coverage = if options.coverage {
+                doc.coverage_rows().to_vec()
+            } else {
+                Vec::new()
+            };
+            for p in problems {
                 let range = if p.range.is_empty() {
                     p.range.start..p.range.start + 1
                 } else {
@@ -5414,9 +5546,57 @@ impl Element for EditorElement {
                 } else {
                     None
                 };
+                let mark = (seg == 0)
+                    .then(|| gutter_marks.iter().find(|(r, _)| *r == row))
+                    .flatten()
+                    .map(|(_, m)| m.kind);
                 let show_number = seg == 0
                     && options.line_numbers != LineNumbers::Off
-                    && (run_index.is_none() || options.run_after_numbers || tm.cell.is_some());
+                    && ((run_index.is_none() && mark.is_none())
+                        || options.run_after_numbers
+                        || tm.cell.is_some());
+                // The notes go after the row's last glyph (the folded
+                // block's tail on a folded head), cut at the view's right edge.
+                let end_note = notes
+                    .get(&row)
+                    .filter(|_| !map.continues(row, seg))
+                    .and_then(|row_notes| {
+                        let end_x = shaped.width
+                            + folded_layout.as_ref().map_or(px(0.), |f| {
+                                space_width * tm.folded_mark_cells + f.tail.width
+                            });
+                        let indent = if seg > 0 { tm.wrap_indent } else { 0. };
+                        let left = text_offset + px(tm.gutter_width + indent) + end_x - scroll_x;
+                        let room = bounds.size.width - px(tm.scrollbar_thumb) - left;
+                        let cols = (room / space_width).floor().max(0.) as usize;
+                        let pieces = annotate::clip_notes(row_notes, cols);
+                        if pieces.is_empty() {
+                            return None;
+                        }
+                        let runs: Vec<TextRun> = pieces
+                            .iter()
+                            .map(|(text, severity)| TextRun {
+                                len: text.len(),
+                                font: number_font.clone(),
+                                color: annotate::note_color(*severity, &theme),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            })
+                            .collect();
+                        let text: String = pieces.into_iter().map(|(text, _)| text).collect();
+                        let note = window.text_system().shape_line(
+                            SharedString::from(text),
+                            px(tm.font_size),
+                            &runs,
+                            None,
+                        );
+                        Some((end_x, note))
+                    });
+                let row_coverage = coverage
+                    .binary_search_by_key(&row, |l| l.line)
+                    .ok()
+                    .map(|ix| coverage[ix].covered);
                 let number = show_number.then(|| {
                     let color = if row == cursor.row {
                         theme.line_number_current
@@ -5530,6 +5710,9 @@ impl Element for EditorElement {
                     guides,
                     chevron,
                     run_icon: run_index.is_some(),
+                    mark,
+                    end_note,
+                    coverage: row_coverage,
                     folded: folded_layout,
                     spaces,
                     continuation: seg > 0,
@@ -5639,6 +5822,7 @@ impl Element for EditorElement {
             editor.sticky_rows = sticky.iter().map(|s| s.row).collect();
             editor.lens_boxes = lens_boxes;
             editor.hinted_rows = hinted_rows;
+            editor.gutter_marks = gutter_marks;
             if tm.cell.is_some() {
                 // What the tui frame's right edge paints: the bar in rows and
                 // the marks Fleet's scrollbar carries.
@@ -5856,12 +6040,27 @@ impl Element for EditorElement {
                         color,
                     ));
                 }
+                // M9: the coverage stripe at the gutter's right edge.
+                if let Some(covered) = laid.coverage {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(origin_x + px(tm.coverage_x), y),
+                            size(px(tm.coverage_width), lh),
+                        ),
+                        annotate::coverage_color(covered, &theme),
+                    ));
+                }
                 window.with_content_mask(Some(text_mask), |window| {
                     // Occurrences, the bracket pair and the find matches.
                     for (range, kind) in &laid.boxes {
                         let x0 = laid.shaped.x_for_index(range.start);
                         let x1 = laid.shaped.x_for_index(range.end);
-                        if let BoxKind::Problem(severity) = kind {
+                        let underline = match kind {
+                            BoxKind::Problem(severity) => Some((severity, false)),
+                            BoxKind::Related(severity) => Some((severity, true)),
+                            _ => None,
+                        };
+                        if let Some((severity, related)) = underline {
                             let x1 = if x1 <= x0 {
                                 x0 + prepaint.space_width
                             } else {
@@ -5882,7 +6081,12 @@ impl Element for EditorElement {
                                     (theme.problem_info_underline, tm.problem_underline / 2.)
                                 }
                             };
-                            let thickness = px(thickness);
+                            // M9: a related span's is half as thick.
+                            let thickness = px(if related {
+                                tm.problem_underline / 2.
+                            } else {
+                                thickness
+                            });
                             let top = y + lh - thickness - px(tm.problem_underline_bottom);
                             window.paint_quad(fill(
                                 Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
@@ -5903,7 +6107,7 @@ impl Element for EditorElement {
                             ),
                             BoxKind::Bracket => (theme.brace_match_bg, px(0.), px(0.)),
                             BoxKind::SearchMatch => (theme.search_result_bg, px(0.), px(0.)),
-                            BoxKind::Problem(_) => unreachable!(),
+                            BoxKind::Problem(_) | BoxKind::Related(_) => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -6013,9 +6217,11 @@ impl Element for EditorElement {
                 // number out there (fifteenth pass, the `fold` scene).
                 // M8: a breakpoint takes the number's place the same way
                 // (batch 13). Fleet draws no execution arrow.
+                // M9: not over a gutter mark, which takes the click there.
                 let hinted = options.show_breakpoints
                     && prepaint.gutter_hovered
-                    && prepaint.hovered_row == Some(laid.row);
+                    && prepaint.hovered_row == Some(laid.row)
+                    && laid.mark.is_none();
                 let breakpoint = prepaint.breakpoint_on(laid);
                 let marked = breakpoint.is_some();
                 if let Some(number) = laid.number.as_ref().filter(|_| !hinted && !marked) {
@@ -6047,6 +6253,27 @@ impl Element for EditorElement {
                         None,
                         gpui::TransformationMatrix::unit(),
                         theme.icon_green,
+                        cx,
+                    );
+                }
+                // M9: the gutter mark in the run icon's place (a row with a
+                // run icon has none; a breakpoint hides it).
+                if let Some(kind) = laid.mark.filter(|_| !marked) {
+                    let x = if options.run_after_numbers {
+                        number_right + px(4.)
+                    } else {
+                        origin_x + px(tm.run_icon_x)
+                    };
+                    let (path, _, color) = annotate::mark_look(kind, &theme);
+                    let _ = window.paint_svg(
+                        Bounds::new(
+                            point(x, y + (lh - px(tm.icon_size)) / 2.),
+                            size(px(tm.icon_size), px(tm.icon_size)),
+                        ),
+                        path.into(),
+                        None,
+                        gpui::TransformationMatrix::unit(),
+                        color,
                         cx,
                     );
                 }
@@ -6147,6 +6374,17 @@ impl Element for EditorElement {
                         );
                         let _ = folded.tail.paint(
                             point(x + w, y),
+                            lh,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    // M9: the row's notes after its last glyph.
+                    if let Some((x, note)) = &laid.end_note {
+                        let _ = note.paint(
+                            point(row_text_x + *x, y),
                             lh,
                             TextAlign::Left,
                             None,
@@ -6537,7 +6775,7 @@ fn paint_tui(
                     BoxKind::RenameEntry => theme.rename_entries_bg,
                     BoxKind::Bracket => theme.brace_match_bg,
                     BoxKind::SearchMatch => theme.search_result_bg,
-                    BoxKind::Problem(_) => continue,
+                    BoxKind::Problem(_) | BoxKind::Related(_) => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -6622,6 +6860,18 @@ fn paint_tui(
                 window,
                 cx,
             );
+        } else if let Some(kind) = laid.mark {
+            // M9: the gutter mark, `↓`, `↑` or `∞`.
+            let (_, text, color) = annotate::mark_look(kind, &theme);
+            let g = glyph(text, color, window);
+            let _ = g.paint(
+                point(in_cell(&g, origin_x), y),
+                lh,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         } else if !laid.continuation
             && options.show_breakpoints
             && prepaint.gutter_hovered
@@ -6634,6 +6884,19 @@ fn paint_tui(
                 None,
                 window,
                 cx,
+            );
+        }
+        // M9: the coverage stripe, the line-status cell's right third
+        // (under the cell-wide bar of a hovered or open hunk).
+        if let Some(covered) = laid.coverage {
+            let x = origin_x + px(tm.coverage_x);
+            fill_cells(
+                window,
+                x,
+                x + px(tm.coverage_width),
+                y,
+                lh,
+                annotate::coverage_color(covered, &theme),
             );
         }
         // The line-status cell: a third of it for added and modified rows
@@ -6719,10 +6982,24 @@ fn paint_tui(
                     .tail
                     .paint(point(x + w, y), lh, TextAlign::Left, None, window, cx);
             }
-            // Problems: a stroke along the bottom of their cells.
+            // M9: the row's notes after its last glyph.
+            if let Some((x, note)) = &laid.end_note {
+                let _ = note.paint(
+                    point(row_text_x + *x, y),
+                    lh,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+            // Problems: a stroke along the bottom of their cells; a related
+            // span's (M9) dotted, whatever its severity.
             for (range, kind) in &laid.boxes {
-                let BoxKind::Problem(severity) = kind else {
-                    continue;
+                let (severity, related) = match kind {
+                    BoxKind::Problem(severity) => (severity, false),
+                    BoxKind::Related(severity) => (severity, true),
+                    _ => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -6741,7 +7018,7 @@ fn paint_tui(
                     line_y,
                     cell,
                     t,
-                    *severity,
+                    if related { Severity::Info } else { *severity },
                     color,
                 );
             }

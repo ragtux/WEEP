@@ -1,0 +1,15 @@
+[package]
+name = "weep-cargo"
+description = "WEEP's cargo model, free of gpui: workspace metadata, feature choices, compiler messages with their fixes, coverage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

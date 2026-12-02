@@ -19,15 +19,16 @@ use lsp_types::{
     CodeActionClientCapabilities, CodeActionKindLiteralSupport, CodeActionLiteralSupport,
     CodeLensClientCapabilities, CodeLensWorkspaceClientCapabilities, CompletionClientCapabilities,
     CompletionItemCapability, CompletionItemCapabilityResolveSupport, ConfigurationParams,
-    GeneralClientCapabilities, HoverClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities,
-    LogMessageParams, MarkupKind, MessageType, ParameterInformationSettings, ProgressParams,
-    ProgressParamsValue, PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams,
-    RenameClientCapabilities, SemanticTokenModifier, SemanticTokenType,
-    SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
-    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensServerCapabilities,
-    SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, ShowMessageParams,
-    SignatureHelpClientCapabilities, SignatureInformationSettings, TextDocumentClientCapabilities,
+    DocumentSymbolClientCapabilities, GeneralClientCapabilities, HoverClientCapabilities,
+    InitializeParams, InitializeResult, InitializedParams, InlayHintClientCapabilities,
+    InlayHintWorkspaceClientCapabilities, LogMessageParams, MarkupKind, MessageType,
+    ParameterInformationSettings, ProgressParams, ProgressParamsValue,
+    PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams, RenameClientCapabilities,
+    SemanticTokenModifier, SemanticTokenType, SemanticTokensClientCapabilities,
+    SemanticTokensClientCapabilitiesRequests, SemanticTokensFullOptions, SemanticTokensLegend,
+    SemanticTokensServerCapabilities, SemanticTokensWorkspaceClientCapabilities,
+    ServerCapabilities, ShowMessageParams, SignatureHelpClientCapabilities,
+    SignatureInformationSettings, TextDocumentClientCapabilities,
     TextDocumentSyncClientCapabilities, TokenFormat, Url, WindowClientCapabilities,
     WorkDoneProgress, WorkDoneProgressParams, WorkspaceClientCapabilities, WorkspaceEdit,
     WorkspaceEditClientCapabilities, WorkspaceFolder,
@@ -155,6 +156,8 @@ pub struct Client {
     config: Value,
     /// Progress titles by token, for the reports that carry none.
     progress: HashMap<String, String>,
+    /// The checks rust-analyzer runs, from their progress.
+    flycheck: crate::flycheck::Status,
     exit_reported: bool,
 }
 
@@ -208,6 +211,7 @@ impl Client {
             encoding: Encoding::Utf16,
             config,
             progress: HashMap::new(),
+            flycheck: Default::default(),
             exit_reported: false,
         };
         let root_uri = crate::uri(root);
@@ -296,6 +300,31 @@ impl Client {
             .and_then(|c| c.signature_help_provider.as_ref())
             .and_then(|c| c.trigger_characters.clone())
             .unwrap_or_default()
+    }
+
+    /// The settings subtree the server reads.
+    pub fn config(&self) -> &Value {
+        &self.config
+    }
+
+    /// Replaces the settings subtree and tells the server
+    /// (`workspace/didChangeConfiguration` with no settings): rust-analyzer
+    /// asks `workspace/configuration` again and takes the new values
+    /// without a restart (`check.command`, `checkOnSave` included).
+    pub fn set_config(&mut self, config: Value) {
+        self.config = config;
+        self.notify::<lsp_types::notification::DidChangeConfiguration>(
+            lsp_types::DidChangeConfigurationParams {
+                settings: Value::Null,
+            },
+        );
+    }
+
+    /// What the server's checks (`cargo check`, `cargo clippy`) are doing,
+    /// kept from their progress; read it when an [`Event::Progress`]
+    /// arrives.
+    pub fn flycheck(&self) -> &crate::flycheck::Status {
+        &self.flycheck
     }
 
     fn allocate(&mut self) -> RequestId {
@@ -415,6 +444,7 @@ impl Client {
                 )));
             }
             self.state = State::Exited;
+            self.flycheck.reset();
             events.push(Event::Exited(code));
         }
         events
@@ -529,6 +559,8 @@ impl Client {
                         true,
                     ),
                 };
+                self.flycheck
+                    .progress(&token, &title, message.as_deref(), done);
                 events.push(Event::Progress {
                     token,
                     title,
@@ -739,6 +771,14 @@ pub fn client_capabilities() -> ClientCapabilities {
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
                 related_information: Some(true),
                 version_support: Some(true),
+                code_description_support: Some(true),
+                data_support: Some(true),
+                ..Default::default()
+            }),
+            // The nested outline: names' ranges and parents, for the
+            // implementation marks (`impls`).
+            document_symbol: Some(DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
                 ..Default::default()
             }),
             rename: Some(RenameClientCapabilities {
@@ -834,8 +874,11 @@ pub fn client_capabilities() -> ClientCapabilities {
         // rust-analyzer sends a lens only for a command the client says it
         // handles: `showReferences` is the code vision row's click (the
         // runnables, not claimed, are the gutter's run icons instead).
+        // `localDocs`: external documentation answers with the local
+        // rustdoc page as well as the web one (`editing::docs`).
         experimental: Some(json!({
-            "commands": {"commands": ["rust-analyzer.showReferences"]}
+            "commands": {"commands": ["rust-analyzer.showReferences"]},
+            "localDocs": true
         })),
     }
 }

@@ -144,6 +144,22 @@ impl CaretShape {
     }
 }
 
+/// What runs a test configuration for the Tests tool (`weep.tests.runner`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestRunner {
+    /// `cargo test`.
+    Cargo,
+    /// `cargo nextest`.
+    Nextest,
+}
+
+/// `rust-analyzer.cargo.features`: every feature, or the ones named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CargoFeatures {
+    All,
+    Listed(Vec<String>),
+}
+
 /// The merged settings: WEEP's values over Fleet's, as one JSON object.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -274,6 +290,85 @@ impl Settings {
         match self.str("weep.skin") {
             Some(s @ ("fleet" | "tui")) => s,
             _ => "fleet",
+        }
+    }
+
+    // M9, the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"): Fleet
+    // has none of these surfaces, so their switches are WEEP's own too.
+
+    /// `weep.cargo.registryLookups`: whether WEEP may ask crates.io for crate
+    /// names and versions (`Cargo.toml` completion and version hints). Off
+    /// by default: WEEP sends nothing by itself.
+    pub fn weep_cargo_registry_lookups(&self) -> bool {
+        self.bool("weep.cargo.registryLookups").unwrap_or(false)
+    }
+
+    /// `weep.editor.showInlineProblems`: a problem's message after the end
+    /// of its line, and the labels on its related spans. On by default.
+    pub fn weep_editor_show_inline_problems(&self) -> bool {
+        self.bool("weep.editor.showInlineProblems").unwrap_or(true)
+    }
+
+    /// `weep.editor.showGutterMarks`: the gutter's marks on implemented,
+    /// implementing and recursive items. On by default.
+    pub fn weep_editor_show_gutter_marks(&self) -> bool {
+        self.bool("weep.editor.showGutterMarks").unwrap_or(true)
+    }
+
+    /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
+    /// gutter. On by default (there are none until a run is asked for).
+    pub fn weep_coverage_show_in_gutter(&self) -> bool {
+        self.bool("weep.coverage.showInGutter").unwrap_or(true)
+    }
+
+    /// `weep.tests.runner`: what runs a test configuration for the Tests
+    /// tool, `cargo` (`cargo test`, the default) or `nextest`
+    /// (`cargo nextest`). An unknown value is `cargo`.
+    pub fn weep_tests_runner(&self) -> TestRunner {
+        match self.str("weep.tests.runner") {
+            Some("nextest") => TestRunner::Nextest,
+            _ => TestRunner::Cargo,
+        }
+    }
+
+    /// `weep.debugger.skipStdlibInStepping`: a step into std, core or alloc
+    /// carries on out of them. Off by default.
+    pub fn weep_debugger_skip_stdlib_in_stepping(&self) -> bool {
+        self.bool("weep.debugger.skipStdlibInStepping")
+            .unwrap_or(false)
+    }
+
+    /// `weep.debugger.skipDependenciesInStepping`: the same for the crates
+    /// the workspace takes from a registry or git. Off by default.
+    pub fn weep_debugger_skip_dependencies_in_stepping(&self) -> bool {
+        self.bool("weep.debugger.skipDependenciesInStepping")
+            .unwrap_or(false)
+    }
+
+    // ---- rust-analyzer's keys M9 reads and writes (Fleet's own) ----------------
+
+    /// `rust-analyzer.check.command`: the cargo command the server checks
+    /// with on save, `check` unless set (`clippy` is the other the linter
+    /// control offers).
+    pub fn rust_analyzer_check_command(&self) -> &str {
+        match self.str("rust-analyzer.check.command") {
+            Some(s) if !s.trim().is_empty() => s,
+            _ => "check",
+        }
+    }
+
+    /// `rust-analyzer.cargo.features`: the features the server (and the
+    /// Cargo tool's check boxes) turn on, a list of names or `"all"`.
+    /// None unless set.
+    pub fn rust_analyzer_cargo_features(&self) -> CargoFeatures {
+        match self.get("rust-analyzer.cargo.features") {
+            Some(Value::String(s)) if s == "all" => CargoFeatures::All,
+            Some(Value::Array(list)) => CargoFeatures::Listed(
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            _ => CargoFeatures::Listed(Vec::new()),
         }
     }
 
@@ -1043,6 +1138,53 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn rust_tool_keys_have_their_defaults() {
+        let s = Settings::parse("{}").unwrap();
+        assert!(!s.weep_cargo_registry_lookups());
+        assert!(s.weep_editor_show_inline_problems());
+        assert!(s.weep_editor_show_gutter_marks());
+        assert!(s.weep_coverage_show_in_gutter());
+        assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
+        assert!(!s.weep_debugger_skip_stdlib_in_stepping());
+        assert!(!s.weep_debugger_skip_dependencies_in_stepping());
+        let stepping = Settings::parse(
+            r#"{"weep.debugger.skipStdlibInStepping": true,
+                "weep.debugger.skipDependenciesInStepping": true}"#,
+        )
+        .unwrap();
+        assert!(stepping.weep_debugger_skip_stdlib_in_stepping());
+        assert!(stepping.weep_debugger_skip_dependencies_in_stepping());
+        assert_eq!(s.rust_analyzer_check_command(), "check");
+        assert_eq!(
+            s.rust_analyzer_cargo_features(),
+            CargoFeatures::Listed(Vec::new())
+        );
+        let s = Settings::parse(
+            r#"{"weep.cargo.registryLookups": true, "weep.tests.runner": "nextest",
+                "weep.editor.showInlineProblems": false,
+                "rust-analyzer.check.command": "clippy",
+                "rust-analyzer.cargo.features": ["serde", 3, "std"]}"#,
+        )
+        .unwrap();
+        assert!(s.weep_cargo_registry_lookups());
+        assert!(!s.weep_editor_show_inline_problems());
+        assert_eq!(s.weep_tests_runner(), TestRunner::Nextest);
+        assert_eq!(s.rust_analyzer_check_command(), "clippy");
+        assert_eq!(
+            s.rust_analyzer_cargo_features(),
+            CargoFeatures::Listed(vec!["serde".into(), "std".into()])
+        );
+        let s = Settings::parse(
+            r#"{"rust-analyzer.cargo.features": "all", "weep.tests.runner": "make",
+                "rust-analyzer.check.command": " "}"#,
+        )
+        .unwrap();
+        assert_eq!(s.rust_analyzer_cargo_features(), CargoFeatures::All);
+        assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
+        assert_eq!(s.rust_analyzer_check_command(), "check");
+    }
 
     #[test]
     fn weep_skin_defaults_to_fleet() {

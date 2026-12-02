@@ -280,3 +280,40 @@ actions!(
         RunPopupDebug
     ]
 );
+
+// M9: the Rust tools (`docs/rust-tools.md`). Fleet has none of these but
+// `run/test/show-comparison-failure`, so the others' ids are WEEP's own
+// under `weep/` (`keymap.rs`), with no chord in the bundled keymap. Each
+// lane answers its own in its `workspace/` file; the three that read the
+// caret run on the focused editor (the keymap's Editor context).
+actions!(
+    rust,
+    [
+        // The tests lane (`workspace/tests.rs`).
+        TestsJumpToTool,
+        TestsRerunFailed,
+        TestShowComparisonFailure,
+        // The lsp lane (`workspace/smart/{hierarchy,flycheck,marks}.rs`).
+        CallHierarchy,
+        CallHierarchyJumpToTool,
+        ExpandMacro,
+        GoToImplementations,
+        LinterRun,
+        LinterCancel,
+        LinterUseCheck,
+        LinterUseClippy,
+        // The dap lane (`workspace/debug_tools.rs`).
+        DebugMemoryJumpToTool,
+        DebugDisassemblyJumpToTool,
+        DebugParallelStacksJumpToTool,
+        DebugAddDataBreakpoint,
+        DebugShowInMemory,
+        // The cargo lane (`workspace/cargo.rs`).
+        CargoJumpToTool,
+        CargoRefresh,
+        CoverageJumpToTool,
+        CoverageRun,
+        CoverageClear,
+        RunApplyFix,
+    ]
+);

@@ -80,6 +80,11 @@ const fn link(label: &'static str, key: &'static str) -> Item {
 }
 
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
+// M9, WEEP's own (`weep.tests.runner`).
+const TEST_RUNNERS: &[(&str, &str)] = &[
+    ("\"cargo\"", "cargo test"),
+    ("\"nextest\"", "cargo nextest"),
+];
 const THEMES: &[(&str, &str)] = &[
     ("\"dark\"", "Fleet Dark"),
     ("\"light\"", "Fleet Light"),
@@ -199,6 +204,20 @@ pub const SECTIONS: &[Section] = &[
                     check("Show run icons in the gutter", "editor.renderRunInGutter", "true"),
                     // M8: the label is the documentation's line (estimate: Fleet's page unprobed).
                     check("Show breakpoints in the gutter", "editor.showBreakpoints", "true"),
+                    // M9, WEEP's own rows (`docs/rust-tools.md`): Fleet has none of the three.
+                    described(
+                        "Show problems at line ends",
+                        "weep.editor.showInlineProblems",
+                        "true",
+                        "Show a line's worst problem after its end, and the labels of the spans related to a problem",
+                    ),
+                    described(
+                        "Show implementation and recursion marks in the gutter",
+                        "weep.editor.showGutterMarks",
+                        "true",
+                        "Mark items that have implementations, items that implement a trait's, and recursive calls",
+                    ),
+                    check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
                     item("Line numbers", "editor.lineNumbers", Kind::Dropdown(LINE_NUMBERS), "\"On\""),
                     check("Show visual guides", "editor.showVisualGuides", "true"),
                     link("Visual guides position", "editor.guides"),
@@ -317,11 +336,29 @@ pub const SECTIONS: &[Section] = &[
             },
             Group {
                 title: Some("Run and Debug"),
-                items: &[check(
-                    "Show floating debug toolbar",
-                    "editor.showFloatingDebugPanel",
-                    "false",
-                )],
+                items: &[
+                    check("Show floating debug toolbar", "editor.showFloatingDebugPanel", "false"),
+                    // M9, WEEP's own rows (`docs/rust-tools.md`).
+                    item("Run tests with", "weep.tests.runner", Kind::Dropdown(TEST_RUNNERS), "\"cargo\""),
+                    described(
+                        "Don't step into the standard library",
+                        "weep.debugger.skipStdlibInStepping",
+                        "false",
+                        "A step into std, core or alloc carries on out of it",
+                    ),
+                    described(
+                        "Don't step into dependencies",
+                        "weep.debugger.skipDependenciesInStepping",
+                        "false",
+                        "A step into a crate that Cargo.lock takes from a registry or git carries on out of it",
+                    ),
+                    described(
+                        "Look up crates on crates.io",
+                        "weep.cargo.registryLookups",
+                        "false",
+                        "On: the crate names you type or list in Cargo.toml are sent to crates.io to complete them and to show their versions. Off: WEEP sends nothing",
+                    ),
+                ],
             },
             Group {
                 title: Some("Git"),

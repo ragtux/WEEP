@@ -247,7 +247,17 @@ pub(crate) fn clean_result(result: String) -> String {
 /// the owner builds the path from the parent's and the child's name.
 pub(crate) fn usable_evaluate_name(name: &str) -> bool {
     let name = name.trim();
-    name.chars().next().is_some_and(is_ident_start)
+    name.chars().next().is_some_and(is_ident_start) && !name.contains("->*")
+}
+
+/// lldb-dap 21's `evaluateName` of a pointer variable once auto summaries
+/// are on: `first->*first` for `first`. The text before `->*` when the
+/// rest repeats it; anything else unchanged.
+pub(crate) fn clean_evaluate_name(name: &str) -> String {
+    match name.split_once("->*") {
+        Some((a, b)) if a == b => a.to_string(),
+        _ => name.to_string(),
+    }
 }
 
 #[cfg(test)]

@@ -115,8 +115,9 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 /// the toolchain's `lldb_lookup.py` (with `lldb_commands` on toolchains
 /// that still ship it) and, when the `rust-src` component is installed, a
 /// source map from the `/rustc/<commit>` paths in std's debug info to it.
-/// Empty without rustup's `rustc`, or for a toolchain without the files.
-/// Computed once per process.
+/// Empty without a `rustc` on `PATH` (rustup's or a distribution's: nixpkgs'
+/// sysroot in the nix store has the files and LLDB's Python loads them),
+/// or for a toolchain without the files. Computed once per process.
 pub fn rust_init_commands() -> Vec<String> {
     static COMMANDS: OnceLock<Vec<String>> = OnceLock::new();
     COMMANDS

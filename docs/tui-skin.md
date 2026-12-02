@@ -358,6 +358,72 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `text_tertiary`, `rerun` in `link`, a click sending the input again as a new block); then a
   rule, and the field as the last row (`› expression▏` while focused).
 
+### The Rust tools (M9)
+
+Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly and Parallel Stacks
+(`rust_tools.rs` and a file each) are, in the skeleton, the empty tool on the grid: the
+glyph (`✓ ≡ ◆ ▌ ▒ ≣ ╦`), a blank row, the title, the description wrapped at 28 cells. A
+view's root comes from `ToolShell::root`, which sets the grid's font, measures the grid
+(`ToolShell::tui_grid`) and clears the frame's scroll bars (`ToolShell::tui_bars`, which a
+list fills with `FrameBars::add` and the island's frame draws on its right edge). The
+status bar's linter item is a ` text ` segment before the line ending's, a `│` after it.
+Each lane adds its tool's own form here as it builds it.
+
+- **Tests** (`test_tool.rs`). Row 1: the tests done and the time in `text_secondary`
+  (`17 of 18 tests, 3.0 s`), then `[ ▶ Rerun ] [ ▶ Failed ] [ ■ Stop ] [ ↑ ] [ ↓ ] [ ± Diff ]
+  [ ● Debug ]` right-aligned, one that cannot act in `text_disabled`. Row 2: a rule with the
+  run's state set in (`running`, `passed`, `failed`, `stopped`) and the counts after it, each in
+  its colour (`10 failed` in `text_dangerous`, `5 passed` in `text_positive`, the rest in
+  `text_secondary`). Then two lists with a line between them (`skin::vrule`): the tree on two
+  fifths of the columns, the selected row's output on the rest; under 64 columns the output goes
+  under the tree behind a rule. A tree row: one cell, two per level of indent, `▾`/`▸` in two
+  cells for a group, the state's glyph in two (`✓` `text_positive`, `×` `text_dangerous`, `●`
+  running in `link`, `○` ignored, `·` waiting, `■` stopped, the last three in `text_secondary`),
+  the name cut with `…`, the time right-aligned in `list_text_secondary`. The output wraps on its
+  columns with the run tool's hanging indent; the tool's own words and a test's name over its
+  output are `text_secondary`, the console's stderr the terminal's ANSI red. Both lists scroll
+  by rows with their bars on the island's frame.
+- **Cargo** (`cargo_tool.rs`). Row 1: ` Packages 2` (the count in `text_secondary`) with
+  `[ Refresh ] [ ⋯ ]` right-aligned (`⋯` opens the boxed menu: Enable All Features, Disable
+  Default Features, Reset Features to Cargo's Defaults, Refresh). A status row while it reads
+  (`Reading the workspace…`, `text_secondary`) or after a failed refresh (`text_dangerous`).
+  Then the tree on whole rows, one cell and two per level of indent: a package `▾ probe-core
+  0.2.0`, its targets with a kind glyph (`□` lib and proc-macro, `■` bin, `○` example, `✓`
+  test, `±` bench, `⋯` build script) and the kind after the name (`demo example, needs extra`,
+  `list_text_secondary`), `▶` (run) and `●` (debug) in `icon_green` in two cells each at the
+  right end of a target that has them; `▾ Features 2 of 4 on`; a feature `[x] fancy` with what
+  it lists after its name, or for one kept on by something else `[x]` in `text_disabled`, the
+  name in `list_text_secondary` and the reason (`listed by default, app depends on it`). The
+  caveats of the features' rust-analyzer form, one row each in `text_tertiary`, under the list.
+  Arrows move and fold, Enter or Space runs, folds or ticks. A failed first read is the empty
+  tool (`◆`, `cargo metadata failed`, cargo's words, `[ Refresh ]`).
+- **Coverage** (`coverage.rs`). Row 1: ` Coverage` and the totals `12/17  70.6%` before
+  `[ Run ] [ Clear ]`; row 2 the state (what ran and the route in `text_secondary`; `Tests
+  failed; …` or a failed run in `text_dangerous`; `Running … under coverage…`). Then a row per
+  file ` lib.rs core/src` (the folder in `list_text_secondary`) with the lines `11/12` in a
+  10-cell column and the percentage in a 7-cell one, right-aligned, the percentage
+  `text_positive` at 80 % and up, `text_dangerous` under 50 %. Enter or a click opens the file
+  at its first missed line. With nothing measured: the empty tool (`▌`), its words the reason
+  coverage cannot run when it cannot, and `[ Run with Coverage ]`.
+- **Run tool, apply fix** (`run_tool.rs`): under a diagnostic with a machine-applicable
+  suggestion, a row `Apply fix: <the help's text>` in `link`, clickable; then `Fix applied: …`
+  in `text_positive` or `Fix not applied: <why>` in `text_dangerous`. Not wrapped.
+
+### The editor's annotations (M9)
+
+- Line-end notes: after the row's last cell and two blank ones, the worst problem's first
+  line and then the related spans' labels, each in its severity's colour, cut with `…` in
+  the last free cell before the frame; none under six cells.
+- A related span: a dotted stroke along the bottom of its cells, as a weak warning's.
+- Gutter marks in the first cell, where `▶` and `●` go: `↓` implemented, `↑` implementing
+  (both `icon_green`), `∞` recursive (`icon_blue`). A breakpoint or a run icon takes the
+  cell first; the line number stays, as it does beside `▶`.
+- Coverage: the right third of the line-status cell (the git bar is its left third; a
+  hovered or open hunk fills the cell over it), `icon_green`, `icon_yellow`, `icon_red`.
+- The macro expansion: a box under the call's row (above without room), ` Expansion of
+  vec!  1-13 of 44 ` set into its top edge, a row a line, long lines cut by the frame;
+  it scrolls by rows.
+
 ## Checking it
 
 Screenshots of the real window are the test. Where no input can be scripted (macOS without

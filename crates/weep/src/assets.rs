@@ -58,6 +58,18 @@ bundle!(
     "icons/weep/run-outline.svg",
     // M8: the Debug tool's watch rows (Fleet's `debugger-nodes/watch`).
     "icons/weep/watch.svg",
+    // M9: the Rust tools' own marks (`rust_tools.rs`).
+    "icons/weep/tests.svg",
+    "icons/weep/hierarchy.svg",
+    "icons/weep/cargo.svg",
+    "icons/weep/coverage.svg",
+    "icons/weep/memory.svg",
+    "icons/weep/disassembly.svg",
+    "icons/weep/stacks.svg",
+    // M9: the gutter's marks (`editor/annotate.rs`).
+    "icons/weep/mark-implemented.svg",
+    "icons/weep/mark-implementing.svg",
+    "icons/weep/mark-recursive.svg",
     // M8: the floating debug panel's pause, restart, step over and last
     // button, drawn to batch 13's shot (`debug_panel.rs`).
     "icons/weep/debug-pause.svg",

@@ -80,7 +80,9 @@ pub struct SmartState {
     hover: Option<HoverPopup>,
     /// The quick fixes fetched for the expanded problem: its index, titles.
     pub(super) fixes: Option<(usize, Vec<String>)>,
-    fixes_for: Option<usize>,
+    /// The problem the fixes were asked for (M9: the problem itself, not
+    /// its index alone, which names another problem once a fix is applied).
+    fixes_for: Option<FixKey>,
     /// `show-documentation` toggled the pane; it stays for later popups.
     docs_wanted: bool,
     auto_epoch: u64,
@@ -89,6 +91,27 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+}
+
+/// What says which problem a card's fixes belong to: its place in the list
+/// with its range and words. After the problems change (a fix applied, an
+/// edit, the server's next answer) the same index may hold another problem,
+/// or the same one elsewhere, whose fixes must be asked for again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FixKey {
+    index: usize,
+    range: Range<usize>,
+    message: String,
+}
+
+impl FixKey {
+    pub(super) fn of(problems: &[crate::document::Problem], index: usize) -> Option<FixKey> {
+        problems.get(index).map(|p| FixKey {
+            index,
+            range: p.range.clone(),
+            message: p.message.clone(),
+        })
+    }
 }
 
 fn is_word(c: char) -> bool {
@@ -288,18 +311,28 @@ impl EditorView {
     // ---- keys ------------------------------------------------------------------
 
     pub(super) fn smart_move_up(&mut self, a: &MoveUp, w: &mut Window, cx: &mut Context<Self>) {
+        // M9: an open macro expansion scrolls by the arrows and the pages.
+        if self.scroll_macro_expansion(-1, false, cx) {
+            return;
+        }
         if !self.complete_step(-1, cx) {
             self.move_up(a, w, cx);
         }
     }
 
     pub(super) fn smart_move_down(&mut self, a: &MoveDown, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_macro_expansion(1, false, cx) {
+            return;
+        }
         if !self.complete_step(1, cx) {
             self.move_down(a, w, cx);
         }
     }
 
     pub(super) fn smart_page_up(&mut self, a: &PageUp, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_macro_expansion(-1, true, cx) {
+            return;
+        }
         let rows = cx.global::<Metrics>().completion_max_rows as isize;
         if !self.complete_step(-rows, cx) {
             self.page_up(a, w, cx);
@@ -307,6 +340,9 @@ impl EditorView {
     }
 
     pub(super) fn smart_page_down(&mut self, a: &PageDown, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_macro_expansion(1, true, cx) {
+            return;
+        }
         let rows = cx.global::<Metrics>().completion_max_rows as isize;
         if !self.complete_step(rows, cx) {
             self.page_down(a, w, cx);
@@ -328,6 +364,10 @@ impl EditorView {
     /// Escape closes the completion popup first, then the others, then
     /// does what it always did.
     pub(super) fn smart_cancel(&mut self, a: &Cancel, w: &mut Window, cx: &mut Context<Self>) {
+        // M9: the macro expansion goes first.
+        if self.close_macro_expansion(cx) {
+            return;
+        }
         if self.smart.completion.take().is_some() {
             cx.notify();
             return;
@@ -490,6 +530,8 @@ impl EditorView {
 
     pub(super) fn smart_after_edit(&mut self, cx: &mut Context<Self>) {
         self.smart.hover = None;
+        // M9: the expansion was of the text before the edit.
+        self.macro_expansion = None;
         if self.smart.completion.is_some() {
             self.refilter_completions(cx);
             let gone = self
@@ -714,7 +756,7 @@ impl EditorView {
 
     /// A char's cell, relative to the editor element's origin, or with
     /// `caret` the caret's before it (inlay hints may be between the two).
-    fn char_bounds(
+    pub(super) fn char_bounds(
         &mut self,
         offset: usize,
         caret: bool,
@@ -770,10 +812,12 @@ impl EditorView {
         if !self.smart.on {
             return out;
         }
-        // The expanded problem's fixes are fetched once per problem.
+        // The expanded problem's fixes are fetched once per problem, and
+        // again when the problem at its index is another one.
         let expanded = self.expanded_problem(cx);
-        if expanded != self.smart.fixes_for {
-            self.smart.fixes_for = expanded;
+        let key = expanded.and_then(|ix| FixKey::of(&self.problems(cx), ix));
+        if key != self.smart.fixes_for {
+            self.smart.fixes_for = key;
             self.smart.fixes = None;
             if let Some(ix) = expanded {
                 cx.emit(EditorEvent::ProblemFixes(ix));
@@ -816,7 +860,7 @@ impl EditorView {
     }
 
     /// A popup frame in `popup.*` colours at an element-relative position.
-    fn frame(theme: &Theme, m: &Metrics, at: Point<Pixels>) -> gpui::Div {
+    pub(super) fn frame(theme: &Theme, m: &Metrics, at: Point<Pixels>) -> gpui::Div {
         div()
             .absolute()
             .left(at.x)
@@ -838,7 +882,7 @@ impl EditorView {
     }
 
     /// Above the anchor's row when there is room, else under it.
-    fn place_above(
+    pub(super) fn place_above(
         anchor: Bounds<Pixels>,
         height: Pixels,
         element: Bounds<Pixels>,
@@ -1818,6 +1862,33 @@ mod nav_chain_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fixes_belong_to_a_problem_not_to_its_index() {
+        use super::FixKey;
+        use crate::document::{Problem, Severity};
+        use std::ops::Range;
+        let problem = |range: Range<usize>, message: &str| Problem {
+            range,
+            message: message.into(),
+            severity: Severity::Warning,
+            unused: false,
+            deprecated: false,
+            diagnostic: None,
+        };
+        let before = [
+            problem(10..14, "itoa is outdated"),
+            problem(30..36, "semver is outdated"),
+        ];
+        // The first fixed: the second is now the first.
+        let after = [problem(31..37, "semver is outdated")];
+        assert_ne!(FixKey::of(&before, 0), FixKey::of(&after, 0));
+        assert_eq!(FixKey::of(&before, 0), FixKey::of(&before, 0));
+        // The same words elsewhere: its fixes' edits are for the old place.
+        let moved = [problem(12..16, "itoa is outdated")];
+        assert_ne!(FixKey::of(&before, 0), FixKey::of(&moved, 0));
+        assert_eq!(FixKey::of(&after, 1), None);
     }
 
     #[test]

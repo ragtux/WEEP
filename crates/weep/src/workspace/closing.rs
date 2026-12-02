@@ -748,6 +748,8 @@ impl Workspace {
         for (_, run) in &self.runs {
             run.read(cx).stop_process();
         }
+        // M9: the Tests tool's run too.
+        self.rust_tools.tests.read(cx).stop_process();
     }
 }
 
@@ -768,6 +770,9 @@ fn window_closed(cx: &mut App, id: WindowId) {
                     left.take(run);
                 }
             }
+            // M9: a test run is not left going as a run tab's is: its
+            // results had only this window's Tests tool to go to.
+            workspace.read(cx).rust_tools.tests.read(cx).stop_process();
         }
         workspace.update(cx, |this, cx| {
             // Whatever still runs for it writes nothing more.

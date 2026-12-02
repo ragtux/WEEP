@@ -12,16 +12,20 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod annotations; // M9: what other lanes hand the editor to draw
 mod assets;
 mod attach_popup; // M8: attach to process (agent E)
 mod breakpoints;
 mod breakpoints_tool;
+mod cargo_tool; // M9: the Cargo tool (the cargo lane)
+mod coverage; // M9: the Coverage tool (the cargo lane)
 mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
 mod debugger;
 mod dialog;
 mod diff_view;
+mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod document;
 mod drag_ghost;
 mod editor;
@@ -30,24 +34,29 @@ mod file_tree;
 mod find;
 mod git_tool;
 mod goto;
+mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
 mod jump_to;
 mod keymap;
 mod layout;
 mod list_popup;
+mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
 mod notifications;
 mod popup;
 mod run_icons;
 mod run_popup;
 mod run_tool;
+mod rust_tools; // M9: what the seven tools share
 mod scrollbar;
 mod search_tool;
 mod settings;
 mod settings_schema;
 mod settings_view;
 mod skin;
+mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
 mod terminal;
+mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
 mod toolbar;
 mod tooltip;
@@ -347,6 +356,13 @@ fn attach_parent_console() {
 fn main() {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_parent_console();
+    // M9: WEEP as its own test helper (`weep_run::testing`: cargo runs it
+    // around a test binary, or as `RUSTDOC`, where there is no shell script).
+    // It answers only to the helper's flag or variable; else WEEP goes on.
+    let helper_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = weep_run::testing::helper_main(&helper_args) {
+        std::process::exit(code);
+    }
     // Before anything starts a child process.
     weep_run::restore_sigchld();
     let args = parse_args();
@@ -378,6 +394,8 @@ fn main() {
             workspace::closing::init(cx);
             breakpoints::BreakpointStore::init(cx);
             debugger::Debugger::init(cx);
+            // M9: the last coverage run's lines, for the gutter and the table.
+            annotations::CoverageStore::init(cx);
             if let Err(e) = cx.text_system().add_fonts(assets::fonts()) {
                 eprintln!("weep: could not register the bundled fonts: {e}");
             }

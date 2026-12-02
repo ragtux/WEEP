@@ -17,6 +17,9 @@
 //! their lines are kept here (`removed_breakpoints`), tied to this buffer's
 //! undo steps, so undoing the deletion brings them back.
 
+use crate::annotations::{
+    Annotations, CoverageAnchors, FileCoverage, GutterMark, LineCoverage, SpanLabel,
+};
 use crate::breakpoints::{BreakpointStore, Removed, Tracked};
 use crate::run_icons::{Generated, RunIcons};
 use gpui::{Context, EventEmitter};
@@ -124,6 +127,15 @@ pub struct Document {
     inlay_generation: u64,
     /// The server's runnables (M7).
     run_icons: Option<RunIcons>,
+    /// M9: what other lanes hand the editor to draw (`annotations.rs`): the
+    /// labels on related spans and the gutter marks.
+    annotations: Annotations,
+    /// M9: the coverage run this document last looked at (the store's
+    /// generation) and, when the run measured this file while the buffer
+    /// held its saved text, the lines anchored in the buffer.
+    coverage: Option<(u64, Option<CoverageAnchors>)>,
+    /// `coverage_rows` for a buffer version.
+    coverage_rows: Option<(u64, Vec<LineCoverage>)>,
     indent_source: Option<IndentSource>,
     /// The file's modification time when it was read or written.
     disk_modified: Option<std::time::SystemTime>,
@@ -189,6 +201,9 @@ impl Document {
             conflict: false,
             hunks: Vec::new(),
             removed_breakpoints: Removed::default(),
+            annotations: Annotations::default(),
+            coverage: None,
+            coverage_rows: None,
         };
         doc.disk_modified = doc.path.as_deref().and_then(modified_time);
         doc.refresh_indent(settings);
@@ -573,6 +588,7 @@ impl Document {
         self.replace_inlay_hints(Vec::new());
         self.run_icons = None;
         self.semantic_generation += 1;
+        let had = self.annotations.clear() || had;
         if had {
             cx.notify();
         }
@@ -684,6 +700,83 @@ impl Document {
             None => self.inlay_hints.clear(),
         }
         self.inlay_generation += 1;
+    }
+
+    // ---- M9: the annotations other lanes hand the editor (`annotations.rs`) ----
+    //
+    // Each kind is set with the buffer version its char offsets are in (the
+    // version the text was sent to the server at) and read in the current
+    // text, moved through the edits made since; `clear_server_state`
+    // forgets them all.
+
+    /// The labels on the spans related to this file's problems (LSP's
+    /// `relatedInformation`), for buffer `version`.
+    pub fn set_span_labels(
+        &mut self,
+        version: u64,
+        labels: Vec<SpanLabel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.labels.set(version, labels) {
+            cx.notify();
+        }
+    }
+
+    /// The labels in the current text, as they were given.
+    pub fn span_labels(&self) -> Vec<SpanLabel> {
+        self.annotations.labels.current(&self.buffer)
+    }
+
+    /// The gutter's marks on implemented, implementing and recursive items,
+    /// for buffer `version`.
+    pub fn set_gutter_marks(
+        &mut self,
+        version: u64,
+        marks: Vec<GutterMark>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.marks.set(version, marks) {
+            cx.notify();
+        }
+    }
+
+    /// The marks in the current text, as they were given.
+    pub fn gutter_marks(&self) -> Vec<GutterMark> {
+        self.annotations.marks.current(&self.buffer)
+    }
+
+    // ---- M9: coverage (`annotations::CoverageStore`) -------------------------------
+
+    /// The coverage run this document has looked at, by the store's
+    /// generation (the editor compares it each frame).
+    pub fn coverage_generation(&self) -> Option<u64> {
+        self.coverage.as_ref().map(|(generation, _)| *generation)
+    }
+
+    /// The store changed (`generation`): `file` is this file's coverage in
+    /// it, if the run measured the file. The lines are taken up only while
+    /// the buffer holds what is on disk, the text the run measured; a
+    /// buffer with unsaved edits shows no stripes until the next run.
+    pub fn set_coverage(&mut self, generation: u64, file: Option<&FileCoverage>) {
+        let anchors = file
+            .filter(|_| !self.is_dirty() && !self.disk_changed())
+            .map(|file| CoverageAnchors::new(file, &self.buffer));
+        self.coverage = Some((generation, anchors));
+        self.coverage_rows = None;
+    }
+
+    /// The covered, partly covered and missed rows of the current text
+    /// (`LineCoverage::line` is the buffer row), sorted by row.
+    pub fn coverage_rows(&mut self) -> &[LineCoverage] {
+        let version = self.buffer.version();
+        if self.coverage_rows.as_ref().map(|(v, _)| *v) != Some(version) {
+            let rows = match &self.coverage {
+                Some((_, Some(anchors))) => anchors.rows(&self.buffer),
+                _ => Vec::new(),
+            };
+            self.coverage_rows = Some((version, rows));
+        }
+        &self.coverage_rows.as_ref().expect("just set").1
     }
 
     /// The server's runnables, as this file's run icons.

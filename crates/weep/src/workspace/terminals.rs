@@ -92,7 +92,12 @@ impl Workspace {
                 let handle = self.debug_views.console.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
             }
-            _ => self.panel(side).focus_handle.focus(window, cx),
+            // M9's tools take the keys themselves too; the rest have no
+            // view, so the island does.
+            other => match self.rust_tools.focus_handle(other, cx) {
+                Some(handle) => handle.focus(window, cx),
+                None => self.panel(side).focus_handle.focus(window, cx),
+            },
         }
     }
 

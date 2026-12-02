@@ -14,11 +14,15 @@ use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
+mod cargo; // M9: the cargo lane
 pub mod closing;
 mod debug;
+mod debug_tools; // M9: the dap lane
+mod manifest; // M9: the crates lane
 mod runs;
 mod smart;
 mod terminals;
+mod tests; // M9: the tests lane
 mod workbench;
 use crate::dialog::{ConfirmDialog, DialogButton};
 use crate::diff_view::DiffView;
@@ -90,61 +94,84 @@ impl Side {
     }
 }
 
-/// The tools a panel can show, Fleet's names. Only Files has content yet; the
-/// others are M3 to M8 and show their name.
+/// The tools a panel can show, Fleet's names. The seven Fleet lacks are
+/// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
+/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output,
+/// Preview, Problems and Snapshots have no content yet and show their name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Breakpoints,
     BuildOutput,
+    CallHierarchy,
+    Cargo,
+    Coverage,
     Debug,
     DebuggerConsole,
+    Disassembly,
     Files,
     Git,
     History,
+    Memory,
     Notifications,
+    ParallelStacks,
     Preview,
     Problems,
     Run,
     Search,
     Snapshots,
     Terminal,
+    Tests,
 }
 
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 21] = [
         Tool::Breakpoints,
         Tool::BuildOutput,
+        Tool::CallHierarchy,
+        Tool::Cargo,
+        Tool::Coverage,
         Tool::Debug,
         Tool::DebuggerConsole,
+        Tool::Disassembly,
         Tool::Files,
         Tool::Git,
         Tool::History,
+        Tool::Memory,
         Tool::Notifications,
+        Tool::ParallelStacks,
         Tool::Preview,
         Tool::Problems,
         Tool::Run,
         Tool::Search,
         Tool::Snapshots,
         Tool::Terminal,
+        Tool::Tests,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tool::Breakpoints => "Breakpoints",
             Tool::BuildOutput => "Build Output",
+            Tool::CallHierarchy => "Call Hierarchy",
+            Tool::Cargo => "Cargo",
+            Tool::Coverage => "Coverage",
             Tool::Debug => "Debug",
             Tool::DebuggerConsole => "Debugger Console",
+            Tool::Disassembly => "Disassembly",
             Tool::Files => "Files",
             Tool::Git => "Git",
             Tool::History => "History",
+            Tool::Memory => "Memory",
             Tool::Notifications => "Notifications",
+            Tool::ParallelStacks => "Parallel Stacks",
             Tool::Preview => "Preview",
             Tool::Problems => "Problems",
             Tool::Run => "Run",
             Tool::Search => "Search",
             Tool::Snapshots => "Snapshots",
             Tool::Terminal => "Terminal",
+            Tool::Tests => "Tests",
         }
     }
 
@@ -152,18 +179,25 @@ impl Tool {
         match self {
             Tool::Breakpoints => "weep/breakpoint",
             Tool::BuildOutput => "expui/toolwindows/build",
+            Tool::CallHierarchy => "weep/hierarchy",
+            Tool::Cargo => "weep/cargo",
+            Tool::Coverage => "weep/coverage",
             Tool::Debug => "expui/run/debug",
             Tool::DebuggerConsole => "weep/console",
+            Tool::Disassembly => "weep/disassembly",
             Tool::Files => "expui/nodes/folder",
             Tool::Git => "expui/toolwindows/vcs",
             Tool::History => "expui/general/history",
+            Tool::Memory => "weep/memory",
             Tool::Notifications => "expui/toolwindows/notifications",
+            Tool::ParallelStacks => "weep/stacks",
             Tool::Preview => "weep/preview",
             Tool::Problems => "expui/toolwindows/problems",
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
             Tool::Snapshots => "weep/snapshot",
             Tool::Terminal => "weep/terminal",
+            Tool::Tests => "weep/tests",
         }
     }
 }
@@ -724,6 +758,12 @@ pub struct Workspace {
     debug_views: crate::debug_tool::DebugViews,
     /// M8 (agent E): the floating debug panel, quick evaluate, the attach dialog.
     debug_panel: Entity<crate::debug_panel::DebugPanel>,
+    /// M9: the Rust tools' views (`rust_tools.rs`), and each lane's own
+    /// state in the workspace (`docs/rust-tools.md`).
+    rust_tools: crate::rust_tools::RustTools,
+    tests: tests::TestsState,
+    cargo: cargo::CargoState,
+    manifest: manifest::ManifestState,
     /// This workspace's window, for deferred focus changes.
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
@@ -795,6 +835,23 @@ impl Workspace {
         let repo = weep_git::Repo::discover(&root);
         let git_tool = cx.new(|cx| GitTool::new(repo.clone(), cx));
         let history_tool = cx.new(|cx| HistoryTool::new(repo.clone(), cx));
+        // M9: the Rust tools' views (`rust_tools.rs`); what they ask (a file
+        // opened, a menu) lands where the debugger tools' does.
+        let rust_tools = crate::rust_tools::RustTools::new(root.clone(), window, cx);
+        cx.subscribe_in(&rust_tools.tests, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.hierarchy, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.cargo, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.coverage, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.memory, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.disassembly, window, Self::on_debug_view_event)
+            .detach();
+        cx.subscribe_in(&rust_tools.stacks, window, Self::on_debug_view_event)
+            .detach();
         // M8: the debugger tools' views; their file opens and menus land here.
         let debug_views = crate::debug_tool::DebugViews::new(root.clone(), window, cx);
         cx.subscribe_in(&debug_views.debug, window, Self::on_debug_view_event)
@@ -865,6 +922,10 @@ impl Workspace {
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
+            rust_tools,
+            tests: Default::default(),
+            cargo: Default::default(),
+            manifest: Default::default(),
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
@@ -872,6 +933,11 @@ impl Workspace {
         };
         this.window_opened(window, cx);
         this.init_workbench(window, cx);
+        // M9: each lane wires its own tools (`docs/rust-tools.md`).
+        this.init_tests(window, cx);
+        this.init_hierarchy(window, cx);
+        this.init_debug_tools(window, cx);
+        this.init_cargo(window, cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
         // `launchTerminalOnOpen`: a shell in the bottom panel, the editor keeping the focus.
@@ -977,6 +1043,8 @@ impl Workspace {
         });
         self.documents.push(doc.clone());
         self.smart_document_opened(&doc, cx);
+        // M9: a Cargo.toml's completion and hints (the crates lane).
+        self.manifest_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1040,6 +1108,10 @@ impl Workspace {
                     shift,
                     alt,
                 } => this.run_icon_click(&editor, *config, *anchor, *shift, *alt, cx),
+                // M9: a gutter mark's click (the lsp lane answers it).
+                EditorEvent::GutterMark { mark, anchor } => {
+                    this.gutter_mark_clicked(&editor, mark, *anchor, cx)
+                }
                 EditorEvent::CloseInterline
                 | EditorEvent::Completion { .. }
                 | EditorEvent::SignatureHelp
@@ -2259,16 +2331,14 @@ impl Workspace {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
             return;
         }
-        // M8: a debugger tool already open stays in the panel the user put it in.
+        // M8: a debugger tool already open stays in the panel the user put
+        // it in; M9's tools too.
         let side = match tool {
-            Tool::Debug | Tool::Breakpoints | Tool::DebuggerConsole => self
-                .panels
-                .iter()
-                .position(|p| p.tools.iter().any(|t| t.tool == tool))
-                .map(|ix| Side::ALL[ix])
-                .unwrap_or(side),
-            _ => side,
-        };
+            Tool::Debug | Tool::Breakpoints | Tool::DebuggerConsole => self.side_showing(tool),
+            tool if crate::rust_tools::RustTools::has(tool) => self.side_showing(tool),
+            _ => None,
+        }
+        .unwrap_or(side);
         let panel = self.panel_mut(side);
         let ix = match panel.tools.iter().position(|t| t.tool == tool) {
             Some(ix) => ix,
@@ -2283,6 +2353,20 @@ impl Workspace {
         self.focus_tool_tab(side, ix, window, cx);
         self.save_layout();
         cx.notify();
+    }
+
+    /// The panel with a tab of `tool`, if any.
+    fn side_showing(&self, tool: Tool) -> Option<Side> {
+        self.panels
+            .iter()
+            .position(|p| p.tools.iter().any(|t| t.tool == tool))
+            .map(|ix| Side::ALL[ix])
+    }
+
+    /// A tool's jump-to-tool action: its tab (made in the tool's own panel,
+    /// `workbench::tool_side`, when there is none), shown and focused.
+    fn jump_to_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_tool(workbench::tool_side(tool), tool, window, cx);
     }
 
     fn popup_up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -3313,14 +3397,17 @@ impl Workspace {
                 Tool::Debug => self.debug_views.debug.clone().into_any_element(),
                 Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
                 Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
-                other => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.text_secondary)
-                    .child(other.label())
-                    .into_any_element(),
+                // M9's tools (`rust_tools.rs`); the rest show their name.
+                other => self.rust_tools.element(other).unwrap_or_else(|| {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text_secondary)
+                        .child(other.label())
+                        .into_any_element()
+                }),
             };
             if tui {
                 self.render_tui_panel(side, body, theme, m, window, cx)
@@ -3524,7 +3611,9 @@ impl Workspace {
             Some(Tool::Debug) => Some(self.debug_views.debug.read(cx).tui_bars()),
             Some(Tool::Breakpoints) => Some(self.debug_views.breakpoints.read(cx).tui_bars()),
             Some(Tool::DebuggerConsole) => Some(self.debug_views.console.read(cx).tui_bars()),
-            _ => None,
+            // M9's tools.
+            Some(other) => self.rust_tools.tui_bars(other, cx),
+            None => None,
         };
         // A terminal's find bar is a command line under the grid; its rule
         // joins the frame (`├──┤`), as the editor's does.
@@ -4253,6 +4342,7 @@ impl Workspace {
                 .render_tui_status_bar(cell, cols, crumbs, right, theme, cx)
                 .into_any_element();
         }
+        let linter = self.linter_status(cx);
         let sep = |theme: &Theme| {
             div()
                 .px(px(7. * m.zoom))
@@ -4284,22 +4374,42 @@ impl Workspace {
                     })),
             )
             .child(div().flex_1())
-            .child(div().flex().items_center().gap(px(m.status_gap)).children(
-                right.into_iter().enumerate().map(|(i, t)| {
-                    // The line ending opens `editor/change-line-endings`.
-                    let entity = entity.clone();
-                    div()
-                        .id(ElementId::NamedInteger("status".into(), i as u64))
-                        .when(i == 0, |d| {
-                            d.cursor_pointer().on_click(move |_, window, cx| {
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(m.status_gap))
+                    // M9: the linter's state, left of the line ending (the
+                    // lsp lane's `linter_status`; nothing while it has none).
+                    .children(linter.map(|status| {
+                        let entity = entity.clone();
+                        div()
+                            .id("status-linter")
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(status.tooltip))
+                            .on_click(move |event, window, cx| {
+                                let position = event.position();
                                 entity.update(cx, |this, cx| {
-                                    this.change_line_endings(&ChangeLineEndings, window, cx)
+                                    this.linter_status_clicked(position, window, cx)
                                 })
                             })
-                        })
-                        .child(t)
-                }),
-            ))
+                            .child(status.text)
+                    }))
+                    .children(right.into_iter().enumerate().map(|(i, t)| {
+                        // The line ending opens `editor/change-line-endings`.
+                        let entity = entity.clone();
+                        div()
+                            .id(ElementId::NamedInteger("status".into(), i as u64))
+                            .when(i == 0, |d| {
+                                d.cursor_pointer().on_click(move |_, window, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.change_line_endings(&ChangeLineEndings, window, cx)
+                                    })
+                                })
+                            })
+                            .child(t)
+                    })),
+            )
             .into_any_element()
     }
 
@@ -4317,6 +4427,7 @@ impl Workspace {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let linter = self.linter_status(cx);
         let cells = |n: usize| px(n as f32 * cell.w);
         let seg = |text: String| {
             div()
@@ -4356,6 +4467,29 @@ impl Workspace {
                 }),
             ))
             .child(div().flex_1().min_w(cells(1)))
+            // M9: the linter's state as a segment before the others (the lsp
+            // lane's `linter_status`; nothing while it has none).
+            .children(linter.into_iter().flat_map(|status| {
+                let entity = entity.clone();
+                let has_right = !right.is_empty();
+                let item = div()
+                    .id("status-linter")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .on_click(move |event, window, cx| {
+                        let position = event.position();
+                        entity.update(cx, |this, cx| {
+                            this.linter_status_clicked(position, window, cx)
+                        })
+                    })
+                    .child(seg(format!(" {} ", status.text)));
+                let mut parts = vec![item.into_any_element()];
+                if has_right {
+                    parts.push(rule("│").into_any_element());
+                }
+                parts
+            }))
             .children(right.into_iter().enumerate().flat_map(|(i, t)| {
                 let entity = entity.clone();
                 let item = div()
@@ -4653,6 +4787,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::optimize_imports))
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
+            // M9: each lane's own actions, registered in its own file.
+            .map(|d| tests::actions(d, cx))
+            .map(|d| smart::hierarchy::actions(d, cx))
+            .map(|d| smart::flycheck::actions(d, cx))
+            .map(|d| smart::marks::actions(d, cx))
+            .map(|d| debug_tools::actions(d, cx))
+            .map(|d| cargo::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {
                     let side = e.drag(cx).side;

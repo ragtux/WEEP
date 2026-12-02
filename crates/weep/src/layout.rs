@@ -246,7 +246,8 @@ impl Layout {
     }
 
     /// The workspace's entry, keeping what `previous` holds that this
-    /// struct does not (the breakpoints and exception breakpoints, M8).
+    /// struct does not (the breakpoints and exception breakpoints, M8; the
+    /// Cargo tool's feature choices, M9).
     fn entry_json(&self, previous: Option<&Value>) -> Value {
         let panel = |p: PanelLayout| json!({"open": p.open, "size": p.size});
         let recent: Vec<Value> = self
@@ -264,7 +265,7 @@ impl Layout {
             "smartMode": self.smart_mode,
             "opened": now_secs(),
         });
-        for key in ["breakpoints", "exceptionBreakpoints"] {
+        for key in ["breakpoints", "exceptionBreakpoints", "cargoFeatures"] {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
             }
@@ -299,6 +300,21 @@ impl Layout {
     /// Writes `root`'s exception breakpoints, as [`Self::save_breakpoints`].
     pub fn save_exceptions(root: &Path, list: &[ExceptionBreakpoint]) {
         Self::save_key(root, "exceptionBreakpoints", exceptions_to_json(list));
+    }
+
+    /// The Cargo tool's feature choices `layout.json` holds for `root`
+    /// (M9), as `weep_cargo::features::FeatureState::to_json` wrote them;
+    /// `None` while the user has chosen none.
+    pub fn load_cargo_features(root: &Path) -> Option<Value> {
+        let all = Self::read_all();
+        all.get(&root.display().to_string())?
+            .get("cargoFeatures")
+            .cloned()
+    }
+
+    /// Writes `root`'s feature choices, as [`Self::save_breakpoints`].
+    pub fn save_cargo_features(root: &Path, value: Value) {
+        Self::save_key(root, "cargoFeatures", value);
     }
 
     fn save_key(root: &Path, name: &str, value: Value) {
@@ -424,8 +440,11 @@ mod tests {
             "left": {},
             "breakpoints": breakpoints_to_json(&saved()),
             "exceptionBreakpoints": exceptions_to_json(&exceptions()),
+            "cargoFeatures": {"all": false, "enabled": ["serde"]},
         });
         let entry = Layout::fresh().entry_json(Some(&previous));
+        // M9: the Cargo tool's feature choices are kept as they are.
+        assert_eq!(entry.get("cargoFeatures"), previous.get("cargoFeatures"));
         assert_eq!(breakpoints_from_json(entry.get("breakpoints")), saved());
         assert_eq!(
             exceptions_from_json(entry.get("exceptionBreakpoints")),

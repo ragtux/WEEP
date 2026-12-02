@@ -4,10 +4,12 @@
 //! functions, so the mapping is tested without an adapter.
 
 use crate::eval::{EvalRequest, Walk};
+use crate::memory::{base64_decode, parse_address};
 use crate::{
-    Breakpoint, EvalContext, Event, ExceptionFilter, ExceptionInfo, FunctionBreakpoint,
-    LaunchRequest, OutputCategory, Response, RunInTerminalRequest, Scope, SourceBreakpoint,
-    StackFrame, Thread, Variable,
+    Breakpoint, DataAccess, DataBreakpoint, DataBreakpointInfo, EvalContext, Event,
+    ExceptionFilter, ExceptionInfo, FunctionBreakpoint, Instruction, LaunchRequest, Memory,
+    OutputCategory, RequestId, Response, RunInTerminalRequest, Scope, SourceBreakpoint, StackFrame,
+    Thread, Variable,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -44,6 +46,39 @@ pub(crate) enum Pending {
     WalkVariables(Walk),
     /// continue, next, stepIn, stepOut, pause: nothing to keep.
     Ack,
+    ReadMemory,
+    WriteMemory,
+    Disassemble,
+    DataBreakpointInfo,
+    SetDataBreakpoints,
+    /// One part of a `setFunctionBreakpoints` the client split (the Rust
+    /// panic's regex breakpoint goes through LLDB's command channel); the
+    /// owner's answer comes when every part answered.
+    FunctionPart {
+        owner: RequestId,
+        part: FunctionPart,
+    },
+    /// [`crate::Client::all_stacks`]: the threads, then ...
+    AllStacksThreads,
+    /// ... each thread's stack.
+    AllStacksTrace {
+        owner: RequestId,
+        index: usize,
+    },
+    /// An LLDB command whose output is the answer: an `error:` line fails
+    /// it, anything else is [`Response::Ack`].
+    Command,
+}
+
+/// The parts of a split `setFunctionBreakpoints`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FunctionPart {
+    /// The adapter's own function breakpoints.
+    Adapter,
+    /// `breakpoint delete` of the previous panic breakpoint.
+    Delete,
+    /// `breakpoint set -r` of the panic's.
+    Panic,
 }
 
 /// A 1-based protocol line or column as WEEP's 0-based one.
@@ -68,7 +103,7 @@ pub(crate) fn initialize_arguments() -> Value {
         "supportsVariableType": true,
         "supportsVariablePaging": false,
         "supportsRunInTerminalRequest": true,
-        "supportsMemoryReferences": false,
+        "supportsMemoryReferences": true,
         "supportsProgressReporting": false,
         "supportsInvalidatedEvent": false,
         "supportsStartDebuggingRequest": false,
@@ -88,6 +123,10 @@ pub fn launch_arguments(launch: &LaunchRequest, init_commands: &[String]) -> Val
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>(),
         "stopOnEntry": launch.stop_on_entry,
+        // A pointer's value with its pointee's summary (`0x… {x:1, y:2}`)
+        // and a struct without a formatter summarised by its fields, as
+        // Xcode's lldb-dap shows them by default; LLVM's has it off.
+        "enableAutoVariableSummaries": true,
     });
     if !launch.cwd.as_os_str().is_empty() {
         args["cwd"] = json!(launch.cwd);
@@ -103,11 +142,109 @@ pub fn launch_arguments(launch: &LaunchRequest, init_commands: &[String]) -> Val
 
 /// lldb-dap's `attach` arguments for a running process.
 pub fn attach_arguments(pid: u32, init_commands: &[String]) -> Value {
-    let mut args = json!({ "pid": pid });
+    attach_with(json!({ "pid": pid }), init_commands)
+}
+
+/// lldb-dap's `attach` that waits for the next process started from
+/// `program` (`waitFor`).
+pub fn attach_wait_arguments(program: &Path, init_commands: &[String]) -> Value {
+    attach_with(
+        json!({ "program": program, "waitFor": true }),
+        init_commands,
+    )
+}
+
+/// lldb-dap's `attach` to a gdb-remote server at `host:port`, `program`
+/// the local executable for symbols.
+pub fn remote_attach_arguments(
+    program: Option<&Path>,
+    host: &str,
+    port: u16,
+    init_commands: &[String],
+) -> Value {
+    let mut args = json!({ "gdb-remote-port": port, "gdb-remote-hostname": host });
+    if let Some(program) = program {
+        args["program"] = json!(program);
+    }
+    attach_with(args, init_commands)
+}
+
+fn attach_with(mut args: Value, init_commands: &[String]) -> Value {
     if !init_commands.is_empty() {
         args["initCommands"] = json!(init_commands);
     }
+    args["enableAutoVariableSummaries"] = json!(true);
     args
+}
+
+pub fn read_memory_arguments(memory_reference: &str, offset: i64, count: usize) -> Value {
+    let mut args = json!({ "memoryReference": memory_reference, "count": count });
+    if offset != 0 {
+        args["offset"] = json!(offset);
+    }
+    args
+}
+
+pub fn write_memory_arguments(memory_reference: &str, offset: i64, data: &[u8]) -> Value {
+    let mut args = json!({
+        "memoryReference": memory_reference,
+        "data": crate::memory::base64_encode(data),
+    });
+    if offset != 0 {
+        args["offset"] = json!(offset);
+    }
+    args
+}
+
+/// `disassemble` of `count` instructions starting `instruction_offset`
+/// instructions from the one at `memory_reference` (negative: before it).
+pub fn disassemble_arguments(
+    memory_reference: &str,
+    instruction_offset: i64,
+    count: usize,
+) -> Value {
+    json!({
+        "memoryReference": memory_reference,
+        "instructionOffset": instruction_offset,
+        "instructionCount": count,
+        "resolveSymbols": true,
+    })
+}
+
+/// `dataBreakpointInfo` for the child `name` of a variables container.
+pub fn data_breakpoint_info_arguments(variables_reference: i64, name: &str) -> Value {
+    json!({ "variablesReference": variables_reference, "name": name })
+}
+
+/// `dataBreakpointInfo` for an expression in a frame: lldb-dap evaluates
+/// it and watches the address it yields (so `&total`, not `total`), as
+/// many bytes as the pointee's type.
+pub fn data_breakpoint_info_expression_arguments(expression: &str, frame_id: Option<i64>) -> Value {
+    let mut args = json!({ "name": expression });
+    if let Some(id) = frame_id {
+        args["frameId"] = json!(id);
+    }
+    args
+}
+
+pub fn set_data_breakpoints_arguments(breakpoints: &[DataBreakpoint]) -> Value {
+    let rows: Vec<Value> = breakpoints
+        .iter()
+        .map(|b| {
+            let mut row = json!({ "dataId": b.data_id });
+            if let Some(a) = b.access_type {
+                row["accessType"] = json!(a.as_str());
+            }
+            if let Some(c) = b.condition.as_ref().filter(|c| !c.trim().is_empty()) {
+                row["condition"] = json!(c);
+            }
+            if let Some(h) = b.hit_condition.as_ref().filter(|h| !h.trim().is_empty()) {
+                row["hitCondition"] = json!(h);
+            }
+            row
+        })
+        .collect();
+    json!({ "breakpoints": rows })
 }
 
 pub fn set_breakpoints_arguments(path: &Path, breakpoints: &[SourceBreakpoint]) -> Value {
@@ -266,10 +403,13 @@ pub fn thread(v: &Value) -> Option<Thread> {
 }
 
 pub fn stack_frame(v: &Value) -> Option<StackFrame> {
+    // Line 0: an address the line table gives no line (mid-line after an
+    // instruction step, compiler-generated code): no place in the file.
+    let line = int_field(v, "line").unwrap_or(0);
     Some(StackFrame {
         id: int_field(v, "id")?,
         name: str_field(v, "name").unwrap_or_default(),
-        path: source_path(v),
+        path: source_path(v).filter(|_| line > 0),
         line: from_protocol(int_field(v, "line").unwrap_or(0)),
         column: from_protocol(int_field(v, "column").unwrap_or(0)),
         presentation_hint: str_field(v, "presentationHint")
@@ -296,13 +436,137 @@ pub fn variable(v: &Value) -> Option<Variable> {
         value: str_field(v, "value").unwrap_or_default(),
         type_name: str_field(v, "type").filter(|t| !t.is_empty()),
         variables_reference: int_field(v, "variablesReference").unwrap_or(0),
-        // lldb-dap's names for the Rust formatters' children name nothing.
+        // lldb-dap's names for the Rust formatters' children name nothing;
+        // with auto summaries a pointer's is `first->*first`.
         evaluate_name: str_field(v, "evaluateName")
+            .map(|n| crate::eval::clean_evaluate_name(&n))
             .filter(|n| crate::eval::usable_evaluate_name(n)),
     })
 }
 
-fn list<T>(body: &Value, key: &str, item: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+/// A variable's (or an evaluation's) `memoryReference`: where its value
+/// lives, for the memory view.
+pub fn memory_reference(v: &Value) -> Option<String> {
+    str_field(v, "memoryReference").filter(|r| !r.is_empty())
+}
+
+/// A frame's `instructionPointerReference`, for disassembly.
+pub fn instruction_pointer(v: &Value) -> Option<String> {
+    str_field(v, "instructionPointerReference").filter(|r| !r.is_empty())
+}
+
+/// A `readMemory` answer: the data from `address`, then the unreadable
+/// rest.
+pub fn memory(body: &Value) -> Memory {
+    Memory {
+        address: str_field(body, "address")
+            .and_then(|a| parse_address(&a))
+            .unwrap_or(0),
+        data: str_field(body, "data")
+            .and_then(|d| base64_decode(&d))
+            .unwrap_or_default(),
+        unreadable: body
+            .get("unreadableBytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    }
+}
+
+/// A `disassemble` answer's instructions, the source file and line carried
+/// forward to the instructions that leave them out.
+pub fn instructions(body: &Value) -> Vec<Instruction> {
+    let mut path: Option<PathBuf> = None;
+    let mut line: Option<usize> = None;
+    list(body, "instructions", |v| {
+        let reference = str_field(v, "address")?;
+        if let Some(location) = v.get("location") {
+            let given = location
+                .get("sourceReference")
+                .and_then(Value::as_i64)
+                .is_some_and(|r| r > 0);
+            let p = str_field(location, "path")
+                .filter(|p| !p.is_empty() && !given)
+                .map(PathBuf::from);
+            if p != path {
+                path = p;
+                line = None;
+            }
+        }
+        let own = int_field(v, "line").filter(|l| *l > 0).map(from_protocol);
+        if own.is_some() {
+            line = own;
+        }
+        Some(Instruction {
+            address: parse_address(&reference).unwrap_or(0),
+            reference,
+            bytes: str_field(v, "instructionBytes").filter(|b| !b.is_empty()),
+            text: str_field(v, "instruction")
+                .unwrap_or_default()
+                .trim_end()
+                .to_string(),
+            symbol: str_field(v, "symbol").filter(|s| !s.is_empty()),
+            path: path.clone(),
+            line: path.as_ref().and(line),
+            line_start: own.is_some(),
+            presentation_hint: str_field(v, "presentationHint"),
+        })
+    })
+}
+
+pub fn data_breakpoint_info(body: &Value) -> DataBreakpointInfo {
+    DataBreakpointInfo {
+        data_id: str_field(body, "dataId").filter(|d| !d.is_empty()),
+        description: str_field(body, "description").unwrap_or_default(),
+        access_types: body
+            .get("accessTypes")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t.as_str().and_then(DataAccess::parse))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        can_persist: body
+            .get("canPersist")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+/// The output of an LLDB command run through `evaluate`: its first
+/// `error:` line, if any.
+pub fn command_error(output: &str) -> Option<String> {
+    output
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("error:"))
+        .map(|e| e.trim().to_string())
+}
+
+/// LLDB's answer to `breakpoint set`: "Breakpoint 4: where = …" (bound),
+/// "Breakpoint 4: no locations (pending)." or "Breakpoint 4: 2 locations."
+/// as the breakpoint the protocol would give; an error line as an
+/// unverified breakpoint saying why.
+pub fn command_breakpoint(output: &str) -> Breakpoint {
+    if let Some(e) = command_error(output) {
+        return Breakpoint {
+            message: Some(e),
+            ..Default::default()
+        };
+    }
+    let id = output.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("Breakpoint ")?;
+        rest.split(':').next()?.trim().parse::<i64>().ok()
+    });
+    let pending = output.contains("no locations");
+    Breakpoint {
+        id,
+        verified: id.is_some() && !pending,
+        line: None,
+        message: pending.then(|| "no function matches yet".to_string()),
+    }
+}
+
+fn list<T>(body: &Value, key: &str, item: impl FnMut(&Value) -> Option<T>) -> Vec<T> {
     body.get(key)
         .and_then(Value::as_array)
         .map(|rows| rows.iter().filter_map(item).collect())
@@ -364,6 +628,18 @@ pub(crate) fn response(pending: &Pending, body: &Value) -> Response {
             reference: *reference,
             variables: list(body, "variables", variable),
         },
+        Pending::ReadMemory => Response::ReadMemory(memory(body)),
+        Pending::WriteMemory => Response::WriteMemory {
+            bytes_written: body.get("bytesWritten").and_then(Value::as_u64),
+        },
+        Pending::Disassemble => Response::Disassemble(instructions(body)),
+        Pending::DataBreakpointInfo => Response::DataBreakpointInfo(data_breakpoint_info(body)),
+        Pending::SetDataBreakpoints => Response::SetDataBreakpoints(
+            body.get("breakpoints")
+                .and_then(Value::as_array)
+                .map(|rows| rows.iter().map(breakpoint).collect())
+                .unwrap_or_default(),
+        ),
         Pending::Evaluate(_) => Response::Evaluate {
             result: crate::eval::clean_result(str_field(body, "result").unwrap_or_default()),
             type_name: str_field(body, "type").filter(|t| !t.is_empty()),
@@ -661,10 +937,23 @@ mod tests {
                 "env": ["RUST_LOG=debug"],
                 "stopOnEntry": true,
                 "initCommands": ["command script import x.py"],
+                "enableAutoVariableSummaries": true,
             })
         );
         let args = attach_arguments(42, &[]);
-        assert_eq!(args, json!({"pid": 42}));
+        assert_eq!(
+            args,
+            json!({"pid": 42, "enableAutoVariableSummaries": true})
+        );
+        let args = attach_wait_arguments(Path::new("/bin/prog"), &[]);
+        assert_eq!(args["program"], json!("/bin/prog"));
+        assert_eq!(args["waitFor"], json!(true));
+        let args = remote_attach_arguments(Some(Path::new("/bin/prog")), "127.0.0.1", 1234, &[]);
+        assert_eq!(
+            args,
+            json!({"program": "/bin/prog", "gdb-remote-port": 1234,
+                "gdb-remote-hostname": "127.0.0.1", "enableAutoVariableSummaries": true})
+        );
         let args = evaluate_arguments("x + 1", Some(7), EvalContext::Hover);
         assert_eq!(
             args,
@@ -825,5 +1114,167 @@ mod tests {
             "no such file"
         );
         assert_eq!(error_text("next", None, &Value::Null), "next failed");
+    }
+
+    #[test]
+    fn memory_both_ways() {
+        assert_eq!(
+            read_memory_arguments("0x7FFFFFFF71BC", -4, 12),
+            json!({"memoryReference": "0x7FFFFFFF71BC", "offset": -4, "count": 12})
+        );
+        assert_eq!(
+            write_memory_arguments("0x10", 0, &[15, 0, 0, 0]),
+            json!({"memoryReference": "0x10", "data": "DwAAAA=="})
+        );
+        // lldb-dap's answers: bytes, and an unmapped page.
+        assert_eq!(
+            response(
+                &Pending::ReadMemory,
+                &json!({"address": "0x7FFFFFFF71BC", "data": "DgAAAAAgAAA="})
+            ),
+            Response::ReadMemory(Memory {
+                address: 0x7fff_ffff_71bc,
+                data: vec![14, 0, 0, 0, 0, 0x20, 0, 0],
+                unreadable: 0
+            })
+        );
+        assert_eq!(
+            memory(&json!({"address": "0x0", "unreadableBytes": 16})),
+            Memory {
+                address: 0,
+                data: Vec::new(),
+                unreadable: 16
+            }
+        );
+        assert_eq!(
+            response(&Pending::WriteMemory, &json!({"bytesWritten": 4})),
+            Response::WriteMemory {
+                bytes_written: Some(4)
+            }
+        );
+        let v = json!({"name": "total", "value": "14", "memoryReference": "0x7FFFFFFF71BC"});
+        assert_eq!(memory_reference(&v).as_deref(), Some("0x7FFFFFFF71BC"));
+        assert_eq!(memory_reference(&json!({"name": "rax"})), None);
+        let f = json!({"id": 1, "name": "main", "instructionPointerReference": "0x55555555EB04"});
+        assert_eq!(instruction_pointer(&f).as_deref(), Some("0x55555555EB04"));
+    }
+
+    /// lldb-dap 21.1.8's answer around a Rust frame's instruction pointer:
+    /// a line only where a line-table row starts, the location only when
+    /// it changes.
+    #[test]
+    fn disassembly_carries_lines_forward() {
+        assert_eq!(
+            disassemble_arguments("0x55555555EB04", -4, 10),
+            json!({"memoryReference": "0x55555555EB04", "instructionOffset": -4,
+                "instructionCount": 10, "resolveSymbols": true})
+        );
+        let body = json!({"instructions": [
+            {"address": "0x55555555EAF2", "instruction": "jmp     0x55555555eaf4            ; <+548> at eval.rs", "instructionBytes": "eb 00"},
+            {"address": "0x55555555EAF8", "column": 17, "endColumn": 4, "endLine": 9, "instruction": "movl    %eax, 0x8c(%rsp)         ", "instructionBytes": "89 84 24 8c 00 00 00", "line": 7, "location": {"name": "eval.rs", "path": "/src/eval.rs"}},
+            {"address": "0x55555555EAFF", "instruction": "leaq    0x50(%rsp), %rsi         ", "instructionBytes": "48 8d 74 24 50"},
+            {"address": "0x55555555EB04", "column": 5, "instruction": "movq    %rsi, 0xf0(%rsp)", "line": 9, "location": {"name": "eval.rs", "path": "/src/eval.rs"}},
+            {"address": "0x7FFFF7C2B285", "instruction": "callq 0x1", "location": {"name": "libc.so.6`f", "path": "/lib/libc.so.6`f", "sourceReference": 4}},
+            {"address": "0x0", "instruction": "<invalid>", "presentationHint": "invalid"}
+        ]});
+        let Response::Disassemble(ins) = response(&Pending::Disassemble, &body) else {
+            panic!()
+        };
+        assert_eq!(ins.len(), 6);
+        assert_eq!(ins[0].address, 0x5555_5555_eaf2);
+        assert_eq!(ins[0].reference, "0x55555555EAF2");
+        assert_eq!((ins[0].path.as_ref(), ins[0].line), (None, None));
+        assert_eq!(ins[0].bytes.as_deref(), Some("eb 00"));
+        assert!(ins[0].text.ends_with("at eval.rs"));
+        assert_eq!(ins[1].path.as_deref(), Some(Path::new("/src/eval.rs")));
+        assert_eq!((ins[1].line, ins[1].line_start), (Some(6), true));
+        assert_eq!(ins[1].text, "movl    %eax, 0x8c(%rsp)");
+        assert_eq!((ins[2].line, ins[2].line_start), (Some(6), false));
+        assert_eq!((ins[3].line, ins[3].line_start), (Some(8), true));
+        // A source the adapter serves (no file): no path, no line.
+        assert_eq!((ins[4].path.as_ref(), ins[4].line), (None, None));
+        assert_eq!(ins[5].presentation_hint.as_deref(), Some("invalid"));
+    }
+
+    #[test]
+    fn data_breakpoints_both_ways() {
+        assert_eq!(
+            data_breakpoint_info_arguments(1, "total"),
+            json!({"variablesReference": 1, "name": "total"})
+        );
+        assert_eq!(
+            data_breakpoint_info_expression_arguments("&total", Some(7)),
+            json!({"name": "&total", "frameId": 7})
+        );
+        assert_eq!(
+            response(
+                &Pending::DataBreakpointInfo,
+                &json!({"accessTypes": ["read", "write", "readWrite"], "dataId": "7FFFFFFF71BC/4",
+                    "description": "4 bytes at 7FFFFFFF71BC total"})
+            ),
+            Response::DataBreakpointInfo(DataBreakpointInfo {
+                data_id: Some("7FFFFFFF71BC/4".into()),
+                description: "4 bytes at 7FFFFFFF71BC total".into(),
+                access_types: vec![DataAccess::Read, DataAccess::Write, DataAccess::ReadWrite],
+                can_persist: false
+            })
+        );
+        // Not watchable: no id, the reason.
+        let info = data_breakpoint_info(&json!({"dataId": null,
+            "description": "memory region for address F has no read or write permissions"}));
+        assert_eq!(info.data_id, None);
+        assert!(info.description.contains("no read or write"));
+        assert_eq!(
+            set_data_breakpoints_arguments(&[DataBreakpoint {
+                data_id: "7FFFFFFF71BC/4".into(),
+                access_type: Some(DataAccess::Write),
+                condition: Some("total > 1".into()),
+                hit_condition: Some(" ".into()),
+            }]),
+            json!({"breakpoints": [{"dataId": "7FFFFFFF71BC/4", "accessType": "write", "condition": "total > 1"}]})
+        );
+        assert_eq!(
+            response(
+                &Pending::SetDataBreakpoints,
+                &json!({"breakpoints": [{"verified": true}]})
+            ),
+            Response::SetDataBreakpoints(vec![Breakpoint {
+                verified: true,
+                ..Default::default()
+            }])
+        );
+        assert_eq!(DataAccess::parse("readWrite"), Some(DataAccess::ReadWrite));
+        assert_eq!(DataAccess::parse("execute"), None);
+    }
+
+    #[test]
+    fn lldb_command_answers() {
+        let bp = command_breakpoint(
+            "Breakpoint 2: where = panic`__rustc::rust_panic, address = 0x000055555555a850\n",
+        );
+        assert_eq!((bp.id, bp.verified), (Some(2), true));
+        let bp = command_breakpoint("Breakpoint 7: no locations (pending).\nWARNING:  Unable to resolve breakpoint to any actual locations.\n");
+        assert_eq!((bp.id, bp.verified), (Some(7), false));
+        assert!(bp.message.is_some());
+        let bp = command_breakpoint("Breakpoint 3: 2 locations.\n");
+        assert_eq!((bp.id, bp.verified), (Some(3), true));
+        let bp = command_breakpoint(
+            "error: Invalid value ('a-b') for -N (breakpoint-name): Invalid breakpoint name\n",
+        );
+        assert_eq!((bp.id, bp.verified), (None, false));
+        assert!(bp.message.unwrap().starts_with("Invalid value"));
+        assert_eq!(command_error("1 breakpoints deleted;\n"), None);
+    }
+
+    #[test]
+    fn auto_summaries_pointer_names_are_cleaned() {
+        let v = variable(
+            &json!({"name": "first", "value": "0x00005555555b8dd0 {x:1, y:2}",
+            "evaluateName": "first->*first"}),
+        )
+        .unwrap();
+        assert_eq!(v.evaluate_name.as_deref(), Some("first"));
+        let v = variable(&json!({"name": "x", "value": "1", "evaluateName": "a->*b"})).unwrap();
+        assert_eq!(v.evaluate_name, None);
     }
 }

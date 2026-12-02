@@ -1455,6 +1455,180 @@ file); a file on one side only now has no such row (`diff_view::phantoms`).
 
 Not looked at: a rename, CRLF, a binary file, the History tool's diff.
 
+## M9 skeleton: the Rust tools' empty tools (built 2026-12-01, no Fleet pass)
+
+Fleet has none of M9's surfaces (`docs/rust-tools.md`), so nothing here was or can be
+measured against it. The skeleton adds seven tools that open as the measured empty tool
+(`empty_state.rs`, twenty-fourth pass) and no new size: `metrics` is unchanged. Estimates,
+all WEEP's own:
+
+- The tools' names and their place in the chooser's alphabetical list: Call Hierarchy,
+  Cargo, Coverage, Disassembly, Memory, Parallel Stacks, Tests.
+- Their icons, WEEP's drawings on the 16-unit grid (`assets/icons/weep`: `tests`,
+  `hierarchy`, `cargo`, `coverage`, `memory`, `disassembly`, `stacks`), shown at 24 px in
+  the empty tool as the Breakpoints ring and the bug are.
+- Their empty-state titles and descriptions, and the tui glyphs (`✓ ≡ ◆ ▌ ▒ ≣ ╦`, each
+  checked to be in the bundled JetBrains Mono).
+- The panel each opens in (`workbench::tool_side`): Tests, Memory and Disassembly below,
+  by the run tools; Call Hierarchy, Cargo, Coverage and Parallel Stacks on the right, by
+  the Debug tool. Once open, a tool stays in the panel the user put it in, as M8's do.
+- The titles of the 22 new actions in Go to Action ("Jump to Tests Tool" after batch 13's
+  "Jump to X Tool"; "Show Comparison Failure" for Fleet's own
+  `run/test/show-comparison-failure`, whose title in Fleet is unprobed).
+- The status bar's linter item (drawn only once the lsp lane has something to say): plain
+  status text left of the line ending in the Fleet skin, a ` text ` segment before the
+  others in the tui skin. Not seen yet: nothing sets it.
+
+Looked at on a virtual X display (Mesa's software Vulkan, 1300x820, dark theme) in both
+skins: every tool opens from its Go to Action row as the empty tool. In the tui skin, four
+tools in the right panel overflow its tab row, which does not scroll (as before M9).
+
+## M9, the editor's annotations (built 2026-12-01, no Fleet pass)
+
+Fleet draws none of these, so every form here is WEEP's own and an estimate
+(`docs/rust-tools.md`, "Lane editor (phase 2)"; `editor/annotate.rs`, `editor/expansion.rs`).
+
+- **Line-end notes**: the editor's font and size, regular weight, two cells after the row's
+  last glyph and two cells apart, in the problem's underline colour (`problem.error`,
+  `.warning`, `.warning.weak`, `.info` underline colours as text). Cut with `…`; not drawn
+  under six cells of room.
+- **Related spans**: an underline half as thick as a problem's (`PROBLEM_UNDERLINE / 2`,
+  as `problem.info` already is), dotted on the tui grid.
+- **Gutter marks**: WEEP's drawings `mark-implemented`, `mark-implementing`,
+  `mark-recursive` (16-unit grid, 1 px strokes) in the run icon's 16 px box at
+  `RUN_ICON_X`, in place of the line number; `icon.background.green` for the two
+  implementation marks, `icon.background.blue` for recursion. Tui: `↓ ↑ ∞` (JetBrains Mono
+  has no loop arrow).
+- **Coverage stripes**: new sizes `COVERAGE_STRIPE_X = 57.33` and
+  `COVERAGE_STRIPE_WIDTH = 2.67` (2 device px at 150 %, ending 2 px before the text at
+  `GUTTER_WIDTH`; it moves right with the gutter when the line count widens it).
+  `icon.background.green`, `.yellow`, `.red` for covered, partial, missed. Tui: the right
+  third of the line-status cell.
+- **Macro expansion popup**: the documentation popup's frame and sizes (`smart_popup_*`,
+  `completion_gap_y`), a title row in `text.secondary`, a `popup.separator` line, the code
+  in the editor's font at `smart_popup_line` a row; the words "Expansion of name!" and
+  "1-13 of 44".
+- **Settings rows**: "Show problems at line ends", "Show implementation and recursion marks
+  in the gutter", "Show coverage in the gutter" (Editor, Appearance); "Run tests with",
+  "Look up crates on crates.io" (Tools, Run and Debug).
+
+Looked at on a virtual X display in both skins (dark; the gutter and the notes also light
+and with soft wrap).
+
+## M9: the Tests tool (built 2026-12-01, no Fleet pass)
+
+Fleet has no test tool, so `test_tool.rs` is put together from measured pieces and adds no
+size to `metrics`. What is reused: the tree's rows (`TREE_ROW_HEIGHT`, the inset and radius
+of the wash, `TREE_INDENT` a level), the Debug tool's row padding and chevron gap, the
+Breakpoints tool's title row (`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`), the Debug tool's
+toolbar buttons (`DEBUG_TOOLBAR_BUTTON`, `DEBUG_TOOLBAR_GAP`) and splitter
+(`DEBUG_SPLITTER`, `DEBUG_SPLITTER_GAP`), the run tool's text, padding and wrap. Estimates,
+all WEEP's own:
+
+- The arrangement: counts and buttons in the title row, the splitter under it filling as
+  tests end (`icon.green`, `icon.red` once a test failed), the tree on 40% of the width
+  (`TREE_SHARE`, a ratio in `test_tool.rs`) and the output beside it; under 560 px at zoom 1
+  (`STACK_BELOW`) the output goes under the tree, each on half the height.
+- The states' marks: WEEP's check in `icon.green`, expui's `general/close` in `icon.red`
+  (expui's filled status discs lose their marks in gpui's one-colour masks), `general/refresh`
+  in `icon.blue` while running, `general/hide` ignored, WEEP's ring waiting, `run/stop`
+  stopped, the last three in `icon.secondary`.
+- The buttons' icons: `run/rerun`, the same in `icon.red` for the failed tests, `run/stop`,
+  WEEP's arrows, WEEP's diff mark, `run/debug`.
+- The words: `10 failed`, `5 passed`, `2 ignored`, `6 stopped`, `17 of 18 tests, 2.9 s`; a
+  time as `12 ms`, `1.25 s`, `2 m 05 s`; "Not run yet", "Ignored: why", "No output".
+- A single package's row is left out of the tree; everything starts unfolded; a finished run
+  with failures selects the first failed test; a run does not take the focus.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins with a workspace of two
+packages and failing tests: a run from the Run & Debug popup, the line filling, Stop, the
+console under the run's row, a test's panic, Enter jumping to the panic's line, Show
+Comparison Failure as a diff tab, Rerun Failed Tests. Not seen: the narrow (stacked) form,
+Debug from the tree (no lldb-dap on the display's PATH), the light theme.
+
+## M9: the Cargo tool, the Coverage tool, apply fix (built 2026-12-01, no Fleet pass)
+
+Fleet has neither tool nor the fix, so the cargo lane's surfaces are put together from
+measured pieces and add no size to `metrics`. Reused: the tree's rows (`TREE_ROW_HEIGHT`, the
+wash's inset and radius, `TREE_INDENT` a level), the Debug tool's row padding and chevron gap
+and section title, the Breakpoints tool's title row (`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`,
+`BREAKPOINTS_COUNT_GAP`), Git's 14.67 px check box, the run tool's 28 px buttons and text.
+Estimates, all WEEP's own:
+
+- Cargo tool: the header `Packages N` with Refresh (`run/rerun`) and `general/moreHorizontal`
+  (the features' presets); packages with WEEP's cargo mark; target icons `nodes/module` lib,
+  `nodes/function` proc-macro, WEEP's console bin, WEEP's Rust file example, WEEP's tests mark
+  test, WEEP's stacks mark bench, `toolwindows/build` build script; WEEP's sliders for the
+  Features group; Run (WEEP's gutter run icon) and Debug (`run/debug`) in `icon.green` at a
+  target's right end, shown on hover and on the selected row, 20 px boxes; a locked feature's
+  check box at half opacity, its name in `list.text.secondary`; the caveats in `text.tertiary`
+  under the list; a lone package starts unfolded, the Features group folded.
+- The words: "Packages", "Features 2 of 4 on", "example, needs extra", "listed by default, app
+  depends on it", "Reading the workspace…", "cargo metadata failed", the menu's "Enable All
+  Features", "Disable Default Features", "Reset Features to Cargo's Defaults", the target menu's
+  "Run/Build/Test/Bench 'name'", "Debug 'name'", "Run Unit Tests", "Open Source File".
+- Coverage tool: the header `Coverage` with the totals and Run (`run/rerun`) and Clear
+  (`general/delete`); the numbers' columns 5 and 3.6 UI font sizes wide; the grades (80 % and up
+  `text.positive`, under 50 % `text.dangerous`); the state line's words ("Running X under
+  coverage…", "X, through cargo llvm-cov / -C instrument-coverage", "Tests failed; the table
+  covers what ran."); the empty tool's "Coverage cannot run" with the reason and a "Run with
+  Coverage" button; a row opens its file at the first missed line.
+- Apply fix: a row `Apply fix: <help>` in `link` under the diagnostic (RustRover puts a chip at
+  the end of the help line), `Fix applied: …` in `text.positive`, `Fix not applied: <why>` in
+  `text.dangerous`; the header keeps the configured command line, without the
+  `--message-format` WEEP adds.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins with a two-package
+workspace: the tree folded and unfolded, features ticked (settings and layout.json written),
+the presets' menu, a target's Run and Debug on hover, a test target run (taken into the Tests
+tool), a bin run with its warnings and fix rows, a fix applied to a closed file, a stale one
+refused with its notification, one applied to an open document (dirty, the file untouched),
+coverage of `cargo test --workspace` (the table; the editor lane's stripes showed in the tui
+skin), coverage without llvm-cov (the empty tool's reason), a failed `cargo metadata`. Not
+seen: the light theme, cargo-llvm-cov's route in the app (tested in `weep-cargo` only), a
+caveat-free state after a reset, Debug actually started from the tool (no lldb-dap on the
+display's PATH).
+
+## M9: Memory, Disassembly, Parallel Stacks, data breakpoints (built 2026-12-01, no Fleet pass)
+
+Fleet's debugger has none of these (`docs/rust-tools.md`, "Lane dap"), so they are put
+together from measured pieces and add no size to `metrics`. Reused: the run tool's output
+text (`terminal_text`: the terminal's font size and line spacing) for the Memory and
+Disassembly rows, `RUN_TOOL_PAD_X` for their side padding, the Breakpoints tool's title row
+(`BREAKPOINTS_TOP`, `BREAKPOINTS_HEADER`) for the Memory field's row, the Debug tool's tree
+rows (`TREE_ROW_HEIGHT`, inset and radius of the wash, `DEBUG_ROW_PAD`, `DEBUG_INDENT` a
+level, the tui's two cells) for Parallel Stacks, the Breakpoints tool's rows, dot size and
+check box for the data breakpoints. Estimates, all WEEP's own:
+
+- **Memory**: the field 220 px wide at zoom 1 (`MEMORY_FIELD_WIDTH` in `memory_tool.rs`), its
+  frame `input.border` on `input.background`, rounded 4; the caption "counter at 0x7FFF…"
+  after it in `text.secondary`, a failure in `text.dangerous`. A row is `address  8 bytes  8
+  bytes  ascii` in the mono font: the address in `line.number`, the ASCII column in
+  `text.secondary`, a byte changed since the last stop in the `git.modified` text colour, an
+  unreadable byte `??` in `text.disabled`. Pages of 1024 bytes, 2048 rows each way.
+- **Disassembly**: `→ address  bytes (21 columns, cut)  instruction`; the frame's instruction
+  on `debug.currentFrame`; source rows `main.rs:14  helper(&mut v);` in `text.secondary`; the
+  bytes in `text.disabled`, a branch's `; symbol at file` comment in `text.secondary`. 40
+  instructions before the frame's, 120 in all.
+- **Parallel Stacks**: a group's head semibold (`Thread 1 "m9fx"`, `3 threads: 2, 3, 4`),
+  its frames one level in, a child group one level further; `function  main.rs:23` with the
+  place in `text.secondary`, library frames all in `text.secondary`; the selected frame on
+  `list.background.selected`. Names lose their legacy `::h<hash>`.
+- **Data breakpoints** (Breakpoints tool): a group "Data Breakpoints" and its count after the
+  line breakpoints; the line breakpoint's 10 px dot made a square (radius 20 %), hollow when
+  off, `breakpoint.unverified` when the adapter refused it; the access ("Write", "Read",
+  "Read/Write") where a line breakpoint's folder is. Tui `■ □`. The Debug tool's row menu adds
+  "Show in Memory" and "Add Data Breakpoint (Write | Read | Read/Write)"; the stop reads
+  "Data breakpoint: counter (Write)" in the exception's place and colour.
+
+Looked at on a virtual X display (1300x820, dark theme) in both skins in a real stopped
+session (nixpkgs' lldb-dap 21.1.8): Show in Memory on a local, its bytes, then a resume to a
+data breakpoint's stop with the changed bytes marked; the Disassembly tool at the stop and
+after a frame picked in Parallel Stacks, an instruction step with the tool focused; Parallel
+Stacks with four threads (main, and three workers merged then parted); the Breakpoints tool
+with a line and a data breakpoint. Not seen: the light theme, an unreadable page on screen
+(tested in code), the Memory tool's field used by hand.
+
 ## What the shots showed
 
 - On KDE, Fleet keeps the desktop's own title bar; the first row Fleet draws
@@ -1483,3 +1657,16 @@ in the tree), the light theme's rendering, and anything behind a dialog.
 The Windows pass answered the zoom 1.0 question and gave the harness that
 runs a scene against both editors; the rest is a scene file each (batches
 2–12 in `docs/probe-plan.md`).
+
+## M9: the lsp lane's surfaces (built 2026-12-02, no Fleet pass)
+
+Fleet has no linter item, gutter marks of this kind or call hierarchy tool, so all of this
+is WEEP's own and an estimate. No new size constant: the Call Hierarchy tool's rows are the
+Breakpoints and Debug tools' tree rows (`tree_row_height`, `tree_row_inset`,
+`tree_row_radius`, `debug_row_pad`, `debug_indent`, `debug_chevron_gap`, `icon_size`), its
+header the Breakpoints tool's (`breakpoints_header`, `breakpoints_top`, `panel_pad_x`,
+`debug_section_pad_x`); the tui rows indent two cells a level as the Debug tool's. The
+linter item is the status bar's text item; its menu is `menu.rs`'s. Estimates: the
+header's "Show Callees"/"Show Callers" text button (`[Callees]` in the tui skin), the
+secondary `file:line`, `N calls`, `loading…` texts, the crate name cut at 24 chars, the
+marks' 400 ms delay, at most 4 requests out and 300 per file.
