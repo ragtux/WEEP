@@ -247,14 +247,15 @@ find bar's push-down and the gutter's breakpoint hint. Left for later:
 the Settings tool's Plugins and AI pages and the
 workspace scope (the ninth pass settled `autoSave`'s three values, the
 modified-value mark, the shortcut overlay and the dialog-less Delete, all
-built), the snapshots tool (snapshots are
-written by `local-history/make-snapshot`, not yet listed), the `showShortcuts`
+built), the `showShortcuts`
 overlay and `inputSequenceTimeoutMilliseconds` (gpui owns chord timing),
-`restoreWorkspacesOnStartup` and the empty state, a notification's actions
+a notification's actions
 and the `banner.*` bands (the on-disk change is a popup-coloured pill, built),
-the Search tool's path scope (Fleet's query has a
-`path`; WEEP searches the whole workspace), and Goto's typed mode prefixes,
-which no source shows.
+and Goto's typed mode prefixes,
+which no source shows. (The Snapshots tool, `restoreWorkspacesOnStartup` with
+the empty state, and the Search tool's path scope were built in M10; the Files
+tool's "Find in Files..." on a folder scoping Text Search to it came with the
+audit of the old leftovers branch.)
 
 - Done: the Goto panel (`crates/weep/src/goto.rs`): `goto/everything`,
   `goto/file`, `goto/symbol` and `show-file-symbols` (tree-sitter symbols,

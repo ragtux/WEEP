@@ -3616,3 +3616,28 @@ check came over (`Client::provides`, `client/registerCapability` kept by id,
 `workspace/workspaceFolders` answered), with no surface: nothing new is drawn, so nothing here
 was measured and no constant was added. What the old branch showed is kept in
 `docs/roadmap.md`, M11.
+
+## Ported leftovers: audit-port (Linux, `xprobe.py` displays 115 and 215, scale 2, 2026-12-02)
+
+The old `roadmap-leftovers` branch's M3 and M4 commits (branches, the three-way view, one change
+reverted; the search scope; the Snapshots tool; the startup restore and empty state; their docs)
+were checked item by item against today's tree before the branch was dropped. M10 had built each
+again in Fleet's form; what it had not:
+
+- **"Find in Files..." on a folder** (the Files tool's menu, Ctrl+Shift+F with one folder selected
+  in the tree). Fleet (`f02`): Goto's Text Search opens with the folder in "In folder", spelled
+  relative to the workspace (`src`), and searches it ("7 results in 4 files" on the fixture).
+  WEEP now does the same (`weep_search::scope_text`, `GotoPanel::set_folder`; `w02`, tui `w06`:
+  the same count). Whether Ctrl+Shift+F from the tree with a folder selected scopes too is an
+  estimate (only the menu row was clicked).
+- **What the "In folder" field takes** (Fleet, the same pass): a file (`src/main.rs`: that file's
+  matches only), `..` and an absolute folder outside the workspace (both searched: a file put
+  beside the fixture was found), a missing name ("Nothing found"). Today's engine already did
+  all four; `grep`'s tests now hold them. The old branch refused paths outside the workspace
+  with a message: not Fleet's.
+- **Not built**: Fleet's empty Text Search under a scope that finds nothing shrinks the popup to
+  "Nothing found" over a `link.text` "Search in the whole project" (`f04b`); WEEP's keeps its
+  height and says "No results". Fleet's `open` (Ctrl+O in its keymap) and
+  `empty-workspace/initiate-opening-file-or-folder` stay unbound: Fleet answers them with its own
+  file picker, and WEEP's departure (a path field, the startup page's "Open...") has no place in
+  a workspace window yet.

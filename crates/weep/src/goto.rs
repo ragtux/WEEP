@@ -488,6 +488,18 @@ impl GotoPanel {
         }
     }
 
+    /// Text Search scoped to `folder` (the Files tool's "Find in Files..."
+    /// on a folder): its path relative to the workspace in the "In folder"
+    /// field, as Fleet fills it.
+    pub fn set_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        if let Some(text) = weep_search::scope_text(&self.sources.root, folder) {
+            self.search
+                .folder
+                .update(cx, |f, cx| f.set_text_at_end(&text, cx));
+            self.schedule_search(cx);
+        }
+    }
+
     /// `replace-in-path`: the Text Search tab with its Replace field.
     pub fn set_replace_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.search.replace_mode = on;

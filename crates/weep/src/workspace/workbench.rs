@@ -2262,7 +2262,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // From the Files tool on one folder (its menu's "Find in Files..."
+        // row): Fleet opens Text Search with that folder in "In folder".
+        let folder = match self.target_files(window, cx).as_slice() {
+            [one] if one.is_dir() => Some(one.clone()),
+            _ => None,
+        };
         self.open_text_search(false, window, cx);
+        if let (Some(folder), Some(goto)) = (folder, self.goto.clone()) {
+            goto.update(cx, |g, cx| g.set_folder(&folder, cx));
+        }
     }
     pub(super) fn replace_in_path(
         &mut self,

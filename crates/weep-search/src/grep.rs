@@ -111,6 +111,21 @@ fn glob_to_regex(glob: &str) -> Option<Regex> {
     RegexBuilder::new(&out).case_insensitive(true).build().ok()
 }
 
+/// How the folder field spells `path`, a folder inside `root` (the Files
+/// tool's "Find in Files..." on a folder): relative to the root with `/`,
+/// empty for the root itself; `None` outside it. Fleet wrote `src` for the
+/// fixture's `src` ("Ported leftovers: audit-port" in `docs/fleet-probe.md`).
+pub fn scope_text(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    Some(
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
 impl GrepQuery {
     /// Compiles `pattern` with the options; an empty pattern or a bad regex
     /// is an error with the message the tool shows (empty for an empty pattern).
@@ -777,5 +792,51 @@ mod tests {
         assert_eq!(found.len(), 1);
         let g = q("needle", |o| o.path = "src".into());
         assert_eq!(g.search(root, &[]).len(), 1);
+    }
+
+    /// The `path` forms Fleet's "In folder" field took: a file searched on
+    /// its own, `..` and an absolute path searched even outside the
+    /// workspace, a missing one finding nothing.
+    #[test]
+    fn the_path_takes_a_file_a_parent_or_an_absolute_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("w");
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::write(root.join("src/a.rs"), "needle\n").unwrap();
+        fs::write(root.join("src/deep/b.rs"), "needle\n").unwrap();
+        fs::write(dir.path().join("outside.rs"), "needle\n").unwrap();
+        let found = |path: &str| -> Vec<PathBuf> {
+            q("needle", |o| o.path = path.into())
+                .search(&root, &[])
+                .into_iter()
+                .map(|f| f.path)
+                .collect()
+        };
+        assert_eq!(
+            found(""),
+            [root.join("src/a.rs"), root.join("src/deep/b.rs")]
+        );
+        assert_eq!(found(" src/a.rs "), [root.join("src/a.rs")]);
+        assert_eq!(found("src/deep"), [root.join("src/deep/b.rs")]);
+        assert_eq!(found("..").len(), 3);
+        assert_eq!(found(&dir.path().display().to_string()).len(), 3);
+        assert!(found("missing").is_empty());
+        // The mask still applies to a file named on its own.
+        let g = q("needle", |o| {
+            o.path = "src/a.rs".into();
+            o.mask = "*.txt".into();
+        });
+        assert!(g.search(&root, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_spelled_relative_to_the_root() {
+        let root = Path::new("/w");
+        assert_eq!(
+            scope_text(root, Path::new("/w/src/deep")).as_deref(),
+            Some("src/deep")
+        );
+        assert_eq!(scope_text(root, root).as_deref(), Some(""));
+        assert_eq!(scope_text(root, Path::new("/elsewhere")), None);
     }
 }
