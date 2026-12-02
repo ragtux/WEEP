@@ -3771,7 +3771,7 @@ lldb-dap 21.1.8: `lint` ran, then `dbg`'s session; Fleet's Rust debugger cannot 
 machine, so Fleet's form is unknown). Closing a window while a dependency runs stops it and
 starts nothing more (`closing::left_going`; a configuration's own run is still left going until
 the quit, as before), and a quit stops everything and starts nothing (seen: `lint` killed, no
-`build`). A test configuration the Tests tool runs (M9) does not run its `dependsOn`. The tui
+`build`). A test configuration the Tests tool runs (M9) did not run its `dependsOn` (settled: "Leftover gaps: run-gaps"). The tui
 skin shows the chain's command lines as rows on the grid with no gap (`run_tool::render_tui`).
 New constant: `RUN_TOOL_STEP_GAP` (measured).
 
@@ -3817,6 +3817,21 @@ and `lint` ran `lint`, `build` and not `deploy` (no `deploy-ran`), `run/rerun` o
 again; Stop during `slow` killed its `sleep 30` (`pgrep`) and started nothing; debugging `dbg` on
 `build` started no `lldb-dap`, debugging `dbgok` on `lint` started it (nixpkgs' lldb-dap 21.1.8).
 Estimates: the row's words, its colours, the gap above it.
+
+**A test configuration's `dependsOn`.** Fleet 1.48 (display 120, Smart Mode on, a crate with one
+test and a `.fleet/run.json` whose `cargo` row `tests` (`cargoArgs: ["test"]`) depends on a
+`command` row `prep` that sleeps 2 s and writes a `log`): Fleet has no Tests tool, so the row ran
+as any chain does, in one run tab titled `prep`, then `tests` with the `cargo test` output as the
+next block; `prep` ended before `cargo test` began (the `log`). WEEP's Tests tool (M9, its own)
+runs the tests, so WEEP runs the dependencies first in a run tab, as every chain, through the
+same gate, and starts the Tests tool's run only when they all ended well (`Then::Tests`, the
+debug path's `Then::Debug` beside it); a failed one adds the row (‘failing’ exited with code 3,
+so ‘tests after fail’ did not run) and no test runs. The dependencies' output stays in their run
+tab beside the Tests tool, where a run's output is. The tool's Rerun (its button, `run/rerun`)
+runs the dependencies again first, with the row read anew from run.json; Rerun Failed runs only
+the failed tests (estimate: Fleet has no such button). Seen on display 220: `prep` in a run
+tab then the Tests tool's tree (1 passed), the tool's Rerun writing a second `prep` to the
+`log`, and `tests after fail` stopping at `failing` with no test run.
 
 ## Ported leftovers: terminal-port (2026-12-02, Linux, `xprobe.py` displays 110 and 210, scale 2)
 

@@ -74,12 +74,25 @@ pub enum RunViewEvent {
     /// Rerun on a tab a `dependsOn` start made: the workspace orders the
     /// configuration again from run.json (Fleet's Rerun ran an edited row's
     /// new command) and hands the steps back through [`RunView::set_steps`].
-    Rerun { config: RunConfig, debug: bool },
-    /// The dependencies of a configuration being debugged have run: the
-    /// workspace starts its session.
-    DependenciesDone(RunConfig),
+    Rerun {
+        config: RunConfig,
+        then: Option<Then>,
+    },
+    /// The dependencies of a configuration to debug or to test have run,
+    /// all of them well: the workspace starts its session or its tests.
+    DependenciesDone(RunConfig, Then),
     /// A link clicked: a URL for the desktop, a file for the editor.
     OpenLink(Target),
+}
+
+/// What starts after a tab's steps, which are then only the
+/// configuration's dependencies: its debug session (M8), or its tests in
+/// the Tests tool (M9; Fleet, which has no Tests tool, ran a test row's
+/// `cargo test` as one more block of the same tab).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    Debug,
+    Tests,
 }
 
 /// One configuration a run tab runs: its name (the tab's title while it
@@ -165,11 +178,12 @@ pub struct RunView {
     stopped: std::cell::Cell<bool>,
     /// A step ended well and the next one starts once this update is over.
     pending: bool,
-    /// The configuration a `dependsOn` start was for, and whether it is
-    /// debugged, for Rerun.
-    replan: Option<(RunConfig, bool)>,
-    /// The configuration to debug once the steps (its dependencies) end.
-    then_debug: Option<RunConfig>,
+    /// The configuration a `dependsOn` start was for, and what starts
+    /// after its dependencies, for Rerun.
+    replan: Option<(RunConfig, Option<Then>)>,
+    /// The configuration to debug or test once the steps (its
+    /// dependencies) end well.
+    then: Option<(RunConfig, Then)>,
     run: Option<Run>,
     /// The output, stderr's lines marked, and the fixes' rows.
     lines: Vec<OutLine>,
@@ -222,16 +236,16 @@ impl Focusable for RunView {
 impl RunView {
     /// A tab running `steps` one after another (`dependsOn`: the
     /// dependencies, then the configuration, or only the dependencies of
-    /// `then_debug`); `replan` is what Rerun orders again.
+    /// `then`'s); `replan` is what Rerun orders again.
     pub fn with_steps(
         steps: Vec<RunStep>,
-        replan: Option<(RunConfig, bool)>,
-        then_debug: Option<RunConfig>,
+        replan: Option<(RunConfig, Option<Then>)>,
+        then: Option<(RunConfig, Then)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::empty(steps, cx);
         view.replan = replan;
-        view.then_debug = then_debug;
+        view.then = then;
         view.start(cx);
         view
     }
@@ -243,7 +257,7 @@ impl RunView {
             stopped: Default::default(),
             pending: false,
             replan: None,
-            then_debug: None,
+            then: None,
             run: None,
             lines: Vec::new(),
             json: false,
@@ -295,7 +309,7 @@ impl RunView {
         self.exit = None;
         self.error = None;
         self.replan = None;
-        self.then_debug = None;
+        self.then = None;
         self.pending = false;
         self._debug_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
         self.debug = Some(session);
@@ -474,7 +488,7 @@ impl RunView {
     /// a finished tab: the configuration a `dependsOn` start was for.
     pub fn start_name(&self) -> &str {
         match &self.replan {
-            Some((config, false)) => &config.name,
+            Some((config, None | Some(Then::Tests))) => &config.name,
             _ => self.name(),
         }
     }
@@ -498,7 +512,7 @@ impl RunView {
 
     /// The chain's steps, the session it debugs after them counted as one.
     fn chain_len(&self) -> usize {
-        self.steps.len() + usize::from(self.then_debug.is_some())
+        self.steps.len() + usize::from(self.then.is_some())
     }
 
     /// The process ended with a non-zero code or could not start (a debug
@@ -520,8 +534,8 @@ impl RunView {
             cx.emit(RunViewEvent::DebugRestart(session));
             return;
         }
-        if let Some((config, debug)) = self.replan.clone() {
-            cx.emit(RunViewEvent::Rerun { config, debug });
+        if let Some((config, then)) = self.replan.clone() {
+            cx.emit(RunViewEvent::Rerun { config, then });
             return;
         }
         let steps = std::mem::take(&mut self.steps);
@@ -532,8 +546,8 @@ impl RunView {
     pub fn set_steps(
         &mut self,
         steps: Vec<RunStep>,
-        replan: Option<(RunConfig, bool)>,
-        then_debug: Option<RunConfig>,
+        replan: Option<(RunConfig, Option<Then>)>,
+        then: Option<(RunConfig, Then)>,
         cx: &mut Context<Self>,
     ) {
         self.stop(cx);
@@ -544,7 +558,7 @@ impl RunView {
         self.stopped.set(false);
         self.pending = false;
         self.replan = replan;
-        self.then_debug = then_debug;
+        self.then = then;
         self.clear_output();
         self.exit = None;
         self.error = None;
@@ -812,25 +826,31 @@ impl RunView {
     /// the tab's title and badge stay on that step.
     fn halt(&mut self, end: StepEnd) {
         self.pending = false;
-        let not_run: Vec<&str> = self
+        let mut not_run: Vec<&str> = self
             .steps
             .get(self.at + 1..)
             .unwrap_or_default()
             .iter()
             .map(|s| s.name.as_str())
             .collect();
-        let not_debugged = self.then_debug.as_ref().map(|c| c.name.as_str());
+        let mut not_debugged = None;
+        match &self.then {
+            Some((config, Then::Debug)) => not_debugged = Some(config.name.as_str()),
+            Some((config, Then::Tests)) => not_run.push(&config.name),
+            None => {}
+        }
         if let Some(text) = halt_note(&self.steps[self.at].name, end, &not_run, not_debugged) {
             let failed = end != StepEnd::Stopped;
             self.lines.push(OutLine::Note(text.into(), failed));
         }
-        self.then_debug = None;
+        self.then = None;
         self.stopped.set(true);
     }
 
     /// Starts the chain's next step in this tab (its command line opening
     /// a block under the last one's output, as Fleet's tab showed it), or,
-    /// past the last, asks for the session the dependencies were for; a
+    /// past the last, asks for the session or the tests the dependencies
+    /// were for; a
     /// stop meanwhile ends the chain.
     fn advance(&mut self, cx: &mut Context<Self>) {
         if !self.pending || self.run.as_ref().is_some_and(|r| !r.exited()) {
@@ -850,8 +870,8 @@ impl RunView {
             let line = self.steps[next].command.display.clone();
             self.lines.push(OutLine::Command(line.into()));
             self.start(cx);
-        } else if let Some(config) = self.then_debug.take() {
-            cx.emit(RunViewEvent::DependenciesDone(config));
+        } else if let Some((config, then)) = self.then.take() {
+            cx.emit(RunViewEvent::DependenciesDone(config, then));
         }
         cx.notify();
     }

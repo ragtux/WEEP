@@ -78,6 +78,9 @@ pub enum TestToolEvent {
     /// Debug this configuration (one test of the run). Boxed: a
     /// configuration is far larger than the other variants.
     Debug(Box<RunConfig>),
+    /// Rerun a configuration with `dependsOn`: the workspace runs its
+    /// dependencies again first (a run tab), then the tests.
+    RerunChain(Box<RunConfig>),
 }
 
 // ---- the plain part ----------------------------------------------------------
@@ -378,6 +381,9 @@ struct Session {
     base: TestPlan,
     /// What runs now: `base`, its failed tests, or its text fallback.
     plan: TestPlan,
+    /// The run.json row when it has `dependsOn`: a Rerun starts its
+    /// dependencies again first.
+    chained: Option<RunConfig>,
 }
 
 pub struct TestTool {
@@ -498,9 +504,17 @@ impl TestTool {
     }
 
     /// Runs configuration `name`: `origin` is its own command and `plan`
-    /// what starts for it. The same name again keeps the tree, and with
-    /// it the rows' ids; another configuration starts a new one.
-    pub fn start(&mut self, name: String, origin: Command, plan: TestPlan, cx: &mut Context<Self>) {
+    /// what starts for it; `chained` the row when its dependencies ran
+    /// first (Rerun runs them again). The same name again keeps the tree,
+    /// and with it the rows' ids; another configuration starts a new one.
+    pub fn start(
+        &mut self,
+        name: String,
+        origin: Command,
+        plan: TestPlan,
+        chained: Option<RunConfig>,
+        cx: &mut Context<Self>,
+    ) {
         let same = self.session.as_ref().is_some_and(|s| s.name == name);
         if !same {
             self.tree = TestTree::new();
@@ -512,16 +526,22 @@ impl TestTool {
             origin,
             base: plan.clone(),
             plan,
+            chained,
         });
         self.fell_back = false;
         self.begin(Rerun::All, cx);
     }
 
-    /// The whole configuration again.
+    /// The whole configuration again; one with `dependsOn` through the
+    /// workspace, its dependencies first.
     pub fn rerun(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &mut self.session else {
             return;
         };
+        if let Some(config) = session.chained.clone() {
+            cx.emit(TestToolEvent::RerunChain(Box::new(config)));
+            return;
+        }
         session.plan = session.base.clone();
         self.fell_back = false;
         self.begin(Rerun::All, cx);

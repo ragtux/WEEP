@@ -14,7 +14,12 @@
 //!   is shown without taking the focus (estimate: a test started from the
 //!   editor's gutter leaves the caret where it is). Rows of run.json and
 //!   the source files' run icons both come through it; a debug session
-//!   does not.
+//!   does not. A test configuration with `dependsOn` runs its
+//!   dependencies first in a run tab, as any chain does (`runs.rs`), and
+//!   the tests only once they all ended well; the tool's Rerun runs them
+//!   again first, Rerun Failed does not (estimate). Fleet 1.48, which has
+//!   no Tests tool, ran `prep` then `cargo test` as two blocks of one run
+//!   tab (the run-gaps probe).
 //!
 //! What a run needs from the machine is asked once a window
 //! ([`TestsState`]): WEEP's test helper, written into WEEP's cache folder
@@ -134,6 +139,15 @@ impl Workspace {
             }
             TestToolEvent::Compare => self.show_test_comparison(cx),
             TestToolEvent::Debug(config) => self.debug_config(config, cx),
+            TestToolEvent::RerunChain(config) => {
+                // The row as run.json has it now, as a run tab's Rerun.
+                let configs = self.run_configurations_or_notify(cx);
+                let config = configs
+                    .into_iter()
+                    .find(|c| c.name == config.name)
+                    .unwrap_or_else(|| (**config).clone());
+                self.launch_config(&config, cx);
+            }
         }
     }
 
@@ -150,13 +164,18 @@ impl Workspace {
         setup
     }
 
+    /// Whether `config` is a test configuration, which the Tests tool runs
+    /// rather than a run tab.
+    pub(super) fn is_test_config(&self, config: &RunConfig, cx: &App) -> bool {
+        self.config_command(config, cx)
+            .is_ok_and(|origin| testing::is_test(&origin))
+    }
+
     /// Whether the Tests tool runs `config` itself (a test configuration),
-    /// rather than a run tab its command.
+    /// rather than a run tab its command. Its `dependsOn` has run by now
+    /// (`launch_config`): a Rerun in the tool runs them again.
     pub(super) fn run_as_tests(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let env_file = Self::settings(cx)
-            .run_environment_file()
-            .map(|f| self.root.join(f));
-        let Ok(origin) = config.command(&self.root, env_file.as_deref()) else {
+        let Ok(origin) = self.config_command(config, cx) else {
             // `launch_config` says what is wrong with it.
             return false;
         };
@@ -169,9 +188,10 @@ impl Workspace {
             return false;
         };
         let name = config.name.clone();
+        let chained = (!config.depends_on.is_empty()).then(|| config.clone());
         self.rust_tools
             .tests
-            .update(cx, |tool, cx| tool.start(name, origin, plan, cx));
+            .update(cx, |tool, cx| tool.start(name, origin, plan, chained, cx));
         self.reveal_tests_tool(cx);
         true
     }

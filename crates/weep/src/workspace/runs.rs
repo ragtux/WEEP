@@ -21,7 +21,8 @@
 //! parallel while it runs (itself or as anything's dependency) asks "Stop
 //! and Rerun", and the running tab takes the new start; a row that may
 //! gets a tab of its own. Debugging a row runs its dependencies the same
-//! way, then starts the session.
+//! way, then starts the session; a test configuration's run its
+//! dependencies the same way, then the Tests tool's run.
 
 use super::*;
 use crate::debugger::DebugSession;
@@ -29,7 +30,7 @@ use crate::dialog::DialogButton;
 use crate::menu::{MenuEntry, MenuIcon};
 use crate::run_icons::Generated;
 use crate::run_popup::{GutterClick, GutterRunRow, RunPopup, RunPopupEvent};
-use crate::run_tool::{RunStep, RunView, RunViewEvent};
+use crate::run_tool::{RunStep, RunView, RunViewEvent, Then};
 use weep_run::{Command, RunConfig, RunFile};
 
 /// A run tab as a start sees it.
@@ -213,11 +214,18 @@ impl Workspace {
     /// tab ([`start_tab`]). Whether it started or waits on the "Stop and
     /// Rerun" question; a notification says why not.
     pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        // M9: a test configuration the Tests tool runs itself (the tests lane).
-        if self.run_as_tests(config, cx) {
-            return true;
+        // M9: a test configuration the Tests tool runs itself (the tests
+        // lane), after its dependencies (in a run tab, through the chain's
+        // gate) when it has any.
+        if self.is_test_config(config, cx) {
+            if !config.depends_on.is_empty() {
+                return self.launch_chain(config, Some(Then::Tests), cx);
+            }
+            if self.run_as_tests(config, cx) {
+                return true;
+            }
         }
-        self.launch_chain(config, false, cx)
+        self.launch_chain(config, None, cx)
     }
 
     /// The command of a configuration, `run.environmentFile` read.
@@ -265,14 +273,16 @@ impl Workspace {
             .collect()
     }
 
-    /// Starts `config` after its dependencies; debugs it after them when
-    /// `debug` (its own refusals checked first). Whether it started.
+    /// Starts `config` after its dependencies; debugs it or runs its
+    /// tests after them when `then` says (its own refusals checked first).
+    /// Whether it started.
     pub(super) fn launch_chain(
         &mut self,
         config: &RunConfig,
-        debug: bool,
+        then: Option<Then>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let debug = then == Some(Then::Debug);
         let title = if debug { "Cannot debug" } else { "Cannot run" };
         let refusal = if debug {
             self.debug_refusal(config)
@@ -282,7 +292,7 @@ impl Workspace {
         let planned = match refusal {
             Some(e) => Err(e),
             None => self.plan_chain(config, cx).and_then(|mut chain| {
-                if debug {
+                if then.is_some() {
                     chain.pop();
                 }
                 let steps = self.chain_steps(&chain, cx)?;
@@ -296,15 +306,15 @@ impl Workspace {
                 return false;
             }
         };
-        let replan = (!config.depends_on.is_empty()).then(|| (config.clone(), debug));
-        let then_debug = debug.then(|| config.clone());
+        let replan = (!config.depends_on.is_empty()).then(|| (config.clone(), then));
+        let then = then.map(|t| (config.clone(), t));
         let parallel: Vec<(&str, bool)> = chain
             .iter()
             .map(|c| (c.name.as_str(), c.allow_parallel_run))
             .collect();
         let target = (!debug).then_some((config.name.as_str(), config.allow_parallel_run));
         let place = self.start_tab_for(&parallel, target, cx);
-        self.start_steps(place, steps, replan, then_debug, cx);
+        self.start_steps(place, steps, replan, then, cx);
         true
     }
 
@@ -335,8 +345,8 @@ impl Workspace {
         &mut self,
         place: StartTab,
         steps: Vec<RunStep>,
-        replan: Option<(RunConfig, bool)>,
-        then_debug: Option<RunConfig>,
+        replan: Option<(RunConfig, Option<Then>)>,
+        then: Option<(RunConfig, Then)>,
         cx: &mut Context<Self>,
     ) {
         match place {
@@ -352,14 +362,14 @@ impl Workspace {
                     cx,
                     move |this, choice, cx| {
                         if choice == 0 {
-                            this.put_steps(tab, steps, replan, then_debug, cx);
+                            this.put_steps(tab, steps, replan, then, cx);
                         }
                     },
                 );
             }
-            StartTab::Reuse(id) => self.put_steps(id, steps, replan, then_debug, cx),
+            StartTab::Reuse(id) => self.put_steps(id, steps, replan, then, cx),
             StartTab::New => {
-                let view = cx.new(|cx| RunView::with_steps(steps, replan, then_debug, cx));
+                let view = cx.new(|cx| RunView::with_steps(steps, replan, then, cx));
                 self.add_run_tab(view, cx);
             }
         }
@@ -371,8 +381,8 @@ impl Workspace {
         &mut self,
         id: usize,
         steps: Vec<RunStep>,
-        replan: Option<(RunConfig, bool)>,
-        then_debug: Option<RunConfig>,
+        replan: Option<(RunConfig, Option<Then>)>,
+        then: Option<(RunConfig, Then)>,
         cx: &mut Context<Self>,
     ) {
         if self.window_closed || steps.is_empty() {
@@ -380,29 +390,39 @@ impl Workspace {
         }
         match self.run_view(id).cloned() {
             Some(view) => {
-                view.update(cx, |v, cx| v.set_steps(steps, replan, then_debug, cx));
+                view.update(cx, |v, cx| v.set_steps(steps, replan, then, cx));
                 self.show_run_tab(id, cx);
             }
-            None => self.start_steps(StartTab::New, steps, replan, then_debug, cx),
+            None => self.start_steps(StartTab::New, steps, replan, then, cx),
         }
     }
 
     /// Rerun on a tab a `dependsOn` start made: the row ordered again from
     /// run.json, in the same tab.
-    fn rerun_chain(&mut self, id: usize, config: RunConfig, debug: bool, cx: &mut Context<Self>) {
+    fn rerun_chain(
+        &mut self,
+        id: usize,
+        config: RunConfig,
+        then: Option<Then>,
+        cx: &mut Context<Self>,
+    ) {
         let planned = self.plan_chain(&config, cx).and_then(|mut chain| {
-            if debug {
+            if then.is_some() {
                 chain.pop();
             }
             self.chain_steps(&chain, cx)
         });
         match planned {
             Ok(steps) => {
-                let then_debug = debug.then(|| config.clone());
-                self.put_steps(id, steps, Some((config, debug)), then_debug, cx);
+                let after = then.map(|t| (config.clone(), t));
+                self.put_steps(id, steps, Some((config, then)), after, cx);
             }
             Err(e) => {
-                let title = if debug { "Cannot debug" } else { "Cannot run" };
+                let title = if then == Some(Then::Debug) {
+                    "Cannot debug"
+                } else {
+                    "Cannot run"
+                };
                 self.notify_error(title, e, cx);
             }
         }
@@ -458,13 +478,22 @@ impl Workspace {
                 }
                 // M9: the cargo lane's (`workspace/cargo.rs`).
                 RunViewEvent::ApplyFix(request) => this.apply_compiler_fix(request.clone(), cx),
-                RunViewEvent::Rerun { config, debug } => {
-                    this.rerun_chain(id, config.clone(), *debug, cx)
+                RunViewEvent::Rerun { config, then } => {
+                    this.rerun_chain(id, config.clone(), *then, cx)
                 }
-                RunViewEvent::DependenciesDone(config) => {
-                    // Nothing starts for a closed window.
-                    if !this.window_closed {
-                        this.launch_debug(config, cx);
+                // Nothing starts for a closed window.
+                RunViewEvent::DependenciesDone(_, _) if this.window_closed => {}
+                RunViewEvent::DependenciesDone(config, Then::Debug) => {
+                    this.launch_debug(config, cx);
+                }
+                RunViewEvent::DependenciesDone(config, Then::Tests) => {
+                    // A test plan that cannot be made runs as a plain row.
+                    if !this.run_as_tests(config, cx) {
+                        let alone = RunConfig {
+                            depends_on: Vec::new(),
+                            ..config.clone()
+                        };
+                        this.launch_chain(&alone, None, cx);
                     }
                 }
                 RunViewEvent::OpenLink(target) => this.open_link(target.clone(), cx),

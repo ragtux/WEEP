@@ -74,7 +74,7 @@ impl Workspace {
         let started = if config.depends_on.is_empty() {
             self.launch_debug(config, cx)
         } else {
-            self.launch_chain(config, true, cx)
+            self.launch_chain(config, Some(crate::run_tool::Then::Debug), cx)
         };
         if started {
             self.remember_run(&config.name);
