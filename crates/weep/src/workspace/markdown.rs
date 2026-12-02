@@ -125,12 +125,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.active_editor().cloned() else {
+        // Only for the Markdown editor holding the focus (or its preview, in
+        // the Only layout); elsewhere Alt+P is the focused view's own key
+        // (the shell's and vim's Alt+P in the terminal).
+        let editor = self.active_editor().cloned().filter(|e| {
+            is_markdown(e, cx)
+                && (e.focus_handle(cx).contains_focused(window, cx)
+                    || self
+                        .markdown
+                        .views
+                        .get(&e.entity_id())
+                        .is_some_and(|p| p.view.focus_handle(cx).contains_focused(window, cx)))
+        });
+        let Some(editor) = editor else {
+            cx.propagate();
             return;
         };
-        if !is_markdown(&editor, cx) {
-            return;
-        }
         self.add_preview(&editor, cx);
         let shown = match self.markdown.views.get(&editor.entity_id()) {
             Some(p) => !p.shown,
