@@ -4,7 +4,8 @@
 //! documents' changes. The server's own requests are answered here when
 //! the answer is WEEP's business (progress tokens, capability registration,
 //! `workspace/configuration` from the settings) and handed up otherwise
-//! (`workspace/applyEdit`).
+//! (`workspace/applyEdit`). What the server answers is what its
+//! capabilities advertise or it registered since ([`Client::provides`]).
 //!
 //! Nothing blocks: a request is written to the pipe by the writer thread
 //! and its response arrives on the next poll after the reader thread saw
@@ -154,6 +155,12 @@ pub struct Client {
     /// The settings subtree the server's `workspace/configuration` reads
     /// (Fleet's `rust-analyzer.*` keys, nested).
     config: Value,
+    /// Methods the server registered through `client/registerCapability`,
+    /// by registration id.
+    registered: HashMap<String, String>,
+    /// The workspace folders sent with `initialize`, the answer to
+    /// `workspace/workspaceFolders`.
+    folders: Value,
     /// Progress titles by token, for the reports that carry none.
     progress: HashMap<String, String>,
     /// The checks rust-analyzer runs, from their progress.
@@ -211,6 +218,8 @@ impl Client {
             capabilities: None,
             encoding: Encoding::Utf16,
             config,
+            registered: HashMap::new(),
+            folders: Value::Null,
             progress: HashMap::new(),
             flycheck: Default::default(),
             exit_reported: false,
@@ -239,6 +248,7 @@ impl Client {
             }),
             ..Default::default()
         };
+        client.folders = serde_json::to_value(&params.workspace_folders).unwrap_or_default();
         let id = client.allocate();
         client.init_id = id;
         client.send_now(&request_body(
@@ -267,6 +277,19 @@ impl Client {
 
     pub fn capabilities(&self) -> Option<&ServerCapabilities> {
         self.capabilities.as_ref()
+    }
+
+    /// Whether the server answers `method`: advertised in its capabilities
+    /// ([`advertises`]) or registered since through
+    /// `client/registerCapability`. A server that did not say it answers
+    /// is not asked (M11: several servers on a file, each asked for what it
+    /// does).
+    pub fn provides(&self, method: &str) -> bool {
+        self.registered.values().any(|m| m == method)
+            || self
+                .capabilities
+                .as_ref()
+                .is_some_and(|c| advertises(c, method))
     }
 
     /// The semantic tokens legend, when the server provides tokens.
@@ -589,9 +612,23 @@ impl Client {
 
     fn server_request(&mut self, id: Value, method: &str, params: Value, events: &mut Vec<Event>) {
         match method {
+            "client/registerCapability" => {
+                if let Ok(p) = serde_json::from_value::<lsp_types::RegistrationParams>(params) {
+                    for r in p.registrations {
+                        self.registered.insert(r.id, r.method);
+                    }
+                }
+                self.respond(id, Ok(Value::Null));
+            }
+            "client/unregisterCapability" => {
+                if let Ok(p) = serde_json::from_value::<lsp_types::UnregistrationParams>(params) {
+                    for r in p.unregisterations {
+                        self.registered.remove(&r.id);
+                    }
+                }
+                self.respond(id, Ok(Value::Null));
+            }
             "window/workDoneProgress/create"
-            | "client/registerCapability"
-            | "client/unregisterCapability"
             | "window/showMessageRequest"
             | "workspace/diagnostic/refresh" => self.respond(id, Ok(Value::Null)),
             "workspace/semanticTokens/refresh" => {
@@ -627,7 +664,8 @@ impl Client {
                 }
             }
             "workspace/workspaceFolders" => {
-                self.respond(id, Ok(Value::Null));
+                let folders = self.folders.clone();
+                self.respond(id, Ok(folders));
             }
             _ => self.respond(
                 id,
@@ -666,6 +704,71 @@ impl Drop for Client {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+/// Whether a server's capabilities say it answers `method`. Methods this
+/// does not know (rust-analyzer's `experimental/*`, checked by their own
+/// callers) count as answered.
+pub fn advertises(c: &ServerCapabilities, method: &str) -> bool {
+    use lsp_types::{
+        CodeActionProviderCapability as CodeAction, HoverProviderCapability as Hover, OneOf,
+        TypeDefinitionProviderCapability as TypeDefinition,
+    };
+    fn one_of<T>(p: &Option<OneOf<bool, T>>) -> bool {
+        !matches!(p, None | Some(OneOf::Left(false)))
+    }
+    match method {
+        "textDocument/completion" => c.completion_provider.is_some(),
+        "completionItem/resolve" => c
+            .completion_provider
+            .as_ref()
+            .is_some_and(|p| p.resolve_provider == Some(true)),
+        "textDocument/signatureHelp" => c.signature_help_provider.is_some(),
+        "textDocument/hover" => !matches!(c.hover_provider, None | Some(Hover::Simple(false))),
+        "textDocument/definition" => one_of(&c.definition_provider),
+        "textDocument/typeDefinition" => !matches!(
+            c.type_definition_provider,
+            None | Some(TypeDefinition::Simple(false))
+        ),
+        "textDocument/references" => one_of(&c.references_provider),
+        "textDocument/documentHighlight" => one_of(&c.document_highlight_provider),
+        "textDocument/documentSymbol" => one_of(&c.document_symbol_provider),
+        "textDocument/rename" => one_of(&c.rename_provider),
+        "textDocument/prepareRename" => matches!(
+            &c.rename_provider,
+            Some(OneOf::Right(o)) if o.prepare_provider == Some(true)
+        ),
+        "textDocument/codeAction" => !matches!(
+            c.code_action_provider,
+            None | Some(CodeAction::Simple(false))
+        ),
+        "codeAction/resolve" => matches!(
+            &c.code_action_provider,
+            Some(CodeAction::Options(o)) if o.resolve_provider == Some(true)
+        ),
+        "textDocument/formatting" => one_of(&c.document_formatting_provider),
+        "textDocument/semanticTokens/full" => match &c.semantic_tokens_provider {
+            None => false,
+            Some(SemanticTokensServerCapabilities::SemanticTokensOptions(o)) => {
+                !matches!(o.full, None | Some(SemanticTokensFullOptions::Bool(false)))
+            }
+            Some(SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(o)) => {
+                !matches!(
+                    o.semantic_tokens_options.full,
+                    None | Some(SemanticTokensFullOptions::Bool(false))
+                )
+            }
+        },
+        "textDocument/codeLens" => c.code_lens_provider.is_some(),
+        "codeLens/resolve" => c
+            .code_lens_provider
+            .as_ref()
+            .is_some_and(|p| p.resolve_provider == Some(true)),
+        "textDocument/inlayHint" => crate::inlay::provided(c),
+        "textDocument/prepareCallHierarchy" => crate::hierarchy::provided(c),
+        "workspace/executeCommand" => c.execute_command_provider.is_some(),
+        _ => true,
     }
 }
 
@@ -1445,5 +1548,162 @@ mod tests {
         h.client.shutdown();
         let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
         assert!(exited.is_some(), "the server did not exit after shutdown");
+    }
+
+    #[test]
+    fn capabilities_say_what_is_asked() {
+        let caps: ServerCapabilities = serde_json::from_value(json!({
+            "hoverProvider": true,
+            "definitionProvider": false,
+            "renameProvider": {"prepareProvider": true},
+            "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            "completionProvider": {"triggerCharacters": ["."]},
+            "documentFormattingProvider": true,
+        }))
+        .unwrap();
+        assert!(advertises(&caps, "textDocument/hover"));
+        assert!(!advertises(&caps, "textDocument/definition"));
+        assert!(!advertises(&caps, "textDocument/typeDefinition"));
+        assert!(!advertises(&caps, "textDocument/references"));
+        assert!(advertises(&caps, "textDocument/rename"));
+        assert!(advertises(&caps, "textDocument/prepareRename"));
+        assert!(advertises(&caps, "textDocument/codeAction"));
+        assert!(!advertises(&caps, "codeAction/resolve"));
+        assert!(advertises(&caps, "textDocument/completion"));
+        assert!(!advertises(&caps, "completionItem/resolve"));
+        assert!(advertises(&caps, "textDocument/formatting"));
+        assert!(!advertises(&caps, "textDocument/semanticTokens/full"));
+        assert!(!advertises(&caps, "textDocument/codeLens"));
+        assert!(!advertises(&caps, "textDocument/inlayHint"));
+        assert!(!advertises(&caps, "textDocument/prepareCallHierarchy"));
+        assert!(!advertises(&caps, "textDocument/signatureHelp"));
+        // rust-analyzer's own are checked by their callers.
+        assert!(advertises(&caps, "experimental/runnables"));
+        let plain: ServerCapabilities =
+            serde_json::from_value(json!({"renameProvider": true})).unwrap();
+        assert!(advertises(&plain, "textDocument/rename"));
+        assert!(!advertises(&plain, "textDocument/prepareRename"));
+    }
+
+    /// A scripted server: it answers `initialize` with hover alone, then
+    /// registers formatting and rename, unregisters rename and asks for the
+    /// workspace folders; what the client wrote back is in `in.log`.
+    #[cfg(unix)]
+    #[test]
+    fn registrations_and_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("in.log");
+        let script = r#"log=$1
+msg() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+exec 3<&0
+cat <&3 > "$log" &
+msg '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"hoverProvider":true}}}'
+msg '{"jsonrpc":"2.0","id":7,"method":"client/registerCapability","params":{"registrations":[{"id":"f","method":"textDocument/formatting"},{"id":"r","method":"textDocument/rename"}]}}'
+msg '{"jsonrpc":"2.0","id":8,"method":"client/unregisterCapability","params":{"unregisterations":[{"id":"r","method":"textDocument/rename"}]}}'
+msg '{"jsonrpc":"2.0","id":9,"method":"workspace/workspaceFolders"}'
+exec sleep 30
+"#;
+        let command = crate::ServerCommand {
+            name: "scripted".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                "sh".into(),
+                log.display().to_string(),
+            ],
+        };
+        let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+        let mut h = Harness {
+            client,
+            events: Vec::new(),
+        };
+        assert!(h
+            .wait(10, |e| matches!(e, Event::Ready).then_some(()))
+            .is_some());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let answered = loop {
+            h.pump();
+            let written = std::fs::read_to_string(&log).unwrap_or_default();
+            if written.contains(r#""id":9"#) {
+                break written;
+            }
+            assert!(Instant::now() < deadline, "no answer to id 9: {written}");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert!(h.client.provides("textDocument/hover"));
+        assert!(h.client.provides("textDocument/formatting"));
+        assert!(!h.client.provides("textDocument/rename"));
+        assert!(!h.client.provides("textDocument/definition"));
+        let uri = crate::uri(dir.path()).unwrap();
+        let body = answered
+            .split("Content-Length")
+            .find(|m| m.contains(r#""id":9"#))
+            .unwrap();
+        let body: Value = serde_json::from_str(&body[body.find('{').unwrap()..]).unwrap();
+        assert_eq!(body["result"][0]["uri"], json!(uri.as_str()));
+    }
+
+    /// gopls, the one server besides rust-analyzer this was tried on:
+    /// a client written against rust-analyzer goes through its handshake,
+    /// its `workspace/configuration` and its dynamic registrations, gets
+    /// its diagnostic and a hover. Skipped when gopls is not installed.
+    #[test]
+    fn gopls_round_trip() {
+        let Some(program) = crate::servers::find_on_path("gopls") else {
+            eprintln!("gopls is not installed; skipping");
+            return;
+        };
+        let command = crate::ServerCommand {
+            name: "gopls".into(),
+            program,
+            args: Vec::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let text = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar total int = \"one\"\n\tfmt.Println(total)\n}\n";
+        std::fs::write(dir.path().join("go.mod"), "module probe\n\ngo 1.21\n").unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, text).unwrap();
+        let client = Client::spawn(&command, dir.path(), json!({}), || {}).unwrap();
+        let mut h = Harness {
+            client,
+            events: Vec::new(),
+        };
+        assert!(
+            h.wait(60, |e| matches!(e, Event::Ready).then_some(()))
+                .is_some(),
+            "gopls did not become ready: {:?}",
+            h.events
+        );
+        let uri = crate::uri(&path).unwrap();
+        h.client
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "go".into(),
+                    version: 1,
+                    text: text.into(),
+                },
+            });
+        let found = h.wait(120, |e| match e {
+            Event::Diagnostics(p) if p.uri == uri => p
+                .diagnostics
+                .iter()
+                .find(|d| d.message.contains("cannot use"))
+                .cloned(),
+            _ => None,
+        });
+        assert!(found.is_some(), "no diagnostic: {:?}", h.events);
+        assert!(h.client.provides("textDocument/hover"));
+        assert!(h.client.provides("textDocument/completion"));
+        let hover: Option<Hover> = h.ask::<HoverRequest, _>(60, || HoverParams {
+            text_document_position_params: text_position(uri.clone(), 6, 6),
+            work_done_progress_params: no_progress(),
+        });
+        let text = crate::markup::hover_markdown(&hover.expect("a hover"));
+        assert!(text.contains("Println"), "{text:?}");
+        h.client.shutdown();
+        let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
+        assert!(exited.is_some(), "gopls did not exit after shutdown");
     }
 }

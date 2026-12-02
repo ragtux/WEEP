@@ -1136,6 +1136,35 @@ on the screen.
   servers on a file. The adapter's side of the seam is not proved here; the
   web pack's debugger does that.
 
+What an older branch showed (`roadmap-leftovers`, `de958dc`, built before
+this milestone was written and not merged; looked at again 2026-12-02). It
+ran eight servers from a table in `weep_lsp::servers`: rust-analyzer,
+`vscode-json-language-server --stdio`, `taplo lsp stdio`, `marksman server`,
+clangd, gopls, `basedpyright-langserver` else `pyright-langserver --stdio`,
+and `typescript-language-server --stdio`, each tested against the real
+server. Taken from it: `Client::provides` and `client::advertises` (a
+request goes only to a server whose capabilities or a later
+`client/registerCapability` say it answers; registrations are kept by id),
+and `workspace/workspaceFolders` answered with the folders `initialize`
+sent. Worth taking when the table is built: a server per row and root, the
+root being the outermost folder in the workspace holding one of the row's
+markers (`Cargo.toml`, `go.mod`, `tsconfig.json`), else the workspace, so a
+Cargo workspace keeps one rust-analyzer and a Go module in a subfolder gets
+its own gopls; a file outside the workspace going to a running server of
+its row; a server's own section answered as `{}` rather than `null` when
+the user set nothing (gopls and pyright want an object; pyright also asks
+for basedpyright's sections); rust-analyzer's experimental client
+capabilities sent to it alone; the JSON server advertising no formatting
+unless `initializationOptions.provideFormatter` is set, and gopls sending
+no semantic tokens unless `semanticTokens` is on. To avoid: one server per
+file (the first row matching wins), per-server behaviour as `match` on the
+server's name instead of fields of the row, servers looked up on `PATH`
+beside `weep-toolchain`'s resolver, settings under `weep.lsp.<section>.*`
+where Fleet has keys (`lsp.clangd.arguments`, `python.*`, `go.*`), and a
+missing server shown as a "not installed" line in the lightning's tooltip
+where Fleet's form is a notification with actions and rule 4 wants the
+install line.
+
 #### M12 The common tools (L)
 
 The "Missing" and "Rust" rows of the table above that every pack will want:

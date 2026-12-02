@@ -3606,3 +3606,13 @@ New constants: `MENU_MORE_BUTTON`, `MENU_MORE_RADIUS` (estimate), `MENU_DOT`, `M
 `DIALOG_FIELD_GAP` (estimate), `NOTIFICATION_LINK_GAP`. Not seen in Fleet: what a click on
 `origin/HEAD` does (WEEP checks out the branch it points at), the "⋮" from the keyboard, Fleet's
 light-theme Delete colour, the toast after New Branch from a branch with an upstream.
+
+## Ported leftovers: servers-port (2026-12-02)
+
+`de958dc` (servers for other languages) was not ported as a feature: M11 builds the language
+table it anticipated, and its form for a missing server (a tooltip line) is not Fleet's (a
+notification with actions, "Local history and banners" above). Only the client's capability
+check came over (`Client::provides`, `client/registerCapability` kept by id,
+`workspace/workspaceFolders` answered), with no surface: nothing new is drawn, so nothing here
+was measured and no constant was added. What the old branch showed is kept in
+`docs/roadmap.md`, M11.
