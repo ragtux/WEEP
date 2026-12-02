@@ -3772,7 +3772,8 @@ machine, so Fleet's form is unknown). Closing a window while a dependency runs s
 starts nothing more (`closing::left_going`; a configuration's own run is still left going until
 the quit, as before), and a quit stops everything and starts nothing (seen: `lint` killed, no
 `build`). A test configuration the Tests tool runs (M9) did not run its `dependsOn` (settled: "Leftover gaps: run-gaps"). The tui
-skin shows the chain's command lines as rows on the grid with no gap (`run_tool::render_tui`).
+skin showed the chain's command lines as rows on the grid with no gap (settled: a blank row,
+"Leftover gaps: run-gaps").
 New constant: `RUN_TOOL_STEP_GAP` (measured).
 
 Also ported in this lane, from `6f2d98f`: a breakpoint whose line an undo deleted comes back on
@@ -3832,6 +3833,14 @@ runs the dependencies again first, with the row read anew from run.json; Rerun F
 the failed tests (estimate: Fleet has no such button). Seen on display 220: `prep` in a run
 tab then the Tests tool's tree (1 passed), the tool's Rerun writing a second `prep` to the
 `log`, and `tests after fail` stopping at `failing` with no test run.
+
+**The tui skin's gap between a chain's blocks.** The Fleet skin's `RUN_TOOL_STEP_GAP` (33,
+measured) has a blank row as its tui form (`docs/tui-skin.md`, "Run tool"): before each further
+step's command line, before a debug session's further command lines, and before the chain's end
+row (`run_tool::block_starts`, tested, shared by both skins). A blank row rather than a rule,
+as the tui skin parts the Markdown preview's blocks. Seen on display 220 with `deploy` in the
+tui skin, `build` running in `sub`: the paths its steps print still open at each step's folder
+(a click on `src/only.rs:1` in `build`'s block opened `sub/src/only.rs`).
 
 ## Ported leftovers: terminal-port (2026-12-02, Linux, `xprobe.py` displays 110 and 210, scale 2)
 

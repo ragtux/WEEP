@@ -365,6 +365,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `[ ▶ Rerun ] [ ■ Stop ]` right-aligned on row 1. A long output line wraps at the grid's
   columns with Fleet's hanging indent (`run_tool::wrap_hanging`: the line's own leading blanks
   start each further row); command lines are cut at the frame, as Fleet cuts them.
+- A `dependsOn` chain's tab: each further step's command line opens its block under a blank row
+  (the tui form of the Fleet skin's `RUN_TOOL_STEP_GAP`: a blank row rather than a rule, as
+  the Markdown preview parts its blocks; a debug session's adapter line too), and so does the
+  row a chain
+  ends with early (‘build’ exited with code 3, so ‘deploy’ did not run, in `text_dangerous`;
+  a stop's in `text_secondary`).
 - A debug session's tab (M8) is the same tool: row 1 the build's command line, the output its
   build's text, the adapter's command line (`text_secondary`) and the debuggee's output; the
   state in the rule (`running`, `exit 0`, `stopped`, `failed`); Rerun restarts the session.

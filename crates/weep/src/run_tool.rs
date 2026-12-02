@@ -988,6 +988,13 @@ struct Piece {
     note: Option<bool>,
 }
 
+/// Whether `row` opens a block (a gap above it when it is not the first
+/// row): a command line (a chain's next step, a debug session's adapter)
+/// or the chain's end row, which stands where the next block would have.
+fn block_starts(row: &Row) -> bool {
+    row.kind == RunLineKind::Command || row.note.is_some()
+}
+
 /// A row's shown pieces: wrapped at `cols` when given, else whole.
 fn pieces(source: usize, row: &Row, cols: Option<usize>) -> Vec<Piece> {
     let Some(cols) = cols else {
@@ -1125,7 +1132,7 @@ impl Render for RunView {
             let command = row.kind == RunLineKind::Command;
             // The chain's end row stands where the next block would have:
             // the same gap above it (an estimate).
-            if (command || row.note.is_some()) && ix > 0 {
+            if block_starts(&row) && ix > 0 {
                 // A new block (batch 13: the adapter's command line 54 under
                 // the build's last row; a `dependsOn` chain's next
                 // configuration closer, as Fleet's chain tab).
@@ -1316,13 +1323,25 @@ impl RunView {
         // Output wrapped on the grid's columns with the hanging indent, as
         // the Fleet skin wraps it; command lines cut at the frame.
         // Each piece keeps its row's index among all the rows, for the links.
+        // A blank row opens each further block (a chain's next step, a
+        // debug session's adapter) and the chain's end row: the tui form of
+        // the Fleet skin's gap.
         let rows_all: Vec<Piece> = rows_all
             .iter()
             .enumerate()
             .flat_map(|(ix, row)| {
                 let wrap = (row.kind != RunLineKind::Command && cols > 0 && row.fix.is_none())
                     .then_some(cols);
-                pieces(ix + skipped, row, wrap)
+                let gap = (block_starts(row) && ix + skipped > 0).then(|| Piece {
+                    kind: RunLineKind::Stdout,
+                    text: SharedString::default(),
+                    source: ix + skipped,
+                    pad: 0,
+                    span: 0..0,
+                    fix: None,
+                    note: None,
+                });
+                gap.into_iter().chain(pieces(ix + skipped, row, wrap))
             })
             .collect();
         let visible = self.tui_grid.get().1.saturating_sub(2);
@@ -1401,6 +1420,22 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_lines_and_the_end_row_open_blocks() {
+        let row = |kind, note| Row {
+            kind,
+            text: "x".into(),
+            fix: None,
+            step: 0,
+            note,
+        };
+        assert!(block_starts(&row(RunLineKind::Command, None)));
+        assert!(block_starts(&row(RunLineKind::Stdout, Some(true))));
+        assert!(block_starts(&row(RunLineKind::Stdout, Some(false))));
+        assert!(!block_starts(&row(RunLineKind::Stdout, None)));
+        assert!(!block_starts(&row(RunLineKind::Stderr, None)));
+    }
 
     /// Batch 13's line on Fleet's 65-column body: the row ends at `in`, the
     /// blank that crossed the limit starts the next row after cargo's
