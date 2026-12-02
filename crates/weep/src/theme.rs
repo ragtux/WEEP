@@ -574,6 +574,11 @@ pub mod metrics {
     /// from ink tops, where the line's `/` rises 1.5 above its capitals.
     /// The wrap and its indent: `run_tool::wrap_hanging`.
     pub const RUN_TOOL_BLOCK_GAP: f32 = 55.;
+    /// `dependsOn` (the run-port probe, Fleet 1.48 on Linux at 2x): in a
+    /// chain's tab the next configuration's command line starts 55 under
+    /// the last output row's top (ink tops `linting` 561.5, `sh -c echo
+    /// build-start` 616.5), so 33 between the rows, not a debug block's 55.
+    pub const RUN_TOOL_STEP_GAP: f32 = 33.;
     /// The failed badge on a run tab's icon (batch 13: a 7 px
     /// `icon.background.red` disc with a dark "!", flush with the icon's
     /// bottom right) and, while it runs, a 5 px `icon.background.green` dot
@@ -1794,6 +1799,7 @@ scaled_metrics!(
     run_tool_button_top = RUN_TOOL_BUTTON_TOP,
     run_tool_button_right = RUN_TOOL_BUTTON_RIGHT,
     run_tool_block_gap = RUN_TOOL_BLOCK_GAP,
+    run_tool_step_gap = RUN_TOOL_STEP_GAP,
     run_tab_badge = RUN_TAB_BADGE,
     run_tab_running_dot = RUN_TAB_RUNNING_DOT,
     branch_menu_gap = BRANCH_MENU_GAP,

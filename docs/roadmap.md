@@ -510,11 +510,19 @@ and `misc/broken.json`, `misc/broken.rs`.
   `editor.markupWithoutSmartMode`, `editor.showTooltipOnHover` with
   `editor.hoverTooltipDelayMs`.
 - Probes: batch 11 as the `run` scene, run on both editors.
+- Done later (ported leftovers, run-port): `dependsOn` and
+  `allowParallelRun` as Fleet 1.48 does them, probed on both editors: the
+  dependencies run first, depth first and each once (`weep_run::run_order`),
+  in the one run tab whose title follows the configuration running, the
+  next one after each end whatever its exit code, nothing more after a Stop,
+  a window's close or a quit; Rerun orders the row again; a row with a
+  cycle or an unknown name is greyed in the popup; a running row without
+  `allowParallelRun` asks "Stop and Rerun" and its tab takes the start, one
+  with it gets a tab of its own; debugging a row runs its dependencies first
+  (`docs/fleet-probe.md`, "Ported leftovers: run-port").
 
 Left for later: Fleet's Build Output tool (the project-import log, nothing
-without a backend), `dependsOn` and `allowParallelRun` beyond reading them
-(a dependency is not started first; a parallel run gets its own tab, a
-non-parallel one reuses the finished tab of the same name), the sliders
+without a backend), the sliders
 button's menu (unknown), the hovered error's tooltip against Fleet, a click
 on the gutter icon against Fleet, the "..." icon's size, paths in the
 output as links, and LSP diagnostics (M7).

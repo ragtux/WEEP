@@ -820,6 +820,16 @@ impl Workspace {
     }
 }
 
+/// Whether a run tab's process is left going as its window closes (the
+/// quit stops it later): yes for a configuration's own run; no for a
+/// `dependsOn` step with more to start after it (`chain_pending`), which
+/// only ran for what can no longer start, so it is stopped and nothing
+/// after it starts. A quit stops every run and starts nothing either
+/// (`RunView::stop_process`). WEEP's rule: Fleet's close was not probed.
+fn left_going(chain_pending: bool) -> bool {
+    !chain_pending
+}
+
 fn window_closed(cx: &mut App, id: WindowId) {
     let windows = &mut cx.global_mut::<OpenWindows>().windows;
     let Some(ix) = windows.iter().position(|(w, _)| w.window_id() == id) else {
@@ -846,6 +856,10 @@ fn window_closed(cx: &mut App, id: WindowId) {
         } else {
             let left = cx.global::<OpenWindows>().left_runs.clone();
             for (_, run) in workspace.read(cx).runs.clone() {
+                if !left_going(run.read(cx).chain_pending()) {
+                    run.read(cx).stop_process();
+                    continue;
+                }
                 if let Some(run) = run.update(cx, |view, _| view.take_run()) {
                     left.take(run);
                 }
@@ -1375,6 +1389,14 @@ mod tests {
             save_plan(&unsaved, &[1], |a, b| (a, b) != (1, 3)),
             vec![FileSave::Differ(vec![1, 2, 3])]
         );
+    }
+
+    /// `dependsOn`: a window closed while a dependency runs stops it (and
+    /// so its chain); a configuration's own run is left for the quit.
+    #[test]
+    fn a_chain_mid_way_is_stopped_with_its_window() {
+        assert!(!left_going(true));
+        assert!(left_going(false));
     }
 
     #[cfg(unix)]

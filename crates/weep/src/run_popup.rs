@@ -14,6 +14,10 @@
 //! `command`). With run.json's caret in a configuration, that one leads
 //! the workspace's list (batch 13: "debug fixture" first, the caret on it,
 //! no Recent section).
+//!
+//! `dependsOn` (the run-port probe, Fleet 1.48): a row whose dependencies
+//! hold a cycle or a name no configuration has is greyed and cannot be
+//! selected, run or debugged (`weep_run::unrunnable`).
 
 use crate::actions::{PopupConfirm, PopupDown, PopupUp, RunDeleteConfiguration, RunPopupDebug};
 use crate::assets::icon;
@@ -64,6 +68,8 @@ impl Row {
 pub struct RunPopup {
     input: Entity<TextInput>,
     configs: Vec<RunConfig>,
+    /// Per configuration, whether it cannot start (greyed).
+    disabled: Vec<bool>,
     /// Recent runs, most recent first, as indices into `configs`.
     recent: Vec<usize>,
     /// The configuration at run.json's caret, listed first.
@@ -246,6 +252,7 @@ impl RunPopup {
         cx.subscribe(&input, Self::on_input).detach();
         let mut popup = RunPopup {
             input,
+            disabled: weep_run::unrunnable(&configs),
             configs,
             recent,
             context,
@@ -270,9 +277,22 @@ impl RunPopup {
         recent: Vec<usize>,
         cx: &mut Context<Self>,
     ) {
+        self.disabled = weep_run::unrunnable(&configs);
         self.configs = configs;
         self.recent = recent;
         self.refilter(cx);
+    }
+
+    /// A row the keys and the pointer can select: not a greyed one.
+    fn selectable(&self, row: &Row) -> bool {
+        match row {
+            Row::Recent(ix) | Row::Config(ix) => !self.is_disabled(*ix),
+            _ => row.selectable(),
+        }
+    }
+
+    fn is_disabled(&self, config: usize) -> bool {
+        self.disabled.get(config).copied().unwrap_or(false)
     }
 
     fn on_input(&mut self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -322,7 +342,11 @@ impl RunPopup {
         self.rows = rows;
         // The first row is selected: a Recent one when there is any (batch
         // 11: Down moved from the recent "fail" to "echo hello").
-        self.selected = self.rows.iter().position(Row::selectable).unwrap_or(0);
+        self.selected = self
+            .rows
+            .iter()
+            .position(|r| self.selectable(r))
+            .unwrap_or(0);
         cx.notify();
     }
 
@@ -330,7 +354,7 @@ impl RunPopup {
         self.rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.selectable())
+            .filter(|(_, r)| self.selectable(r))
             .map(|(i, _)| i)
             .collect()
     }
@@ -369,7 +393,7 @@ impl RunPopup {
 
     fn selected_config(&self) -> Option<usize> {
         match self.rows.get(self.selected) {
-            Some(Row::Recent(ix)) | Some(Row::Config(ix)) => Some(*ix),
+            Some(Row::Recent(ix)) | Some(Row::Config(ix)) if !self.is_disabled(*ix) => Some(*ix),
             _ => None,
         }
     }
@@ -389,6 +413,7 @@ impl RunPopup {
 
     fn confirm_selected(&mut self, cx: &mut Context<Self>) {
         match self.rows.get(self.selected) {
+            Some(Row::Recent(ix)) | Some(Row::Config(ix)) if self.is_disabled(*ix) => {}
             Some(Row::Recent(ix)) | Some(Row::Config(ix)) => cx.emit(RunPopupEvent::Run(*ix)),
             Some(Row::Edit) => cx.emit(RunPopupEvent::Edit(None)),
             _ => {
@@ -462,10 +487,18 @@ impl RunPopup {
                 let c = &self.configs[config_ix];
                 let name: SharedString = c.name.clone().into();
                 let icon_path = kind_icon(&c.kind);
-                let text_color = if selected {
+                let disabled = self.is_disabled(config_ix);
+                let text_color = if disabled {
+                    theme.text_disabled
+                } else if selected {
                     theme.list_text_focused
                 } else {
                     theme.list_text
+                };
+                let icon_color = if disabled {
+                    theme.text_disabled
+                } else {
+                    theme.icon_secondary
                 };
                 let run_entity = entity.clone();
                 let debug_entity = entity.clone();
@@ -484,27 +517,29 @@ impl RunPopup {
                             .items_center()
                             .gap(px(m.popup_row_icon_gap))
                             .rounded(px(m.popup_row_radius))
-                            .cursor_pointer()
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_color(text_color)
                             .when(selected, |d| d.bg(theme.list_bg_focused))
-                            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .on_mouse_move(move |_, _, cx| {
-                                hover_entity.update(cx, |this, cx| {
-                                    if this.selected != ix {
-                                        this.selected = ix;
-                                        cx.notify();
-                                    }
-                                })
+                            .when(!disabled, |d| {
+                                d.cursor_pointer()
+                                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+                                    .on_mouse_move(move |_, _, cx| {
+                                        hover_entity.update(cx, |this, cx| {
+                                            if this.selected != ix {
+                                                this.selected = ix;
+                                                cx.notify();
+                                            }
+                                        })
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.selected = ix;
+                                            cx.emit(RunPopupEvent::Run(config_ix));
+                                        })
+                                    })
                             })
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.selected = ix;
-                                    cx.emit(RunPopupEvent::Run(config_ix));
-                                })
-                            })
-                            .child(icon(icon_path, m.icon_size, theme.icon_secondary))
+                            .child(icon(icon_path, m.icon_size, icon_color))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -866,6 +901,20 @@ impl RunPopup {
                 let mut row = TuiRow::text(skin::fit_text(&c.name, cols.saturating_sub(32)));
                 row.glyph = Some(Self::tui_glyph(&c.kind, theme));
                 row.italic = matches!(self.rows[ix], Row::Recent(_));
+                if self.is_disabled(config_ix) {
+                    // Greyed, and no pointer or key reaches it.
+                    row.glyph = row.glyph.map(|(g, _)| (g, theme.text_disabled));
+                    return tui_row(
+                        gpui::ElementId::NamedInteger("run-row".into(), ix as u64),
+                        row,
+                        cols,
+                        false,
+                        cell,
+                        theme,
+                    )
+                    .text_color(theme.text_disabled)
+                    .into_any_element();
+                }
                 let run = entity.clone();
                 let debug = entity.clone();
                 let more = entity.clone();

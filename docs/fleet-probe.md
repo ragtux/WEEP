@@ -3740,3 +3740,37 @@ below. The saved file was read back each time. Fleet binds the chord to
 `insert-newline-character` too, after it; WEEP's bundled keymap lists `complete-statement`
 last so it wins in the editor (gpui lets the later binding win; tested). A statement over
 several lines is read by its last line alone (open).
+
+## Ported leftovers: run-port (`dependsOn` and `allowParallelRun`; Linux, `xprobe.py` displays 111 and 211, scale 2, 2026-12-02)
+
+Ported from `roadmap-leftovers`' `fa26cd4`, whose rules were all estimates; this pass probed Fleet
+1.48.261 first (the M10 workbench pass had not) and the form changed with it. The fixture: a
+`.fleet/run.json` of `command` rows running `sh -c` that append their name and a timestamp to a
+`log` file: `deploy` on `["build", "lint"]` with `build` on `lint` (2 s and 3 s sleeps), `after
+fail` on `failing` (exit 3), `client` on `server` (a 30 s sleep), `uses par` on `par`
+(`allowParallelRun: true`, a 20 s sleep), `cycle a` and `cycle b` on each other, `unknown dep` on
+`nope`; Fleet in Preview (no Smart Mode). Results read off the `log` and `pgrep`, shots in the
+session's scratch. Values in logical px.
+
+| element | Fleet 1.48 | WEEP now |
+|---|---|---|
+| order | `lint`, `build`, `deploy`: depth first, in the listed order, `lint` once although reached twice; each starts after the last one's end (timestamps) | the same (`weep_run::run_order`; the log the same) |
+| tab | **one** run tab for the whole start, its title the configuration running (`lint`, `build`, then `deploy`) with its type icon; each configuration's command line in `text.secondary` opens a block under the last one's output, the next block's command line 55 under the last output row's top (ink tops 561.5 and 616.5); the Stop and Rerun buttons stay beside the first command line | the same (`RunView` steps); `RUN_TOOL_STEP_GAP` 33 (measured: 562.5 and 617.5 in WEEP), not the debug block's 55 |
+| a failed dependency | **does not stop the chain**: `failing` exited 3 and `after fail` ran; no notification; the tab's badge follows the last command's exit (none when `after fail` exits 0, red when it exits 5) | the same (`run_tool::next_step`). The old commit stopped the chain and notified; dropped for Fleet's behaviour |
+| Stop mid-chain | Stop during `lint`: neither `build` nor `deploy` started; the tab keeps `lint`'s name with the error badge | the same; also closing the tab, `run/stop`, `stop-run-configurations` |
+| Rerun on a chain tab | the whole chain again from a cleared tab, run.json read anew (an edited `after fail` ran its new command) | the same (`RunViewEvent::Rerun`, ordered again in the same tab) |
+| cycle, unknown name | the rows are greyed in the Run & Debug popup (`cycle a`, `cycle b`, `unknown dep`; behind "More..." for the last) and cannot be selected; no tooltip on hover | greyed in `text.disabled` (icon too) and skipped by the keys and the pointer (`weep_run::unrunnable`); started another way (run-in-context, a gutter icon) a "Cannot run" notification names the cycle or the name (WEEP's words) |
+| a running dependency without `allowParallelRun` | `client` while `server` ran: a dialog "Stop and Rerun ‘server’" / "‘server’ is not allowed to run in parallel. Do you want to stop the running one?" / Cancel · **Stop and Rerun** (primary, focused); Stop and Rerun killed the running `server` and ran the chain (a new `server`, then `client`) in that tab, titled `server` then `client`; Escape started nothing. `server` itself started again asks the same | the same, Fleet's confirm dialog (`dialog.rs`) with Fleet's words and curly quotes; checked with `pgrep` (one `sleep 30` after the restart) |
+| a running dependency with `allowParallelRun` | `uses par` while `par` ran: a new tab with a second `par` (two `sleep 20`), then `uses par` | the same |
+| a running dependency reused | never: a running non-parallel one is stopped and started again, a parallel one gets a copy | the same |
+| finished tabs | a new start of another name opened a new tab beside finished ones | M6's rule kept: a finished tab of the configuration's name is reused (by the name the start was for) |
+
+WEEP's own, not seen in Fleet: debugging a row with `dependsOn` runs its dependencies in a run
+tab as above, then starts the session in a tab of its own (seen on display 211 with nixpkgs'
+lldb-dap 21.1.8: `lint` ran, then `dbg`'s session; Fleet's Rust debugger cannot run on this
+machine, so Fleet's form is unknown). Closing a window while a dependency runs stops it and
+starts nothing more (`closing::left_going`; a configuration's own run is still left going until
+the quit, as before), and a quit stops everything and starts nothing (seen: `lint` killed, no
+`build`). A test configuration the Tests tool runs (M9) does not run its `dependsOn`. The tui
+skin shows the chain's command lines as rows on the grid with no gap (`run_tool::render_tui`).
+New constant: `RUN_TOOL_STEP_GAP` (measured).

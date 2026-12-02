@@ -7,14 +7,93 @@
 //! run tool tab per started configuration in the bottom panel. The popup's
 //! Debug button and Alt+Enter hand a row to `debug.rs` (M8), whose session
 //! shows its build and output in a run tab of its own (batch 13).
+//!
+//! `dependsOn` and `allowParallelRun`, as Fleet 1.48 does them (the
+//! run-port probe, `docs/fleet-probe.md`): a start runs the row's
+//! dependencies first ([`weep_run::run_order`]) in one run tab, one after
+//! another whatever their exit codes, the row last; Stop (`run/stop`, the
+//! tab's button, `stop-run-configurations`, closing the tab, the window or
+//! the app) starts nothing more; Rerun orders the row again from run.json.
+//! A row whose order has a cycle or an unknown name starts nothing and
+//! says why (the popup greys it). Starting a row that may not run in
+//! parallel while it runs (itself or as anything's dependency) asks "Stop
+//! and Rerun", and the running tab takes the new start; a row that may
+//! gets a tab of its own. Debugging a row runs its dependencies the same
+//! way, then starts the session.
 
 use super::*;
 use crate::debugger::DebugSession;
+use crate::dialog::DialogButton;
 use crate::menu::{MenuEntry, MenuIcon};
 use crate::run_icons::Generated;
 use crate::run_popup::{GutterClick, GutterRunRow, RunPopup, RunPopupEvent};
-use crate::run_tool::{RunView, RunViewEvent};
+use crate::run_tool::{RunStep, RunView, RunViewEvent};
 use weep_run::{Command, RunConfig, RunFile};
+
+/// A run tab as a start sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TabNow {
+    id: usize,
+    /// The configuration it runs now, while it runs.
+    running: Option<String>,
+    /// The name it was started for ([`RunView::start_name`]).
+    start_name: String,
+}
+
+/// Where a start goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StartTab {
+    /// Tab `tab` runs `name`, which may not run in parallel: ask "Stop and
+    /// Rerun", and on yes the start takes that tab.
+    Ask {
+        tab: usize,
+        name: String,
+    },
+    /// A finished tab of the start's name.
+    Reuse(usize),
+    New,
+}
+
+/// Where a start of `chain` (the configurations it runs, each with its
+/// `allowParallelRun`) goes. Fleet 1.48: `client` started while its
+/// dependency `server` (no `allowParallelRun`) ran asked "Stop and Rerun
+/// ‘server’" and ran the chain in `server`'s tab; `uses par` started while
+/// `par` (`allowParallelRun: true`) ran opened a tab of its own with a
+/// second `par`. A finished tab is reused as before (M6), by the
+/// configuration's name, unless the target allows parallel runs; `target`
+/// is `None` for a start that never reuses one.
+fn start_tab(tabs: &[TabNow], chain: &[(&str, bool)], target: Option<(&str, bool)>) -> StartTab {
+    for (name, parallel) in chain {
+        if *parallel {
+            continue;
+        }
+        if let Some(tab) = tabs.iter().find(|t| t.running.as_deref() == Some(*name)) {
+            return StartTab::Ask {
+                tab: tab.id,
+                name: name.to_string(),
+            };
+        }
+    }
+    match target {
+        Some((name, false)) => tabs
+            .iter()
+            .find(|t| t.running.is_none() && t.start_name == name)
+            .map_or(StartTab::New, |t| StartTab::Reuse(t.id)),
+        _ => StartTab::New,
+    }
+}
+
+/// Fleet's question before it stops a running configuration that may not
+/// run in parallel (its words and quotes, seen in 1.48).
+fn stop_and_rerun_question(name: &str) -> (String, String) {
+    (
+        format!("Stop and Rerun \u{2018}{name}\u{2019}"),
+        format!(
+            "\u{2018}{name}\u{2019} is not allowed to run in parallel. \
+             Do you want to stop the running one?"
+        ),
+    )
+}
 
 /// What `run/rerun` and `run/stop` act on (M9: the Tests tool has a run of
 /// its own beside the run tabs).
@@ -128,60 +207,220 @@ impl Workspace {
         }
     }
 
-    /// Runs a configuration: its command in a run tab (the tab of an earlier
-    /// run with the same name, when that is not running and the row does not
-    /// allow parallel runs). Whether it has a command; a notification says
-    /// why not.
+    /// Runs a configuration, its dependencies first (`dependsOn`), in a run
+    /// tab ([`start_tab`]). Whether it started or waits on the "Stop and
+    /// Rerun" question; a notification says why not.
     pub(super) fn launch_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
         // M9: a test configuration the Tests tool runs itself (the tests lane).
         if self.run_as_tests(config, cx) {
             return true;
         }
+        self.launch_chain(config, false, cx)
+    }
+
+    /// The command of a configuration, `run.environmentFile` read.
+    pub(super) fn config_command(&self, config: &RunConfig, cx: &App) -> Result<Command, String> {
         let env_file = Self::settings(cx)
             .run_environment_file()
             .map(|f| self.root.join(f));
-        match config.command(&self.root, env_file.as_deref()) {
-            Ok(command) => {
-                self.start_run(
+        config.command(&self.root, env_file.as_deref())
+    }
+
+    /// What a start of `config` runs, in order: its dependencies from
+    /// run.json as it is now (the open document's text counts), then
+    /// itself. A row without any is itself alone, as a source file's run
+    /// icon is (its configuration is in no file).
+    fn plan_chain(&self, config: &RunConfig, cx: &App) -> Result<Vec<RunConfig>, String> {
+        if config.depends_on.is_empty() {
+            return Ok(vec![config.clone()]);
+        }
+        let mut configs = self.run_configurations(cx)?;
+        // The row as the file has it, else (edited meanwhile) by name, else
+        // on its own after the file's rows.
+        let target = configs
+            .iter()
+            .position(|c| c == config)
+            .or_else(|| configs.iter().position(|c| c.name == config.name))
+            .unwrap_or_else(|| {
+                configs.push(config.clone());
+                configs.len() - 1
+            });
+        let order = weep_run::run_order(&configs, target).map_err(|e| e.to_string())?;
+        Ok(order.into_iter().map(|ix| configs[ix].clone()).collect())
+    }
+
+    /// The steps of `chain`, every command resolved before the first starts.
+    fn chain_steps(&self, chain: &[RunConfig], cx: &App) -> Result<Vec<RunStep>, String> {
+        chain
+            .iter()
+            .map(|c| {
+                self.config_command(c, cx).map(|command| RunStep {
+                    name: c.name.clone(),
+                    kind: c.kind.clone(),
                     command,
-                    config.name.clone(),
-                    config.kind.clone(),
-                    config.allow_parallel_run,
-                    cx,
-                );
-                true
-            }
+                })
+            })
+            .collect()
+    }
+
+    /// Starts `config` after its dependencies; debugs it after them when
+    /// `debug` (its own refusals checked first). Whether it started.
+    pub(super) fn launch_chain(
+        &mut self,
+        config: &RunConfig,
+        debug: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let title = if debug { "Cannot debug" } else { "Cannot run" };
+        let refusal = if debug {
+            self.debug_refusal(config)
+        } else {
+            None
+        };
+        let planned = match refusal {
+            Some(e) => Err(e),
+            None => self.plan_chain(config, cx).and_then(|mut chain| {
+                if debug {
+                    chain.pop();
+                }
+                let steps = self.chain_steps(&chain, cx)?;
+                Ok((chain, steps))
+            }),
+        };
+        let (chain, steps) = match planned {
+            Ok(planned) => planned,
             Err(e) => {
-                self.notify_error("Cannot run", e, cx);
-                false
+                self.notify_error(title, e, cx);
+                return false;
+            }
+        };
+        let replan = (!config.depends_on.is_empty()).then(|| (config.clone(), debug));
+        let then_debug = debug.then(|| config.clone());
+        let parallel: Vec<(&str, bool)> = chain
+            .iter()
+            .map(|c| (c.name.as_str(), c.allow_parallel_run))
+            .collect();
+        let target = (!debug).then_some((config.name.as_str(), config.allow_parallel_run));
+        let place = self.start_tab_for(&parallel, target, cx);
+        self.start_steps(place, steps, replan, then_debug, cx);
+        true
+    }
+
+    /// [`start_tab`] on the run tabs as they are.
+    fn start_tab_for(
+        &self,
+        chain: &[(&str, bool)],
+        target: Option<(&str, bool)>,
+        cx: &App,
+    ) -> StartTab {
+        let tabs: Vec<TabNow> = self
+            .runs
+            .iter()
+            .map(|(id, v)| {
+                let v = v.read(cx);
+                TabNow {
+                    id: *id,
+                    running: v.running(cx).then(|| v.name().to_string()),
+                    start_name: v.start_name().to_string(),
+                }
+            })
+            .collect();
+        start_tab(&tabs, chain, target)
+    }
+
+    /// Runs `steps` where `place` says, after Fleet's question when it asks.
+    fn start_steps(
+        &mut self,
+        place: StartTab,
+        steps: Vec<RunStep>,
+        replan: Option<(RunConfig, bool)>,
+        then_debug: Option<RunConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        match place {
+            StartTab::Ask { tab, name } => {
+                let (title, message) = stop_and_rerun_question(&name);
+                self.confirm(
+                    title,
+                    Some(message.into()),
+                    vec![
+                        DialogButton::primary("Stop and Rerun"),
+                        DialogButton::secondary("Cancel"),
+                    ],
+                    cx,
+                    move |this, choice, cx| {
+                        if choice == 0 {
+                            this.put_steps(tab, steps, replan, then_debug, cx);
+                        }
+                    },
+                );
+            }
+            StartTab::Reuse(id) => self.put_steps(id, steps, replan, then_debug, cx),
+            StartTab::New => {
+                let view = cx.new(|cx| RunView::with_steps(steps, replan, then_debug, cx));
+                self.add_run_tab(view, cx);
             }
         }
     }
 
-    fn start_run(
+    /// Runs `steps` in run tab `id` (stopping what it runs), or in a new tab
+    /// when it has closed meanwhile.
+    fn put_steps(
         &mut self,
-        command: Command,
-        name: String,
-        kind: String,
-        parallel: bool,
+        id: usize,
+        steps: Vec<RunStep>,
+        replan: Option<(RunConfig, bool)>,
+        then_debug: Option<RunConfig>,
         cx: &mut Context<Self>,
     ) {
-        if !parallel {
-            if let Some((id, view)) = self.idle_run_tab(&name, cx) {
-                view.update(cx, |v, cx| v.restart(Some(command), cx));
+        if self.window_closed || steps.is_empty() {
+            return;
+        }
+        match self.run_view(id).cloned() {
+            Some(view) => {
+                view.update(cx, |v, cx| v.set_steps(steps, replan, then_debug, cx));
                 self.show_run_tab(id, cx);
-                return;
+            }
+            None => self.start_steps(StartTab::New, steps, replan, then_debug, cx),
+        }
+    }
+
+    /// Rerun on a tab a `dependsOn` start made: the row ordered again from
+    /// run.json, in the same tab.
+    fn rerun_chain(&mut self, id: usize, config: RunConfig, debug: bool, cx: &mut Context<Self>) {
+        let planned = self.plan_chain(&config, cx).and_then(|mut chain| {
+            if debug {
+                chain.pop();
+            }
+            self.chain_steps(&chain, cx)
+        });
+        match planned {
+            Ok(steps) => {
+                let then_debug = debug.then(|| config.clone());
+                self.put_steps(id, steps, Some((config, debug)), then_debug, cx);
+            }
+            Err(e) => {
+                let title = if debug { "Cannot debug" } else { "Cannot run" };
+                self.notify_error(title, e, cx);
             }
         }
-        let view = cx.new(|cx| RunView::new(name, kind, command, cx));
-        self.add_run_tab(view, cx);
+    }
+
+    /// A typed command line from the popup: a tab of its own.
+    fn start_run(&mut self, command: Command, name: String, kind: String, cx: &mut Context<Self>) {
+        let step = RunStep {
+            name,
+            kind,
+            command,
+        };
+        self.start_steps(StartTab::New, vec![step], None, None, cx);
     }
 
     /// A run tab of this name whose process (or debug session) has ended.
     fn idle_run_tab(&self, name: &str, cx: &App) -> Option<(usize, Entity<RunView>)> {
         self.runs
             .iter()
-            .find(|(_, v)| v.read(cx).name() == name && !v.read(cx).running(cx))
+            .find(|(_, v)| v.read(cx).start_name() == name && !v.read(cx).running(cx))
             .map(|(id, v)| (*id, v.clone()))
     }
 
@@ -206,15 +445,29 @@ impl Workspace {
     }
 
     fn add_run_tab(&mut self, view: Entity<RunView>, cx: &mut Context<Self>) {
-        cx.subscribe(&view, |this, _, event: &RunViewEvent, cx| match event {
-            RunViewEvent::Exited(_) => cx.notify(),
-            RunViewEvent::DebugRestart(session) => this.restart_debug_session(session.clone(), cx),
-            // M9: the cargo lane's (`workspace/cargo.rs`).
-            RunViewEvent::ApplyFix(request) => this.apply_compiler_fix(request.clone(), cx),
-        })
-        .detach();
         let id = self.next_run;
         self.next_run += 1;
+        cx.subscribe(
+            &view,
+            move |this, _, event: &RunViewEvent, cx| match event {
+                RunViewEvent::Exited(_) => cx.notify(),
+                RunViewEvent::DebugRestart(session) => {
+                    this.restart_debug_session(session.clone(), cx)
+                }
+                // M9: the cargo lane's (`workspace/cargo.rs`).
+                RunViewEvent::ApplyFix(request) => this.apply_compiler_fix(request.clone(), cx),
+                RunViewEvent::Rerun { config, debug } => {
+                    this.rerun_chain(id, config.clone(), *debug, cx)
+                }
+                RunViewEvent::DependenciesDone(config) => {
+                    // Nothing starts for a closed window.
+                    if !this.window_closed {
+                        this.launch_debug(config, cx);
+                    }
+                }
+            },
+        )
+        .detach();
         self.runs.push((id, view));
         let panel = self.panel_mut(Side::Bottom);
         panel.tools.push(ToolTab {
@@ -419,7 +672,7 @@ impl Workspace {
             RunPopupEvent::Command(text) => {
                 self.close_run_popup(cx);
                 let command = Command::shell(text, &self.root);
-                self.start_run(command, text.clone(), "shell".into(), true, cx);
+                self.start_run(command, text.clone(), "shell".into(), cx);
             }
             RunPopupEvent::Edit(ix) => {
                 self.close_run_popup(cx);
@@ -603,13 +856,13 @@ impl Workspace {
             RunTarget::Tests => tests.update(cx, |t, cx| t.rerun(cx)),
             RunTarget::ShownRun => {
                 if let Some(view) = self.active_run(cx) {
-                    view.update(cx, |v, cx| v.restart(None, cx));
+                    view.update(cx, |v, cx| v.restart(cx));
                     cx.notify();
                 }
             }
             RunTarget::LastRun => {
                 if let Some((id, view)) = self.runs.last().cloned() {
-                    view.update(cx, |v, cx| v.restart(None, cx));
+                    view.update(cx, |v, cx| v.restart(cx));
                     self.show_run_tab(id, cx);
                 }
             }
@@ -697,5 +950,81 @@ mod tests {
         // Neither shows: the latest run tab, else nothing.
         assert_eq!(run_target(false, false, false, true), RunTarget::LastRun);
         assert_eq!(run_target(false, false, false, false), RunTarget::None);
+    }
+
+    fn tab(id: usize, running: Option<&str>, start_name: &str) -> TabNow {
+        TabNow {
+            id,
+            running: running.map(Into::into),
+            start_name: start_name.into(),
+        }
+    }
+
+    /// Fleet 1.48's answers on the probe's run.json.
+    #[test]
+    fn a_start_asks_reuses_or_opens_a_tab_as_fleet_does() {
+        // `client` on `server` while `server` runs: Stop and Rerun 'server',
+        // in its tab.
+        let tabs = [tab(1, Some("server"), "server")];
+        let chain = [("server", false), ("client", false)];
+        assert_eq!(
+            start_tab(&tabs, &chain, Some(("client", false))),
+            StartTab::Ask {
+                tab: 1,
+                name: "server".into()
+            }
+        );
+        // `server` itself again: the same question.
+        assert_eq!(
+            start_tab(&tabs, &[("server", false)], Some(("server", false))),
+            StartTab::Ask {
+                tab: 1,
+                name: "server".into()
+            }
+        );
+        // `uses par` while `par` (allowParallelRun) runs: a tab of its own.
+        let tabs = [tab(2, Some("par"), "par")];
+        let chain = [("par", true), ("uses par", false)];
+        assert_eq!(
+            start_tab(&tabs, &chain, Some(("uses par", false))),
+            StartTab::New
+        );
+        // A chain tab running its dependency `lint` for `deploy`: starting
+        // `deploy` again asks about what runs.
+        let tabs = [tab(3, Some("lint"), "deploy")];
+        let chain = [("lint", false), ("build", false), ("deploy", false)];
+        assert_eq!(
+            start_tab(&tabs, &chain, Some(("deploy", false))),
+            StartTab::Ask {
+                tab: 3,
+                name: "lint".into()
+            }
+        );
+        // Finished: the tab of the configuration's name is reused (M6),
+        // not for a row that allows parallel runs, nor a debug's
+        // dependencies (no target).
+        let tabs = [tab(4, None, "build"), tab(5, None, "deploy")];
+        assert_eq!(
+            start_tab(&tabs, &chain, Some(("deploy", false))),
+            StartTab::Reuse(5)
+        );
+        assert_eq!(
+            start_tab(&tabs, &[("deploy", true)], Some(("deploy", true))),
+            StartTab::New
+        );
+        assert_eq!(start_tab(&tabs, &chain[..2], None), StartTab::New);
+    }
+
+    #[test]
+    fn the_stop_and_rerun_question_in_fleets_words() {
+        assert_eq!(
+            stop_and_rerun_question("server"),
+            (
+                "Stop and Rerun \u{2018}server\u{2019}".to_string(),
+                "\u{2018}server\u{2019} is not allowed to run in parallel. \
+                 Do you want to stop the running one?"
+                    .to_string()
+            )
+        );
     }
 }

@@ -67,13 +67,35 @@ fn missing_adapter_message() -> String {
 }
 
 impl Workspace {
-    /// Debugs a row of run.json, and remembers it.
+    /// Debugs a row of run.json, and remembers it. Its `dependsOn` run
+    /// first in a run tab, as a run's do (`runs.rs`); the session starts as
+    /// they end (Fleet's own debugger could not be run here: estimate).
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
-        if self.launch_debug(config, cx) {
+        let started = if config.depends_on.is_empty() {
+            self.launch_debug(config, cx)
+        } else {
+            self.launch_chain(config, true, cx)
+        };
+        if started {
             self.remember_run(&config.name);
             self.debug.last = Some(config.name.clone());
             self.run_icons.last_debug = None;
         }
+    }
+
+    /// Why `config` cannot be debugged, checked before its dependencies
+    /// run: [`Self::launch_debug`]'s refusals, the cargo build's left to it.
+    pub(super) fn debug_refusal(&self, config: &RunConfig) -> Option<String> {
+        if !crate::run_popup::debuggable(&config.kind) {
+            return Some(format!(
+                "WEEP debugs 'cargo' and 'command' configurations, not '{}' ('{}')",
+                config.kind, config.name
+            ));
+        }
+        if AdapterCommand::find_lldb().is_none() {
+            return Some(missing_adapter_message());
+        }
+        None
     }
 
     /// Debugs a configuration: builds a `cargo` row first, launches a
@@ -95,10 +117,7 @@ impl Workspace {
             self.notify_error("No debug adapter found", missing_adapter_message(), cx);
             return false;
         };
-        let env_file = Self::settings(cx)
-            .run_environment_file()
-            .map(|f| self.root.join(f));
-        let command = match config.command(&self.root, env_file.as_deref()) {
+        let command = match self.config_command(config, cx) {
             Ok(c) => c,
             Err(e) => {
                 self.notify_error("Cannot debug", e, cx);

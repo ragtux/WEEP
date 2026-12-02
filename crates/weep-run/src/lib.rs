@@ -4,15 +4,17 @@
 //! `cargo` with their `cargoArgs`), and a running process whose output
 //! arrives line by line ([`Run`]); debugging a `cargo` row builds it with
 //! cargo's JSON messages and picks the executable from its artifacts
-//! ([`cargo`], M8). Fleet's field names are the vocabulary
-//! (`documentation.yaml` of the run plugin: `name`, `workingDir`,
-//! `environment`, `environmentFile`, `dependsOn`, `allowParallelRun`,
-//! `program`, `args`).
+//! ([`cargo`], M8); `dependsOn`'s order ([`chain`]). Fleet's field names
+//! are the vocabulary (`documentation.yaml` of the run plugin: `name`,
+//! `workingDir`, `environment`, `environmentFile`, `dependsOn`,
+//! `allowParallelRun`, `program`, `args`).
 
 pub mod cargo;
+pub mod chain;
 pub mod config;
 pub mod process;
 pub mod testing;
 
+pub use chain::{run_order, unrunnable, OrderError};
 pub use config::{Command, RunConfig, RunFile};
 pub use process::{restore_sigchld, Event, LeftRuns, Run};

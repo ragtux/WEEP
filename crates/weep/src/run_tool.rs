@@ -25,6 +25,11 @@
 //! A click on it (or `weep/run/apply-fix`, the first one not applied) asks
 //! the workspace to apply it ([`RunViewEvent::ApplyFix`]); the row then
 //! says how that went. The header keeps the command line as configured.
+//!
+//! `dependsOn` (the run-port probe, Fleet 1.48): a tab runs its steps (a
+//! configuration's dependencies, then itself) one after another whatever
+//! each exit code ([`next_step`]), its title the step running, each step's
+//! command line opening a block; a stop ends the chain.
 
 use crate::assets::icon;
 use crate::debugger::{DebugSession, RunLineKind};
@@ -42,9 +47,9 @@ use gpui::{
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weep_cargo::messages::{self as cargo_messages, Fix, Message as CargoMessage};
-use weep_run::{Command, Event, Run};
+use weep_run::{Command, Event, Run, RunConfig};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RunViewEvent {
     /// The process ended with this code (`None`: a signal).
     Exited(Option<i32>),
@@ -53,6 +58,30 @@ pub enum RunViewEvent {
     /// M9: apply a compiler's suggested fix (the workspace edits the files
     /// and answers with [`RunView::fix_done`]).
     ApplyFix(FixRequest),
+    /// Rerun on a tab a `dependsOn` start made: the workspace orders the
+    /// configuration again from run.json (Fleet's Rerun ran an edited row's
+    /// new command) and hands the steps back through [`RunView::set_steps`].
+    Rerun { config: RunConfig, debug: bool },
+    /// The dependencies of a configuration being debugged have run: the
+    /// workspace starts its session.
+    DependenciesDone(RunConfig),
+}
+
+/// One configuration a run tab runs: its name (the tab's title while it
+/// runs), its type (the tab's icon) and its command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunStep {
+    pub name: String,
+    pub kind: String,
+    pub command: Command,
+}
+
+/// After step `at` of `len` ended, the one to start next (`dependsOn`):
+/// the following step whatever the exit code (Fleet 1.48 ran `after fail`
+/// after `failing` exited 3), none once stopped (Fleet's Stop on `lint`
+/// started neither `build` nor `deploy`).
+pub fn next_step(at: usize, len: usize, stopped: bool) -> Option<usize> {
+    (!stopped && at + 1 < len).then_some(at + 1)
 }
 
 /// A fix the tool asks the workspace to apply.
@@ -83,11 +112,13 @@ struct OfferedFix {
     state: FixState,
 }
 
-/// A line of the output: text (stderr's marked), or a fix's row.
+/// A line of the output: text (stderr's marked), a fix's row, or the
+/// command line of a `dependsOn` chain's next configuration (a new block).
 #[derive(Clone, Debug, PartialEq)]
 enum OutLine {
     Text(SharedString, bool),
     Fix(usize),
+    Command(SharedString),
 }
 
 /// The text of a fix's row.
@@ -110,11 +141,18 @@ struct Row {
 }
 
 pub struct RunView {
-    name: String,
-    /// The configuration's `type` (`command`, `cargo`, or `shell` for a
-    /// typed command), for the tab's icon.
-    kind: String,
-    command: Command,
+    /// What the tab runs, one after another: a configuration's
+    /// dependencies, then itself (`dependsOn`); one step for most.
+    steps: Vec<RunStep>,
+    /// The step running (or the last one run).
+    at: usize,
+    /// Stopped: no further step starts (Stop, closing, quitting).
+    stopped: std::cell::Cell<bool>,
+    /// The configuration a `dependsOn` start was for, and whether it is
+    /// debugged, for Rerun.
+    replan: Option<(RunConfig, bool)>,
+    /// The configuration to debug once the steps (its dependencies) end.
+    then_debug: Option<RunConfig>,
     run: Option<Run>,
     /// The output, stderr's lines marked, and the fixes' rows.
     lines: Vec<OutLine>,
@@ -155,11 +193,29 @@ impl Focusable for RunView {
 }
 
 impl RunView {
-    pub fn new(name: String, kind: String, command: Command, cx: &mut Context<Self>) -> Self {
-        let mut view = RunView {
-            name,
-            kind,
-            command,
+    /// A tab running `steps` one after another (`dependsOn`: the
+    /// dependencies, then the configuration, or only the dependencies of
+    /// `then_debug`); `replan` is what Rerun orders again.
+    pub fn with_steps(
+        steps: Vec<RunStep>,
+        replan: Option<(RunConfig, bool)>,
+        then_debug: Option<RunConfig>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::empty(steps, cx);
+        view.replan = replan;
+        view.then_debug = then_debug;
+        view.start(cx);
+        view
+    }
+
+    fn empty(steps: Vec<RunStep>, cx: &mut Context<Self>) -> Self {
+        RunView {
+            steps,
+            at: 0,
+            stopped: Default::default(),
+            replan: None,
+            then_debug: None,
             run: None,
             lines: Vec::new(),
             json: false,
@@ -177,9 +233,7 @@ impl RunView {
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
             width: Default::default(),
-        };
-        view.start(cx);
-        view
+        }
     }
 
     /// M8: a debug session's tab.
@@ -189,28 +243,12 @@ impl RunView {
         session: Entity<DebugSession>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = RunView {
+        let step = RunStep {
             name,
             kind,
             command: Command::shell("", std::path::Path::new(".")),
-            run: None,
-            lines: Vec::new(),
-            json: false,
-            fixes: Vec::new(),
-            seen_diagnostics: HashSet::new(),
-            roots: HashMap::new(),
-            exit: None,
-            error: None,
-            focus_handle: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            _pump: None,
-            debug: None,
-            _debug_observer: None,
-            tui_grid: Default::default(),
-            tui_bars: Default::default(),
-            tui_scroll: RowScroll::default(),
-            width: Default::default(),
         };
+        let mut view = Self::empty(vec![step], cx);
         view.set_debug(session, cx);
         view
     }
@@ -224,28 +262,55 @@ impl RunView {
         self.clear_output();
         self.exit = None;
         self.error = None;
+        self.replan = None;
+        self.then_debug = None;
         self._debug_observer = Some(cx.observe(&session, |_, _, cx| cx.notify()));
         self.debug = Some(session);
         cx.notify();
     }
 
+    /// The tab's title: the configuration running now (Fleet's chain tab
+    /// read `lint`, then `build`, then `deploy`), else the last one run.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.steps[self.at].name
     }
 
     pub fn kind(&self) -> &str {
-        &self.kind
+        &self.steps[self.at].kind
     }
 
-    pub fn running(&self, cx: &App) -> bool {
-        match &self.debug {
-            Some(session) => !session.read(cx).state.is_over(),
-            None => self.run.as_ref().is_some_and(|r| !r.exited()),
+    /// The name a later start of the same configuration looks for to reuse
+    /// a finished tab: the configuration a `dependsOn` start was for.
+    pub fn start_name(&self) -> &str {
+        match &self.replan {
+            Some((config, false)) => &config.name,
+            _ => self.name(),
         }
     }
 
+    /// The tab runs, or will start its next step.
+    pub fn running(&self, cx: &App) -> bool {
+        match &self.debug {
+            Some(session) => !session.read(cx).state.is_over(),
+            None => {
+                self.run.as_ref().is_some_and(|r| !r.exited())
+                    || next_step(self.at, self.steps.len(), self.stopped.get()).is_some()
+            }
+        }
+    }
+
+    /// More is to start after the step running now: a step, or the
+    /// session of the configuration whose dependencies these are.
+    pub fn chain_pending(&self) -> bool {
+        self.debug.is_none()
+            && !self.stopped.get()
+            && (self.at + 1 < self.steps.len() || self.then_debug.is_some())
+    }
+
     /// The process ended with a non-zero code or could not start (a debug
-    /// session: [`DebugSession::failed`]): the tab's icon takes the error badge.
+    /// session: [`DebugSession::failed`]): the tab's icon takes the error
+    /// badge. In a chain, the last step run's (Fleet's `after fail` tab had
+    /// no badge while its own command exited 0).
     pub fn failed(&self, cx: &App) -> bool {
         match &self.debug {
             Some(session) => session.read(cx).failed(),
@@ -253,22 +318,38 @@ impl RunView {
         }
     }
 
-    /// Starts the command over in this tab (`run/rerun`, the button); a
-    /// debug session's tab asks the workspace to restart the session, or
-    /// becomes a process's tab when given a command.
-    pub fn restart(&mut self, command: Option<Command>, cx: &mut Context<Self>) {
-        if command.is_none() {
-            if let Some(session) = self.debug.clone() {
-                cx.emit(RunViewEvent::DebugRestart(session));
-                return;
-            }
+    /// Starts the tab over (`run/rerun`, the button): a debug session's tab
+    /// asks the workspace to restart the session, a `dependsOn` start's
+    /// asks it to order the configuration again; otherwise the same steps.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.debug.clone() {
+            cx.emit(RunViewEvent::DebugRestart(session));
+            return;
         }
+        if let Some((config, debug)) = self.replan.clone() {
+            cx.emit(RunViewEvent::Rerun { config, debug });
+            return;
+        }
+        let steps = std::mem::take(&mut self.steps);
+        self.set_steps(steps, None, None, cx);
+    }
+
+    /// Runs `steps` in this tab from the first, over whatever it ran.
+    pub fn set_steps(
+        &mut self,
+        steps: Vec<RunStep>,
+        replan: Option<(RunConfig, bool)>,
+        then_debug: Option<RunConfig>,
+        cx: &mut Context<Self>,
+    ) {
         self.stop(cx);
         self.debug = None;
         self._debug_observer = None;
-        if let Some(command) = command {
-            self.command = command;
-        }
+        self.steps = steps;
+        self.at = 0;
+        self.stopped.set(false);
+        self.replan = replan;
+        self.then_debug = then_debug;
         self.clear_output();
         self.exit = None;
         self.error = None;
@@ -282,15 +363,19 @@ impl RunView {
         }
     }
 
-    /// Stops the tab's process, if it has one (not a debug session).
+    /// Stops the tab's process, if it has one (not a debug session), and
+    /// whatever was to start after it.
     pub fn stop_process(&self) {
+        self.stopped.set(true);
         if let Some(run) = &self.run {
             run.kill();
         }
     }
 
-    /// Hands the tab's process over as its window closes.
+    /// Hands the tab's process over as its window closes; nothing starts
+    /// after it.
     pub fn take_run(&mut self) -> Option<Run> {
+        self.stopped.set(true);
         self._pump = None;
         self.run.take()
     }
@@ -312,15 +397,15 @@ impl RunView {
         }
         let mut rows = vec![Row {
             kind: RunLineKind::Command,
-            text: self.command.display.clone().into(),
+            text: self.steps[0].command.display.clone().into(),
             fix: None,
         }];
-        rows.extend(self.error.iter().map(|e| Row {
-            kind: RunLineKind::Stderr,
-            text: format!("Could not start: {e}").into(),
-            fix: None,
-        }));
         rows.extend(self.lines.iter().map(|line| match line {
+            OutLine::Command(text) => Row {
+                kind: RunLineKind::Command,
+                text: text.clone(),
+                fix: None,
+            },
             OutLine::Text(text, err) => Row {
                 kind: if *err {
                     RunLineKind::Stderr
@@ -452,14 +537,16 @@ impl RunView {
             let _ = tx.unbounded_send(());
         };
         // M9: a cargo build prints its JSON messages, for the fixes.
-        let mut command = self.command.clone();
+        let step = &self.steps[self.at];
+        let mut command = step.command.clone();
         self.json = false;
-        if self.kind == "cargo" {
+        if step.kind == "cargo" {
             if let Some(args) = cargo_messages::with_json_messages(&command.args) {
                 command.args = args;
                 self.json = true;
             }
         }
+        // M10: through the chosen toolchain, a dependency's step too.
         match Run::spawn(&command, wake) {
             Ok(run) => {
                 self.run = Some(run);
@@ -467,9 +554,50 @@ impl RunView {
             }
             Err(e) => {
                 self.run = None;
+                self._pump = None;
+                self.lines
+                    .push(OutLine::Text(format!("Could not start: {e}").into(), true));
                 self.error = Some(e);
-                self.exit = Some(None);
-                cx.emit(RunViewEvent::Exited(None));
+                self.ended(None, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The step's process ended (or could not start): the next step starts
+    /// once this update is over, unless the tab is stopped by then.
+    fn ended(&mut self, code: Option<i32>, cx: &mut Context<Self>) {
+        self.exit = Some(code);
+        cx.emit(RunViewEvent::Exited(code));
+        if !self.chain_pending() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |view, cx| view.advance(cx));
+        });
+    }
+
+    /// Starts the chain's next step in this tab (its command line opening
+    /// a block under the last one's output, as Fleet's tab showed it), or,
+    /// past the last, asks for the session the dependencies were for.
+    fn advance(&mut self, cx: &mut Context<Self>) {
+        if !self.chain_pending() || self.run.as_ref().is_some_and(|r| !r.exited()) {
+            return;
+        }
+        match next_step(self.at, self.steps.len(), self.stopped.get()) {
+            Some(next) => {
+                self.at = next;
+                self.exit = None;
+                self.error = None;
+                let line = self.steps[next].command.display.clone();
+                self.lines.push(OutLine::Command(line.into()));
+                self.start(cx);
+            }
+            None => {
+                if let Some(config) = self.then_debug.take() {
+                    cx.emit(RunViewEvent::DependenciesDone(config));
+                }
             }
         }
         cx.notify();
@@ -502,8 +630,7 @@ impl RunView {
                 Event::Line(line) => self.lines.push(OutLine::Text(line.into(), false)),
                 Event::Stderr(line) => self.lines.push(OutLine::Text(line.into(), true)),
                 Event::Exited(code) => {
-                    self.exit = Some(code);
-                    cx.emit(RunViewEvent::Exited(code));
+                    self.ended(code, cx);
                     go_on = false;
                 }
             }
@@ -619,7 +746,7 @@ impl Render for RunView {
             .child(
                 cell("run-button")
                     .tooltip(Tooltip::text("Rerun"))
-                    .on_click(cx.listener(|this, _, _, cx| this.restart(None, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.restart(cx)))
                     .child(icon("expui/run/rerun", m.icon_size, theme.icon_primary)),
             );
         // The wrap width: the body inside its padding, in the mono font's
@@ -655,13 +782,14 @@ impl Render for RunView {
             let command = row.kind == RunLineKind::Command;
             if command && ix > 0 {
                 // A new block (batch 13: the adapter's command line 54 under
-                // the build's last row).
-                body.push(
-                    div()
-                        .h(px(m.run_tool_block_gap))
-                        .flex_shrink_0()
-                        .into_any_element(),
-                );
+                // the build's last row; a `dependsOn` chain's next
+                // configuration closer, as Fleet's chain tab).
+                let gap = if self.debug.is_some() {
+                    m.run_tool_block_gap
+                } else {
+                    m.run_tool_step_gap
+                };
+                body.push(div().h(px(gap)).flex_shrink_0().into_any_element());
             } else if !command && after_command {
                 body.push(
                     div()
@@ -798,7 +926,7 @@ impl RunView {
         let gap = || div().w(px(cell.w)).flex_shrink_0();
         let rerun = skin::button("run-rerun", "▶ Rerun", false, &theme, cell)
             .when(running, |d| d.text_color(theme.text_disabled))
-            .on_click(cx.listener(|this, _, _, cx| this.restart(None, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.restart(cx)));
         let stop = skin::button("run-stop", "■ Stop", false, &theme, cell)
             .when(!running, |d| d.text_color(theme.text_disabled))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -923,6 +1051,18 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fleet 1.48's chain tab (`deploy` on `build` and `lint`): each step
+    /// after the last one's end, a failed one included; nothing once
+    /// stopped, nothing past the last.
+    #[test]
+    fn a_chain_goes_on_past_a_failure_and_ends_at_a_stop() {
+        assert_eq!(next_step(0, 3, false), Some(1));
+        assert_eq!(next_step(1, 3, false), Some(2));
+        assert_eq!(next_step(2, 3, false), None);
+        assert_eq!(next_step(0, 3, true), None);
+        assert_eq!(next_step(0, 1, false), None);
+    }
 
     /// Batch 13's line on Fleet's 65-column body: the row ends at `in`, the
     /// blank that crossed the limit starts the next row after cargo's
