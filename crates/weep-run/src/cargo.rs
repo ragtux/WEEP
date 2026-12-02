@@ -72,6 +72,35 @@ fn takes_value(flag: &str) -> bool {
     VALUE_FLAGS.contains(&flag)
 }
 
+impl Selector {
+    /// Whether the arguments name the one target the row runs; without
+    /// that `pick` takes its best candidate, maybe another one.
+    fn names_one(&self, target: CargoTarget) -> bool {
+        let count = |names: [&Option<String>; 2]| names.iter().filter(|n| n.is_some()).count();
+        let built = count([&self.bin, &self.example]);
+        let tested = count([&self.test, &self.bench]) + usize::from(self.lib);
+        match target {
+            CargoTarget::Run => built == 1 && tested == 0,
+            CargoTarget::Test => built + tested == 1,
+        }
+    }
+}
+
+/// Whether debugging `cargo <args>` debugs just what running it runs: a
+/// build that leaves the executable to launch, its target named. Not so for
+/// doctests (`cargo test --doc` has no `--no-run`) or benches. The run
+/// icons of a source file offer Debug by it.
+pub fn debugs_its_target(args: &[String]) -> bool {
+    let command = Command {
+        program: "cargo".into(),
+        args: args.to_vec(),
+        cwd: PathBuf::new(),
+        env: Vec::new(),
+        display: String::new(),
+    };
+    DebugBuild::from_cargo(&command).is_ok_and(|b| b.selector.names_one(b.target))
+}
+
 impl DebugBuild {
     /// The build for a row whose resolved command is `cargo <cargo_args>`
     /// (`command` carries the row's directory and environment).
@@ -230,6 +259,15 @@ fn package_name(id: &str) -> String {
     id.split_whitespace().next().unwrap_or(id).to_string()
 }
 
+/// The package's name in what `--package` takes: `name`, `name@1.0.0`,
+/// `name:1.0.0` or an id.
+fn spec_name(spec: &str) -> String {
+    if spec.contains("://") {
+        return package_name(spec);
+    }
+    spec.split(['@', ':']).next().unwrap_or(spec).to_string()
+}
+
 /// A line of the build's output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
@@ -323,7 +361,7 @@ pub fn pick(
         selector
             .package
             .as_ref()
-            .is_none_or(|p| &a.package_name() == p)
+            .is_none_or(|p| a.package_name() == spec_name(p))
     };
     let mut candidates: Vec<&Artifact> = artifacts
         .iter()
@@ -645,6 +683,73 @@ mod tests {
             ..Selector::default()
         };
         assert!(pick(&a, test, &other_pkg).is_err());
+    }
+
+    #[test]
+    fn a_package_may_be_named_with_its_version() {
+        for spec in [
+            "app",
+            "app@0.1.0",
+            "app:0.1.0",
+            "path+file:///w#app@0.1.0",
+            "path+file:///w/app#0.1.0",
+        ] {
+            let row = cargo(&["test", "--package", spec, "--test", "it"]);
+            let b = DebugBuild::from_cargo(&row).unwrap();
+            let p = pick(&artifacts(), b.target, &b.selector).unwrap();
+            let it = PathBuf::from("/w/target/debug/deps/it-9a1b");
+            assert_eq!(p.executable, it, "{spec}");
+        }
+    }
+
+    /// rust-analyzer's runnable for a unit test, as its run icon debugs it.
+    #[test]
+    fn a_single_test_debugs_its_binary_with_its_filter() {
+        let filter = ["tests::adds", "--exact", "--nocapture", "--include-ignored"];
+        let mut args = vec!["test", "--package", "app", "--bin", "app", "--"];
+        args.extend(filter);
+        let row = cargo(&args);
+        assert!(debugs_its_target(&row.args));
+        let b = DebugBuild::from_cargo(&row).unwrap();
+        let built = b.command.args.join(" ");
+        assert_eq!(
+            built,
+            "test --no-run --package app --bin app \
+             --message-format=json-render-diagnostics"
+        );
+        assert_eq!(b.program_args, filter);
+        // Beside the binary itself and the other targets' tests, the
+        // binary built as a test is the one launched.
+        let mut made = artifacts();
+        let unit = PathBuf::from("/w/target/debug/deps/app-unit");
+        made.push(Artifact {
+            test: true,
+            executable: Some(unit.clone()),
+            ..made[2].clone()
+        });
+        let p = pick(&made, b.target, &b.selector).unwrap();
+        assert_eq!(p.executable, unit);
+        assert!(p.others.is_empty());
+    }
+
+    #[test]
+    fn debugging_needs_a_build_and_its_target() {
+        let can = |args: &[&str]| debugs_its_target(&cargo(args).args);
+        assert!(can(&["run", "-p", "a", "--bin", "x"]));
+        assert!(can(&["run", "-p", "a", "--example", "x", "--release"]));
+        assert!(can(&["test", "-p", "a", "--lib", "--", "t"]));
+        assert!(can(&["test", "-p", "a", "--test=it"]));
+        // Doctests and benches.
+        assert!(!can(&["test", "--doc", "-p", "a", "--", "add"]));
+        assert!(!can(&["bench", "-p", "a", "--bench", "b"]));
+        // No target, or several.
+        assert!(!can(&["run", "-p", "a"]));
+        assert!(!can(&["test", "-p", "a"]));
+        assert!(!can(&["test", "-p", "a", "--lib", "--test", "it"]));
+        // Another runner's subcommand (`runnables.test.command`).
+        assert!(!can(&["nextest", "run", "--lib"]));
+        assert!(!can(&["check", "--bin", "x"]));
+        assert!(!can(&[]));
     }
 
     #[test]

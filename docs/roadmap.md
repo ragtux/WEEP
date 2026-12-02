@@ -128,8 +128,8 @@ is read, not animated), an "in selection" button on the find bar (the mode
 engages by itself when the bar opens on a multi-line selection; whether
 Fleet also shows a toggle is unprobed), the breakpoint hint circle in the
 hovered gutter (M8), the `editor.guides` ruler colour (no theme key names
-it; it uses `editor.indentGuide`), and Fleet's Goto popup geometry for
-`goto/line` (batch 6).
+it; it uses `editor.indentGuide`), and the spacing and error
+details of the "Jump to" card (`goto/line`, M7).
 
 - Done: one document per open file (`crates/weep/src/document.rs`), shared by
   every tab and split that shows it; each view keeps its own cursor, folds
@@ -318,10 +318,29 @@ the Git tool's filter and chip menus, the History tool's chips, the Git
 submenus, Fleet's two-chord git shortcuts in the keymap, and dates in the
 machine's zone.
 
-Left for later: staging single hunks (the diff's row checkbox stages the
-file), "Create New Branch...", `git.enable3WayDiffView` (conflicts show as
-a plain diff), and a Fleet pass over the estimates the tenth pass lists
-(the filter and chip menus, the dialogs' wording, the fold's wave).
+Single hunks followed on 2026-12-01 without Fleet (`docs/fleet-probe.md`,
+"Single hunks staged"): each change in the Changed Files tab has its own
+checkbox, on its first row in the new numbers' column, that stages or
+unstages that change alone and shows it half staged when the index holds
+part of it (`[x]` `[-]` `[ ]` in the tui skin). `weep-git` builds a patch
+of the chosen `-U0` hunks and feeds it to `git apply --cached` (with
+`--reverse` to unstage), and `Repo::revert_hunk` reverses one on disk
+(no control calls it yet: Fleet's form for it is unknown). Tested on real
+repositories for new, deleted and renamed files, no final newline, CRLF
+with and without `core.autocrlf`, and names with spaces, quotes and
+non-ASCII. Looked at on WEEP's screen on Linux (2026-12-01, not against
+Fleet): each change staged and unstaged alone, checked against `git diff
+--cached`, half staged once edited again, the tui marks, an untracked
+file added from its change. That fixed the file's own checkbox, which
+showed a half-staged file as checked and unstaged it all on a click, and
+a new or deleted file's extra empty row. The checkbox's form is the ninth
+pass's; one per change rather than per row is an estimate.
+
+Left for later: "Create New Branch...", `git.enable3WayDiffView`
+(conflicts show as a plain diff), a control for reverting one hunk in the
+Changed Files tab, and a Fleet pass over the estimates the tenth pass lists
+(the filter and chip menus, the dialogs' wording, the fold's wave) and over
+the hunk checkbox.
 
 - Status colours in the tree and tabs (`vcs/*` icons, `tree.*`), line
   status in the gutter (`editor.showLineStatus`), branch tag in the toolbar
@@ -353,6 +372,10 @@ the right-click menu and the toggle were measured or read off the shots and
 the `terminal` pair passes `compare.py` on the island, tab-row and
 first-row edges.
 
+Closing a window closes its terminals without asking (on macOS the last
+one too, where the app stays open). Nothing more is sent or waited for: a
+program that ignores its terminal closing can run on, past a quit too.
+
 - Done: `terminal/new-tool`, `terminal/toggle` (hides the panel when its
   terminal has the focus, else shows one focused), `terminal/jump-to-tool`,
   `terminal/new-with-profile` (a menu of the profiles), `terminal/select-
@@ -383,8 +406,23 @@ first-row edges.
   arrives behind a scrolled-back view.
 - Probes: batch 9 as the `terminal` and `terminal2` scenes, both editors;
   the driver gained a `wheel` step.
+- Done later (2026-12-01): the terminal's search bar, Fleet's `find` on a
+  focused terminal (Ctrl+F, Cmd+F on a Mac; the menu's Find row): the
+  editor's find bar hosted by the terminal (`FindBar::detached`, no replace
+  row), searching the screen and the scrollback through Alacritty's grid
+  regex search (`weep_terminal::Terminal::search`), with match case, whole
+  words and regex, the counter, next and previous round the ends, the view
+  scrolled to the current match, every match painted and kept right as
+  output arrives. Fleet's own bar was never shot: its look is the editor's
+  bar in the terminal's corner, an estimate (`docs/fleet-probe.md`, eleventh
+  pass). Looked at on WEEP's screen on Linux (2026-12-01, not against
+  Fleet): opening, the counter over screen and scrollback, stepping round
+  and scrolling back, the toggles, a bad regex's message, new output,
+  Escape, the menu's Find row, the editor's own bar, and the tui skin's
+  command line. A step now keeps the current match clear of the bar, which
+  had hidden one in the grid's top-right corner.
 
-Left for later: Fleet's terminal search bar (Find, Ctrl+F), paths and URLs
+Left for later: paths and URLs
 painted as links, pixel scrolling (Fleet shows a part row at the bottom
 after a wheel notch; the amount per notch was not pinned down), the caret's
 blink (no shot caught Fleet's caret), mouse reporting to full-screen
@@ -468,8 +506,8 @@ tokens decoded and mapped onto Fleet's `textAttributes` keys, Markdown as
 plain lines), tested against the real rust-analyzer (ready, hover,
 definition, completion, tokens, shutdown). The app's `workspace/smart.rs`
 runs one server per language (rust-analyzer, found on `PATH` or through
-rustup), feeds it the open documents (full text on every edit) and asks on
-the editors' behalf; `editor/smart.rs` paints the popups. Every size of the
+rustup), feeds it the open documents (what changed on every edit, see
+below) and asks on the editors' behalf; `editor/smart.rs` paints the popups. Every size of the
 new surfaces is an estimate until the `smart` scene runs on Fleet with Smart
 Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
 
@@ -514,29 +552,91 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   its runnables are left to the gutter's run icon; asked again on
   `workspace/codeLens/refresh` and after a "content modified" answer, an
   older answer never replacing a newer one),
-  `back` and `forward` over the positions jumped from, `rename` (the name
-  in a prompt, preselected per `rename.selectOnRename`, the server's edit
-  applied across open documents and files on disk), `quick-fixes` (a menu
+  `back` and `forward` over the positions jumped from, `rename` (inline,
+  below; the server's edit applied across open documents and files on
+  disk), `quick-fixes` (a menu
   at the caret), `apply-primary-quick-fix`, `optimize-imports`
   (`source.organizeImports`), `reformat-code` and `editor.formatOnSave`,
   `workspace/applyEdit` from the server.
 - Menus: the editor menu's Quick Fixes..., Refactor ›, Go To ›, Reformat
   Code and Git › rows; the main menu's Code rows.
-- Probes: batch 12 as the `smart` scene (written, not yet run on either
-  editor).
+- `goto/line` as Fleet's "Jump to" card in the Goto frame
+  (`crates/weep/src/jump_to.rs`): `(+/-)line:(+/-)column`, signed values from
+  the caret, and Fleet's error for a value that does not fit (what the probe
+  did not settle is listed in `docs/fleet-probe.md`, "Jump to, built without
+  Fleet").
+- Done (2026-12-01): run icons in Rust sources (`editor.renderRunInGutter`),
+  from rust-analyzer's `experimental/runnables` (`weep_lsp::runnables`), asked
+  for with the code lenses: at `fn main`, tests, test modules, doctests and
+  benches, one to a row. They move with their lines, and one whose name is
+  edited hides until the next answer; only the last request's answer, about
+  the text as it still is, is shown (`run_icons.rs`,
+  `workspace/smart/runnables.rs`). Icon, menu and clicks are run.json's; each
+  starts a configuration made in memory, named after the server's label
+  ("run debuggee"), its arguments kept separate.
+  `docs/fleet-probe.md`, "Run icons in Rust sources", lists the estimates
+  (all of it but the icon, its menu and `fn main`'s name). Looked at on
+  WEEP's screen on Linux (2026-12-01, not against Fleet): icons at `fn
+  main`, the test module, each test, a doctest (on its doc comment's first
+  line) and a bench; they moved with their lines, the menu opened, Shift+click
+  and Ctrl+Shift+R ran with the right `cargo` lines.
+- Probes: batch 12 as the `smart` scene (run on WEEP and partly on Fleet,
+  thirteenth pass; the declaration, usages and diagnostics shots are still
+  to take on Fleet).
 
-Left for later: inlay hints (`textDocument/inlayHint`: Fleet shows
-parameter names and types inside the line, which needs the display map to
-widen lines), the run triangle in the gutter at `fn main` (a code lens),
-the inline rename (`editor.rename.current|entries` boxes
-and `rename.autoRenameOnTyping`; WEEP renames through a prompt), Fleet's
+- Done: inlay hints (`textDocument/inlayHint`, `editor.showInlayHints`),
+  asked for the whole file when the server is ready, after an edit, on
+  `workspace/inlayHint/refresh` and when the setting goes on (never while
+  it is off), and moved with the text until the answer, or hidden where
+  an edit leaves their place unknown.
+  They are in the text the shaper gets, never in the buffer; everything that
+  maps a column to a place, or a place to a column, goes through
+  `crates/weep/src/editor/inlay.rs`, wrapping and vertical movement too.
+- Done (2026-12-01): the inline rename, as a field over the name
+  (`editor/rename.rs`; the typing is in `editor/name_edit.rs`, when it opens,
+  ends and is done in `workspace/smart/rename.rs`). A field, not new text in
+  the line: the wrapping, the hints, the carets, the clicks and the input
+  method all map the buffer's line, and would each need a second mapping.
+  The server's edit is only good for the text `prepareRename` was asked
+  about, so the name stays out of the buffer. The field closes as soon as
+  the text or the run of the server is another one, and the edit's own
+  checks (`weep_lsp::stale`) are as they were. `rename.selectOnRename`
+  selects the name; the server's other occurrences in the file are marked
+  (`editor.rename.entries`). All of its look and behaviour is an estimate
+  (`docs/fleet-probe.md`, "Inline rename"). Looked at on WEEP's screen on
+  Linux (2026-12-01, not against Fleet): placement beside hints, on a
+  wrapped row and at zoom 1.5, `rename.selectOnRename` both ways, typing,
+  the other occurrences, Enter across two files, Escape, a click outside
+  and a change on disk. That found and fixed two defects: the caret jumped
+  to the last replaced occurrence after Enter (a server's edits now leave
+  the carets in place), and a reload put the caret at the file's end (it
+  now replaces only what differs).
+- Done (2026-12-01): incremental `didChange` (`weep_lsp::sync`) for a server
+  that takes it: one range and its new text, found by comparing the text
+  the server has with the buffer's, in the server's encoding, never
+  splitting a char or a CRLF. The whole text is sent until the server is
+  ready, to any other server (also one whose sync kind is None or missing),
+  and when a lone CR comes before the range's end (servers disagree on
+  whether it ends a line). Edits far apart send what is between them too.
+
+Left for later: a Fleet pass over the inlay hints' estimates
+(`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
+(the server's `tooltip`, label parts' `location` and `textEdits` are not
+read), asking for the rows in view alone in a large file, a caret at the
+end of a wrapped row (it is the next row's start, so a click on a hint
+there goes before the row's last char, and a drag onto it leaves that
+char out), one goal column for adding carets (by the row) and moving
+them (by the wrapped row) where lines wrap,
+a probe of Fleet's run icons at tests,
+a probe of Fleet's inline rename (its look, `editor.rename.current|entries`
+and `editor.renamePostline.*`, whether the other occurrences change as the
+name is typed), `rename.autoRenameOnTyping` (a row in Settings that does
+nothing: only its key and default are recorded, not what it does), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
-panel) and the separator between two lenses on one row, `goto/line` as Fleet's "Jump to" card in the Goto frame (an M3
-estimate the pass corrected on paper), `insert-snippet` (Fleet's
+panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
 `snippets.json` format is unread), `complete-statement`,
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
-history items are is unprobed), the inline completion keys (AI), incremental
-`didChange` (WEEP sends the whole text), `toolchains`, servers for the other
+history items are is unprobed), the inline completion keys (AI), `toolchains`, servers for the other
 languages, a `cargo check` run's diagnostics shown as they arrive (the
 server's `checkOnSave` runs; its progress shows in the lightning's tooltip),
 and Fleet's Smart Mode popup under the lightning (WEEP shows a menu).
@@ -604,15 +704,27 @@ configurations.
   the Debug tool's "Run & Debug ⌘R" button), the Debug tool back to it once
   every session has ended; no dimmed library frames; no tooltip over an open
   menu.
+- Done (2026-12-01): Debug on the source files' run icons (M7), for cargo
+  runnables that build one named target: a single test debugs its own test
+  executable with its filter as the arguments. Doctests, benches and other
+  programs' runnables have Run alone. Run on Linux (2026-12-01) with
+  nixpkgs' lldb-dap 21.1.8 (`nix-shell -p lldb`) on `PATH`, which
+  `weep-dap` found: Alt+click on a test's icon built it, launched it and
+  stopped at a line breakpoint in the test. The thread shown was first the
+  harness's main one: lldb-dap's first `threads` answer after the stop
+  missed the test's thread, and the session preferred that list to the
+  thread the stop named (fixed). With that lldb-dap, two of `weep-dap`'s
+  own lldb tests fail (`rust_expressions_through_lldb`: no Rust value
+  formatters on `&points[0]`; `a_panic_stops_on_the_rust_panic_breakpoint`:
+  the `rust_panic` function breakpoint is not verified); the other ten pass.
 - Probes: batch 13 as the `debug` scene (twentieth to twenty-second passes)
   and batch 13b as `debug-rest` (twenty-fourth). Fleet 1.48's quick evaluate
   shows nothing for Rust (Go to Action or ⌥⌘E), so WEEP's popup stays an
   estimate.
 
-Left for later: redo bringing back a breakpoint an undo deleted; Rust
-`fn main` / test run icons in source files (Fleet shows them from Smart
-Mode's runnables, with a generated configuration such as "run debuggee";
-WEEP's menu exists only in run.json); adapters for other languages (none installed here, and Fleet's
+Left for later: redo bringing back a breakpoint an undo deleted; Rust's
+value formatters and the panic breakpoint under nixpkgs' lldb-dap on Linux
+(the two lldb tests above); adapters for other languages (none installed here, and Fleet's
 run.json keys for them are unknown); `java.debugger.*` (Java, likely never).
 
 ### Later or never

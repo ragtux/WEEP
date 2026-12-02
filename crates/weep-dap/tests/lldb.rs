@@ -994,6 +994,9 @@ fn run_in_terminal_is_asked_of_the_client() {
     #[cfg(not(target_os = "macos"))]
     let (launcher, extra_env): (PathBuf, Vec<(String, String)>) =
         (PathBuf::from(&request.args[0]), Vec::new());
+    // The build's folder stays until the end; only macOS reads it.
+    #[cfg(not(target_os = "macos"))]
+    let _ = &dir;
     let mut cmd = Command::new(&launcher);
     cmd.args(&request.args[1..])
         .current_dir(&request.cwd)

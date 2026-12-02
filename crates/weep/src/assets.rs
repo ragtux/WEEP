@@ -1,10 +1,11 @@
 //! What the binary carries: the icons, the two font families and the
 //! bundled themes and keymap.
 //!
-//! Icons come from two places, both drawn on a 16-unit grid with 1 px
+//! Icons come from three places, all drawn on a 16-unit grid with 1 px
 //! strokes so they mix in one toolbar: JetBrains' Apache-licensed `expui`
-//! set (`assets/icons/expui`, each file with its own copyright header) and
-//! WEEP's own drawings (`assets/icons/weep`). gpui paints an SVG as a mask in
+//! set (`assets/icons/expui`, each file with its own copyright header),
+//! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
+//! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
 //! the current text colour, so every icon is monochrome. The fonts are Inter
 //! and JetBrains Mono, both SIL OFL, the two faces Fleet's UI and editor use.
 
@@ -23,7 +24,7 @@ macro_rules! bundle {
 }
 
 bundle!(
-    "icons/weep/logo.svg",
+    "icons/noto/logo.svg",
     "icons/weep/panel-left.svg",
     "icons/weep/panel-bottom.svg",
     "icons/weep/panel-right.svg",

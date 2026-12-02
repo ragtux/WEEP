@@ -6,6 +6,7 @@
 //! keeps the shell (panels, splits, tabs, the status bar) and M2's editor
 //! actions.
 
+use super::closing::Asking;
 use super::*;
 use crate::actions::{
     DiffTwoFiles, DiffWithClipboard, GitCommitJumpToTool, GitFileHistory, GitHistoryJumpToTool,
@@ -23,11 +24,10 @@ use crate::search_tool::{SearchTool, SearchToolEvent};
 use crate::settings_view::SettingsView;
 use gpui::{deferred, Action, BoxShadow, FontWeight};
 use gpui::{AnyElement, ClipboardItem, FocusHandle};
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use weep_git::StatusEntry;
-use weep_search::{FileIndex, GrepQuery};
+use weep_search::{match_chars, FileIndex, GrepQuery};
 
 /// What runs when a confirm dialog's button is pressed: the button's index.
 pub(super) type DialogCallback = Box<dyn FnOnce(&mut Workspace, usize, &mut Context<Workspace>)>;
@@ -62,9 +62,14 @@ impl Workspace {
 
     /// The open documents' unsaved text, read through the workspace when a
     /// search runs (the Search tool's and the Goto panel's Text Search tab).
+    /// Weak: the workspace holds the Search tool, which holds this, and a
+    /// closed window is let go of.
     fn overrides(cx: &mut Context<Self>) -> crate::search_tool::Overrides {
-        let ws = cx.entity();
+        let ws = cx.weak_entity();
         Rc::new(move |cx| {
+            let Some(ws) = ws.upgrade() else {
+                return Vec::new();
+            };
             ws.read(cx)
                 .documents
                 .iter()
@@ -207,6 +212,29 @@ impl Workspace {
         cx: &mut Context<Self>,
         on: impl FnOnce(&mut Workspace, usize, &mut Context<Workspace>) + 'static,
     ) {
+        let asking = Asking::Other;
+        self.confirm_holding(asking, Vec::new(), title, message, buttons, cx, on);
+    }
+
+    /// `confirm`, with nothing but the answer writing `documents` while the
+    /// dialog is open (`workspace/closing.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn confirm_holding(
+        &mut self,
+        asking: Asking,
+        documents: Vec<EntityId>,
+        title: String,
+        message: Option<SharedString>,
+        buttons: Vec<DialogButton>,
+        cx: &mut Context<Self>,
+        on: impl FnOnce(&mut Workspace, usize, &mut Context<Workspace>) + 'static,
+    ) {
+        // A dialog it replaces counts as cancelled.
+        let released = self.unwritten.dialog_opens(documents);
+        self.let_go(released, cx);
+        if self.asking.replace(asking) == Some(Asking::Quit) {
+            closing::quit_cancelled(cx);
+        }
         let dialog = cx.new(|cx| ConfirmDialog::new(title, message, buttons, cx));
         cx.subscribe(&dialog, |this, dialog, event: &DialogEvent, cx| {
             if this.dialog.as_ref() != Some(&dialog) {
@@ -214,10 +242,21 @@ impl Workspace {
             }
             this.dialog = None;
             let callback = this.dialog_callback.take();
+            // Off before the answer is carried out, which may put up
+            // another dialog with its own.
+            let documents = this.unwritten.dialog_closes();
+            let cancel = dialog.read(cx).cancels(event);
+            let asking = this.asking.take();
+            if cancel && asking == Some(Asking::Quit) {
+                closing::quit_cancelled(cx);
+            }
             if let (DialogEvent::Chosen(ix), Some(callback)) = (event, callback) {
                 callback(this, *ix, cx);
             }
-            this.focus_active_editor(cx);
+            let released = this.unwritten.release(documents, cancel);
+            this.let_go(released, cx);
+            let closed = dialog.read(cx).focus_handle(cx);
+            this.focus_after(closed, cx);
             cx.notify();
         })
         .detach();
@@ -226,49 +265,6 @@ impl Workspace {
         self.dialog_callback = Some(Box::new(on));
         self.focus_later(handle, cx);
         cx.notify();
-    }
-
-    /// `quit` and `close-window`: unsaved changes ask first; so does
-    /// `warn.before.quitting`.
-    pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
-        let dirty = self.documents.iter().any(|d| d.read(cx).is_dirty());
-        if dirty {
-            self.confirm(
-                "Save changes before closing?".into(),
-                Some("Some files have unsaved changes.".into()),
-                vec![
-                    DialogButton::primary("Save All"),
-                    DialogButton::secondary("Don't Save"),
-                    DialogButton::secondary("Cancel"),
-                ],
-                cx,
-                |this, choice, cx| match choice {
-                    0 => {
-                        this.save_dirty(cx);
-                        cx.quit();
-                    }
-                    1 => cx.quit(),
-                    _ => {}
-                },
-            );
-        } else if Self::settings(cx).warn_before_quitting() {
-            self.confirm(
-                "Quit WEEP?".into(),
-                None,
-                vec![
-                    DialogButton::primary("Quit"),
-                    DialogButton::secondary("Cancel"),
-                ],
-                cx,
-                |_, choice, cx| {
-                    if choice == 0 {
-                        cx.quit();
-                    }
-                },
-            );
-        } else {
-            cx.quit();
-        }
     }
 
     // ---- menus -------------------------------------------------------------------------
@@ -1702,6 +1698,7 @@ impl Workspace {
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
         goto.read(cx).focus_handle(cx).focus(window, cx);
         self.goto = Some(goto);
+        self.jump_to = None;
         cx.notify();
     }
 
@@ -1779,17 +1776,27 @@ impl Workspace {
                 files,
             } => self.apply_replace_all(query, replacement, files, cx),
             GotoEvent::ReplaceOne {
+                query,
                 path,
                 row,
                 range,
                 replacement,
             } => {
                 self.open_path(path.clone(), false, cx);
-                if let Some(editor) = self.active_editor().cloned() {
-                    let (row, range, replacement) = (*row, range.clone(), replacement.clone());
+                // Not when another file stayed active (a big file asks
+                // first), nor when the text there no longer matches.
+                if let Some(editor) = self
+                    .active_editor()
+                    .filter(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()))
+                    .cloned()
+                {
                     editor.update(cx, |e, cx| {
-                        let chars = Self::line_bytes_to_chars(e, row, range, cx);
-                        e.replace_range(chars, &replacement, cx);
+                        let text = e.document.read(cx).buffer.text();
+                        if let Some((range, with)) =
+                            query.replace_one(&text, *row, range, replacement)
+                        {
+                            e.replace_range(range, &with, cx);
+                        }
                     });
                 }
                 self.files_changed(cx);
@@ -1797,20 +1804,6 @@ impl Workspace {
             }
         }
         cx.notify();
-    }
-
-    /// A byte range inside a line, as char offsets into the document.
-    fn line_bytes_to_chars(
-        e: &EditorView,
-        row: usize,
-        range: Range<usize>,
-        cx: &App,
-    ) -> Range<usize> {
-        let b = &e.document.read(cx).buffer;
-        let line_start = b.line_to_char(row);
-        let line = b.line(row);
-        let count = |byte: usize| line.get(..byte).map(|s| s.chars().count()).unwrap_or(0);
-        line_start + count(range.start)..line_start + count(range.end)
     }
 
     fn open_goto_target(
@@ -1845,8 +1838,8 @@ impl Workspace {
                 self.open_path(path, false, cx);
                 if let Some(editor) = self.active_editor().cloned() {
                     editor.update(cx, |e, cx| {
-                        let chars = Self::line_bytes_to_chars(e, row, range, cx);
-                        e.select_range(chars, cx);
+                        let text = e.document.read(cx).buffer.text();
+                        e.select_range(match_chars(&text, row, &range), cx);
                     });
                 }
                 self.focus_editor_now(window, cx);
@@ -2059,11 +2052,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let p = self.active_pane;
-        for ix in (0..self.panes[p].tabs.len()).rev() {
-            if p < self.panes.len() {
-                self.close_tab_at(p, ix, window, cx);
-            }
-        }
+        let tabs = self.tab_ids(p, |_, _| true);
+        self.close_tabs(tabs, window, cx);
     }
     pub(super) fn about(&mut self, _: &About, _: &mut Window, cx: &mut Context<Self>) {
         self.notify(
@@ -2415,28 +2405,8 @@ impl Workspace {
                 .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
                 .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
             if let Some(editor) = view {
-                let edits: Vec<(Range<usize>, String)> = {
-                    let b = &editor.read(cx).document.read(cx).buffer;
-                    let text = b.text();
-                    query
-                        .search_text(&text)
-                        .iter()
-                        .flat_map(|l| {
-                            let start = b.line_to_char(l.row);
-                            l.ranges
-                                .iter()
-                                .map(|r| {
-                                    let s = l.text[..r.start].chars().count();
-                                    let e = l.text[..r.end].chars().count();
-                                    (
-                                        start + s..start + e,
-                                        query.replacement_for(&l.text, r.clone(), replacement),
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .collect()
-                };
+                let text = editor.read(cx).document.read(cx).buffer.text();
+                let edits = query.replacements(&text, replacement);
                 if edits.is_empty() {
                     continue;
                 }

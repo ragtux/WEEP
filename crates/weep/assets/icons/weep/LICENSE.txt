@@ -1,10 +1,13 @@
 WEEP's own icon drawings (MIT, like the rest of WEEP): panel toggles, the tools
-grid, the terminal, the collaboration mark, the git branch, the logo, the
+grid, the terminal, the collaboration mark, the git branch, the
 file-type monograms, the gutter's run triangle, the toolbar's outlined one, the status badge's check, the find bar's up and down arrows and its
 Aa, W and .* toggles, the Debug tool's watch glasses, the floating debug panel's
 pause bars, restart and step-over arrows and its last button's box, the
 empty Debug tool's bug, the
 problems widget's sliders and its error mark (a circle and an exclamation,
 painted in two colours). Drawn on the same 16-unit grid with 1 px strokes as the
-expui set beside them, so the two mix in one toolbar. `weep.ico`, the Windows
-application icon, is the logo rendered by tools/windows/make_icon.py.
+expui set beside them, so the two mix in one toolbar.
+
+Not WEEP's own: `weep.ico`, `weep.icns` and `weep.png`, the application icons, are
+the Noto Emoji logo (Apache-2.0, see ../noto/LICENSE.txt) rendered by
+tools/icons/make_icons.py.

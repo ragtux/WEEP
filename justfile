@@ -54,6 +54,6 @@ package-macos:
 package-windows:
     pwsh -NoProfile -File tools/windows/package.ps1
 
-# Re-render the application icons from the logo (needs Pillow)
+# Re-render the application icons from the logo (needs rsvg-convert; on NixOS: nix-shell -p librsvg --run 'just icons')
 icons:
     python3 tools/icons/make_icons.py

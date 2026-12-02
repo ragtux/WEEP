@@ -92,7 +92,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Rows on the grid:** line height = `cell.h`, text at `cell.font_size`, so column `n` of a line
   sits at `text_left + n × cell.w`. Vertical scroll by whole rows; horizontal scroll by whole
   columns. The body starts one cell in from the frame.
-- **Gutter, in cells, left to right:** run/breakpoint (1 cell: `▶` run icon, `●` breakpoint, `○`
+- **Gutter, in cells, left to right:** run/breakpoint (1 cell: `▶` run icon (run.json, Rust sources), `●` breakpoint, `○`
   hint on hover), line numbers right-aligned (the digit count of the last line, at least 3),
   line status (1 cell), fold (1 cell: `▾` open on hover or at a fold head, `▸` folded, always
   shown when folded), then 1 cell of space before the text. Current line number in
@@ -141,7 +141,16 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Blame:** a column of cells left of the gutter: `author 2d` (truncated with `…`, a fixed width
   in cells), in `text_secondary`, the hovered commit's rows filled with `git_blame_bg`.
 - **Run icons and status popups, the line-status popup:** boxes.
-- **Inlay hints:** in their own cells, in `text_tertiary`, with no pill background.
+- **Inlay hints:** in their own whole cells, in `text_tertiary`, with no pill background; a
+  server's padding is a cell. Italic as in the Fleet skin (JetBrains Mono's italic has the
+  regular's advance), which also keeps a hint and the text beside it from joining in a
+  ligature. The caret, the selection and every box are on the cells of the text as drawn, and
+  indent guides move right past a hint inside the indent.
+- **Inline rename:** a field of whole cells over the name, on the editor's background, as wide
+  as the old name or the new one, with a cell more while the caret is at its end. No frame: a
+  stroke along the bottom of its cells in `rename_current_border`. Its caret is drawn as the
+  editor's and its selection in `selection_focused`. A name too long for the view scrolls by
+  cells. The symbol's other occurrences are whole cells filled with `rename_entries_bg`.
 - **Code vision:** a whole row of cells above the declaration, the lens titles (`4 implementations`)
   in the line's columns from its first non-blank one, a cell between two, in
   `editor.interline.text.default` (`.hovered` under the pointer); the row scrolls like a line.
@@ -168,6 +177,12 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   run.json's caret first; the selected row ends in `[ Run ↩ ] [ Debug ⌥↩ ] ⋯` (Debug on `cargo`
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
+
+### Jump to (`goto/line`)
+- A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. A bad value adds a rule and a
+  row under it: `● doesn't match the (+/-)line:(+/-)column pattern` in `text_dangerous` (the
+  dot and the text share the row, cut with `…` in a narrow window). The bottom edge:
+  ` ↵ jump  esc close `.
 
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no
@@ -247,12 +262,17 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   and `[ Stage ] [ Revert ]` at its right end. Inside, two columns of rows split by a vertical
   rule joining the box (`┬ │ ┴`), each with its own line-number gutter in cells; added rows filled
   with `diff_added_bg`, deleted with `diff_deleted_bg`, changed with `diff_modified_bg`; hunks
-  separated by a `⋯ 12 lines ⋯` row.
+  separated by a `⋯ 12 lines ⋯` row. Each change's first row shows `[x]`, `[-]` or `[ ]` (all,
+  part or none of it staged) right-aligned in the new side's number cells instead of the number;
+  a click stages or unstages that change alone, while `[ Stage ]` takes the whole file.
 
 ### Terminal tool
 - Already a cell grid: its cell becomes `skin::Cell` (the terminal's own font size and spacing
   are ignored in the tui skin so it shares the grid), inside the panel frame; terminal tabs in the
   frame's top edge; the cursor drawn as the editor's caret.
+- Find: the editor's command line under the grid (the grid gives it its rows; the rule joins
+  the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↳`. Matches fill their cells
+  as the editor's do, the current one in the selection's colour.
 
 ### Run tool
 - A tab per run in the panel's top edge (` ▶ name ` running in `text_positive`, ` ■ name ` when
@@ -343,7 +363,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 Screenshots of the real window are the test. Where no input can be scripted (macOS without
 accessibility permission), `WEEP_KEYS` drives a new window from inside: comma-separated steps of
 gpui keystrokes (`cmd-p`, `comma` for `,`), `type:text`, `wait:ms`, and mouse steps in logical
-window pixels split by `;`: `move:x;y`, `click:x;y`, `rclick:x;y`, `scroll:x;y;dy` (negative
+window pixels split by `;`: `move:x;y`, `click:x;y`, `dclick:x;y`, `rclick:x;y`, `shift-click:x;y`, `alt-click:x;y`, `scroll:x;y;dy` (negative
 scrolls down), `drag:x1;y1;x2;y2` and `hold:x1;y1;x2;y2` (a drag left pressed, for the ghost).
 Run with `--skin tui` and a scratch `WEEP_CONFIG_DIR`, and capture only WEEP's window. Synthetic
 input lands only while the window is active, so run one probe at a time.

@@ -170,6 +170,9 @@ pub struct ContextMenu {
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
     is_submenu: bool,
+    /// A submenu's parent menu, which gets the keys back when the submenu
+    /// closes from the keyboard.
+    parent_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -197,6 +200,7 @@ impl ContextMenu {
             child: None,
             laid: Bounds::default(),
             is_submenu: false,
+            parent_focus: None,
         }
     }
 
@@ -275,6 +279,11 @@ impl ContextMenu {
         self.close_child(cx);
         if !self.is_submenu {
             self.restore_focus(window, cx);
+        } else if self.focus_handle.is_focused(window) {
+            // Left or Escape: the parent hears the keys again.
+            if let Some(parent) = &self.parent_focus {
+                parent.focus(window, cx);
+            }
         }
         cx.emit(MenuEvent::Dismissed);
     }
@@ -333,9 +342,11 @@ impl ContextMenu {
             )
         };
         let return_focus = self.return_focus.clone();
+        let parent_focus = self.focus_handle.clone();
         let child = cx.new(|cx| {
             let mut menu = ContextMenu::new(entries, position, return_focus, cx);
             menu.is_submenu = true;
+            menu.parent_focus = Some(parent_focus);
             menu
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
@@ -571,47 +582,55 @@ impl Render for ContextMenu {
             });
         let close = entity.clone();
         let child = self.child.as_ref().map(|(_, c, _)| c.clone());
+        let frame = div()
+            .id("context-menu")
+            .key_context("Popup")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_mouse_down_out(move |event, window, cx| {
+                close.update(cx, |this, cx| {
+                    // A click on the open submenu is not a click outside.
+                    if !this.contains(event.position, cx) {
+                        this.dismiss(window, cx);
+                    }
+                });
+            })
+            .occlude()
+            .absolute()
+            .left(left)
+            .top(top)
+            .w(width)
+            .flex()
+            .flex_col()
+            .p(px(m.popup_pad))
+            .rounded(px(m.popup_radius))
+            .border_1()
+            .border_color(theme.popup_border)
+            .bg(theme.popup_bg)
+            .font_family(theme.ui_font.clone())
+            .text_size(px(m.ui_font_size))
+            .text_color(theme.popup_text)
+            .shadow(vec![BoxShadow {
+                color: theme.shadow_medium,
+                offset: point(px(0.), px(m.popup_shadow_offset_y)),
+                blur_radius: px(m.popup_shadow_blur),
+                spread_radius: px(0.),
+            }])
+            .children(rows);
+        // The box in window coordinates, and an open submenu beside it (a
+        // child of the box would be placed against the box's origin).
         deferred(
             div()
-                .id("context-menu")
-                .key_context("Popup")
-                .track_focus(&self.focus_handle)
-                .on_action(cx.listener(Self::up))
-                .on_action(cx.listener(Self::down))
-                .on_action(cx.listener(Self::confirm))
-                .on_action(cx.listener(Self::cancel))
-                .on_action(cx.listener(Self::left))
-                .on_action(cx.listener(Self::right))
-                .on_mouse_down_out(move |event, window, cx| {
-                    close.update(cx, |this, cx| {
-                        // A click on the open submenu is not a click outside.
-                        if !this.contains(event.position, cx) {
-                            this.dismiss(window, cx);
-                        }
-                    });
-                })
-                .occlude()
                 .absolute()
-                .left(left)
-                .top(top)
-                .w(width)
-                .flex()
-                .flex_col()
-                .p(px(m.popup_pad))
-                .rounded(px(m.popup_radius))
-                .border_1()
-                .border_color(theme.popup_border)
-                .bg(theme.popup_bg)
-                .font_family(theme.ui_font.clone())
-                .text_size(px(m.ui_font_size))
-                .text_color(theme.popup_text)
-                .shadow(vec![BoxShadow {
-                    color: theme.shadow_medium,
-                    offset: point(px(0.), px(m.popup_shadow_offset_y)),
-                    blur_radius: px(m.popup_shadow_blur),
-                    spread_radius: px(0.),
-                }])
-                .children(rows)
+                .top_0()
+                .left_0()
+                .size_0()
+                .child(frame)
                 .children(child),
         )
         .into_any_element()

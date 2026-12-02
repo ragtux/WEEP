@@ -11,5 +11,10 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# The run's process group: `kill`, `waitid` and SIGCHLD's disposition,
+# which the standard library has no calls for.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

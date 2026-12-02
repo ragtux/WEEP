@@ -591,6 +591,10 @@ pub struct DebugSession {
     /// lldb-dap from Xcode on macOS): the first answer asks again, so the
     /// first stop shows the name as Fleet does (batch 13).
     threads_answered: bool,
+    /// The thread the last stop named. lldb-dap 21's first `threads` answer
+    /// after a stop can still miss it (a test's own thread, seen on Linux
+    /// on 2026-12-01): the stop's word counts over that list.
+    stop_thread: Option<i64>,
     /// [`DebugSession::finish`] ran: later events change nothing.
     ended: bool,
     /// A `cargo` row's build, before the adapter starts.
@@ -655,6 +659,7 @@ impl DebugSession {
             output_partial: [String::new(), String::new()],
             reveal: false,
             threads_answered: false,
+            stop_thread: None,
             ended: false,
             build: None,
             origin: None,
@@ -1206,6 +1211,7 @@ impl DebugSession {
                 };
                 let thread = thread_id.or(self.current_thread);
                 self.current_thread = thread;
+                self.stop_thread = thread_id;
                 self.clear_frames();
                 self.reveal = true;
                 let mut effects = Effects::ask(Ask::Threads);
@@ -1368,15 +1374,13 @@ impl DebugSession {
                     Pending::Watch {
                         expression,
                         frame_id,
-                    } => {
-                        if frame_id == self.frame_id() {
-                            for w in self
-                                .watches
-                                .iter_mut()
-                                .filter(|w| w.expression == expression)
-                            {
-                                w.value = Some(Err(message.clone()));
-                            }
+                    } if frame_id == self.frame_id() => {
+                        for w in self
+                            .watches
+                            .iter_mut()
+                            .filter(|w| w.expression == expression)
+                        {
+                            w.value = Some(Err(message.clone()));
                         }
                     }
                     Pending::Console(ix) => self.answer(ix, EvalAnswer::Error(message)),
@@ -1486,11 +1490,12 @@ impl DebugSession {
                 let mut effects = Effects::default();
                 if self.state.is_stopped()
                     && self.frames.is_empty()
-                    && self
-                        .current_thread
-                        .is_none_or(|t| !self.threads.iter().any(|x| x.id == t))
+                    && self.current_thread.is_none_or(|t| {
+                        Some(t) != self.stop_thread && !self.threads.iter().any(|x| x.id == t)
+                    })
                 {
-                    // A stop that named no thread (or one gone): the first listed.
+                    // A stop that named no thread, and an earlier stop's
+                    // thread gone: the first listed.
                     if let Some(t) = self.threads.first() {
                         self.current_thread = Some(t.id);
                         effects.asks.push(Ask::StackTrace(t.id));
@@ -1899,6 +1904,7 @@ impl DebugSession {
         self.output_partial = [String::new(), String::new()];
         self.reveal = false;
         self.threads_answered = false;
+        self.stop_thread = None;
         self.ended = false;
         self.restart_pending = false;
         self._pump = None;
@@ -2445,6 +2451,31 @@ mod tests {
             args: vec!["--x".into()],
         };
         assert_eq!(adapter_line(&adapter), "/usr/bin/lldb-dap --x");
+    }
+
+    #[test]
+    fn the_stops_thread_stays_when_a_threads_answer_misses_it() {
+        // lldb-dap 21 on a test's breakpoint: the stop names the test's
+        // thread, the first `threads` answer lists the main one alone.
+        let mut s = DebugSession::new("x".into());
+        running(&mut s);
+        s.on_event(stopped(Some(7)));
+        let main = || Thread {
+            id: 5,
+            name: "probe".into(),
+        };
+        let e = s.on_response(Pending::Threads, Ok(Response::Threads(vec![main()])));
+        assert_eq!(s.current_thread, Some(7));
+        assert_eq!(e.asks, vec![Ask::Threads]);
+        // A later stop that names none, with that thread gone: the first.
+        s.on_event(Event::Continued {
+            thread_id: None,
+            all_threads: true,
+        });
+        s.on_event(stopped(None));
+        let e = s.on_response(Pending::Threads, Ok(Response::Threads(vec![main()])));
+        assert_eq!(s.current_thread, Some(5));
+        assert_eq!(e.asks, vec![Ask::StackTrace(5)]);
     }
 
     #[test]

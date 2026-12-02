@@ -533,6 +533,13 @@ pub mod metrics {
     pub const CODE_VISION_FONT: f32 = 10.2;
     pub const CODE_VISION_BASELINE: f32 = 15.5;
     pub const CODE_VISION_GAP: f32 = 12.;
+    /// The chars of an inlay hint's label before it is cut short with `…`
+    /// (estimate: the thirteenth pass shows one of 37 whole).
+    pub const INLAY_HINT_MAX_CHARS: usize = 60;
+    /// The inline rename's field (estimates: Fleet's was never shot): its
+    /// frame's line, and how far it is outside the name's cells.
+    pub const RENAME_BORDER: f32 = 1.;
+    pub const RENAME_OUTSET: f32 = 1.;
     /// `editor.renderWhitespace` "All": a space is a 1.5 px dot centred in
     /// its cell (the sixteenth pass's `wrap` scene: 480-481.5 x 87-88.5 in
     /// "short line", `editor.whitespaceIndicator`); WEEP drew `·`, 3 x 2.5.
@@ -1747,7 +1754,8 @@ pub struct Theme {
     /// M7, Smart Mode: the lightning button's states (`smartMode.*`), the
     /// completion popup's matched chars (`completion.match.*`), the active
     /// parameter (`parameterInfo.match.text`), and the rename boxes
-    /// (`editor.rename.current`'s border, `editor.rename.entries`' wash).
+    /// (`editor.rename.current`'s decoration as the field's border,
+    /// `editor.rename.entries`' wash).
     pub smart_mode_error: Hsla,
     pub smart_mode_loading: Hsla,
     pub completion_match_text: Hsla,

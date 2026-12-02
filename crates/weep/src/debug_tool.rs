@@ -1065,10 +1065,8 @@ impl DebugTool {
             Part::Threads => {
                 let (rows, selected) = self.frame_rows(cx);
                 match selected.and_then(|ix| rows.get(ix)) {
-                    Some(FrameRow::Thread { id, expanded, .. }) => {
-                        if *expanded {
-                            self.toggle_thread(*id, cx);
-                        }
+                    Some(FrameRow::Thread { id, expanded, .. }) if *expanded => {
+                        self.toggle_thread(*id, cx);
                     }
                     Some(FrameRow::Frame { depth: 1, .. }) => {
                         self.thread_cursor = self.session().and_then(|s| s.read(cx).current_thread);

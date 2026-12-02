@@ -2,14 +2,16 @@
 //! per-file status the Files tree colours (`editor.gitDiff.text.*`,
 //! `icon.background.*`, `docs/fleet-probe.md`, eighth pass), a file's
 //! changed lines for the gutter, its history and its blame, the index for
-//! the Git tool (stage, unstage, commit), push, pull and revert, and the
-//! line diff behind the Changed Files tab (ninth pass). Everything
+//! the Git tool (stage, unstage, commit), push, pull and revert, the line
+//! diff behind the Changed Files tab (ninth pass), and its single hunks
+//! staged, unstaged or reverted through `git apply` (`Repo::stage_hunk`). Everything
 //! shells out to the `git` on the path, as Fleet does
 //! (`git.discoverGitManually`); when there is no git, there is no repository
 //! and nothing is coloured.
 
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -54,8 +56,21 @@ impl Status {
 pub struct StatusEntry {
     pub path: PathBuf,
     pub status: Status,
+    /// The index holds a change of the file.
     pub staged: bool,
+    /// The work tree holds one the index does not (an untracked file too).
+    /// Both at once: a file with single hunks staged, or edited again.
+    pub unstaged: bool,
     pub old_path: Option<PathBuf>,
+}
+
+impl StatusEntry {
+    /// All of the file's change is in the index: its checkbox is checked,
+    /// and a click unstages it. With some of it staged the box shows the
+    /// file half staged, and a click stages the rest.
+    pub fn fully_staged(&self) -> bool {
+        self.staged && !self.unstaged
+    }
 }
 
 /// A repository found above a workspace folder.
@@ -79,6 +94,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
     }
     cmd
 }
+
+/// git's global option that takes the paths after `--` as names, not
+/// patterns: a file called `a*.rs` or `[x].txt` is that file alone.
+const LITERAL: &str = "--literal-pathspecs";
 
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = git_command(dir, args)
@@ -198,6 +217,7 @@ impl Repo {
         let out = git(
             &self.root,
             &[
+                LITERAL,
                 "diff",
                 "-U0",
                 "--no-color",
@@ -218,6 +238,7 @@ impl Repo {
     pub fn file_diff(&self, entry: &StatusEntry) -> Result<Vec<Hunk>> {
         let rel = self.relative(&entry.path);
         let mut args = vec![
+            LITERAL,
             "diff",
             "-U0",
             "--no-color",
@@ -588,7 +609,7 @@ impl Repo {
             Status::Added => {
                 git(
                     &self.root,
-                    &["rm", "--quiet", "--cached", "--force", "--", &rel],
+                    &[LITERAL, "rm", "--quiet", "--cached", "--force", "--", &rel],
                 )?;
                 trash_file(&entry.path)
             }
@@ -598,16 +619,23 @@ impl Repo {
                     .as_ref()
                     .map(|p| self.relative(p))
                     .ok_or_else(|| anyhow::anyhow!("a rename without its old path"))?;
-                git(&self.root, &["reset", "--quiet", "--", &old, &rel])?;
-                git(&self.root, &["checkout", "--quiet", "HEAD", "--", &old])?;
+                git(&self.root, &[LITERAL, "reset", "--quiet", "--", &old, &rel])?;
+                git(
+                    &self.root,
+                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &old],
+                )?;
                 if entry.path.exists() {
                     trash_file(&entry.path)?;
                 }
                 Ok(())
             }
             Status::Modified | Status::Deleted | Status::Conflict => {
-                let _ = git(&self.root, &["reset", "--quiet", "--", &rel]);
-                git(&self.root, &["checkout", "--quiet", "HEAD", "--", &rel]).map(|_| ())
+                let _ = git(&self.root, &[LITERAL, "reset", "--quiet", "--", &rel]);
+                git(
+                    &self.root,
+                    &[LITERAL, "checkout", "--quiet", "HEAD", "--", &rel],
+                )
+                .map(|_| ())
             }
             Status::Ignored => Ok(()),
         }
@@ -636,6 +664,440 @@ fn git_report(dir: &Path, args: &[&str]) -> Result<String> {
         Ok(text)
     } else {
         anyhow::bail!("git {}: {text}", args.join(" "))
+    }
+}
+
+/// `git <args>` with `input` on its standard input (`git apply -`).
+fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = git_command(dir, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("git {}", args.join(" ")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input)?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+// ---- single hunks: staging, unstaging and reverting one change ---------------------
+
+/// One file's part of a unified diff, kept byte for byte as git printed it
+/// (a CRLF line keeps its CR, `\ No newline at end of file` stays after its
+/// line), so that some of its hunks can be fed back to `git apply`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePatch {
+    /// The lines before the first hunk (`diff --git`, `index`, the modes,
+    /// `---`, `+++`), each with its newline.
+    pub header: Vec<Vec<u8>>,
+    pub hunks: Vec<PatchHunk>,
+}
+
+/// One `@@ -a,b +c,d @@` hunk and its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchHunk {
+    /// As git numbers them: 1-based starts, and for an empty side the line
+    /// before the change (0 at the top).
+    pub old_start: usize,
+    pub old_len: usize,
+    pub new_start: usize,
+    pub new_len: usize,
+    /// The body as git printed it, newlines included.
+    pub lines: Vec<Vec<u8>>,
+}
+
+/// Zero-based rows from git's numbering; an empty side is the empty range
+/// at the row the change sits before.
+fn zero_based(start: usize, len: usize) -> Range<usize> {
+    if len == 0 {
+        start..start
+    } else {
+        start - 1..start - 1 + len
+    }
+}
+
+impl PatchHunk {
+    /// The rows of the old side, zero-based.
+    pub fn old_rows(&self) -> Range<usize> {
+        zero_based(self.old_start, self.old_len)
+    }
+
+    /// The rows of the new side, zero-based.
+    pub fn new_rows(&self) -> Range<usize> {
+        zero_based(self.new_start, self.new_len)
+    }
+}
+
+/// Parses `@@ -a[,b] +c[,d] @@…` into (a, b, c, d).
+fn parse_hunk_header(line: &[u8]) -> Option<(usize, usize, usize, usize)> {
+    let text = std::str::from_utf8(line.strip_prefix(b"@@ -")?).ok()?;
+    let (old, rest) = text.split_once(" +")?;
+    let (new, _) = rest.split_once(" @@")?;
+    let range = |s: &str| -> Option<(usize, usize)> {
+        match s.split_once(',') {
+            Some((start, len)) => Some((start.parse().ok()?, len.parse().ok()?)),
+            None => Some((s.parse().ok()?, 1)),
+        }
+    };
+    let (a, b) = range(old)?;
+    let (c, d) = range(new)?;
+    Some((a, b, c, d))
+}
+
+/// Splits a unified diff into its files, each from its `diff --git` line.
+pub fn parse_patches(diff: &[u8]) -> Vec<FilePatch> {
+    let mut files: Vec<FilePatch> = Vec::new();
+    for line in diff.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            files.push(FilePatch {
+                header: vec![line.to_vec()],
+                hunks: Vec::new(),
+            });
+            continue;
+        }
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
+        if line.starts_with(b"@@ -") {
+            if let Some((old_start, old_len, new_start, new_len)) = parse_hunk_header(line) {
+                file.hunks.push(PatchHunk {
+                    old_start,
+                    old_len,
+                    new_start,
+                    new_len,
+                    lines: Vec::new(),
+                });
+                continue;
+            }
+        }
+        match file.hunks.last_mut() {
+            Some(hunk) => hunk.lines.push(line.to_vec()),
+            None => file.header.push(line.to_vec()),
+        }
+    }
+    files
+}
+
+/// A path as git quotes it in a patch header: always in double quotes, with
+/// C escapes for the quote, the backslash and control bytes and octal for
+/// every byte past ASCII (which `git apply` reads back), so that spaces,
+/// tabs and non-ASCII names survive.
+pub fn quote_path(path: &str) -> String {
+    let mut out = String::from("\"");
+    for &b in path.as_bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+impl FilePatch {
+    /// The patch creates the file (`new file mode`).
+    pub fn is_creation(&self) -> bool {
+        self.header.iter().any(|l| l.starts_with(b"new file mode"))
+    }
+
+    /// The patch deletes the file (`deleted file mode`).
+    pub fn is_deletion(&self) -> bool {
+        self.header
+            .iter()
+            .any(|l| l.starts_with(b"deleted file mode"))
+    }
+
+    /// A patch of only the hunks `keep` (indices, in order) for `git apply
+    /// --unidiff-zero`, its new sides renumbered as if the others were not
+    /// there. A creation or deletion (one hunk: the whole file) keeps git's
+    /// header; any other change gets a plain header on `path` (relative to
+    /// the work tree, `/`-separated), so a rename's or a mode change's hunk
+    /// applies as a change of content alone.
+    pub fn subset(&self, keep: &[usize], path: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        if self.is_creation() || self.is_deletion() {
+            for line in &self.header {
+                out.extend_from_slice(line);
+            }
+        } else {
+            let a = quote_path(&format!("a/{path}"));
+            let b = quote_path(&format!("b/{path}"));
+            out.extend_from_slice(format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n").as_bytes());
+        }
+        let mut delta: isize = 0;
+        for (ix, hunk) in self.hunks.iter().enumerate() {
+            if !keep.contains(&ix) {
+                continue;
+            }
+            let before = if hunk.old_len == 0 {
+                hunk.old_start
+            } else {
+                hunk.old_start - 1
+            };
+            let new_start = (before as isize + delta) as usize + usize::from(hunk.new_len > 0);
+            out.extend_from_slice(
+                format!(
+                    "@@ -{},{} +{},{} @@\n",
+                    hunk.old_start, hunk.old_len, new_start, hunk.new_len
+                )
+                .as_bytes(),
+            );
+            for line in &hunk.lines {
+                out.extend_from_slice(line);
+            }
+            if hunk.lines.last().is_some_and(|l| !l.ends_with(b"\n")) {
+                // The diff's last line came without one; `git apply` wants it.
+                out.push(b'\n');
+            }
+            delta += hunk.new_len as isize - hunk.old_len as isize;
+        }
+        out
+    }
+}
+
+/// One change the Changed Files tab shows: a run of changed rows between
+/// HEAD's text (`old`) and the work tree's (`new`), zero-based; an empty
+/// side is the empty range at the row the change sits before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+/// The changes of a line diff: each run of removed and added rows.
+pub fn changes_from_ops(ops: &[LineOp]) -> Vec<Change> {
+    let mut changes: Vec<Change> = Vec::new();
+    let (mut o, mut n) = (0, 0);
+    let mut open = false;
+    for op in ops {
+        match *op {
+            LineOp::Keep(a, b) => {
+                open = false;
+                o = a + 1;
+                n = b + 1;
+            }
+            LineOp::Remove(a) => {
+                if !open {
+                    changes.push(Change {
+                        old: a..a,
+                        new: n..n,
+                    });
+                    open = true;
+                }
+                if let Some(c) = changes.last_mut() {
+                    c.old.end = a + 1;
+                }
+                o = a + 1;
+            }
+            LineOp::Add(b) => {
+                if !open {
+                    changes.push(Change {
+                        old: o..o,
+                        new: b..b,
+                    });
+                    open = true;
+                }
+                if let Some(c) = changes.last_mut() {
+                    c.new.end = b + 1;
+                }
+                n = b + 1;
+            }
+        }
+    }
+    changes
+}
+
+/// Whether two row ranges meet: overlapping rows, or an empty range (a
+/// place between rows) at or inside the other's ends.
+pub fn ranges_touch(a: &Range<usize>, b: &Range<usize>) -> bool {
+    match (a.is_empty(), b.is_empty()) {
+        (false, false) => a.start < b.end && b.start < a.end,
+        (true, true) => a.start == b.start,
+        (true, false) => b.start <= a.start && a.start <= b.end,
+        (false, true) => a.start <= b.start && b.start <= a.end,
+    }
+}
+
+/// How much of a change the index holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staging {
+    Unstaged,
+    Staged,
+    /// Some of it is staged, some not.
+    Partly,
+}
+
+/// A changed file's two diffs against the index, at git's finest grain
+/// (`-U0`): HEAD to the index (what is staged) and the index to the work
+/// tree (what is not).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexDiff {
+    pub staged: Option<FilePatch>,
+    pub unstaged: Option<FilePatch>,
+    /// An untracked file: git diffs it against nothing, the whole file is
+    /// one unstaged change.
+    pub untracked: bool,
+}
+
+impl IndexDiff {
+    /// The staged hunks within `old` (HEAD's rows).
+    pub fn staged_in(&self, old: &Range<usize>) -> Vec<usize> {
+        hunks_touching(self.staged.as_ref(), |h| ranges_touch(&h.old_rows(), old))
+    }
+
+    /// The unstaged hunks within `new` (the work tree's rows).
+    pub fn unstaged_in(&self, new: &Range<usize>) -> Vec<usize> {
+        hunks_touching(self.unstaged.as_ref(), |h| ranges_touch(&h.new_rows(), new))
+    }
+
+    /// How much of `change` is staged; None when neither diff has a hunk
+    /// there (git paired the rows differently, or the file is binary).
+    pub fn staging(&self, change: &Change) -> Option<Staging> {
+        if self.untracked {
+            return Some(Staging::Unstaged);
+        }
+        let staged = !self.staged_in(&change.old).is_empty();
+        let unstaged = !self.unstaged_in(&change.new).is_empty();
+        match (staged, unstaged) {
+            (false, false) => None,
+            (true, false) => Some(Staging::Staged),
+            (false, true) => Some(Staging::Unstaged),
+            (true, true) => Some(Staging::Partly),
+        }
+    }
+}
+
+fn hunks_touching(patch: Option<&FilePatch>, touch: impl Fn(&PatchHunk) -> bool) -> Vec<usize> {
+    patch.map_or_else(Vec::new, |p| {
+        p.hunks
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| touch(h))
+            .map(|(ix, _)| ix)
+            .collect()
+    })
+}
+
+/// `git diff` for patches to apply: no colour, no external or textconv
+/// driver, git's own `a/` `b/` prefixes whatever the user's config says,
+/// paths taken literally.
+const PATCH_DIFF: [&str; 8] = [
+    LITERAL,
+    "diff",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+impl Repo {
+    /// The file's staged and unstaged hunks. A rename's staged side is
+    /// diffed from its old path, as the Changed Files tab shows it.
+    pub fn index_diff(&self, entry: &StatusEntry) -> Result<IndexDiff> {
+        if entry.status == Status::Untracked {
+            return Ok(IndexDiff {
+                untracked: true,
+                ..IndexDiff::default()
+            });
+        }
+        let rel = self.relative(&entry.path);
+        let old = entry.old_path.as_ref().map(|p| self.relative(p));
+        let mut args: Vec<&str> = PATCH_DIFF.to_vec();
+        args.push("--cached");
+        if old.is_some() {
+            args.push("-M");
+        }
+        args.extend(["--", &rel]);
+        if let Some(old) = &old {
+            args.push(old);
+        }
+        let staged = parse_patches(&git(&self.root, &args)?);
+        // Without the rename found, the old path's deletion comes too.
+        let staged = if staged.len() > 1 {
+            staged.into_iter().find(|p| !p.is_deletion())
+        } else {
+            staged.into_iter().next()
+        };
+        let mut args: Vec<&str> = PATCH_DIFF.to_vec();
+        args.extend(["--", &rel]);
+        let unstaged = parse_patches(&git(&self.root, &args)?).into_iter().next();
+        Ok(IndexDiff {
+            staged,
+            unstaged,
+            untracked: false,
+        })
+    }
+
+    /// Stages the unstaged hunks within `change` (`git apply --cached`); an
+    /// untracked file is added whole, as its one change is the file.
+    pub fn stage_hunk(&self, entry: &StatusEntry, change: &Change) -> Result<()> {
+        let diff = self.index_diff(entry)?;
+        if diff.untracked {
+            return self.stage(std::slice::from_ref(&entry.path));
+        }
+        let (Some(patch), keep) = (&diff.unstaged, diff.unstaged_in(&change.new)) else {
+            return Ok(());
+        };
+        self.apply_hunks(entry, patch, &keep, &["--cached"])
+    }
+
+    /// Takes the staged hunks within `change` out of the index (`git apply
+    /// --cached --reverse`); the work tree keeps them.
+    pub fn unstage_hunk(&self, entry: &StatusEntry, change: &Change) -> Result<()> {
+        let diff = self.index_diff(entry)?;
+        let (Some(patch), keep) = (&diff.staged, diff.staged_in(&change.old)) else {
+            return Ok(());
+        };
+        self.apply_hunks(entry, patch, &keep, &["--cached", "--reverse"])
+    }
+
+    /// Puts HEAD's rows back for `change`, in the index and the work tree:
+    /// its staged part is unstaged, then the whole is reversed on disk. A
+    /// new file is one change, so it is reverted whole ([`Repo::revert`]).
+    pub fn revert_hunk(&self, entry: &StatusEntry, change: &Change) -> Result<()> {
+        if matches!(entry.status, Status::Untracked | Status::Added) {
+            return self.revert(entry);
+        }
+        self.unstage_hunk(entry, change)?;
+        let diff = self.index_diff(entry)?;
+        let (Some(patch), keep) = (&diff.unstaged, diff.unstaged_in(&change.new)) else {
+            return Ok(());
+        };
+        self.apply_hunks(entry, patch, &keep, &["--reverse"])
+    }
+
+    fn apply_hunks(
+        &self,
+        entry: &StatusEntry,
+        patch: &FilePatch,
+        keep: &[usize],
+        flags: &[&str],
+    ) -> Result<()> {
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let bytes = patch.subset(keep, &self.relative(&entry.path));
+        let mut args = vec!["apply", "--unidiff-zero", "--whitespace=nowarn"];
+        args.extend_from_slice(flags);
+        args.push("-");
+        git_stdin(&self.root, &args, &bytes)
     }
 }
 
@@ -907,10 +1369,13 @@ pub fn parse_status_entries(out: &[u8], root: &Path) -> Vec<StatusEntry> {
         if let Some(status) = Status::from_xy(x, y) {
             // Staged: the index column holds a change (not `?` or `!`).
             let staged = !matches!(x, b' ' | b'?' | b'!');
+            // The work tree column likewise (`?` is an untracked file).
+            let unstaged = !matches!(y, b' ' | b'!');
             entries.push(StatusEntry {
                 path: root.join(path),
                 status,
                 staged,
+                unstaged,
                 old_path,
             });
         }
@@ -931,7 +1396,7 @@ impl Repo {
     /// `git add` on the paths (the Git tool's checkboxes).
     pub fn stage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec!["add", "--"];
+        let mut args = vec![LITERAL, "add", "--"];
         args.extend(rels.iter().map(String::as_str));
         git(&self.root, &args).map(|_| ())
     }
@@ -939,7 +1404,7 @@ impl Repo {
     /// `git reset` on the paths.
     pub fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
         let rels: Vec<String> = paths.iter().map(|p| self.relative(p)).collect();
-        let mut args = vec!["reset", "--quiet", "--"];
+        let mut args = vec![LITERAL, "reset", "--quiet", "--"];
         args.extend(rels.iter().map(String::as_str));
         git(&self.root, &args).map(|_| ())
     }
@@ -1023,6 +1488,24 @@ mod tests {
                 .unwrap()
                 .staged
         );
+    }
+
+    #[test]
+    fn a_file_half_staged_is_neither_checked_nor_empty() {
+        // A single hunk staged, then the rest; an untracked file; a file
+        // staged whole; one with nothing staged.
+        let out = b"MM part.txt\0?? new.txt\0M  all.txt\0 M none.txt\0AM added.txt\0";
+        let root = Path::new("/w");
+        let entries = parse_status_entries(out, root);
+        let of = |name: &str| {
+            let e = entries.iter().find(|e| e.path == root.join(name)).unwrap();
+            (e.staged, e.unstaged, e.fully_staged())
+        };
+        assert_eq!(of("part.txt"), (true, true, false));
+        assert_eq!(of("added.txt"), (true, true, false));
+        assert_eq!(of("new.txt"), (false, true, false));
+        assert_eq!(of("all.txt"), (true, false, true));
+        assert_eq!(of("none.txt"), (false, true, false));
     }
 
     #[test]
@@ -1207,6 +1690,162 @@ mod tests {
         assert_eq!((o, n), (old.len(), new.len()));
     }
 
+    /// git's `-U0` output for a file with a space and an `é` in its name:
+    /// two hunks, the second at the end with no final newline, and a CRLF line.
+    const TWO_HUNKS: &[u8] = b"diff --git \"a/sp ace \\303\\251.txt\" \"b/sp ace \\303\\251.txt\"\nindex 422c2b7..36ef1ba 100644\n--- \"a/sp ace \\303\\251.txt\"\t\n+++ \"b/sp ace \\303\\251.txt\"\t\n@@ -2 +2 @@ a\n-b\r\n+B\r\n@@ -5,0 +6,2 @@ d\n+x\n+y\n@@ -9,2 +11 @@ g\n-h\n-i\n\\ No newline at end of file\n+I\n\\ No newline at end of file\n";
+
+    #[test]
+    fn parses_patches() {
+        let files = parse_patches(TWO_HUNKS);
+        assert_eq!(files.len(), 1);
+        let file = &files[0];
+        assert_eq!(file.header.len(), 4);
+        assert!(!file.is_creation() && !file.is_deletion());
+        assert_eq!(file.hunks.len(), 3);
+        assert_eq!(
+            (file.hunks[0].old_start, file.hunks[0].old_len),
+            (2, 1),
+            "a missing count is one"
+        );
+        assert_eq!(
+            file.hunks[0].lines,
+            vec![b"-b\r\n".to_vec(), b"+B\r\n".to_vec()]
+        );
+        assert_eq!(file.hunks[1].old_rows(), 5..5, "an insertion after row 5");
+        assert_eq!(file.hunks[1].new_rows(), 5..7);
+        assert_eq!(file.hunks[2].old_rows(), 8..10);
+        assert_eq!(file.hunks[2].lines.len(), 5, "the markers stay in the body");
+
+        let two = b"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..8ba3a16\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+n\ndiff --git a/y b/y\ndeleted file mode 100644\nindex 8ba3a16..0000000\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-n\n";
+        let files = parse_patches(two);
+        assert_eq!(files.len(), 2);
+        assert!(files[0].is_creation());
+        assert_eq!(files[0].hunks[0].old_rows(), 0..0);
+        assert!(files[1].is_deletion());
+        assert_eq!(files[1].hunks[0].new_rows(), 0..0);
+        assert!(parse_patches(b"").is_empty());
+    }
+
+    #[test]
+    fn builds_a_patch_of_some_hunks() {
+        let file = &parse_patches(TWO_HUNKS)[0];
+        // Without the insertion before it, the last hunk's new side starts
+        // two rows sooner.
+        let patch = file.subset(&[0, 2], "sp ace é.txt");
+        assert_eq!(
+            String::from_utf8(patch).unwrap(),
+            "diff --git \"a/sp ace \\303\\251.txt\" \"b/sp ace \\303\\251.txt\"\n\
+             --- \"a/sp ace \\303\\251.txt\"\n\
+             +++ \"b/sp ace \\303\\251.txt\"\n\
+             @@ -2,1 +2,1 @@\n-b\r\n+B\r\n\
+             @@ -9,2 +9,1 @@\n-h\n-i\n\\ No newline at end of file\n+I\n\\ No newline at end of file\n"
+        );
+        let patch = String::from_utf8(file.subset(&[1], "f")).unwrap();
+        assert!(patch.ends_with("@@ -5,0 +6,2 @@\n+x\n+y\n"), "{patch}");
+        // A deletion's new side is the row before, shifted the same way.
+        let del = &parse_patches(
+            b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,3 @@\n+a\n+b\n+c\n@@ -4 +6,0 @@\n-d\n",
+        )[0];
+        let patch = String::from_utf8(del.subset(&[1], "f")).unwrap();
+        assert!(patch.ends_with("@@ -4,1 +3,0 @@\n-d\n"), "{patch}");
+        // A creation keeps git's header.
+        let new = &parse_patches(
+            b"diff --git a/x b/x\nnew file mode 100755\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+n",
+        )[0];
+        assert_eq!(
+            String::from_utf8(new.subset(&[0], "x")).unwrap(),
+            "diff --git a/x b/x\nnew file mode 100755\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,1 @@\n+n\n"
+        );
+    }
+
+    #[test]
+    fn quotes_paths() {
+        assert_eq!(quote_path("a/b c.rs"), "\"a/b c.rs\"");
+        assert_eq!(quote_path("a/\"q\"\\\t"), "\"a/\\\"q\\\"\\\\\\t\"");
+        assert_eq!(quote_path("é"), "\"\\303\\251\"");
+    }
+
+    #[test]
+    fn finds_changes_and_their_staging() {
+        // old: a b c d e; new: a x c y z e
+        let ops = vec![
+            LineOp::Keep(0, 0),
+            LineOp::Remove(1),
+            LineOp::Add(1),
+            LineOp::Keep(2, 2),
+            LineOp::Remove(3),
+            LineOp::Add(3),
+            LineOp::Add(4),
+            LineOp::Keep(4, 5),
+            LineOp::Add(6),
+        ];
+        let changes = changes_from_ops(&ops);
+        assert_eq!(
+            changes,
+            vec![
+                Change {
+                    old: 1..2,
+                    new: 1..2
+                },
+                Change {
+                    old: 3..4,
+                    new: 3..5
+                },
+                Change {
+                    old: 5..5,
+                    new: 6..7
+                },
+            ]
+        );
+        assert_eq!(
+            changes_from_ops(&[LineOp::Keep(0, 0), LineOp::Remove(1)]),
+            vec![Change {
+                old: 1..2,
+                new: 1..1
+            }]
+        );
+        assert!(ranges_touch(&(1..3), &(2..4)));
+        assert!(!ranges_touch(&(1..3), &(3..4)));
+        assert!(ranges_touch(&(3..3), &(1..3)), "a place at the end");
+        assert!(ranges_touch(&(1..3), &(1..1)), "a place at the start");
+        assert!(!ranges_touch(&(4..4), &(1..3)));
+        assert!(ranges_touch(&(2..2), &(2..2)));
+        assert!(!ranges_touch(&(2..2), &(3..3)));
+
+        let hunk = |old_start, old_len, new_start, new_len| PatchHunk {
+            old_start,
+            old_len,
+            new_start,
+            new_len,
+            lines: Vec::new(),
+        };
+        let patch = |hunks| FilePatch {
+            header: Vec::new(),
+            hunks,
+        };
+        // HEAD→index changed row 2 (1-based); index→work tree rows 4–5 and 7.
+        let diff = IndexDiff {
+            staged: Some(patch(vec![hunk(2, 1, 2, 1)])),
+            unstaged: Some(patch(vec![hunk(4, 1, 4, 2), hunk(5, 0, 7, 1)])),
+            untracked: false,
+        };
+        assert_eq!(diff.staging(&changes[0]), Some(Staging::Staged));
+        assert_eq!(diff.staging(&changes[1]), Some(Staging::Unstaged));
+        assert_eq!(diff.unstaged_in(&changes[1].new), vec![0]);
+        assert_eq!(diff.staging(&changes[2]), Some(Staging::Unstaged));
+        let both = IndexDiff {
+            staged: Some(patch(vec![hunk(4, 1, 4, 1)])),
+            ..diff.clone()
+        };
+        assert_eq!(both.staging(&changes[1]), Some(Staging::Partly));
+        assert_eq!(IndexDiff::default().staging(&changes[0]), None);
+        let untracked = IndexDiff {
+            untracked: true,
+            ..IndexDiff::default()
+        };
+        assert_eq!(untracked.staging(&changes[0]), Some(Staging::Unstaged));
+    }
+
     #[test]
     fn parses_ahead_behind() {
         assert_eq!(
@@ -1354,5 +1993,336 @@ mod tests {
                 behind: 1
             })
         );
+    }
+
+    /// A temp repository with one commit of `files`, for the hunk tests.
+    struct TestRepo {
+        _dir: tempfile::TempDir,
+        repo: Repo,
+    }
+
+    impl TestRepo {
+        fn new(files: &[(&str, &str)]) -> Option<TestRepo> {
+            if Command::new("git").arg("--version").output().is_err() {
+                return None;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let repo = Repo {
+                root: dir.path().to_path_buf(),
+            };
+            let t = TestRepo { _dir: dir, repo };
+            t.git(&["init", "-q", "-b", "trunk"]);
+            t.git(&["config", "user.email", "weep@example.com"]);
+            t.git(&["config", "user.name", "WEEP"]);
+            t.git(&["config", "core.autocrlf", "false"]);
+            for (name, text) in files {
+                t.write(name, text);
+            }
+            t.git(&["add", "-A"]);
+            t.git(&["commit", "-q", "-m", "one"]);
+            Some(t)
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&self.repo.root)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            let path = self.repo.root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.repo.root.join(name)).unwrap()
+        }
+
+        /// The index's text of `name`.
+        fn index(&self, name: &str) -> String {
+            self.git(&["show", &format!(":{name}")])
+        }
+
+        fn entry(&self, name: &str) -> StatusEntry {
+            let path = self.repo.root.join(name);
+            self.repo
+                .status_entries()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.path == path)
+                .unwrap_or_else(|| panic!("{name} has no status"))
+        }
+
+        /// The changes the Changed Files tab shows for `name`, paired as it
+        /// pairs them: git's hunks against HEAD, else WEEP's own diff.
+        fn changes(&self, name: &str) -> (StatusEntry, Vec<Change>) {
+            let entry = self.entry(name);
+            let repo = &self.repo;
+            let old = match entry.status {
+                Status::Untracked | Status::Added => None,
+                Status::Renamed => entry.old_path.as_deref().and_then(|p| repo.head_text(p)),
+                _ => repo.head_text(&entry.path),
+            };
+            let new = std::fs::read_to_string(&entry.path).ok();
+            let lines = |t: Option<String>| -> Vec<String> {
+                t.unwrap_or_default()
+                    .split_inclusive('\n')
+                    .map(|l| l.trim_end_matches('\n').trim_end_matches('\r').to_string())
+                    .collect()
+            };
+            let (old, new) = (lines(old), lines(new));
+            let ops = repo
+                .file_diff(&entry)
+                .ok()
+                .and_then(|h| ops_from_hunks(&h, old.len(), new.len()))
+                .unwrap_or_else(|| diff_lines(&old, &new));
+            (entry, changes_from_ops(&ops))
+        }
+
+        fn staging(&self, name: &str) -> Vec<Option<Staging>> {
+            let (entry, changes) = self.changes(name);
+            let diff = self.repo.index_diff(&entry).unwrap();
+            changes.iter().map(|c| diff.staging(c)).collect()
+        }
+    }
+
+    const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+    #[test]
+    fn stages_unstages_and_reverts_one_hunk() {
+        let Some(t) = TestRepo::new(&[("f.txt", TEN)]) else {
+            return;
+        };
+        let repo = &t.repo;
+        t.write("f.txt", "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\nnine\n9\n10\n");
+        let (entry, changes) = t.changes("f.txt");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            t.staging("f.txt"),
+            vec![Some(Staging::Unstaged), Some(Staging::Unstaged)]
+        );
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(
+            t.index("f.txt"),
+            "1\n2\n3\n4\n5\n6\n7\nEIGHT\nnine\n9\n10\n"
+        );
+        assert_eq!(
+            t.staging("f.txt"),
+            vec![Some(Staging::Unstaged), Some(Staging::Staged)]
+        );
+        // The staged hunk changed again on disk: partly staged, then whole.
+        t.write("f.txt", "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n");
+        assert_eq!(
+            t.staging("f.txt"),
+            vec![Some(Staging::Unstaged), Some(Staging::Partly)]
+        );
+        let (entry, changes) = t.changes("f.txt");
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(
+            t.index("f.txt"),
+            "1\n2\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n"
+        );
+        // Unstaging it gives HEAD's rows back to the index, not the disk.
+        let (entry, changes) = t.changes("f.txt");
+        repo.unstage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("f.txt"), TEN);
+        assert_eq!(
+            t.read("f.txt"),
+            "1\nTWO\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n"
+        );
+        // Reverting the first while it is partly staged clears both sides.
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        t.write("f.txt", "1\nTWO!\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n");
+        let (entry, changes) = t.changes("f.txt");
+        assert_eq!(
+            repo.index_diff(&entry).unwrap().staging(&changes[0]),
+            Some(Staging::Partly)
+        );
+        repo.revert_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.read("f.txt"), "1\n2\n3\n4\n5\n6\n7\nEIGHT\nNINE\n9\n10\n");
+        assert_eq!(t.index("f.txt"), TEN);
+        assert_eq!(t.staging("f.txt"), vec![Some(Staging::Unstaged)]);
+    }
+
+    #[test]
+    fn stages_hunks_at_the_ends_of_files() {
+        let Some(t) = TestRepo::new(&[("open.txt", "a\nb"), ("closed.txt", "a\nb\nc\n")]) else {
+            return;
+        };
+        let repo = &t.repo;
+        // A file with no final newline gains a line at its end and one at the top.
+        t.write("open.txt", "top\na\nB\nc");
+        let (entry, changes) = t.changes("open.txt");
+        assert_eq!(changes.len(), 2);
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("open.txt"), "a\nB\nc");
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("open.txt"), "top\na\nB\nc");
+        repo.unstage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("open.txt"), "top\na\nb");
+        // A file loses its final newline, and its first line.
+        t.write("closed.txt", "b\nc");
+        let (entry, changes) = t.changes("closed.txt");
+        assert_eq!(changes.len(), 2);
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("closed.txt"), "a\nb\nc");
+        repo.revert_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.read("closed.txt"), "a\nb\nc");
+    }
+
+    #[test]
+    fn stages_hunks_of_crlf_files_and_odd_names() {
+        let name = "dir é/sp ace \"q\".txt";
+        let Some(t) = TestRepo::new(&[("crlf.txt", "a\r\nb\r\nc\r\nd\r\n"), (name, TEN)]) else {
+            return;
+        };
+        let repo = &t.repo;
+        t.write("crlf.txt", "A\r\nb\r\nc\r\nD\r\n");
+        let (entry, changes) = t.changes("crlf.txt");
+        assert_eq!(changes.len(), 2);
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("crlf.txt"), "a\r\nb\r\nc\r\nD\r\n");
+        repo.revert_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.read("crlf.txt"), "a\r\nb\r\nc\r\nD\r\n");
+
+        t.write(name, "1\n2\nthree\n4\n5\n6\n7\n8\nnine\n10\n");
+        let (entry, changes) = t.changes(name);
+        assert_eq!(changes.len(), 2);
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index(name), "1\n2\nthree\n4\n5\n6\n7\n8\n9\n10\n");
+        repo.unstage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index(name), TEN);
+
+        // `core.autocrlf`: the index holds LF, the disk CRLF; git's diffs and
+        // `git apply` convert between them.
+        t.git(&["config", "core.autocrlf", "true"]);
+        t.write("auto.txt", "a\r\nb\r\nc\r\nd\r\n");
+        t.git(&["add", "auto.txt"]);
+        t.git(&["commit", "-q", "-m", "auto"]);
+        assert_eq!(t.index("auto.txt"), "a\nb\nc\nd\n");
+        t.write("auto.txt", "A\r\nb\r\nc\r\nD\r\n");
+        let (entry, changes) = t.changes("auto.txt");
+        assert_eq!(changes.len(), 2);
+        repo.stage_hunk(&entry, &changes[1]).unwrap();
+        assert_eq!(t.index("auto.txt"), "a\nb\nc\nD\n");
+        repo.revert_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.read("auto.txt"), "a\r\nb\r\nc\r\nD\r\n");
+    }
+
+    /// Names git would read as patterns: `[ab].txt` matches `a.txt`, `[rs].md`
+    /// `r.md` (no `*` or `?`: Windows forbids them in names). Each call
+    /// touches the one file named.
+    #[test]
+    fn takes_paths_literally() {
+        let Some(t) = TestRepo::new(&[
+            ("[ab].txt", "x\n"),
+            ("a.txt", "a\n"),
+            ("[rs].md", "s\n"),
+            ("r.md", "r\n"),
+        ]) else {
+            return;
+        };
+        let repo = &t.repo;
+        for (name, text) in [
+            ("[ab].txt", "X\n"),
+            ("a.txt", "A\n"),
+            ("[rs].md", "S\n"),
+            ("r.md", "R\n"),
+        ] {
+            t.write(name, text);
+        }
+        let staged = |name: &str| t.entry(name).staged;
+        repo.stage(&[repo.root.join("[ab].txt"), repo.root.join("[rs].md")])
+            .unwrap();
+        assert!(staged("[ab].txt") && staged("[rs].md"));
+        assert!(!staged("a.txt") && !staged("r.md"));
+        repo.stage(&[repo.root.join("a.txt"), repo.root.join("r.md")])
+            .unwrap();
+        repo.unstage(&[repo.root.join("[ab].txt"), repo.root.join("[rs].md")])
+            .unwrap();
+        assert!(!staged("[ab].txt") && !staged("[rs].md"));
+        assert!(staged("a.txt") && staged("r.md"));
+        let hunks = repo.file_diff(&t.entry("[ab].txt")).unwrap();
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old, vec!["x".to_string()]);
+        assert_eq!(
+            repo.line_status(&repo.root.join("[rs].md")).unwrap().len(),
+            1
+        );
+        repo.revert(&t.entry("[ab].txt")).unwrap();
+        repo.revert(&t.entry("[rs].md")).unwrap();
+        assert_eq!(t.read("[ab].txt"), "x\n");
+        assert_eq!(t.read("[rs].md"), "s\n");
+        assert_eq!(t.read("a.txt"), "A\n", "the pattern's match is untouched");
+        assert_eq!(t.read("r.md"), "R\n");
+        assert!(staged("a.txt") && staged("r.md"));
+        // One change of a pattern-named file.
+        t.write("[ab].txt", "x\ny\n");
+        let (entry, changes) = t.changes("[ab].txt");
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("[ab].txt"), "x\ny\n");
+        assert_eq!(t.index("a.txt"), "A\n");
+    }
+
+    #[test]
+    fn stages_new_deleted_and_renamed_files_by_hunk() {
+        let Some(t) = TestRepo::new(&[("gone.txt", "g\n"), ("old.txt", TEN)]) else {
+            return;
+        };
+        let repo = &t.repo;
+        // Untracked: its one change is the file.
+        t.write("new.txt", "n\n");
+        let (entry, changes) = t.changes("new.txt");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(t.staging("new.txt"), vec![Some(Staging::Unstaged)]);
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        let (entry, changes) = t.changes("new.txt");
+        assert_eq!(entry.status, Status::Added);
+        assert_eq!(t.staging("new.txt"), vec![Some(Staging::Staged)]);
+        repo.unstage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.entry("new.txt").status, Status::Untracked);
+
+        // Deleted on disk: staged, unstaged, reverted.
+        std::fs::remove_file(repo.root.join("gone.txt")).unwrap();
+        let (entry, changes) = t.changes("gone.txt");
+        assert_eq!(changes.len(), 1);
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert!(t.entry("gone.txt").staged);
+        assert_eq!(t.git(&["ls-files", "gone.txt"]), "");
+        let (entry, changes) = t.changes("gone.txt");
+        repo.unstage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("gone.txt"), "g\n");
+        repo.revert_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.read("gone.txt"), "g\n");
+        assert!(!repo
+            .status()
+            .unwrap()
+            .contains_key(&repo.root.join("gone.txt")));
+
+        // Renamed with a staged edit: the edit comes out, the rename stays.
+        t.git(&["mv", "old.txt", "moved.txt"]);
+        t.write("moved.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
+        t.git(&["add", "moved.txt"]);
+        let (entry, changes) = t.changes("moved.txt");
+        assert_eq!(entry.status, Status::Renamed);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(t.staging("moved.txt"), vec![Some(Staging::Staged)]);
+        repo.unstage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("moved.txt"), TEN);
+        assert_eq!(t.entry("moved.txt").status, Status::Renamed);
+        assert_eq!(t.staging("moved.txt"), vec![Some(Staging::Unstaged)]);
+        let (entry, changes) = t.changes("moved.txt");
+        repo.stage_hunk(&entry, &changes[0]).unwrap();
+        assert_eq!(t.index("moved.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
     }
 }

@@ -13,25 +13,36 @@
 //! - `position`: LSP positions (UTF-8, UTF-16 or UTF-32 columns, as the
 //!   server negotiated) against WEEP's char offsets.
 //! - `edits`: text edits and workspace edits as char-range replacements.
+//! - `stale`: the versions sent, and whether an edit still fits a file.
+//! - `sync`: the change `didChange` sends, a range where the server takes one.
 //! - `snippet`: an LSP snippet as plain text with the first tabstop.
 //! - `semantic`: semantic tokens decoded and mapped onto Fleet's
 //!   `textAttributes` keys.
 //! - `servers`: which server runs for which language, and where it is.
 //! - `markup`: Markdown from hovers and documentation as plain lines.
 //! - `lens`: code lenses as Fleet's code vision rows (runnables left out).
+//! - `inlay`: inlay hints as labels at char offsets.
+//! - `runnables`: rust-analyzer's runnables, the gutter's run icons.
 
 pub mod client;
 pub mod edits;
+pub mod inlay;
 pub mod lens;
 pub mod markup;
 pub mod position;
+pub mod runnables;
 pub mod semantic;
 pub mod servers;
 pub mod snippet;
+pub mod stale;
+pub mod sync;
 pub mod transport;
 
 pub use client::{Client, Event, MessageLevel, RequestId, ResponseError};
-pub use edits::{apply, changes, workspace_edit_files, FileEdits, TextChange};
+pub use edits::{
+    apply, changes, has_file_operations, position_of, rewrite_files, workspace_edit_files,
+    FileEdits, Rewrite, TextChange,
+};
 pub use lsp_types;
 pub use position::{column_from_lsp, column_to_lsp, Encoding};
 pub use servers::{language_id, ServerCommand};

@@ -1,4 +1,4 @@
-//! Small prompt popups under the toolbar: a field (`goto/line`, `new-file`,
+//! Small prompt popups under the toolbar: a field (`new-file`,
 //! `files/rename`) or a list (`editor/change-line-endings`,
 //! `editor/paste-from-history`). Painted from `popup.*`, `inputField.*` and
 //! `listItem.*`. Fleet's Goto popup is batch 6 of the probe plan; until it
@@ -26,8 +26,6 @@ pub const PROMPT_MAX_ROWS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
-    /// "Line:Column" into the active editor.
-    GotoLine,
     /// A file name, created under `dir` and opened.
     NewFile { dir: PathBuf },
     /// A new name for `path`.
@@ -38,29 +36,23 @@ pub enum PromptKind {
     LineEndings,
     /// One of the recent clipboard texts, pasted into the active editor.
     PasteHistory,
-    /// M7: a new name for the symbol at the caret (`rename`), through the
-    /// language server.
-    RenameSymbol,
 }
 
 impl PromptKind {
     fn title(&self) -> &'static str {
         match self {
-            PromptKind::GotoLine => "Go to Line:Column",
             PromptKind::NewFile { .. } => "New File",
             PromptKind::Rename { .. } => "Rename",
             PromptKind::NewFolder { .. } => "New Folder",
             PromptKind::LineEndings => "Line Endings",
             PromptKind::PasteHistory => "Paste from History",
-            PromptKind::RenameSymbol => "Rename",
         }
     }
 
     fn placeholder(&self) -> &'static str {
         match self {
-            PromptKind::GotoLine => "Line:Column",
             PromptKind::NewFile { .. } => "File name",
-            PromptKind::Rename { .. } | PromptKind::RenameSymbol => "New name",
+            PromptKind::Rename { .. } => "New name",
             PromptKind::NewFolder { .. } => "Folder name",
             _ => "",
         }
@@ -69,11 +61,7 @@ impl PromptKind {
     fn has_field(&self) -> bool {
         matches!(
             self,
-            PromptKind::GotoLine
-                | PromptKind::NewFile { .. }
-                | PromptKind::Rename { .. }
-                | PromptKind::NewFolder { .. }
-                | PromptKind::RenameSymbol
+            PromptKind::NewFile { .. } | PromptKind::Rename { .. } | PromptKind::NewFolder { .. }
         )
     }
 }
@@ -139,13 +127,6 @@ impl Prompt {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
-        }
-    }
-
-    /// Selects the field's whole text (`rename.selectOnRename`).
-    pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(input) = &self.input {
-            input.update(cx, |i, cx| i.select_all(cx));
         }
     }
 

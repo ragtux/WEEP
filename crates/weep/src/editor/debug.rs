@@ -252,7 +252,7 @@ impl EditorView {
         if x < px(0.) {
             return None;
         }
-        let col = (x / self.space_px.max(px(1.))).floor() as usize;
+        let col = self.column_under(row, x)?;
         let doc = self.document.read(cx);
         if row >= doc.buffer.line_count() {
             return None;
@@ -275,15 +275,10 @@ impl EditorView {
         let offset = offset.min(doc.buffer.len_chars());
         let at = doc.buffer.offset_to_point(offset);
         let theme = cx.global::<Theme>();
-        let seg = self.map.segment_of(at.row, at.column);
-        let range = self.map.segment_range(&doc.buffer, at.row, seg);
-        let text = doc.buffer.line(at.row);
-        let seg_text = &text[byte_of_col(&text, range.start)..byte_of_col(&text, range.end)];
-        let line = DisplayLine::with_start_column(seg_text, range.start, doc.buffer.indent.width);
+        let (line, col) = self.map.display_line_at(&doc.buffer, at);
         let shaped =
             shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
-        let col = at.column.saturating_sub(range.start);
-        let x = shaped.x_for_index(line.display_byte_for_char(col));
+        let x = shaped.x_for_index(line.display_range(col, col).start);
         let d = self.map.display_row(at.row, at.column);
         Bounds::new(
             point(

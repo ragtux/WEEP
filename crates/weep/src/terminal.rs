@@ -2,14 +2,19 @@
 //! from `weep-terminal`'s grid at `terminal.fontSize` × `terminal.lineSpacing`
 //! with the theme's `terminal.ansiColors.*` keys, and Fleet's actions on it
 //! (`terminal/copy`, `terminal/paste`, `select-all-terminal`, `terminal/clear`).
+//! `find` on a focused terminal opens the editor's find bar over it
+//! (`FindBar::detached`): the query searches the screen and the scrollback
+//! through `weep_terminal`, the matches are painted as the editor's are.
 //! Batch 9 (`docs/probe-plan.md`) has not run against Fleet: the grid's
 //! inset, the caret, the selection colour and the scroll-to-bottom button are
 //! estimates, marked in `theme.rs::metrics`.
 
 use crate::actions::{
-    GotoEverything, SelectAllTerminal, TerminalClear, TerminalCopy, TerminalPaste,
+    Find, GotoEverything, NextOccurrence, PrevOccurrence, SelectAllTerminal, TerminalClear,
+    TerminalCopy, TerminalPaste,
 };
 use crate::assets::icon;
+use crate::find::{FindBar, FindBarEvent};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
@@ -29,7 +34,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use weep_settings::CaretShape;
 use weep_terminal::keys::{self, KeyModes};
-use weep_terminal::{Color, CursorShape, Profile, SelectionKind, Size, Snapshot, Terminal};
+use weep_terminal::{
+    Color, Cover, CursorShape, Profile, SearchOptions, SelectionKind, Size, Snapshot, Terminal,
+};
 
 #[derive(Clone, Debug)]
 pub enum TerminalEvent {
@@ -61,6 +68,8 @@ pub struct TerminalView {
     options: (usize, CursorShape),
     /// The shell's exit is reported once.
     exit_reported: bool,
+    /// The find bar (`find` while the terminal has the focus).
+    find: Entity<FindBar>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -125,6 +134,8 @@ impl TerminalView {
         if let Some(e) = &error {
             eprintln!("weep: terminal: {e}");
         }
+        let find = cx.new(FindBar::detached);
+        cx.subscribe(&find, Self::on_find_event).detach();
         let view = TerminalView {
             terminal,
             error,
@@ -138,6 +149,7 @@ impl TerminalView {
             was_focused: false,
             options,
             exit_reported: false,
+            find,
         };
         view.listen(rx, cx);
         view
@@ -159,9 +171,7 @@ impl TerminalView {
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
-        if terminal.pump() {
-            cx.notify();
-        }
+        let changed = terminal.pump();
         if terminal.take_output() && self.scrolled_back {
             self.fresh_output = true;
         }
@@ -169,7 +179,16 @@ impl TerminalView {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         terminal.take_bells();
-        if terminal.exited.is_some() && !self.exit_reported {
+        let searching = terminal.search_status().is_some();
+        let exited = terminal.exited.is_some();
+        if changed {
+            // The grid moved under the search: the counter follows.
+            if searching {
+                self.report_search(None, cx);
+            }
+            cx.notify();
+        }
+        if exited && !self.exit_reported {
             self.exit_reported = true;
             cx.emit(TerminalEvent::Exited);
         }
@@ -202,6 +221,7 @@ impl TerminalView {
     /// The element laid the grid out: the shell follows the island's size.
     fn laid_out(
         &mut self,
+        bounds: Bounds<Pixels>,
         origin: Point<Pixels>,
         cell: (Pixels, Pixels),
         cols: usize,
@@ -210,6 +230,14 @@ impl TerminalView {
     ) {
         self.origin = origin;
         self.cell = cell;
+        // Fleet's bar lies over the grid's top-right corner (the tui
+        // skin's is under the grid): a step keeps the match clear of it.
+        let fleet_bar = Skin::current(cx) != Skin::Tui && self.find.read(cx).is_open();
+        let cover = if fleet_bar {
+            find_bar_cover(bounds, origin, cell, cx.global::<Metrics>())
+        } else {
+            Cover::default()
+        };
         let settings = &cx.global::<AppSettings>().settings;
         let options = (settings.terminal_line_capacity(), caret_shape(settings));
         if let Some(terminal) = self.terminal.as_mut() {
@@ -217,6 +245,7 @@ impl TerminalView {
                 self.options = options;
                 terminal.set_options(options.0, options.1);
             }
+            terminal.set_search_cover(cover);
             terminal.resize(Size {
                 cols: cols.max(2),
                 rows: rows.max(1),
@@ -413,8 +442,11 @@ impl TerminalView {
     }
 
     pub fn clear(&mut self, _: &TerminalClear, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(terminal) = &self.terminal {
+        if let Some(terminal) = self.terminal.as_mut() {
             terminal.clear();
+            if terminal.search_status().is_some() {
+                self.report_search(None, cx);
+            }
             cx.notify();
         }
     }
@@ -445,6 +477,89 @@ impl TerminalView {
 
     pub fn has_selection(&self) -> bool {
         self.terminal.as_ref().is_some_and(Terminal::has_selection)
+    }
+
+    /// `find`: the bar opens over the terminal, seeded with the selection
+    /// when it is on one line and `editor.useSelectionForSearch` (the
+    /// editor's setting; Fleet's terminal has none of its own).
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let use_selection = cx
+            .global::<AppSettings>()
+            .settings
+            .editor_use_selection_for_search();
+        let seed = self
+            .terminal
+            .as_ref()
+            .and_then(Terminal::selection_text)
+            .filter(|t| use_selection && !t.contains('\n'));
+        self.find
+            .update(cx, |bar, cx| bar.show_detached(seed, window, cx));
+    }
+
+    /// `next-occurrence` / `prev-occurrence` step through the bar's matches.
+    fn next_occurrence(&mut self, _: &NextOccurrence, _: &mut Window, cx: &mut Context<Self>) {
+        self.find.update(cx, |bar, cx| bar.next(cx));
+    }
+
+    fn prev_occurrence(&mut self, _: &PrevOccurrence, _: &mut Window, cx: &mut Context<Self>) {
+        self.find.update(cx, |bar, cx| bar.prev(cx));
+    }
+
+    fn on_find_event(&mut self, _: Entity<FindBar>, event: &FindBarEvent, cx: &mut Context<Self>) {
+        match event {
+            FindBarEvent::Query {
+                text,
+                case_sensitive,
+                whole_word,
+                regex,
+            } => {
+                let options = SearchOptions {
+                    case_sensitive: *case_sensitive,
+                    whole_word: *whole_word,
+                    regex: *regex,
+                };
+                let error = self
+                    .terminal
+                    .as_mut()
+                    .and_then(|t| t.search(text, options).err());
+                self.report_search(error, cx);
+            }
+            FindBarEvent::Step { forward } => {
+                if let Some(terminal) = self.terminal.as_mut() {
+                    terminal.search_step(*forward);
+                }
+                self.report_search(None, cx);
+            }
+            FindBarEvent::Closed => {
+                if let Some(terminal) = self.terminal.as_mut() {
+                    terminal.clear_search();
+                }
+                // Escape or the close box: the shell takes the keys again.
+                let handle = self.focus_handle.clone();
+                cx.defer(move |cx| {
+                    if let Some(window) = cx.active_window() {
+                        let _ = window.update(cx, |_, window, cx| handle.focus(window, cx));
+                    }
+                });
+                cx.notify();
+            }
+            FindBarEvent::Changed => cx.notify(),
+        }
+    }
+
+    /// Tells the bar the counter after a search, a step or new output.
+    fn report_search(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        let status = self.terminal.as_ref().and_then(Terminal::search_status);
+        let (current, count) = status.map_or((None, 0), |s| (s.current, s.count));
+        self.find
+            .update(cx, |bar, cx| bar.set_tally(current, count, error, cx));
+        cx.notify();
+    }
+
+    /// The rows the tui skin's bar takes under the grid (0 while closed),
+    /// for the panel's frame to draw its rule.
+    pub fn find_tui_rows(&self, cx: &App) -> usize {
+        self.find.read(cx).tui_rows()
     }
 
     fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
@@ -560,6 +675,36 @@ impl Render for TerminalView {
         }
         let entity = cx.entity();
         let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
+        // The tui skin's find bar is a command line under the grid, which
+        // gives it its rows; Fleet's lies over the grid's top-right corner.
+        let under = tui.map_or(px(0.), |cell| cell.rows(self.find.read(cx).tui_rows()));
+        // The bar is beside the terminal's node, not in it: keys typed in
+        // its field must not reach the shell. `find` and the occurrence
+        // steps are caught here for both.
+        div()
+            .id("terminal-tool")
+            .size_full()
+            .relative()
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::next_occurrence))
+            .on_action(cx.listener(Self::prev_occurrence))
+            .child(self.render_terminal(tui, under, &theme, &m, entity, cx))
+            .child(self.find.clone())
+    }
+}
+
+impl TerminalView {
+    fn render_terminal(
+        &mut self,
+        tui: Option<Cell>,
+        under: Pixels,
+        theme: &Theme,
+        m: &Metrics,
+        entity: Entity<Self>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = theme.clone();
+        let m = *m;
         div()
             .id("terminal")
             .key_context("Terminal")
@@ -573,6 +718,7 @@ impl Render for TerminalView {
             .size_full()
             .relative()
             .overflow_hidden()
+            .pb(under)
             .child(TerminalElement { view: cx.entity() })
             .when_some(self.error.clone(), |d, error| {
                 d.child(
@@ -595,7 +741,7 @@ impl Render for TerminalView {
                             .id("scroll-to-bottom")
                             .absolute()
                             .right_0()
-                            .bottom_0()
+                            .bottom(under)
                             .w(cell.cols(3))
                             .h(px(cell.h))
                             .cursor_pointer()
@@ -675,6 +821,8 @@ pub struct Prepaint {
     hitbox: Hitbox,
     rows: Vec<RowLayout>,
     cursor: Option<(Bounds<Pixels>, CursorShape, Option<ShapedLine>)>,
+    /// The find bar's matches: row, columns and colour.
+    matches: Vec<(usize, Range<usize>, Hsla)>,
     origin: Point<Pixels>,
     cell: (Pixels, Pixels),
     focused: bool,
@@ -841,13 +989,14 @@ impl Element for TerminalElement {
         let rows = (inner_h / f32::from(line_height)).floor().max(1.) as usize;
         let focused = self.view.read(cx).focus_handle.is_focused(window);
         self.view.update(cx, |view, cx| {
-            view.laid_out(origin, (cell_width, line_height), cols, rows, cx);
+            view.laid_out(bounds, origin, (cell_width, line_height), cols, rows, cx);
         });
         let Some(snapshot) = self.view.read(cx).snapshot() else {
             return Prepaint {
                 hitbox,
                 rows: Vec::new(),
                 cursor: None,
+                matches: Vec::new(),
                 origin,
                 cell: (cell_width, line_height),
                 focused,
@@ -998,10 +1147,28 @@ impl Element for TerminalElement {
                 (cell_bounds, c.shape, glyph)
             });
 
+        // The find bar's matches as the editor paints them: every one in
+        // `editor.search.results`, the current one in the selection's
+        // colour (the editor selects it), on whole cells.
+        let matches = snapshot
+            .matches
+            .iter()
+            .filter(|span| span.row < rows)
+            .map(|span| {
+                let colour = if span.current {
+                    selection
+                } else {
+                    theme.search_result_bg
+                };
+                (span.row, span.cols.start..span.cols.end.min(cols), colour)
+            })
+            .collect();
+
         Prepaint {
             hitbox,
             rows: rows_out,
             cursor,
+            matches,
             origin,
             cell: (cell_width, line_height),
             focused,
@@ -1042,6 +1209,21 @@ impl Element for TerminalElement {
                         *colour,
                     ));
                 }
+            }
+            for (row, cols, colour) in &prepaint.matches {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(
+                            origin.x + cell_width * cols.start as f32,
+                            origin.y + line_height * *row as f32,
+                        ),
+                        size(
+                            cell_width * cols.end.saturating_sub(cols.start) as f32,
+                            line_height,
+                        ),
+                    ),
+                    *colour,
+                ));
             }
             if let Some((cell_bounds, shape, _)) = &prepaint.cursor {
                 let caret = theme.editor_caret;
@@ -1206,4 +1388,55 @@ fn outline(window: &mut Window, bounds: Bounds<Pixels>, colour: Hsla, width: Pix
         ),
         colour,
     ));
+}
+
+/// What the open find bar hides of the grid, in Fleet's skin: it lies
+/// over the tool's top-right corner (`find.rs`, the bar's own box with
+/// the band that covers the text round it).
+fn find_bar_cover(
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    cell: (Pixels, Pixels),
+    m: &Metrics,
+) -> Cover {
+    let bar_left =
+        f32::from(bounds.right()) - m.find_bar_right - m.find_bar_width - m.find_bar_cover_left;
+    let bar_bottom =
+        f32::from(bounds.top()) + m.find_bar_top + m.find_bar_height + m.find_bar_cover_bottom;
+    cells_under(
+        (f32::from(origin.x), f32::from(origin.y)),
+        (f32::from(cell.0), f32::from(cell.1)),
+        bar_left,
+        bar_bottom,
+    )
+}
+
+/// The grid's cells under a box from `left` to the grid's right edge and
+/// from its top to `bottom`, for a grid at `origin` with cells of `cell`.
+fn cells_under(origin: (f32, f32), cell: (f32, f32), left: f32, bottom: f32) -> Cover {
+    let rows = ((bottom - origin.1) / cell.1).ceil().max(0.) as usize;
+    let from_col = ((left - origin.0) / cell.0).floor().max(0.) as usize;
+    Cover { rows, from_col }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_hides_the_cells_it_touches() {
+        // Cells of 8 x 20 from (10, 30); the bar's box down to y 73 and
+        // from x 500: rows 0-2 (73 is in the third), columns from 61.
+        let cover = cells_under((10., 30.), (8., 20.), 500., 73.);
+        assert_eq!(
+            cover,
+            Cover {
+                rows: 3,
+                from_col: 61
+            }
+        );
+        // A box above the grid, or left of it.
+        assert_eq!(cells_under((10., 30.), (8., 20.), 500., 20.).rows, 0);
+        assert_eq!(cells_under((10., 30.), (8., 20.), 0., 73.).from_col, 0);
+    }
 }

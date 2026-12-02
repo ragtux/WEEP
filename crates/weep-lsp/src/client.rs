@@ -20,9 +20,10 @@ use lsp_types::{
     CodeLensClientCapabilities, CodeLensWorkspaceClientCapabilities, CompletionClientCapabilities,
     CompletionItemCapability, CompletionItemCapabilityResolveSupport, ConfigurationParams,
     GeneralClientCapabilities, HoverClientCapabilities, InitializeParams, InitializeResult,
-    InitializedParams, LogMessageParams, MarkupKind, MessageType, ParameterInformationSettings,
-    ProgressParams, ProgressParamsValue, PublishDiagnosticsClientCapabilities,
-    PublishDiagnosticsParams, RenameClientCapabilities, SemanticTokenModifier, SemanticTokenType,
+    InitializedParams, InlayHintClientCapabilities, InlayHintWorkspaceClientCapabilities,
+    LogMessageParams, MarkupKind, MessageType, ParameterInformationSettings, ProgressParams,
+    ProgressParamsValue, PublishDiagnosticsClientCapabilities, PublishDiagnosticsParams,
+    RenameClientCapabilities, SemanticTokenModifier, SemanticTokenType,
     SemanticTokensClientCapabilities, SemanticTokensClientCapabilitiesRequests,
     SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensServerCapabilities,
     SemanticTokensWorkspaceClientCapabilities, ServerCapabilities, ShowMessageParams,
@@ -38,6 +39,7 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The id of a request WEEP sent; its response carries it back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -117,6 +119,8 @@ pub enum Event {
     RefreshSemanticTokens,
     /// `workspace/codeLens/refresh`.
     RefreshCodeLens,
+    /// `workspace/inlayHint/refresh`.
+    RefreshInlayHints,
     /// The server's stdout closed; its exit code when it had exited.
     Exited(Option<i32>),
 }
@@ -128,6 +132,9 @@ enum State {
     Failed,
     Exited,
 }
+
+/// How long a server whose output ended may take to exit by itself.
+const EXIT_GRACE: Duration = Duration::from_millis(100);
 
 pub struct Client {
     name: String,
@@ -361,6 +368,26 @@ impl Client {
         self.state = State::Exited;
     }
 
+    /// The exit code of a server whose output ended. One that is exiting
+    /// gets [`EXIT_GRACE`] to finish; one still running then (its output
+    /// was not the protocol, say, and it waits for input) is of no more
+    /// use and is killed: the owner polls on its UI thread, so this must
+    /// not wait for a server that may never exit.
+    fn end_child(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status.code(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => break,
+            }
+        }
+        self.child.kill().ok()?;
+        self.child.wait().ok()?.code()
+    }
+
     /// Everything that arrived since the last poll.
     pub fn poll(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
@@ -380,10 +407,7 @@ impl Client {
         }
         if closed && !self.exit_reported {
             self.exit_reported = true;
-            let code = match self.child.try_wait() {
-                Ok(Some(status)) => status.code(),
-                _ => self.child.wait().ok().and_then(|s| s.code()),
-            };
+            let code = self.end_child();
             if self.state == State::Starting {
                 events.push(Event::Failed(format!(
                     "{} exited before it was initialized",
@@ -536,7 +560,6 @@ impl Client {
             | "client/registerCapability"
             | "client/unregisterCapability"
             | "window/showMessageRequest"
-            | "workspace/inlayHint/refresh"
             | "workspace/diagnostic/refresh" => self.respond(id, Ok(Value::Null)),
             "workspace/semanticTokens/refresh" => {
                 self.respond(id, Ok(Value::Null));
@@ -545,6 +568,10 @@ impl Client {
             "workspace/codeLens/refresh" => {
                 self.respond(id, Ok(Value::Null));
                 events.push(Event::RefreshCodeLens);
+            }
+            "workspace/inlayHint/refresh" => {
+                self.respond(id, Ok(Value::Null));
+                events.push(Event::RefreshInlayHints);
             }
             "workspace/configuration" => {
                 let items = serde_json::from_value::<ConfigurationParams>(params)
@@ -664,6 +691,9 @@ pub fn client_capabilities() -> ClientCapabilities {
             code_lens: Some(CodeLensWorkspaceClientCapabilities {
                 refresh_support: Some(true),
             }),
+            inlay_hint: Some(InlayHintWorkspaceClientCapabilities {
+                refresh_support: Some(true),
+            }),
             ..Default::default()
         }),
         text_document: Some(TextDocumentClientCapabilities {
@@ -740,6 +770,12 @@ pub fn client_capabilities() -> ClientCapabilities {
             // Fleet's code vision (`editor.showCodeVision`).
             code_lens: Some(CodeLensClientCapabilities {
                 dynamic_registration: Some(false),
+            }),
+            // `editor.showInlayHints`; nothing is resolved later, so a
+            // label comes whole.
+            inlay_hint: Some(InlayHintClientCapabilities {
+                dynamic_registration: Some(false),
+                resolve_support: None,
             }),
             semantic_tokens: Some(SemanticTokensClientCapabilities {
                 requests: SemanticTokensClientCapabilitiesRequests {
@@ -822,17 +858,40 @@ mod tests {
     use lsp_types::notification::{DidChangeTextDocument, DidOpenTextDocument};
     use lsp_types::request::{
         CodeLensRequest, CodeLensResolve, Completion, GotoDefinition, HoverRequest,
-        SemanticTokensFullRequest,
+        InlayHintRequest, Rename, SemanticTokensFullRequest,
     };
     use lsp_types::{
-        CodeLens, CodeLensParams, CompletionParams, CompletionResponse,
+        CodeLens, CodeLensParams, CompletionParams, CompletionResponse, CompletionTextEdit,
         DidChangeTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams,
-        GotoDefinitionResponse, Hover, HoverParams, PartialResultParams, SemanticTokensParams,
-        SemanticTokensResult, TextDocumentContentChangeEvent, TextDocumentItem,
-        VersionedTextDocumentIdentifier,
+        GotoDefinitionResponse, Hover, HoverParams, InlayHint, InlayHintParams,
+        PartialResultParams, RenameParams, SemanticTokensParams, SemanticTokensResult,
+        TextDocumentContentChangeEvent, TextDocumentItem, VersionedTextDocumentIdentifier,
+        WorkspaceEdit,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+
+    /// The output ends (no `Content-Length`) while the process runs on,
+    /// its stdin still open.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_outlives_its_output_does_not_block_poll() {
+        let command = crate::ServerCommand {
+            name: "banner".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+        let start = Instant::now();
+        let mut events = Vec::new();
+        while !events.iter().any(|e| matches!(e, Event::Exited(_))) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{events:?}");
+            std::thread::sleep(Duration::from_millis(5));
+            events.extend(client.poll());
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(events.iter().any(|e| matches!(e, Event::Failed(_))));
+    }
 
     #[test]
     fn settings_nest_by_dots() {
@@ -855,6 +914,11 @@ mod tests {
             v["textDocument"]["completion"]["completionItem"]["snippetSupport"],
             json!(true)
         );
+        assert_eq!(v["workspace"]["inlayHint"]["refreshSupport"], json!(true));
+        assert_eq!(
+            v["textDocument"]["inlayHint"],
+            json!({"dynamicRegistration": false})
+        );
     }
 
     /// A tiny Cargo project for rust-analyzer.
@@ -868,7 +932,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(
             dir.path().join("src/main.rs"),
-            "fn helper(x: u32) -> u32 {\n    x + 1\n}\n\nfn main() {\n    let total = helper(41);\n    println!(\"{total}\");\n}\n\nstruct Probe;\n\nimpl Clone for Probe {\n    fn clone(&self) -> Probe {\n        Probe\n    }\n}\n",
+            "fn helper(amount: u32) -> u32 {\n    amount + 1\n}\n\nfn main() {\n    let total = helper(41);\n    println!(\"{total}\");\n}\n\nstruct Probe;\n\nimpl Clone for Probe {\n    fn clone(&self) -> Probe {\n        Probe\n    }\n}\n",
         )
         .unwrap();
         dir
@@ -1055,22 +1119,33 @@ mod tests {
                     text: changed,
                 }],
             });
-        let completion: Option<CompletionResponse> =
-            h.ask::<Completion, _>(120, || CompletionParams {
-                text_document_position: text_position(uri.clone(), 6, 10),
-                work_done_progress_params: no_progress(),
-                partial_result_params: PartialResultParams::default(),
-                context: None,
-            });
-        let items = match completion.expect("completions") {
-            CompletionResponse::Array(items) => items,
-            CompletionResponse::List(list) => list.items,
-        };
-        assert!(
-            items.iter().any(|i| i.label.starts_with("pow")),
-            "u32 methods expected, got {:?}",
-            items.iter().map(|i| &i.label).take(10).collect::<Vec<_>>()
-        );
+        // The progress ends can come before the standard library is loaded:
+        // until it is, the list holds only the postfix snippets (`ref`,
+        // `refm`, ...), so ask again until `u32`'s methods are there.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+            let completion: Option<CompletionResponse> =
+                h.ask::<Completion, _>(left.max(1), || CompletionParams {
+                    text_document_position: text_position(uri.clone(), 6, 10),
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: PartialResultParams::default(),
+                    context: None,
+                });
+            let items = match completion.expect("completions") {
+                CompletionResponse::Array(items) => items,
+                CompletionResponse::List(list) => list.items,
+            };
+            if items.iter().any(|i| i.label.starts_with("pow")) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "u32 methods expected, got {:?}",
+                items.iter().map(|i| &i.label).take(10).collect::<Vec<_>>()
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
 
         let tokens: Option<SemanticTokensResult> =
             h.ask::<SemanticTokensFullRequest, _>(120, || SemanticTokensParams {
@@ -1116,6 +1191,212 @@ mod tests {
             .iter()
             .filter(|l| l.range.start.line == 4)
             .all(|l| !crate::lens::shows(l)));
+
+        // Those come as runnables: `main`'s is the binary, on its name.
+        use crate::runnables::{self, RunnableCommand, Runnables, RunnablesParams};
+        assert!(runnables::supported(h.client.capabilities().unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let main = loop {
+            let answer: Value = h
+                .ask::<Runnables, _>(120, || RunnablesParams {
+                    text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                })
+                .expect("runnables");
+            let found = runnables::parse(&answer)
+                .into_iter()
+                .find(|r| r.label == "run probe");
+            if let Some(main) = found {
+                break main;
+            }
+            assert!(Instant::now() < deadline, "no `run probe` in {answer}");
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        let location = main.location.expect("a location");
+        assert_eq!(location.uri, uri);
+        assert_eq!(
+            (location.range.start.line, location.range.start.character),
+            (4, 3)
+        );
+        assert!(main.cwd.is_some());
+        let RunnableCommand::Cargo {
+            cargo_args,
+            executable_args,
+            override_cargo,
+        } = main.command
+        else {
+            panic!("a cargo runnable, got {:?}", main.command);
+        };
+        assert_eq!(cargo_args, ["run", "--package", "probe", "--bin", "probe"]);
+        assert!(executable_args.is_empty() && override_cargo.is_none());
+
+        // Inlay hints: `total`'s type after it, `helper`'s parameter before
+        // its argument.
+        assert!(crate::inlay::provided(h.client.capabilities().unwrap()));
+        let encoding = h.client.encoding();
+        let now = text.replace("    println!", "    total.\n    println!");
+        let index = crate::edits::LineIndex::new(&now);
+        let answer: Vec<InlayHint> = h
+            .ask::<InlayHintRequest, _>(120, || InlayHintParams {
+                work_done_progress_params: no_progress(),
+                text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                range: crate::inlay::whole(&index, encoding),
+            })
+            .expect("inlay hints");
+        let hints = crate::inlay::hints(answer, &index, encoding);
+        let find = |label: &str| {
+            hints
+                .iter()
+                .find(|hint| hint.label == label)
+                .unwrap_or_else(|| panic!("{label:?} in {hints:?}"))
+        };
+        let total = find(": u32");
+        assert_eq!(total.offset, now.find("total").unwrap() + "total".len());
+        assert_eq!(total.side, crate::inlay::Side::Previous);
+        let amount = find("amount:");
+        assert_eq!(amount.offset, now.find("41").unwrap());
+        assert_eq!(amount.side, crate::inlay::Side::Next);
+        assert!(amount.padding_right);
+
+        // Rows end at an LF alone: the symbol at the offset is the one
+        // renamed and completed, whatever breaks a rope's lines above it.
+        let encoding = h.client.encoding();
+        let mut version = 1;
+        for c in [
+            "\u{c}", "\u{b}", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n",
+        ] {
+            let mut change = |h: &mut Harness, text: &str| {
+                // The app's versions count every document: they skip some.
+                version += 3;
+                h.client
+                    .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier {
+                            uri: uri.clone(),
+                            version,
+                        },
+                        content_changes: vec![TextDocumentContentChangeEvent {
+                            range: None,
+                            range_length: None,
+                            text: text.into(),
+                        }],
+                    });
+                version
+            };
+            let text = format!("{c}struct A;\nstruct B;\nfn main() {{}}\n");
+            let sent = change(&mut h, &text);
+            let at = text.chars().position(|c| c == 'A').unwrap();
+            let edit: WorkspaceEdit = h
+                .ask::<Rename, _>(60, || RenameParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(&text, at, encoding),
+                    },
+                    new_name: "C".into(),
+                    work_done_progress_params: no_progress(),
+                })
+                .expect("a rename");
+            let files = crate::workspace_edit_files(&edit);
+            assert_eq!(files.len(), 1, "{c:?}");
+            assert_eq!(files[0].version, Some(sent), "{c:?}");
+            let renamed = crate::apply(&text, &crate::changes(&text, &files[0].edits, encoding));
+            assert_eq!(renamed, text.replace('A', "C"), "{c:?}");
+
+            let text = format!(
+                "struct Abcd;{c}fn p() {{}}\nfn f() {{ Abc }}\nfn g() {{ Abc }}\nfn main() {{}}\n"
+            );
+            change(&mut h, &text);
+            let caret = text[..text.find("f() { Abc").unwrap()].chars().count() + 9;
+            let items: CompletionResponse = h
+                .ask::<Completion, _>(60, || CompletionParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(&text, caret, encoding),
+                    },
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: PartialResultParams::default(),
+                    context: None,
+                })
+                .expect("completions");
+            let items = match items {
+                CompletionResponse::Array(items) => items,
+                CompletionResponse::List(list) => list.items,
+            };
+            let item = items.iter().find(|i| i.label == "Abcd").expect("Abcd");
+            let range = match item.text_edit.as_ref().expect("an edit") {
+                CompletionTextEdit::Edit(e) => e.range,
+                CompletionTextEdit::InsertAndReplace(e) => e.replace,
+            };
+            let range = crate::edits::LineIndex::new(&text).range(range, encoding);
+            assert_eq!(range, caret - 3..caret, "{c:?}");
+        }
+
+        // Changes as ranges: a rename asked for at the last use (after the
+        // emoji, once it is there) is for the text they make.
+        assert!(crate::sync::incremental(h.client.capabilities()));
+        let mut held: Option<String> = None;
+        for (name, text, ranged) in [
+            ("Abcd", "struct Abcd;\nfn f(_: Abcd) {}\n", false),
+            ("Abcd", "struct Abcd;\n/* é😀 */ fn f(_: Abcd) {}\n", true),
+            // After non-ASCII text on the same line.
+            ("Abcd", "struct Abcd;\n/* é😀 */ fn f(_: &Abcd) {}\n", true),
+            (
+                "Abcd",
+                "struct Abcd;\n/* é😀 */ fn f(_: &Abcd, _: Abcd) {}\n",
+                true,
+            ),
+            // Two edits, on both lines.
+            (
+                "Efgh",
+                "struct Efgh;\n/* é😀 */ fn f(_: &Abcd, _: Efgh) {}\n",
+                true,
+            ),
+            // A CRLF is joined, then split by a space; with that lone CR
+            // before the change, the whole text is sent.
+            ("Efgh", "struct Efgh;\r\n/* é😀 */ fn f(_: Efgh) {}\n", true),
+            (
+                "Efgh",
+                "struct Efgh;\r \n/* é😀 */ fn f(_: Efgh) {}\n",
+                true,
+            ),
+            (
+                "Efgh",
+                "struct Efgh;\r \n/* é😀 */ fn f(_: &Efgh) {}\n",
+                false,
+            ),
+        ] {
+            let change = crate::sync::content_change(
+                held.as_deref().unwrap_or_default(),
+                text,
+                held.is_some(),
+                encoding,
+            );
+            assert_eq!(change.range.is_some(), ranged, "{text:?}");
+            version += 3;
+            h.client
+                .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version,
+                    },
+                    content_changes: vec![change],
+                });
+            held = Some(text.into());
+            let at = text[..text.rfind(name).unwrap()].chars().count();
+            let edit: WorkspaceEdit = h
+                .ask::<Rename, _>(60, || RenameParams {
+                    text_document_position: lsp_types::TextDocumentPositionParams {
+                        text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
+                        position: crate::position_of(text, at, encoding),
+                    },
+                    new_name: "Renamed".into(),
+                    work_done_progress_params: no_progress(),
+                })
+                .expect("a rename");
+            let files = crate::workspace_edit_files(&edit);
+            assert_eq!(files.len(), 1, "{text:?}");
+            assert_eq!(files[0].version, Some(version), "{text:?}");
+            let renamed = crate::apply(text, &crate::changes(text, &files[0].edits, encoding));
+            assert_eq!(renamed, text.replace(name, "Renamed"));
+        }
 
         h.client.shutdown();
         let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));

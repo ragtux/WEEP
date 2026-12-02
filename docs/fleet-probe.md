@@ -137,6 +137,11 @@ window background `#090909`, island `#18191B`, selected panel tab
 `#28292B`, selected tree row `#363739`, selected tab fill `#142F4D` with
 border `#0E4F98`, scrollbar thumb `#363739`.
 
+A single click on a folder's arrow in the Files tree opens or closes it;
+elsewhere on the row it only selects (seen in Fleet by the user, 2026-11-30,
+not probed). WEEP's click area is an estimate: the arrow's 16 px box at the
+row's full height, and its cell in the tui skin.
+
 Behaviour the shots showed that WEEP does not do yet (all M1–M3 items,
 listed so the next pass can check them off):
 
@@ -369,7 +374,7 @@ Estimates introduced by this pass, the first targets for the three scenes:
   underline caret 2 px at the cell's bottom.
 - `editor.centerEditorHorizontally` and `distractionFreeMode` centre a
   120-column editor area (`CENTERED_COLUMNS`).
-- The prompt popups (`goto/line`, `new-file`, `files/rename`, line endings,
+- The prompt popups (`new-file`, `files/rename`, line endings,
   paste history) borrow the Run & Debug popup's shape until batch 6:
   600 wide (`PROMPT_WIDTH`), top at 64.67, 24 px rows, a 28 px field.
 - Settings defaults not read off Fleet's Settings tool (batch 8), marked in
@@ -714,7 +719,7 @@ Goto Actions, while `Ctrl+Shift+G, Ctrl+Shift+A` is bound in the keymap).
 | Changed Files tab | the header row 16 under the tab row (centre 105.33 at WEEP's tab row against Fleet's 102), the first card 12 lower; cards 6 inside the island, a 40 px open header in `listItem.background.focused` with the checkbox 10.67 in, a 6 px `background.secondary` strip, 22 px rows; collapsed files 42 px rows with the checkbox 14 in and a 1 px `separator.default` under each (estimate) | 88–116, 128–168, 42 px rows |
 | diff columns | old text 6 in, its numbers ending 24 before the 2 px separator, the new numbers ending 34.67 after it, the new text 42.67 after it; the separator at the card's middle | 7.33, 22, 35.33, 42 |
 | diff pairing | git's own hunks (`git diff -U0 -M HEAD`) pair the rows, WEEP's Myers diff only for `diff/two-files` and `diff/with-clipboard`; the trailing empty line after a final newline is paired as context. Against HEAD the fixture's README gains a blank line and "Modified after the commit." (git's `+22,2`); Fleet aligns the blank with the old text's trailing line and shows one added line plus the trailing row washed, WEEP shows both as added | one added row |
-| washes | `diff.added` (`#14835E33`), `diff.deleted`, `diff.modified` from the theme's text attributes; an added row's old side is washed too with `»` at its number column; a changed row's new side carries the file's staging checkbox (it stages the whole file: hunks are not staged on their own, estimate) | `#172E29`, `»`, the hunk checkbox |
+| washes | `diff.added` (`#14835E33`), `diff.deleted`, `diff.modified` from the theme's text attributes; an added row's old side is washed too with `»` at its number column; a changed row's new side carries the file's staging checkbox (it stages the whole file: hunks are not staged on their own, estimate; since "Single hunks staged" (2026-12-01) each change's first row stages that change) | `#172E29`, `»`, the hunk checkbox |
 | fold | a 1 px zigzag in `separator.default` across the row's middle (Fleet's dashed wave; amplitude and period estimates) | a wavy separator |
 | diff menu | "Copy Ctrl+C" with the row's text | the same |
 | line-status popup | Diff opens the Changed Files tab on the file with its card open, as does a double click on a Git tool row, `git/interline-toolbar/show-diff` and `new-diff-tab-tool`; one tab per workspace, custom diffs in tabs of their own | |
@@ -743,7 +748,7 @@ folder. Logical px at 1.5 device px per px; the shell is pwsh 7.6.9.
 | scroll-to-bottom | no button while scrolled back and idle, nor with the pointer at the island's corner | shown only while output arrives behind a scrolled-back view (estimate) |
 | wheel | Fleet scrolls by pixels (a part row at the bottom); three notches moved 61 rows, one notch 88 rows up and the next 1 row down; not pinned down | 3 rows a notch |
 | caret | not caught in any shot (the editor's caret blinks; the terminal's presumably too) | the editor's caret colour as a 2 px bar, Block or Underline per `terminal.caretShape`, no blink |
-| right-click menu | Ask AI (Ctrl+.), Fix Command (Ctrl+Shift+., greyed), New Terminal (Ctrl+Shift+`), New Terminal With Profile..., Find (Ctrl+F), Copy (Ctrl+Shift+C, greyed without a selection), Paste (Ctrl+Shift+V), Select All (Ctrl+Shift+A), Clear (greyed in the shot), Page Up (Shift+Page Up), Page Down (Shift+Page Down), Line Up (Alt+Up), Line Down (Alt+Down) | the same without the AI rows and Find |
+| right-click menu | Ask AI (Ctrl+.), Fix Command (Ctrl+Shift+., greyed), New Terminal (Ctrl+Shift+`), New Terminal With Profile..., Find (Ctrl+F), Copy (Ctrl+Shift+C, greyed without a selection), Paste (Ctrl+Shift+V), Select All (Ctrl+Shift+A), Clear (greyed in the shot), Page Up (Shift+Page Up), Page Down (Shift+Page Down), Line Up (Alt+Up), Line Down (Alt+Down) | the same without the AI rows (Find, the search bar, added later: see below) |
 | toggle | Ctrl+` on a focused terminal hides the bottom panel; Ctrl+` again shows it with the terminal focused (its tab blue) | the same |
 | output | paths in the output are painted blue (`#2A60D5`-ish) as links | plain text |
 | empty editor | Fleet's empty state is three cards (Ctrl+K Go To..., Ctrl+Shift+K Actions..., Ctrl+N New File...) over "No recent files" and "Search files with 'Goto' or create a new file", recentred when the bottom panel hides; a click there leaves the focus in the terminal | WEEP's two lines (M3 leftover) |
@@ -754,6 +759,47 @@ Fleet's `ctrl-shift-graveaccent` must bind as `ctrl-~` (`weep-keymap`
 folds it; `graveaccent` itself was unknown to the crate and to the driver
 before). And the bundled `assets/keymap/default.json` is a 182-row subset of
 Fleet's 280-row file; the five terminal rows were added verbatim.
+
+Later (2026-12-01), the terminal's search bar, the menu's Find row, was
+built without a Fleet shot of it (Fleet is not on the machine that built
+it; WEEP's bar was looked at on a screen afterwards, below). What is Fleet's: the row's
+action is `find` with its chord (Ctrl+F on Windows and Linux, as the menu
+showed; Cmd+F on a Mac, where Ctrl+F stays the shell's), as Fleet's keymap
+has no terminal row of its own for it. Everything else is an estimate, the
+least invented form being the editor's measured find bar (fifteenth to
+seventeenth passes): the same field, counter, ↑ ↓, the three toggles and the
+close box at the same metrics, `inputField.*` and `toggleButton.*` keys, in
+the terminal island's top-right corner where the editor's sits, laid over
+the grid (the grid is not pushed down); no chevron and no replace row; Enter
+and Shift+Enter (and the arrows) step, Escape closes and gives the shell the
+keys back; every match washed in `editor.search.results` and the current
+one in the selection's colour, as the editor shows a find; the current match
+on opening is the newest one on or above the view's last row; a step that
+leaves the view scrolls it just far enough; the field seeded with a
+one-line selection under `editor.useSelectionForSearch`; Find placed first
+in the menu's second group.
+
+Looked at on WEEP's own screen (2026-12-01, Linux, `/bin/sh` in the
+terminal, driven by `WEEP_KEYS`; no Fleet to compare): Ctrl+F on the focused
+terminal opened the bar over the grid's top-right corner; "line 1" over
+`seq 1 200` output found 111 in screen and scrollback ("111/111", the
+current one the newest in view); Enter stepped round the end to the oldest
+and scrolled back to it; Tab reached the toggles and a click turned regex
+on (whole words and match case were not looked at); `match(` with
+regex on showed "error: unclosed group" in the counter's place; a line a
+background job printed meanwhile was found at once ("10/11"); Escape closed
+the bar and the shell took the keys again; the menu's Find row reads "Find
+Ctrl+F"; Ctrl+F in an editor still opened the editor's bar with its
+chevron. In the tui skin the bar is the command line under the grid
+(`/ line 2 … [Aa] [W] [.*] 9/11 ↑ ↓ ×`) under the frame's rule.
+
+Two things were wrong and are fixed. A current match under the bar was
+counted as in view and stayed hidden (right-aligned output, the bar over
+the top two rows): a step now scrolls the view back until the match is
+clear of the bar, as far as the scrollback goes (`Terminal::set_search_cover`,
+`weep_terminal::lines_to_uncover`). And the menu's chord hints spelled the
+keymap's key names ("Ctrl+Shift+Graveaccent"); they now write the key, as
+Fleet's menu here does ("Ctrl+Shift+`", "Ctrl+.").
 
 ## Twelfth pass: M6, batch 11, run and problems (2026-11-02, night)
 
@@ -813,7 +859,7 @@ side is shot; the colours are Fleet's keys.
 | documentation popup | above the symbol's row: the hover's Markdown as lines (code in the editor face, rules as `popup.separator`), 616 wide at most, 320 tall at most; Ctrl+Shift+I at the caret, or the pointer resting on a symbol for `editor.hoverTooltipDelayMs` |
 | problems | the server's diagnostics replace the parser's errors once it published for the file: `problem.warning` (`#FACB66`, 2 px), `problem.warning.weak` (`Neutral_80`), `problem.info` (1 px) underlines and marks beside `problem.error`'s; the badge and the widget's tag follow the worst severity (`problemsWidget.tag.warning.*`, `.weakWarning.*`), the expanded card its colours (`problemsWidget.card.expanded.warning|weakWarning.*`); the quick fixes of the expanded problem as 18 px rows in `link.text.default` under its message where "No fixes available" stood |
 | usages, several declarations | the Goto frame (680 wide at 64.67) with a title row ("Usages of Record", the count at the right) and 26 px rows: the file icon, the line's text, `src/main.rs:13` right-aligned in `listItem.text.secondary`; the active file's rows first, then by file and line |
-| rename | the prompt under the toolbar titled "Rename" with the name preselected (`rename.selectOnRename`); the server's edit lands in the open documents (one undo step each) and the files on disk |
+| rename | a field over the name, built later with estimates ("Inline rename" below; it was a prompt under the toolbar when this pass ran); the server's edit lands in the open documents (one undo step each) and the files on disk |
 | quick fixes | Alt+Enter: a context menu at the caret's top-left with the server's actions (disabled ones greyed); Shift+Alt+Enter applies the preferred one, else the first quick fix |
 
 What the WEEP run also showed: rust-analyzer loads the fixture in about
@@ -847,8 +893,45 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | documentation pane | 6.67 right of the popup, 330 wide, its top on the popup's; "No documentation" for an item without any; shown after Ctrl+Shift+I and kept for the next popups | the same (the pane's text layout an estimate) |
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
 | status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
-| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | not drawn (left for later: the display map must widen lines) |
-| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | WEEP's prompt sits under the toolbar (an M3 estimate to correct) |
+| inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle built later ("Run icons in Rust sources") |
+| Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | the same card (`crates/weep/src/jump_to.rs`); its estimates are under "Jump to, built without Fleet" |
+
+### Inlay hints (built 2026-12-01, not compared with Fleet)
+
+From Fleet: the hints are inside the line, italic, in the secondary text
+colour (the row above), and a label of 37 chars is whole. The themes have no
+key for them, so the colour is `text.secondary`. The documentation names one
+setting, `editor.showInlayHints`, without a description, so the Settings tab
+has no row for it. Which hints there are is the server's choice: Fleet's
+`rust-analyzer.inlayHints.*` keys go to rust-analyzer with its others.
+
+Everything else is an estimate:
+
+| what | WEEP's estimate |
+|---|---|
+| `editor.showInlayHints` not set | on (the pass showed hints; that its settings left the key out is not recorded) |
+| `editor.showInlayHints` changed | off hides the hints at once and asks the server for none; on asks for the open files' |
+| font | the editor's face, size and weight, in italic |
+| background | none |
+| padding | one space of the editor font, only on the sides where the server asks for it |
+| long labels | cut short with `…` past 60 chars (`INLAY_HINT_MAX_CHARS`); with soft wrap on, the hints on either side of a char also take at most a third of the row |
+| soft wrap | a type stays on the row of the char before it, a parameter's name on the row of the char after it; a hint never breaks |
+| tabs | as wide as without the hints before them |
+| order at one offset | types, then parameter names, else the server's order |
+| a hint of no kind | goes with the text before it when the server pads its left alone, else with the text after it |
+| caret at a hint | before a type, after a parameter's name (with both there, before the type); typed text goes there. Block and underline carets too, so one before a type covers the type's first cell |
+| Left and Right | a hint is no stop |
+| Up and Down | keep the caret's place as drawn, hints counted; add-caret-above and below too. A place inside a hint is the hint's offset |
+| a click on a hint | its offset; on a type that ends a wrapped row, the row's last char, as the row's end is drawn on the next one |
+| hover and quick evaluate on a hint | nothing |
+| selection | from caret to caret as drawn, the hints between them washed; when it goes on to another row, the hints at that end too. One from a wrap point on is on the next row alone |
+| matches, occurrences, brackets, problems | without the hints at their ends, over those inside them; a missing token's underline is after a line's last hint |
+| indent guides, code vision | past the hints in the line's indent |
+| `editor.renderWhitespace` | no marks for a hint's spaces |
+| folded block | the hints of the text it shows, on both sides of the mark |
+| sticky lines | with their hints |
+| previews (the inline usages) | no hints, as with code vision |
+| until the server answers an edit | a hint stays beside its own text: typed word chars go on with the word at the caret, and blanks and line breaks go between a hint and the text across from it. One whose place is unknown is hidden: at other text (`.`, `;`, a paste), at a word an undo or a redo puts back, inside a word or replaced text, or with its own text gone |
 
 ## Fourteenth pass: macOS, the first Mac build (2026-11-03)
 
@@ -889,7 +972,7 @@ ones through the keymap). The M2 scenes `find`, `fold` and `wrap` and M7's
 | folded mark | `...`, three periods across the mark's three cells | `…` (one glyph, small and low) → `...` |
 | `goto/line` | centres the line even when it is already in view (the `smart` jump to 29:5) | centred only a line out of view → always centred |
 | wrap scene | soft wrap, relative numbers and the 80 guide from `fleet_settings`; the guide at the same x as WEEP's | the same |
-| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints and the run triangle not yet (M7's "left for later"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
+| Smart Mode extras | a code-vision row ("4 implementations") above `pub struct Record`, inlay hints (`: f64`, parameter names), a run triangle at `fn main` | inlay hints built later, with estimates (thirteenth pass, "Inlay hints"); the run triangle built later too ("Run icons in Rust sources"); the `fold` scene's Fleet steps aim one 22 px row lower for the code-vision row |
 | code vision | lines 6 and 7 40.5 apart on a 22 pitch (the row 18.5 tall); the text's ink from x 438.5 (the line's first column, `pub`) 88.5 wide, rows 216.5 to 226 (caps 7.5 tall, baseline 15.5 below the row's top), brightest (94, 94, 96): `editor.interline.text.default` (white at 0x59) on the editor; the current line's wash covers line 7 only | measured after the build (WEEP launched on the fixture's `main.rs`, no input): the same 40.5, rows 216.5 to 226, x 438.5, 88 wide, (94, 94, 96) (`CODE_VISION_*`: 18.5 tall, Inter 10.2, baseline 15.5). Estimates: the 12 px gap between two lenses, the hover colour `editor.interline.text.hovered`, and the click (WEEP lists the locations in the inline usages panel) |
 | find usages (Cmd+U on `Record`) | an inline panel opened under the line in the editor, 4 below it and 7.5 above the next line, 301.5 tall across the whole editor (`editor.interline.background`): "Usages 6 in 1 file" (the declaration left out) centred 20.5 from its top, the file and its usages as rows 24 tall on a 26 pitch in the left third, the matched word on `editor.interline.match.background`; a preview box (`editor.interline.preview.background`) 8.5 from the top, 8 from the right, 6 from the bottom, with the file's sticky line, the usage's line washed, the path in a 26-tall footer and a close cross; a row whose match ends past about 40 chars starts 17 chars before it; the editor scrolled to show the panel with two lines under it | a Goto-framed popup listing 7 rows → the same panel (`usages.rs`, `USAGES_*`); its height is whole display rows (14 of 22 here, 5 short of Fleet's 313), and the "open in tool" mark at the header's right is not drawn |
 
@@ -1046,7 +1129,7 @@ regenerated between the Fleet and the WEEP run.
 | stopped line | the row washed (61, 40, 44) on (23, 24, 25) from the gutter's edge, 18 rows tall (189-207 here) like WEEP's; the breakpoint dot stays, no arrow | (51, 36, 54) with the caret on the row (the current line's wash under it, to check), an arrow over the dot |
 | floating panel | top right of the editor island, 8 buttons as the Processes row, no grip; a tooltip "Step Into ⌘;" style | top centre, 5 buttons and a grip |
 | attach dialog | "Attach to Process", the field's placeholder "Enter host:port or search process", a group header "LLDB", rows "pid name" (no command line), no count | name, command line, the pid right-aligned, the count at the title's right |
-| type hints | rust-analyzer's inlay hints (`: Vec<Point>`, `: String`, `: i32`, `&Point`) | none (M7 left them for later) |
+| type hints | rust-analyzer's inlay hints (`: Vec<Point>`, `: String`, `: i32`, `&Point`) | built later, with estimates (thirteenth pass, "Inlay hints") |
 
 What WEEP's run also showed: the scene's click on the variables landed on
 the second frame (`<fn() as FnOnce>::call_once`), so the watch `total * 2`
@@ -1160,7 +1243,7 @@ wrong; WEEP now does what Fleet does:
 
 | element | Fleet | WEEP now |
 |---|---|---|
-| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); run icons in Rust sources still missing |
+| gutter run icon | a left click opens a menu under the icon's row (box 396..669.5 x 126.5..215 for the icon ink 400..409 x 112.5..123): "Run '<name>'" with the green run icon and ⇧⌘R (`run/run-in-context`), "Debug '<name>'" with the green bug and ⌥⌘R (`debug/debug-in-context`), 28 px rows, then "⇧Click on icon to Run, ⌥Click to Debug" in `text.tertiary` with no rule (box ends 18.5 under its top); Shift+click runs, Alt+click debugs; a right click does nothing. The same on run.json rows and on Smart Mode's `fn main` (a generated "run debuggee") | the same (`RUN_ICON_MENU_DX`/`DY`, `MENU_HINT_HEIGHT`; menu.rs's row icons and hint row); in Rust sources since 2026-12-01 ("Run icons in Rust sources", below) |
 | Alt+click while stopped | adds a caret ("2 carets"); no quick evaluate; Go to Action offers no `quick-evaluate-expression-with-click` | Alt+click always adds a caret; the action is unbound |
 | quick evaluate | Go to Action lists "Quick Evaluate Expression ⌥⌘E" only with the editor focused; run on `total` it shows nothing within 3 s | WEEP's popup stays (an estimate) |
 | editor menu while stopped | no debugger rows | unchanged (none) |
@@ -1173,6 +1256,204 @@ wrong; WEEP now does what Fleet does:
 
 WEEP's replay also showed a row tooltip drawn over the Breakpoints tool's
 context menu; tooltips now draw nothing while a menu is open.
+
+## Jump to, built without Fleet
+
+`goto/line` as the card the thirteenth pass saw (`crates/weep/src/jump_to.rs`),
+in place of the prompt. No new probe ran. What Fleet showed is the Goto frame,
+the title "Jump to", the 28 px field, and the error's words under a dot; that
+`goto/line` always centres the line is the fifteenth pass's. All of this is
+an estimate:
+
+| what | WEEP (estimate) |
+|---|---|
+| frame | the Goto popup's width, top, border, shadow and `popup.goto.background` (measured there, on this card only known as "the Goto frame"); it ends 10 under the field (`GOTO_LIST_FIELD_GAP`) |
+| title | the Run & Debug popup's title row (`RUN_POPUP_TITLE_HEIGHT` 43.33, `RUN_POPUP_TITLE_LIFT` 6), semibold, at the text of a Goto row |
+| field | the Goto field's sides and text inset, its usual focus ring for a bad value too (Fleet's `inputField.*.error` keys are not used); it opens empty; the placeholder "Line:Column", kept from the old prompt |
+| dot | 6.67 across (`TREE_BADGE_DOT`), 10 under the field, at the title's left edge, in `text.dangerous` |
+| error text | right under the dot in a 26 px row (`GOTO_ROW_PITCH`), the UI font, `text.dangerous`, 2 above the card's edge (`GOTO_BOTTOM_PAD`); the card grows for the two |
+| when the error shows | as the value is typed, for any text that does not fit, half-typed signs too; never for an empty field |
+| Enter | a bad or an empty value does nothing and the card stays open; a good one jumps, closes the card and focuses the editor |
+| closing | Escape or a click outside, and the editor takes the focus, as with the prompts; opening Goto or a prompt closes the card (the symbol rename's too, which opens by itself once the server answers), and the card closes them; `goto/line` again opens an empty card |
+| plain numbers | count from 1; 0 is taken as 1 |
+| signed numbers | from the primary caret's line or column when Enter is pressed, the line and the column each on its own (`+2:5`, `10:-3`); `+0` and `-0` are the caret's own; lines are the text's (folds and soft wraps do not count) and columns are chars |
+| column left out | `42`, `42:`, `+5` and `+5:` go to column 1, a signed line too |
+| line left out | `:5` and `:` do not fit the pattern |
+| out of range | the line is clamped to the first or last one, then the column to the target line's start or end (a signed column counts from the caret's column before that); a number too big for a `usize` fits the pattern and clamps the same way |
+| spaces | none fit, at the ends either: the thirteenth pass's stray space derailed the run, though the notes do not say where in the value it was |
+| other text | only ASCII digits, one sign before each number and one colon |
+| navigation history | not recorded, as before: `back` and `forward` know only the Smart Mode jumps (whether Fleet records `goto/line` is unprobed) |
+
+## Run icons in Rust sources (built 2026-12-01, no Fleet pass)
+
+Built without Fleet. Known from the passes above: the green triangle at
+`fn main` (thirteenth), the menu, its hint and the clicks there, and the name
+"run debuggee" (twenty-fourth), which is also rust-analyzer's label for that
+runnable. Everything below is an estimate:
+
+| element | WEEP (estimate) |
+|---|---|
+| which lines | every runnable rust-analyzer places in the file: `fn main`, tests, test modules (a file that is a test module itself on line 1), doctests, benches; on the name's line, not the attribute's |
+| icon | `fn main`'s green triangle for all of them, in place of the line number as on run.json rows; a row with a breakpoint shows and clicks the breakpoint, as there |
+| several on one row | one icon: the program, then a test, a bench, a doctest, a module |
+| names | the server's label ("test tests::adds", "test-mod tests", "doctest add", "bench b"); a whole file's, which has no name there, "test-mod <file>" |
+| command | `cargo <cargoArgs> -- <executableArgs>` in the runnable's directory with its environment (over `run.environmentFile`'s); `rust-analyzer.runnables.command` in place of `cargo`, split at spaces; a `shell` runnable's program and arguments as they are |
+| Debug | on cargo runnables that build one named binary, example or test target. Not on doctests, benches, `runnables.command` or `shell` runnables, whose menu has Run and the hint's first half |
+| while typing | asked again 250 ms after the last edit, as the code lenses; an icon whose name is edited hides until the answer |
+| the chords | `run/run-in-context` and `debug/debug-in-context` act on the icon on the caret's row, else start the last configuration again, a generated one too |
+| memory | generated configurations are not listed in the Run & Debug popup or among its recents, and are forgotten when the window closes |
+
+What rust-analyzer 2026-06-01 does (asked directly, on a small package): it
+announces `experimental.runnables.kinds: ["cargo"]` and needs no client
+capability, yet sends `shell` runnables once a `runnables.*.overrideCommand`
+is set. Package-wide ones ("cargo check --workspace") have no location. A
+whole file's tests are labelled "test-mod " and filtered by an empty
+argument. As its workspace loads it answers with no located runnable or
+-32801, and asks for the code lenses again (`workspace/codeLens/refresh`);
+runnables have no refresh of their own. For a bench with its own `main` it
+gives `cargo run --bench`, which cargo rejects: WEEP runs `cargo bench
+--bench`. Cargo refuses `--no-run` with `--doc`, so a doctest leaves nothing
+to debug.
+
+Looked at on WEEP's own screen (2026-12-01, Linux, KDE on Wayland,
+rust-analyzer 2026-06-01, a scratch package with a binary, a library with
+a doctest and a test module, and a `harness = false` bench; driven by
+`WEEP_KEYS`, shot with spectacle; Fleet not installed, so nothing compared):
+
+- Icons where the server puts them: `fn main` (line 3), the test module's
+  `mod tests` line, each `#[test]` fn on its `fn` line (not the
+  attribute's), the bench's `fn main`, and the doctest on the first line
+  of its doc comment (`/// Adds two numbers.`, five lines above the `fn`:
+  rust-analyzer gives a doctest no name range). Where Fleet draws a
+  doctest's is unknown.
+- A blank line typed above them all moved every icon down with its line.
+- A click opened the menu under the icon: "Run 'test tests::adds'" with
+  Ctrl+Shift+R, "Debug 'test tests::adds'" with Alt+Shift+R and the hint
+  line; on the bench "Run 'run cb'" and the hint's first half only.
+- Shift+click ran: a run tab "test tests::adds" with
+  `cargo test --package probe --lib -- tests::adds --exact --nocapture
+  --include-ignored`, and "run cb" with `cargo bench --package probe
+  --bench cb` (rust-analyzer's `cargo run --bench` rewritten). With the
+  caret on `fn main`'s row, Ctrl+Shift+R ran "run probe" (`cargo run
+  --package probe --bin probe`).
+- Alt+click debugged the test (`debug/debug-in-context` from an icon):
+  `cargo test --no-run` built the test executable, nixpkgs' lldb-dap
+  21.1.8 (`nix-shell -p lldb`, put on `PATH`) was found, and the session
+  stopped at a line breakpoint in the test, with the thread
+  "tests::adds" selected and the line marked. That first showed the
+  harness's main thread in `syscall` instead: lldb-dap's first `threads`
+  answer after the stop lists the main thread alone, and the session took
+  the first listed over the thread the stop named (fixed in
+  `debugger.rs`, `stop_thread`).
+
+Not looked at: the tui skin's icon, an icon with a breakpoint on its row,
+`rust-analyzer.runnables.command`, a whole file that is a test module.
+
+## Inline rename (built 2026-12-01, no Fleet pass)
+
+Fleet's inline rename was never shot: how it looks and behaves here is an
+estimate, apart from the names of its keys. `editor.rename.current` and
+`editor.rename.entries` are `textAttributes`, with no suffixes.
+They are read from a Fleet theme file that has them. The three bundled themes
+do not (`make-weep-themes.py` leaves them out of its list), so these fall
+back to `#2A7DEB` and `#14835E`, colours `theme.rs` has had since M7's first
+pass without a recorded source: estimates too, in the light theme above
+all. `editor.renamePostline.*`, which the bundled themes have, is
+unprobed and not used.
+
+| element | WEEP (estimates) |
+|---|---|
+| the field | over the name, in its row and its font, as wide as the old name or as the new one needs (the caret after it included). A longer name covers what follows, inlay hints too; the line does not move over, and does not wrap again. Near the view's right edge the field moves left; a name wider than the view scrolls in it |
+| its look | the editor's background (`island.background`) and plain text colour, in a frame of 1 px in the colour of `editor.rename.current`'s decoration, 1 px outside the name's cells, with the occurrence box's 2 px corners. Which part of that key Fleet draws, and how, is unknown. The caret has `editor.caretShape` and does not blink; the selection is the editor's focused one |
+| inlay hints | the field starts after the hints before the name and covers none of those after it, until the new name is wider |
+| the other occurrences | in `editor.rename.entries`' background, with the occurrence box's inset and corners. Only those the server gives (`textDocument/documentHighlight`) whose text is the name, in this file, as it was when the field opened; without an answer, none. They keep the old name while the new one is typed. The boxes of the same word elsewhere in the text (`identifier.underCaret`) are hidden in that view meanwhile |
+| opening | F2 asks the server (`prepareRename`) first. The field opens if the text is still the same, the editor still the active one, and the focus in it or in the Goto panel, the Jump to card, a prompt or the usages popup, which it closes; never over a dialog. A later F2 replaces an earlier one |
+| the caret | `rename.selectOnRename` selects the name; off, the caret stays where it was in it |
+| keys | those of WEEP's other fields, in the name alone; Up, Down, Tab, undo and the editor's other keys do nothing. Line breaks and control characters become spaces (pasted text is trimmed first) |
+| Enter | asks for the rename, with the spaces around the name left out. An empty name, or the old one, just closes the field. While an input method is composing, Enter only ends that |
+| closing | Escape, a click outside, or the focus moving elsewhere in the window (another window being active does not close it); another tab or split, or a rename in any window: all without a message. An edit or a reload of the file, a save that changes the text (trimmed spaces, `editor.formatOnSave`), its server stopping or the file moving: with one |
+| out of view | scrolling leaves the field with the name, under the sticky lines. Typing scrolls back to it. Scrolled sideways, the field stays at the view's edge |
+| a name on two rows | one wider than a wrapped row: the field is over its first row's part, the rest is still drawn under it |
+| after Enter | the field closes and the old name shows until the edit comes. A refusal, an error, no answer, and nothing to rename are notifications |
+
+Looked at on WEEP's own screen (2026-12-01, the same setup as the run
+icons above; the rows say what the estimates above look like, not whether
+they match Fleet):
+
+- F2 on a local (`second`) opened the field over the name, in its row and
+  font, the name selected, a 1 px blue frame round it, the server's two
+  other occurrences in the file boxed in green; the `: i32` hint after the
+  name was covered once the new name was longer. Typing replaced the
+  selection; Enter applied rust-analyzer's edit to every occurrence in one
+  step.
+- On a name right after a parameter hint (`left: first`) the field began
+  after the hint.
+- At `--zoom 1.5` with soft wrap on, on the last of a long line's wrapped
+  rows: the field on that row, sized and placed at the zoom.
+- `rename.selectOnRename: false`: the caret stayed where it was in the
+  name (`add|_numbers`); typed text went in there.
+- A free function used from another file: `src/lib.rs`, not open, was
+  rewritten on disk, `src/main.rs` in its buffer.
+- Escape closed the field and the focus went back to the editor, the
+  caret where it had been; "zz" typed into a field over `first` stayed in
+  a field as wide as `first`.
+- A line appended to the file on disk closed the field with "Cancelled:
+  the file has changed since"; a click in the text elsewhere closed it
+  quietly.
+
+Two defects showed, both fixed: after Enter the caret jumped to the end
+of the last occurrence the edit replaced (a server's edits now keep the
+carets where they were in the text, `Cursor::replace_ranges_in_place`,
+for renames, quick fixes and reformatting alike), and a reload from disk
+put the caret at the file's end, so F2 right after found nothing to
+rename (`Buffer::set_text` now replaces only what differs).
+
+Not looked at: the tui skin, an input method composing, a second window,
+the server stopping meanwhile, a name too wide for the view.
+
+`rename.autoRenameOnTyping` is not built. Its key and default (`true`) are
+in the settings page (from `documentation.yaml`); the label there is an
+estimate, and nothing recorded says what it does.
+
+## Single hunks staged (built 2026-12-01, no Fleet pass)
+
+Fleet was not installed (WEEP's view was looked at on a screen later; see
+the end of this section): what the
+ninth pass recorded of the Changed Files tab (the "hunk checkbox" on a
+changed row's new side, seen on the fixture's one added row) is the only
+Fleet source. No Fleet action id for staging a hunk is known (no inventory
+output was on hand), so none is bound.
+
+| element | WEEP now | source |
+|---|---|---|
+| hunk checkbox | one per change (a run of changed rows), on its first row in the new numbers' column, the other rows of the change keeping their numbers; a deletion's empty new side carries it too. The ninth pass's 14 px checkbox (`git_tool::checkbox`), no new theme key | the form is Fleet's; one per change rather than one per row is an estimate |
+| its state | checked when the index holds all of the change, indeterminate (the header's `–`) when part, empty when none: the change against HEAD set against git's `-U0` hunks HEAD→index and index→work tree. Where those have no hunk (git paired the rows otherwise, a binary file) the box shows and toggles the file, as before | estimate |
+| a click | stages what of the change is unstaged (`git apply --cached --unidiff-zero` of those hunks), or unstages it when all is staged (`--reverse`); an untracked file's one change adds the file. git runs off the main thread, then the tab and the Git tool refresh | estimate |
+| revert one change | `Repo::revert_hunk` (unstage, then `git apply --reverse` on disk) is built and tested; no control calls it, Fleet's form for it in this tab being unknown | not built in the view |
+| tui skin | `[x]`, `[-]` or `[ ]` in place of the new side's number on the change's first row, clickable, in `text.secondary` | WEEP's own |
+
+Looked at on WEEP's own screen (2026-12-01, Linux, a scratch repository
+with a file of four changes, one of them a pure deletion, an untracked file
+and a deleted one; the index read with `git diff --cached` after each
+click): one checkbox per change on its first row in the new numbers'
+column, the deletion's on its empty new side; a click staged that change
+alone (`@@ -3 +3 @@` only, then the two added lines as `@@ -20,0 +21,2 @@`)
+and showed it checked; the staged line edited again on disk showed the
+change half staged; a click on a fully staged change unstaged it; in the
+tui skin `[x]`, `[-]` and `[ ]`, the deletion staged from its mark, and an
+untracked file's one change added the file (`A  new.txt`).
+
+Two defects showed and are fixed. The file's own checkbox (the card's
+header, the Git tool's row and their headers) showed a file with some
+changes staged as checked, and a click on it unstaged everything; it now
+shows the file half staged and a click stages the rest
+(`StatusEntry::unstaged` and `fully_staged`, `CheckState::of`); a click
+on it then stages the whole file and the card stays open. And a new or
+deleted file's card counted the empty row after its final newline as a
+change ("+2" and an empty added row 2 with its own number for a one-line
+file); a file on one side only now has no such row (`diff_view::phantoms`).
+
+Not looked at: a rename, CRLF, a binary file, the History tool's diff.
 
 ## What the shots showed
 

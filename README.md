@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/marks/weep.svg" alt="WEEP" width="229" height="90">
+  <img src="docs/img/marks/weep.svg" alt="WEEP" width="112" height="112">
 </p>
 
 <h1 align="center">WEEP</h1>
@@ -83,9 +83,21 @@ Highlighting is tree-sitter (Rust, JSON, TOML, Markdown) mapped onto Fleet's
   commits with Push, history, blame, the side-by-side Changed Files tab with staging and
   Revert, pull, fetch and the branch menu.
 - **Terminal** — a shell on a real PTY through `alacritty_terminal`, with Fleet's
-  `terminal.profiles`, in tabs.
+  `terminal.profiles`, in tabs. Closing a window closes its terminals, without asking, and
+  what runs in them ends. A program that ignores its terminal closing can run on, past
+  quitting WEEP too.
 - **Run** — `.fleet/run.json` in Fleet's format, the gutter's run icons, a Run tab per
   configuration with its output, and the problems widget.
+  Stop ends everything the run started (SIGTERM, then SIGCONT, to its process group;
+  `taskkill /T` on Windows), and so does quitting WEEP. On Unix this also works once the
+  main process has exited, for as long as something it started holds the run's output
+  open. Killing WEEP itself, or Ctrl+C in the terminal it was started from, does not
+  stop the runs. Closing one of several windows leaves its runs going until then. A process that
+  moves to another group or session is out of reach. On Unix a run has no terminal: opening
+  `/dev/tty` (a password prompt, say) fails at once. With unsaved changes, closing a window
+  or quitting (for every window at once) asks first; on macOS the Dock's Quit cannot be
+  asked about, and unsaved changes are lost (read in gpui's source, not tried; a logout
+  looks the same).
 - **Settings** — Fleet's Settings pages as an editor tab, every row bound to its key and
   writing your `settings.json`. Menus, confirm dialogs, toasts and the Notifications popup
   are Fleet's too.
@@ -96,9 +108,8 @@ The lightning in the toolbar attaches a language server — rust-analyzer today,
 `PATH` or through rustup. With it on: diagnostics and quick fixes in the problems widget,
 semantic highlighting over tree-sitter's, completion with additional edits and snippets,
 parameter info, documentation on hover, go to declaration and type declaration, find
-usages, back and forward, rename across files, optimize imports, reformat and format on
-save, code vision. Inlay hints, the inline rename and other languages' servers are still
-ahead. The debugger runs over DAP through lldb-dap: breakpoints in the gutter, the Debug,
+usages, back and forward, inline rename across files, optimize imports, reformat and format
+on save, code vision, inlay hints. Other languages' servers are still ahead. The debugger runs over DAP through lldb-dap: breakpoints in the gutter, the Debug,
 Breakpoints and Debugger Console tools, stepping, watches and the floating debug panel.
 
 ## Measured against Fleet
@@ -211,6 +222,10 @@ built from `site/` in this repository.
 
 WEEP is MIT; see [LICENSE](LICENSE). It bundles Inter and JetBrains Mono (SIL OFL) and icons
 from JetBrains' IntelliJ Platform `expui` set (Apache 2.0, header in every file); WEEP's own
-icons are MIT. The bundled themes are value tables in Fleet's file format carrying the colors
+icons are MIT. The logo is the 🥲 from Google's
+[Noto Emoji](https://github.com/googlefonts/noto-emoji) (copyright 2013 Google, Inc.,
+Apache 2.0), with simplified versions for small sizes and the toolbar; see
+[its notice](crates/weep/assets/icons/noto/LICENSE.txt). WEEP is not affiliated with
+Google. The bundled themes are value tables in Fleet's file format carrying the colors
 Fleet 1.48 renders with; see `docs/fleet-probe.md`. JetBrains and Fleet are trademarks of
 JetBrains s.r.o.

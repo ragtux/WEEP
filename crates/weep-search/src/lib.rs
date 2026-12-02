@@ -15,4 +15,4 @@ pub mod grep;
 
 pub use files::FileIndex;
 pub use fuzzy::{fuzzy_match, FuzzyMatch};
-pub use grep::{FileMatches, GrepOptions, GrepQuery, LineMatch};
+pub use grep::{match_chars, FileMatches, GrepOptions, GrepQuery, LineMatch, Results};

@@ -12,7 +12,7 @@ mod editor;
 pub mod indent;
 pub mod search;
 
-pub use buffer::{Buffer, Edit, Point};
+pub use buffer::{normalise_endings, Buffer, CharKind, Edit, EditText, Piece, Point};
 pub use editor::{Cursor, Selection, TextEditor};
 pub use indent::Indent;
 

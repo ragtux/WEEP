@@ -503,6 +503,11 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
             _ => chord
                 .split('-')
                 .map(|part| {
+                    // Fleet's menu writes the key itself: "Ctrl+Shift+`",
+                    // "Ctrl+." (eleventh pass), not the keymap's name for it.
+                    if let Some(glyph) = punctuation(&part.to_ascii_lowercase()) {
+                        return glyph.to_string();
+                    }
                     let mut c = part.chars();
                     match c.next() {
                         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -516,6 +521,25 @@ pub fn presentable_on(chord: &str, platform: Platform) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The character a punctuation key's keymap name stands for.
+fn punctuation(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "period" => ".",
+        "comma" => ",",
+        "slash" => "/",
+        "backslash" => "\\",
+        "semicolon" => ";",
+        "quote" | "apostrophe" => "'",
+        "backquote" | "grave" | "graveaccent" | "backtick" => "`",
+        "minus" => "-",
+        "equals" | "equal" | "equalssign" => "=",
+        "plus" => "+",
+        "leftbracket" | "openbracket" => "[",
+        "rightbracket" | "closebracket" => "]",
+        _ => return None,
+    })
 }
 
 /// A chord written into Fleet's own text (a placeholder, a menu row): Fleet's
@@ -580,7 +604,7 @@ fn mac_chord(chord: &str) -> String {
         "quote" | "apostrophe" => "'".to_string(),
         "backquote" | "grave" | "graveaccent" | "backtick" => "`".to_string(),
         "minus" | "numpadsubtract" => "-".to_string(),
-        "equals" | "equal" => "=".to_string(),
+        "equals" | "equal" | "equalssign" => "=".to_string(),
         "plus" | "numpadadd" => "+".to_string(),
         "leftbracket" | "openbracket" => "[".to_string(),
         "rightbracket" | "closebracket" => "]".to_string(),
@@ -689,6 +713,13 @@ mod tests {
             "Ctrl+Shift+G, Ctrl+Shift+A"
         );
         assert_eq!(presentable_on("alt-digit1", Platform::Windows), "Alt+1");
+        // The keys' own characters, as Fleet's terminal menu showed them
+        // (WEEP's said "Ctrl+Shift+Graveaccent" on the screen).
+        let linux = |chord| presentable_on(chord, Platform::Linux);
+        assert_eq!(linux("ctrl-shift-graveaccent"), "Ctrl+Shift+`");
+        assert_eq!(linux("ctrl-period"), "Ctrl+.");
+        assert_eq!(linux("ctrl-equalssign"), "Ctrl+=");
+        assert_eq!(linux("ctrl-minus"), "Ctrl+-");
         assert_eq!(presentable_on("cmd-n", Platform::Mac), "⌘N");
         assert_eq!(presentable_on("shift-cmd-f", Platform::Mac), "⇧⌘F");
         assert_eq!(
@@ -705,6 +736,26 @@ mod tests {
         // The Run & Debug popup's buttons (batch 13: "Run ↩", "Debug ⌥↩").
         assert_eq!(presentable_on("enter", Platform::Mac), "↩");
         assert_eq!(presentable_on("alt-enter", Platform::Mac), "⌥↩");
+    }
+
+    /// M5: the terminal's Find row is Fleet's `find` (batch 9's menu shows
+    /// "Find Ctrl+F"); on a Mac it is Cmd+F, so Ctrl+F stays the shell's.
+    #[test]
+    fn terminal_find_is_fleets_find() {
+        assert_eq!(action_title("find"), "Find");
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |platform| -> Vec<String> {
+            keymap
+                .resolved(platform)
+                .into_iter()
+                .filter(|r| r.action == "find")
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        assert_eq!(chords(Platform::Linux), vec!["ctrl-f"]);
+        assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
+        assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
+        assert_eq!(bindings("ctrl-f", "find").len(), 1);
     }
 
     #[test]

@@ -20,7 +20,7 @@ WEEP is under the **MIT license**. In plain words:
 - You must keep the copyright notice and the license text with any copy you pass on.
 - It comes with **no warranty of any kind**.
 
-> **Warning** v0.1.0, saving files in place with autosave on. Keep your work in version
+> **Warning** v0.2.0, saving files in place with autosave on. Keep your work in version
 > control.
 
 ## Trademarks
@@ -33,6 +33,8 @@ modeled on and compatible with.
 WEEP contains no Fleet code. The only material it ships from the Fleet distribution is
 openly licensed: the Inter and JetBrains Mono fonts.
 
+WEEP is not affiliated with or endorsed by Google, whose Noto Emoji its logo comes from.
+
 **WEEP** and **RAGTUX** are names of RAGTUX LLC. The MIT license covers the code, not the
 names: a fork is welcome under its own name.
 
@@ -43,6 +45,7 @@ names: a fork is welcome under its own name.
 | [GPUI](https://gpui.rs), the interface toolkit from Zed | Apache 2.0 |
 | Inter, JetBrains Mono | SIL Open Font License 1.1 |
 | IntelliJ Platform `expui` icons | Apache 2.0, header in every file |
+| The WEEP logo: the 🥲 from Google's [Noto Emoji](https://github.com/googlefonts/noto-emoji), with simplified versions for small sizes and the toolbar | Apache 2.0, copyright 2013 Google, Inc. ([license](/assets/LICENSE-Noto-Emoji.txt)) |
 | WEEP's own icons | MIT |
 
 Every Rust dependency keeps its own license, listed in `Cargo.toml` and `Cargo.lock`.

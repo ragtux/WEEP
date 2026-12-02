@@ -19,6 +19,8 @@ use std::cell::Cell as Shared;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use weep_lsp::edits::LineIndex;
+use weep_text::{Buffer, Point};
 
 /// The height the panel's block asks of the editor: the panel and its gaps
 /// (the editor rounds it to whole display rows, the tui grid's included).
@@ -26,13 +28,13 @@ pub fn block_height(m: &Metrics) -> f32 {
     m.usages_gap_top + m.usages_height + m.usages_gap_bottom
 }
 
-/// One usage: where it is in its document (chars), its row, and the line's
-/// text as the list shows it (leading blanks trimmed) with the usage's char
+/// One usage: where it is in its document (chars), its row (the server's)
+/// in a file that was open when it was found, and the line's text as the list shows it (leading blanks trimmed) with the usage's char
 /// columns in that text.
 #[derive(Clone, Debug)]
 pub struct Usage {
     pub range: Range<usize>,
-    pub row: usize,
+    pub open_row: Option<usize>,
     pub text: String,
     pub hit: Range<usize>,
 }
@@ -44,6 +46,21 @@ pub struct UsageFile {
     /// The folder under the workspace root (`src`), shown dimmed after the name.
     pub dir: String,
     pub usages: Vec<Usage>,
+}
+
+/// Where the preview's caret goes for a usage at `range`: there, or in a
+/// file that was open when it was found, as far into its row (the server's)
+/// as the text has it now. At the end of the text when there is no such row
+/// any more.
+pub fn caret(buffer: &Buffer, open_row: Option<usize>, range: &Range<usize>) -> Point {
+    let offset = match open_row {
+        Some(row) => match LineIndex::new(&buffer.text()).row(row) {
+            Some(chars) => range.start.clamp(chars.start, chars.end),
+            None => buffer.len_chars(),
+        },
+        None => range.start,
+    };
+    buffer.offset_to_point(offset)
 }
 
 pub enum UsagesEvent {
@@ -160,11 +177,9 @@ impl UsagesPanel {
         let usage = file.usages[u].clone();
         let matches: Vec<Range<usize>> = file.usages.iter().map(|x| x.range.clone()).collect();
         editor.update(cx, |e, cx| {
-            let column = {
-                let b = &e.document.read(cx).buffer;
-                usage.range.start.saturating_sub(b.line_to_char(usage.row))
-            };
-            e.goto(usage.row, column, cx);
+            let buffer = &e.document.read(cx).buffer;
+            let at = caret(buffer, usage.open_row, &usage.range);
+            e.goto(at.row, at.column, cx);
             e.set_search(
                 Some(Search {
                     matches,

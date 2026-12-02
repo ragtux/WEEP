@@ -13,6 +13,7 @@ members = [
     "crates/weep-run",
     "crates/weep-lsp",
     "crates/weep-dap",
+    "crates/ztracing",
 ]
 
 [workspace.package]
@@ -60,6 +61,8 @@ futures = "0.3"
 # The Language Server Protocol's types (MIT), behind Smart Mode (M7); 0.95 keeps `url::Url`
 # for file URIs, which 0.97 drops.
 lsp-types = "0.95"
+# A run's process group and SIGCHLD on Unix (gpui depends on it already).
+libc = "0.2"
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.
@@ -68,6 +71,12 @@ lsp-types = "0.95"
 # together, one Zed release at a time, and run the app on a real GPU before committing.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "4ce18741ad2ea007cb20a1dd96d2a170d224cc01" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "4ce18741ad2ea007cb20a1dd96d2a170d224cc01", features = ["font-kit", "wayland", "x11"] }
+
+# gpui -> sum_tree -> ztracing -> {ztracing_macro, zlog} are GPL-3.0; the rest of gpui is
+# Apache-2.0. WEEP's own no-op `ztracing` takes their place. After a gpui bump, check that the
+# patch still applies (cargo warns when it is unused) and that no other GPL crate came in.
+[patch."https://github.com/zed-industries/zed"]
+ztracing = { path = "crates/ztracing" }
 
 [profile.dev]
 opt-level = 0

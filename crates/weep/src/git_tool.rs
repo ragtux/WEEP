@@ -58,7 +58,7 @@ impl GitFilter {
         match self {
             GitFilter::All => true,
             GitFilter::Staged => entry.staged,
-            GitFilter::Unstaged => !entry.staged,
+            GitFilter::Unstaged => entry.unstaged,
         }
     }
 }
@@ -261,7 +261,7 @@ impl GitTool {
         let Some(entry) = self.entries.iter().find(|e| e.path == path) else {
             return;
         };
-        let result = if entry.staged {
+        let result = if entry.fully_staged() {
             repo.unstage(&[path])
         } else {
             repo.stage(&[path])
@@ -276,7 +276,7 @@ impl GitTool {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let all_staged = self.entries.iter().all(|e| e.staged);
+        let all_staged = self.entries.iter().all(|e| e.fully_staged());
         let paths: Vec<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
         let result = if all_staged {
             repo.unstage(&paths)
@@ -368,11 +368,41 @@ pub(crate) fn checkbox(
         })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CheckState {
     Off,
     Some,
     All,
+}
+
+impl CheckState {
+    /// The checkbox of these files (one row, or a header over several):
+    /// checked when the index holds all of their changes, empty when none,
+    /// half when part. A file with single changes staged is part (seen on
+    /// a screen: it showed checked, and a click unstaged it all).
+    pub(crate) fn of<'a>(entries: impl IntoIterator<Item = &'a StatusEntry>) -> CheckState {
+        let (mut any, mut full, mut n) = (false, true, 0);
+        for e in entries {
+            any |= e.staged;
+            full &= e.fully_staged();
+            n += 1;
+        }
+        match (any, full) {
+            _ if n == 0 => CheckState::Off,
+            (_, true) => CheckState::All,
+            (true, false) => CheckState::Some,
+            (false, false) => CheckState::Off,
+        }
+    }
+
+    /// The tui skin's mark.
+    pub(crate) fn mark(self) -> &'static str {
+        match self {
+            CheckState::Off => "[ ]",
+            CheckState::Some => "[-]",
+            CheckState::All => "[x]",
+        }
+    }
 }
 
 /// One commit as both tools list it: a dot, the summary, then the author
@@ -431,12 +461,7 @@ impl Render for GitTool {
         let focused = self.message.read(cx).is_focused(window);
         let can_commit = !self.message.read(cx).text().trim().is_empty()
             && self.entries.iter().any(|e| e.staged);
-        let staged = self.entries.iter().filter(|e| e.staged).count();
-        let all = match staged {
-            0 => CheckState::Off,
-            n if n == self.entries.len() => CheckState::All,
-            _ => CheckState::Some,
-        };
+        let all = CheckState::of(&self.entries);
         let filter = self.filter;
         let selected = self.selected.clone();
         let rows: Vec<_> = self
@@ -523,11 +548,7 @@ impl Render for GitTool {
                         div().pr(px(m.git_checkbox_right)).child(
                             checkbox(
                                 ElementId::NamedInteger("git-check".into(), ix as u64),
-                                if e.staged {
-                                    CheckState::All
-                                } else {
-                                    CheckState::Off
-                                },
+                                CheckState::of([e]),
                                 &theme,
                                 &m,
                             )
@@ -1397,7 +1418,7 @@ impl GitTool {
             .entries
             .iter()
             .filter(|e| paths.contains(&e.path))
-            .all(|e| e.staged);
+            .all(|e| e.fully_staged());
         let result = if all_staged {
             repo.unstage(&paths)
         } else {
@@ -1541,12 +1562,7 @@ impl GitTool {
             if entries.is_empty() {
                 continue;
             }
-            let staged = entries.iter().filter(|e| e.staged).count();
-            let mark = match staged {
-                0 => "[ ]",
-                n if n == entries.len() => "[x]",
-                _ => "[-]",
-            };
+            let mark = CheckState::of(entries.iter().copied()).mark();
             let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
             let toggle = entity.clone();
             list.push(
@@ -1773,7 +1789,7 @@ impl GitTool {
                         cx.stop_propagation();
                         toggle.update(cx, |this, cx| this.toggle(toggle_path.clone(), cx))
                     })
-                    .child(skin::checkbox(e.staged)),
+                    .child(CheckState::of([e]).mark()),
             )
             .child(div().w(px(cell.w)).flex_shrink_0())
             .child(one(status_letter(e.status), color))
@@ -1989,4 +2005,34 @@ pub(crate) fn tui_list<V: 'static>(
                 }
             });
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(staged: bool, unstaged: bool) -> StatusEntry {
+        StatusEntry {
+            path: PathBuf::from("/w/a.txt"),
+            status: Status::Modified,
+            staged,
+            unstaged,
+            old_path: None,
+        }
+    }
+
+    #[test]
+    fn a_file_with_single_changes_staged_is_half_checked() {
+        let (all, part, none) = (entry(true, false), entry(true, true), entry(false, true));
+        assert_eq!(CheckState::of([&all]), CheckState::All);
+        assert_eq!(CheckState::of([&part]), CheckState::Some);
+        assert_eq!(CheckState::of([&none]), CheckState::Off);
+        // A header over several.
+        assert_eq!(CheckState::of([&all, &all]), CheckState::All);
+        assert_eq!(CheckState::of([&all, &none]), CheckState::Some);
+        assert_eq!(CheckState::of([&part, &all]), CheckState::Some);
+        assert_eq!(CheckState::of([&none, &none]), CheckState::Off);
+        assert_eq!(CheckState::of(Vec::<&StatusEntry>::new()), CheckState::Off);
+        assert_eq!(CheckState::Some.mark(), "[-]");
+    }
 }

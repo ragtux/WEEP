@@ -5,6 +5,11 @@
 //! searches the split's active editor; the matches it finds are painted by
 //! the editor (`EditorView::search`), the current one is selected and
 //! scrolled into view.
+//!
+//! M5: a Terminal tool hosts one too, built `detached`: the same field,
+//! counter, arrows, toggles and close box without the replace row, the
+//! search left to the host, which hears the query and the steps as
+//! [`FindBarEvent`]s and reports the counter back ([`FindBar::set_tally`]).
 
 use crate::assets::icon;
 use crate::editor::{EditorEvent, EditorView, Search};
@@ -53,6 +58,15 @@ pub enum FindBarEvent {
     /// Opened, closed or the query changed: the pane lays the editor out
     /// again (a typed query pushes the text down).
     Changed,
+    /// A detached bar's query or toggles changed (an empty `text` clears).
+    Query {
+        text: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex: bool,
+    },
+    /// A detached bar's next (`forward`) or previous match.
+    Step { forward: bool },
 }
 
 pub struct FindBar {
@@ -80,6 +94,11 @@ pub struct FindBar {
     /// says which one.
     focus_handle: FocusHandle,
     button: Stop,
+    /// M5: the host searches (a terminal); the bar has no replace row.
+    detached: bool,
+    /// A detached bar's counter as the host reported it: the current match
+    /// and the count.
+    tally: (Option<usize>, usize),
 }
 
 impl EventEmitter<FindBarEvent> for FindBar {}
@@ -128,6 +147,52 @@ impl FindBar {
             origin: 0,
             focus_handle: cx.focus_handle(),
             button: Stop::Prev,
+            detached: false,
+            tally: (None, 0),
+        }
+    }
+
+    /// A bar whose host does the searching (M5: a terminal's).
+    pub fn detached(cx: &mut Context<Self>) -> Self {
+        FindBar {
+            detached: true,
+            ..Self::new(cx)
+        }
+    }
+
+    /// A detached bar opens: seeded with `seed` (the host's selection),
+    /// else with the last query selected, and focused.
+    pub fn show_detached(
+        &mut self,
+        seed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open = true;
+        cx.emit(FindBarEvent::Changed);
+        match seed.filter(|s| !s.is_empty()) {
+            Some(seed) => self.find.update(cx, |f, cx| f.set_text(&seed, cx)),
+            None => self.find.update(cx, |f, cx| f.select_all(cx)),
+        }
+        let handle = self.find.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        self.search(true, cx);
+        cx.notify();
+    }
+
+    /// The host's search ran: the counter's current match and count, or
+    /// the bad pattern's message.
+    pub fn set_tally(
+        &mut self,
+        current: Option<usize>,
+        count: usize,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tally != (current, count) || self.error != error {
+            self.tally = (current, count);
+            self.error = error;
+            cx.notify();
         }
     }
 
@@ -250,6 +315,14 @@ impl FindBar {
         }
         self.open = false;
         self.pushed = false;
+        if self.detached {
+            self.tally = (None, 0);
+            self.error = None;
+            cx.emit(FindBarEvent::Changed);
+            cx.emit(FindBarEvent::Closed);
+            cx.notify();
+            return;
+        }
         self.sync_status_top(cx);
         cx.emit(FindBarEvent::Changed);
         self.in_selection = None;
@@ -272,6 +345,15 @@ impl FindBar {
     /// Runs the query; with `reseat`, the current match becomes the first at or
     /// after the origin, otherwise the one nearest the previous current match.
     fn search(&mut self, reseat: bool, cx: &mut Context<Self>) {
+        if self.detached {
+            cx.emit(FindBarEvent::Query {
+                text: self.query(cx),
+                case_sensitive: self.case_sensitive,
+                whole_word: self.whole_word,
+                regex: self.regex,
+            });
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -345,6 +427,10 @@ impl FindBar {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.detached {
+            cx.emit(FindBarEvent::Step { forward });
+            return;
+        }
         if self.matches.is_empty() {
             return;
         }
@@ -389,14 +475,19 @@ impl FindBar {
             return;
         };
         let replacement = self.replace.read(cx).text().to_string();
-        editor.update(cx, |e, cx| {
+        let end = editor.update(cx, |e, cx| {
             let text = e.document.read(cx).buffer.text();
             let with = query.replacement_for(&text, range.clone(), &replacement);
+            let end = range.start + with.chars().count();
             e.replace_range(range, &with, cx);
+            end
         });
-        // The document's change event re-ran the search from the caret, which
-        // now sits after the replacement: the next match is current.
-        self.push_to_editor(true, cx);
+        // The editor's change event reaches the bar only after this update,
+        // so search now, from the caret after the replacement: the next
+        // match is current and selected (the event's search then keeps it).
+        self.origin = end;
+        self.current = None;
+        self.search(false, cx);
     }
 
     /// `replace-all`: every match, last to first, in one undo step.
@@ -437,6 +528,9 @@ impl FindBar {
     }
 
     fn toggle_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detached {
+            return;
+        }
         self.replace_shown = !self.replace_shown;
         if !self.replace_shown && self.replace.read(cx).is_focused(window) {
             let handle = self.find.read(cx).focus_handle(cx);
@@ -492,8 +586,10 @@ impl FindBar {
                 Stop::Word,
                 Stop::Regex,
                 Stop::Close,
-                Stop::Chevron,
             ]);
+            if !self.detached {
+                stops.push(Stop::Chevron);
+            }
         }
         stops
     }
@@ -585,7 +681,12 @@ impl FindBar {
         if let Some(error) = &self.error {
             return Some(error.clone().into());
         }
-        match (self.current, self.matches.len()) {
+        let tally = if self.detached {
+            self.tally
+        } else {
+            (self.current, self.matches.len())
+        };
+        match tally {
             (_, 0) => None,
             (Some(i), n) => Some(format!("{}/{}", i + 1, n).into()),
             (None, n) => Some(format!("{n}").into()),
@@ -746,7 +847,8 @@ impl Render for FindBar {
                     })
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
             };
-        let chevron = {
+        // A detached bar has no replace row, so no chevron to open one.
+        let chevron = (!self.detached).then(|| {
             let entity = entity.clone();
             ghost_icon(
                 "find-toggle-replace",
@@ -763,7 +865,7 @@ impl Render for FindBar {
             .on_click(move |_, window, cx| {
                 entity.update(cx, |this, cx| this.toggle_replace(window, cx))
             })
-        };
+        });
         let up = {
             let entity = entity.clone();
             ghost_icon(
@@ -799,7 +901,7 @@ impl Render for FindBar {
             )
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.close(cx)))
         };
-        let find_row = div().flex().items_center().child(chevron).child(
+        let find_row = div().flex().items_center().children(chevron).child(
             frame(find_frame_focused, window, &theme, &m)
                 .pl(px(m.find_bar_pad_left))
                 .pr(px(m.find_bar_pad_right))
@@ -945,6 +1047,10 @@ impl FindBar {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// The command line (`docs/tui-skin.md`, Find / replace bar): a rule
     /// across the island, then `/ query  [Aa] [W] [.*] [↳]  3/17  ↑ ↓ ×`
     /// and, with replace, `↳ text  [ Replace ] [ All ]`; at the bottom of
@@ -1006,8 +1112,15 @@ impl FindBar {
                 toggle("W", self.whole_word, Some(Toggle::Word), 1),
                 tui_gap(cell, 1),
                 toggle(".*", self.regex, Some(Toggle::Regex), 2),
-                tui_gap(cell, 1),
-                toggle("↳", self.replace_shown, None, 3),
+            ]
+            .into_iter()
+            .chain(
+                (!self.detached)
+                    .then(|| [tui_gap(cell, 1), toggle("↳", self.replace_shown, None, 3)])
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain([
                 tui_gap(cell, 2),
                 div()
                     .flex_shrink_0()
@@ -1023,7 +1136,8 @@ impl FindBar {
                 tui_gap(cell, 1),
                 mark("find-close", "×", |this, cx| this.close(cx)),
                 tui_gap(cell, 1),
-            ],
+            ])
+            .collect(),
             &theme,
             cell,
         );

@@ -13,7 +13,7 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 pub mod structure;
 pub mod symbols;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
-pub use symbols::{Symbol, SymbolKind};
+pub use symbols::{symbol_chain, Symbol, SymbolKind};
 
 /// The languages WEEP ships grammars for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

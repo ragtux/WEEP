@@ -95,7 +95,8 @@ pub fn parse(body: &str) -> Option<Incoming> {
 }
 
 /// Parses the server's stdout until it closes; each message goes on `tx`
-/// and `wake` runs after it.
+/// and `wake` runs after it (and once more when the pipe closes, so the
+/// owner sees the end).
 pub(crate) fn spawn_reader(
     source: Box<dyn Read + Send>,
     tx: Sender<Incoming>,
@@ -106,11 +107,13 @@ pub(crate) fn spawn_reader(
         while let Ok(Some(body)) = read_message(&mut reader) {
             if let Some(message) = parse(&body) {
                 if tx.send(message).is_err() {
-                    break;
+                    return;
                 }
                 wake();
             }
         }
+        drop(tx);
+        wake();
     })
 }
 
@@ -193,6 +196,29 @@ mod tests {
                 method: "workspace/configuration".into(),
                 params: json!({"items": []})
             })
+        );
+    }
+
+    #[test]
+    fn the_reader_wakes_once_more_at_the_end() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let bytes = frame(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        let wake: Wake = Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        });
+        spawn_reader(Box::new(Cursor::new(bytes)), tx, wake)
+            .join()
+            .unwrap();
+        // One wake for the message, one for the closed pipe, which the
+        // owner then finds disconnected.
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        assert!(matches!(rx.try_recv(), Ok(Incoming::Notification { .. })));
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
     }
 

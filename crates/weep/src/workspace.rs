@@ -6,12 +6,15 @@
 
 use crate::actions::*;
 use crate::assets::{file_icon, icon};
+use crate::breakpoints::{moved_path, BreakpointStore};
 use crate::document::Document;
 use crate::editor::{EditorEvent, EditorView};
 use crate::file_tree::{FileTree, FileTreeEvent};
 use crate::find::{FindBar, FindBarEvent};
+use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
+pub mod closing;
 mod debug;
 mod runs;
 mod smart;
@@ -22,7 +25,7 @@ use crate::diff_view::DiffView;
 use crate::git_tool::{GitTool, HistoryTool};
 use crate::goto::GotoPanel;
 use crate::menu::ContextMenu;
-use crate::notifications::Notifications;
+use crate::notifications::{Level, Notifications};
 use crate::run_popup::RunPopup;
 use crate::run_tool::RunView;
 use crate::scrollbar::{scrollbar, EmptyView};
@@ -36,7 +39,7 @@ use crate::tooltip::Tooltip;
 use gpui::AnyWindowHandle;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, Div,
-    DragMoveEvent, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    DragMoveEvent, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     MouseButton, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, Window,
 };
 use std::cell::Cell;
@@ -438,6 +441,15 @@ impl Tab {
         }
     }
 
+    /// The tab's identity, whichever pane and place it is moved to.
+    fn id(&self) -> EntityId {
+        match &self.view {
+            TabView::Editor(e) => e.entity_id(),
+            TabView::Settings(s) => s.entity_id(),
+            TabView::Diff(d) => d.entity_id(),
+        }
+    }
+
     fn is_dirty(&self, cx: &App) -> bool {
         self.editor().is_some_and(|e| e.read(cx).is_dirty(cx))
     }
@@ -464,6 +476,8 @@ impl Pane {
         cx.subscribe(&find, |this, _, event: &FindBarEvent, cx| match event {
             FindBarEvent::Closed => this.focus_active_editor(cx),
             FindBarEvent::Changed => cx.notify(),
+            // The editor's bar searches by itself.
+            FindBarEvent::Query { .. } | FindBarEvent::Step { .. } => {}
         })
         .detach();
         Pane {
@@ -660,6 +674,8 @@ pub struct Workspace {
     chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
+    /// The "Jump to" card (`goto/line`), when it is open.
+    jump_to: Option<Entity<JumpTo>>,
     /// Texts copied or cut in the editor, most recent first (`editor/paste-from-history`).
     clipboard_history: Vec<String>,
     /// Bumped on every edit; an `autoSave` timer saves only when it still matches.
@@ -675,6 +691,12 @@ pub struct Workspace {
     menu: Option<Entity<ContextMenu>>,
     dialog: Option<Entity<ConfirmDialog>>,
     dialog_callback: Option<workbench::DialogCallback>,
+    /// What autosave and late formatting leave alone (`workspace/closing.rs`).
+    unwritten: closing::Unwritten<EntityId>,
+    /// What the open dialog asks.
+    asking: Option<closing::Asking>,
+    /// The window is gone; something may still keep the workspace.
+    window_closed: bool,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
     goto_preview_hidden: bool,
@@ -694,6 +716,8 @@ pub struct Workspace {
     /// Smart Mode (M7): the language servers, the navigation history, the
     /// usages popup.
     smart: smart::SmartMode,
+    /// The source files' run icons (M7): the requests, what they last ran.
+    run_icons: smart::runnables::State,
     /// M8: the debug sessions this workspace started, the last one debugged.
     debug: debug::DebugState,
     /// M8: the Debug, Breakpoints and Debugger Console tools' views.
@@ -811,6 +835,7 @@ impl Workspace {
             disk_poll: None,
             chooser: None,
             prompt: None,
+            jump_to: None,
             clipboard_history: Vec::new(),
             autosave_generation: 0,
             dragging_tab: None,
@@ -822,6 +847,9 @@ impl Workspace {
             menu: None,
             dialog: None,
             dialog_callback: None,
+            unwritten: Default::default(),
+            asking: None,
+            window_closed: false,
             recent: layout.recent.clone(),
             goto_preview_hidden: layout.goto_preview_hidden,
             file_index: Arc::new(FileIndex::default()),
@@ -833,6 +861,7 @@ impl Workspace {
             run_popup: None,
             recent_runs: layout.recent_runs.clone(),
             smart: smart::SmartMode::new(layout.smart_mode),
+            run_icons: Default::default(),
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
@@ -841,6 +870,7 @@ impl Workspace {
             last_title: String::new(),
             tui_area: Rc::new(Cell::new(Bounds::default())),
         };
+        this.window_opened(window, cx);
         this.init_workbench(window, cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
@@ -851,11 +881,12 @@ impl Workspace {
         this.refresh_git(cx);
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
+        this.watch_inlay_hints(cx);
         // `autoSave: "OnFocus"`: every dirty document is written when the
         // window loses the focus.
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() && Self::settings(cx).auto_save() == AutoSave::OnFocus {
-                this.save_dirty(cx);
+                this.autosave(cx);
             }
         })
         .detach();
@@ -1041,25 +1072,11 @@ impl Workspace {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 if this.autosave_generation == generation {
-                    this.save_dirty(cx);
+                    this.autosave(cx);
                 }
             });
         })
         .detach();
-    }
-
-    fn save_dirty(&mut self, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self
-            .panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
-            .filter(|e| e.read(cx).is_dirty(cx))
-            .collect();
-        for editor in editors {
-            if let Err(e) = editor.update(cx, |e, cx| e.save(cx)) {
-                self.notify_error("Save failed", format!("{e}"), cx);
-            }
-        }
     }
 
     fn remember_copied(&mut self, text: &str) {
@@ -1191,12 +1208,36 @@ impl Workspace {
         }
     }
 
-    fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.panes.get(self.active_pane).and_then(Pane::active_tab) {
-            tab.focus_handle(cx).focus(window, cx);
-        } else {
-            self.file_tree.read(cx).focus_handle(cx).focus(window, cx);
+    /// The active tab's focus, whatever it shows, else the file tree's.
+    fn active_focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.panes.get(self.active_pane).and_then(Pane::active_tab) {
+            Some(tab) => tab.focus_handle(cx),
+            None => self.file_tree.read(cx).focus_handle(cx),
         }
+    }
+
+    fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_focus_handle(cx).focus(window, cx);
+    }
+
+    /// After a popup or a dialog closed: the active editor gets the focus.
+    /// Without one, the active tab (as when Goto closes, whatever it shows:
+    /// Changed Files and Settings have no editor) or the file tree, unless
+    /// a click that closed it already moved the focus from `closed`.
+    fn focus_after(&self, closed: FocusHandle, cx: &mut Context<Self>) {
+        if self.active_editor().is_some() {
+            self.focus_active_editor(cx);
+            return;
+        }
+        let target = self.active_focus_handle(cx);
+        let window = self.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                if closed.is_focused(window) {
+                    target.focus(window, cx);
+                }
+            });
+        });
     }
 
     fn activate_tab(
@@ -1216,10 +1257,16 @@ impl Workspace {
         self.after_activate(cx);
     }
 
+    /// Closes one tab, asking first when that would lose unsaved edits.
     fn close_tab_at(&mut self, p: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if p >= self.panes.len() || ix >= self.panes[p].tabs.len() {
-            return;
+        if let Some(tab) = self.panes.get(p).and_then(|pane| pane.tabs.get(ix)) {
+            self.close_tabs(vec![tab.id()], window, cx);
         }
+    }
+
+    /// Takes the tab out, asking nothing; the caller moves the focus and
+    /// calls `after_activate`.
+    fn remove_tab(&mut self, p: usize, ix: usize, cx: &mut Context<Self>) {
         let tab = self.panes[p].tabs.remove(ix);
         if let Some(path) = tab.path(cx) {
             self.closed.push(path);
@@ -1245,8 +1292,6 @@ impl Workspace {
         if pane.tabs.is_empty() && self.panes.len() > 1 && Self::settings(cx).close_empty_split() {
             self.remove_pane(p);
         }
-        self.focus_editor_now(window, cx);
-        self.after_activate(cx);
     }
 
     fn remove_pane(&mut self, p: usize) {
@@ -1286,12 +1331,8 @@ impl Workspace {
                     .unwrap_or(0),
             )
         };
-        let mut to_ix = to_ix.unwrap_or(self.panes[to_pane].tabs.len());
-        if fp == to_pane && to_ix > fi {
-            to_ix -= 1;
-        }
         let target = &mut self.panes[to_pane];
-        let to_ix = to_ix.min(target.tabs.len());
+        let to_ix = tab_insert_index(fp == to_pane, fi, to_ix, target.tabs.len());
         target.tabs.insert(to_ix, tab);
         target.active = Some(to_ix);
         self.active_pane = to_pane;
@@ -1317,12 +1358,14 @@ impl Workspace {
     }
 
     fn save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self
-            .panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
-            .collect();
-        for editor in editors {
+        let tabs = self.panes.iter().flat_map(|p| &p.tabs);
+        // The active editor first: its carets' rows are not trimmed.
+        let editors = self
+            .active_editor()
+            .into_iter()
+            .chain(tabs.filter_map(|t| t.editor()))
+            .map(|e| (e.clone(), e.read(cx).document.entity_id()));
+        for editor in one_per_document(editors) {
             self.save_editor(&editor, cx);
         }
     }
@@ -1337,6 +1380,15 @@ impl Workspace {
         }
     }
 
+    /// The tabs of pane `p` that `which` picks, the last first (the order
+    /// they close in).
+    fn tab_ids(&self, p: usize, which: impl Fn(usize, &Tab) -> bool) -> Vec<EntityId> {
+        let tabs = self.panes[p].tabs.iter().enumerate().rev();
+        tabs.filter(|(ix, tab)| which(*ix, tab))
+            .map(|(_, tab)| tab.id())
+            .collect()
+    }
+
     fn close_other_tabs(
         &mut self,
         _: &CloseOtherTabs,
@@ -1347,11 +1399,8 @@ impl Workspace {
         let Some(keep) = self.panes[p].active else {
             return;
         };
-        for ix in (0..self.panes[p].tabs.len()).rev() {
-            if ix != keep {
-                self.close_tab_at(p, ix, window, cx);
-            }
-        }
+        let tabs = self.tab_ids(p, |ix, _| ix != keep);
+        self.close_tabs(tabs, window, cx);
     }
 
     fn close_tabs_to_the_right(
@@ -1364,9 +1413,8 @@ impl Workspace {
         let Some(keep) = self.panes[p].active else {
             return;
         };
-        for ix in (keep + 1..self.panes[p].tabs.len()).rev() {
-            self.close_tab_at(p, ix, window, cx);
-        }
+        let tabs = self.tab_ids(p, |ix, _| ix > keep);
+        self.close_tabs(tabs, window, cx);
     }
 
     fn close_saved_tabs(
@@ -1376,11 +1424,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let p = self.active_pane;
-        for ix in (0..self.panes[p].tabs.len()).rev() {
-            if !self.panes[p].tabs[ix].is_dirty(cx) {
-                self.close_tab_at(p, ix, window, cx);
-            }
-        }
+        let tabs = self.tab_ids(p, |_, tab| !tab.is_dirty(cx));
+        self.close_tabs(tabs, window, cx);
     }
 
     fn reopen_closed_tab(
@@ -1396,7 +1441,7 @@ impl Workspace {
     }
 
     fn close_window(&mut self, _: &CloseWindow, _: &mut Window, cx: &mut Context<Self>) {
-        self.request_quit(cx);
+        self.close_window_command(cx);
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1561,6 +1606,7 @@ impl Workspace {
         .detach();
         prompt.read(cx).focus_handle(cx).focus(window, cx);
         self.prompt = Some(prompt);
+        self.jump_to = None;
         cx.notify();
     }
 
@@ -1572,22 +1618,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            // The symbol rename's prompt answers through its own subscription
-            // (`workspace/smart.rs`).
-            PromptKind::RenameSymbol => {}
-            PromptKind::GotoLine => {
-                let mut parts = text.split(':');
-                let row = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
-                let column = parts
-                    .next()
-                    .and_then(|s| s.trim().parse::<usize>().ok())
-                    .unwrap_or(1);
-                if let (Some(row), Some(editor)) = (row, self.active_editor().cloned()) {
-                    editor.update(cx, |e, cx| {
-                        e.goto(row.saturating_sub(1), column.saturating_sub(1), cx)
-                    });
-                }
-            }
             PromptKind::NewFile { dir } => {
                 let name = text.trim();
                 if !name.is_empty() {
@@ -1661,14 +1691,36 @@ impl Workspace {
         self.focus_active_editor(cx);
     }
 
-    /// After a rename on disk: the document and its tabs follow, the tree reloads.
+    /// After a file or a folder was renamed or moved on disk: whatever was
+    /// kept under its old path follows (the documents and their tabs, the
+    /// breakpoints, the recent and closed files, the navigation history,
+    /// the language servers), and the tree reloads.
     fn path_renamed(&mut self, from: &Path, to: PathBuf, cx: &mut Context<Self>) {
-        for doc in &self.documents {
-            let matches = doc.read(cx).path.as_deref() == Some(from);
-            if matches {
-                doc.update(cx, |d, cx| d.set_path(Some(to.clone()), cx));
+        if let Some(store) = BreakpointStore::try_global(cx) {
+            store.update(cx, |store, cx| store.rename_path(from, &to, cx));
+        }
+        self.smart_path_renamed(from, &to);
+        for doc in self.documents.clone() {
+            let moved = doc
+                .read(cx)
+                .path
+                .as_deref()
+                .and_then(|path| moved_path(path, from, &to));
+            if moved.is_some() {
+                doc.update(cx, |d, cx| d.set_path(moved, cx));
+                self.smart_document_opened(&doc, cx);
             }
         }
+        self.smart_refresh_editors(cx);
+        for path in self.recent.iter_mut().chain(&mut self.closed) {
+            if let Some(moved) = moved_path(path, from, &to) {
+                *path = moved;
+            }
+        }
+        // A recent file the moved one took the place of.
+        let mut seen = std::collections::HashSet::new();
+        self.recent.retain(|path| seen.insert(path.clone()));
+        self.save_layout();
         self.files_changed(cx);
         self.file_tree.update(cx, |tree, _| {
             tree.select_path(&to);
@@ -1706,11 +1758,41 @@ impl Workspace {
         }
     }
 
+    /// `goto/line`: the "Jump to" card.
     fn goto_line(&mut self, _: &GotoLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_editor().is_none() {
             return;
         }
-        self.open_prompt(PromptKind::GotoLine, "", Vec::new(), window, cx);
+        let jump_to = cx.new(JumpTo::new);
+        cx.subscribe(&jump_to, Self::on_jump_to_event).detach();
+        jump_to.read(cx).focus_handle(cx).focus(window, cx);
+        self.jump_to = Some(jump_to);
+        // It takes the place of the Goto panel or of a prompt.
+        self.goto = None;
+        self.prompt = None;
+        cx.notify();
+    }
+
+    fn on_jump_to_event(
+        &mut self,
+        jump_to: Entity<JumpTo>,
+        event: &JumpToEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.jump_to.as_ref() != Some(&jump_to) {
+            return;
+        }
+        self.jump_to = None;
+        if let (JumpToEvent::Jump(target), Some(editor)) = (event, self.active_editor().cloned()) {
+            editor.update(cx, |e, cx| {
+                let caret = e.cursor_position(cx);
+                let buffer = &e.document.read(cx).buffer;
+                let to = target.resolve(caret, buffer.line_count(), |row| buffer.line_len(row));
+                e.goto(to.row, to.column, cx);
+            });
+        }
+        self.focus_active_editor(cx);
+        cx.notify();
     }
 
     fn rename_file(&mut self, _: &RenameFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -3444,8 +3526,20 @@ impl Workspace {
             Some(Tool::DebuggerConsole) => Some(self.debug_views.console.read(cx).tui_bars()),
             _ => None,
         };
+        // A terminal's find bar is a command line under the grid; its rule
+        // joins the frame (`├──┤`), as the editor's does.
+        let find_rows = match tab {
+            Some(ToolTab {
+                tool: Tool::Terminal,
+                instance,
+            }) => self
+                .terminal_view(instance)
+                .map_or(0, |v| v.read(cx).find_tui_rows(cx)),
+            _ => 0,
+        };
         let edges = crate::skin::Edges {
             right: bars.map(|b| b.edge(cell, theme.scrollbar_thumb, *m)),
+            rules_from_bottom: (find_rows > 0).then_some(find_rows).into_iter().collect(),
             ..Default::default()
         };
         crate::skin::framed_edges(
@@ -4424,6 +4518,7 @@ impl Render for Workspace {
                 .map(|c| c.into_any_element())
         };
         let prompt = self.prompt.clone();
+        let jump_to = self.jump_to.clone();
         let drop_tab = cx.entity();
         div()
             .key_context("Workspace")
@@ -4594,6 +4689,7 @@ impl Render for Workspace {
             })
             .children(chooser)
             .children(prompt)
+            .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), cx))
     }
 }
@@ -4623,6 +4719,83 @@ pub fn resolve_args(paths: &[PathBuf]) -> (PathBuf, Vec<PathBuf>) {
         }
     }
     (root.unwrap_or(cwd), files)
+}
+
+/// A settings change could not be written: told in the active window.
+pub fn notify_settings_error(error: String, cx: &mut App) {
+    // Later: the window may be the one in the middle of an update.
+    cx.defer(move |cx| {
+        let window = cx
+            .active_window()
+            .into_iter()
+            .chain(cx.windows())
+            .find_map(|w| w.downcast::<Workspace>());
+        if let Some(window) = window {
+            let _ = window.update(cx, |this, _, cx| {
+                this.notify(Level::Error, "Cannot save settings", Some(error), cx);
+            });
+        }
+    });
+}
+
+/// Where a tab moved from index `from` lands among the `len` tabs left in
+/// the target pane: `to` counts the tabs as they were before the move (so
+/// in the tab's own pane an index past it is one less now), and no index
+/// appends (the drop on the row's empty end).
+fn tab_insert_index(same_pane: bool, from: usize, to: Option<usize>, len: usize) -> usize {
+    match to {
+        Some(ix) if same_pane && ix > from => ix - 1,
+        Some(ix) => ix,
+        None => len,
+    }
+    .min(len)
+}
+
+/// The first of the views of each document.
+fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>) -> Vec<View> {
+    let mut seen = Vec::new();
+    let first = views.filter_map(|(view, document)| {
+        let first = !seen.contains(&document);
+        first.then(|| {
+            seen.push(document);
+            view
+        })
+    });
+    first.collect()
+}
+
+#[cfg(test)]
+mod save_all_tests {
+    use super::one_per_document;
+
+    #[test]
+    fn a_document_in_several_tabs_is_saved_once() {
+        // The active view, then every tab (it again among them).
+        let views = [("b2", 2), ("a1", 1), ("b1", 2), ("c1", 3), ("b2", 2)];
+        assert_eq!(one_per_document(views.into_iter()), ["b2", "a1", "c1"]);
+        assert!(one_per_document::<(), u8>(std::iter::empty()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tab_move_tests {
+    use super::tab_insert_index;
+
+    #[test]
+    fn a_drop_on_the_empty_end_appends() {
+        // Tab 0 of three, dropped on its own row's end: after the other two.
+        assert_eq!(tab_insert_index(true, 0, None, 2), 2);
+        assert_eq!(tab_insert_index(false, 0, None, 4), 4);
+    }
+
+    #[test]
+    fn an_index_past_the_tab_counts_it() {
+        // Tab 0 of three dropped before tab 2: between the other two.
+        assert_eq!(tab_insert_index(true, 0, Some(2), 2), 1);
+        assert_eq!(tab_insert_index(true, 2, Some(0), 2), 0);
+        assert_eq!(tab_insert_index(false, 0, Some(2), 3), 2);
+        assert_eq!(tab_insert_index(false, 0, Some(9), 3), 3);
+    }
 }
 
 #[cfg(test)]

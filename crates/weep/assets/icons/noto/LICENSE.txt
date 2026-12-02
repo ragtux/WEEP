@@ -1,0 +1,17 @@
+WEEP's logo is the "smiling face with tear" (U+1F972) from Google's Noto Emoji,
+https://github.com/googlefonts/noto-emoji, fetched on 2026-12-01 from the tag
+v2.034 (svg/emoji_u1f972.svg). That tag's svg/LICENSE reads:
+
+  Copyright 2013 Google, Inc. All Rights Reserved.
+  Licensed under the Apache License, Version 2.0
+
+The full text is in LICENSE-Apache-2.0.txt (Apache-2.0.txt in a release archive).
+The tag has no NOTICE file. WEEP is not affiliated with or endorsed by Google.
+
+  emoji_u1f972.svg  the file as Google publishes it, unmodified
+  logo-small.svg    modified by WEEP for 16-24 px: larger eyes and tear, a heavier
+                    mouth, no rim shading or eye highlights
+  logo.svg          modified by WEEP: redrawn as a one-colour outline for the toolbar
+
+`../weep/weep.ico`, `weep.icns` and `weep.png`, the application icons, are rendered
+from the first two by tools/icons/make_icons.py and are under the same license.
