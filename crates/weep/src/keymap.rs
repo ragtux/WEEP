@@ -330,6 +330,7 @@ action_table! {
     "select-all" => SelectAll, EDITOR;
     "comment-line" => CommentLine, EDITOR;
     "join-lines" => JoinLines, EDITOR;
+    "complete-statement" => CompleteStatement, EDITOR;
     "cancel" => Cancel, EDITOR;
 }
 
@@ -920,5 +921,25 @@ mod tests {
         assert_eq!(bindings("f9", "debug/toggle-enabled-breakpoint").len(), 2);
         assert!(is_editor_action("debug/toggle-breakpoint"));
         assert!(bindings("f9", "ai/terminal-fix-command").is_empty());
+    }
+
+    #[test]
+    fn complete_statement_wins_its_chord_in_the_editor() {
+        // Fleet binds Ctrl+Shift+Enter to `complete-statement` and to
+        // `insert-newline-character`; gpui lets the later binding win, so
+        // the bundled file lists `complete-statement` after.
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        for (platform, chord) in [
+            (Platform::Linux, "ctrl-shift-return"),
+            (Platform::Mac, "cmd-shift-return"),
+        ] {
+            let last = keymap
+                .resolved(platform)
+                .into_iter()
+                .rfind(|r| r.chord == chord)
+                .map(|r| r.action);
+            assert_eq!(last.as_deref(), Some("complete-statement"), "{platform:?}");
+        }
+        assert!(is_editor_action("complete-statement"));
     }
 }

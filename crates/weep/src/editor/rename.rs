@@ -320,6 +320,7 @@ impl EditorView {
             AddCaretAbove,
             AddCaretBelow,
             RenameSymbol,
+            CompleteStatement,
         );
         el.capture_action(cx.listener(|this, _: &Newline, _, cx| {
             cx.stop_propagation();

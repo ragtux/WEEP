@@ -2542,6 +2542,60 @@ impl EditorView {
         });
         self.after_edit(cx);
     }
+    /// `complete-statement`: the statement at every caret finished
+    /// (`weep_syntax::complete_statement`), one undo step.
+    fn complete_statement(
+        &mut self,
+        _: &CompleteStatement,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(language) = self.language(cx) else {
+            return;
+        };
+        if self.read_only {
+            return;
+        }
+        let (heads, primary) = self.with_buffer(cx, |c, _| {
+            let heads: Vec<usize> = c.selections().iter().map(|s| s.head).collect();
+            let primary = heads.iter().position(|&h| h == c.selection.head);
+            (heads, primary.unwrap_or(0))
+        });
+        let (edits, primary) = self.document.update(cx, |doc, _| {
+            let text = doc.buffer.text();
+            let unit = doc.buffer.indent.unit();
+            let bytes: Vec<usize> = heads.iter().map(|&h| doc.buffer.char_to_byte(h)).collect();
+            let tree = doc.syntax();
+            let planned: Vec<weep_syntax::StatementEdit> = bytes
+                .iter()
+                .map(|&at| weep_syntax::complete_statement(language, &text, tree, at, &unit))
+                .collect();
+            // Carets on one line make the same edit: it goes once.
+            let mut edits: Vec<(Range<usize>, String, usize)> = Vec::new();
+            let mut primary_edit = 0;
+            for (i, e) in planned.into_iter().enumerate() {
+                let start = doc.buffer.byte_to_char(e.range.start);
+                let end = doc.buffer.byte_to_char(e.range.end);
+                let caret = e.text[..e.caret].chars().count();
+                let same = edits
+                    .iter()
+                    .position(|(r, t, _)| *r == (start..end) && *t == e.text);
+                let ix = same.unwrap_or_else(|| {
+                    edits.push((start..end, e.text, caret));
+                    edits.len() - 1
+                });
+                if i == primary {
+                    primary_edit = ix;
+                }
+            }
+            (edits, primary_edit)
+        });
+        self.edit(cx, |c, b| {
+            c.commit();
+            c.replace_ranges_with_carets(b, edits, primary);
+        });
+        self.after_edit(cx);
+    }
     fn toggle_case(&mut self, _: &ToggleCase, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, |c, b| c.toggle_case(b));
         self.after_edit(cx);
@@ -4759,6 +4813,7 @@ impl EditorView {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::comment_line))
+            .on_action(cx.listener(Self::complete_statement))
             .on_action(cx.listener(Self::comment_block))
             .on_action(cx.listener(Self::join_lines))
             .on_action(cx.listener(Self::toggle_case))

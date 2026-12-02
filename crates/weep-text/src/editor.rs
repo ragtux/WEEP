@@ -1407,6 +1407,55 @@ impl Cursor {
         self.finish(buffer, tx, false);
     }
 
+    /// Replacements that do not overlap (char ranges of the text as it is,
+    /// in any order) as one undo step, each with the char offset into its
+    /// new text where a caret goes: the carets replace every selection,
+    /// `edits[primary]`'s the primary (`complete-statement` at each caret).
+    pub fn replace_ranges_with_carets(
+        &mut self,
+        buffer: &mut Buffer,
+        edits: Vec<(Range<usize>, String, usize)>,
+        primary: usize,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        let len = buffer.len_chars();
+        let mut order: Vec<usize> = (0..edits.len()).collect();
+        order.sort_by_key(|&i| (edits[i].0.start, edits[i].0.end));
+        let mut carets = vec![0; edits.len()];
+        let mut delta = 0isize;
+        for &i in &order {
+            let (range, text, caret) = &edits[i];
+            let range = range.start.min(len)..range.end.min(len);
+            let new_len = text.chars().count();
+            carets[i] = (range.start as isize + delta) as usize + (*caret).min(new_len);
+            delta += new_len as isize - range.len() as isize;
+        }
+        let mut tx = Transaction {
+            before: self.pairs(),
+            ..Default::default()
+        };
+        for &i in order.iter().rev() {
+            let (range, text, _) = &edits[i];
+            buffer.replace_in(&mut tx, range.start.min(len)..range.end.min(len), text);
+        }
+        let len = buffer.len_chars();
+        let primary = primary.min(edits.len() - 1);
+        self.selection = Selection::caret(carets[primary].min(len));
+        self.extra = carets
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != primary)
+            .map(|(_, &at)| Extra {
+                selection: Selection::caret(at.min(len)),
+                goal: None,
+            })
+            .collect();
+        self.goal_column = None;
+        self.finish(buffer, tx, false);
+    }
+
     /// The same edits as [`Cursor::replace_ranges`], in one undo step, for
     /// someone else's edit (a rename, a quick fix, a reformat): every
     /// selection stays where it was in the text, moved by the edits ([`moved`]).
@@ -2026,6 +2075,7 @@ impl TextEditor {
         replace_range(range: Range<usize>, text: &str);
         replace_ranges(edits: Vec<(Range<usize>, String)>);
         replace_ranges_in_place(edits: Vec<(Range<usize>, String)>);
+        replace_ranges_with_carets(edits: Vec<(Range<usize>, String, usize)>, primary: usize);
         backspace();
         backspace_with(pairs: bool);
         delete();
@@ -2818,6 +2868,28 @@ mod tests {
         assert_eq!(moved(12, &edits), 12 + 3 + 3 - 2);
         // Inside a range whose new text is shorter: its end.
         assert_eq!(moved(9, &[(8..12, 0)]), 8);
+    }
+
+    #[test]
+    fn replacements_with_their_carets_are_one_undo_step() {
+        let mut e = multi("a\nbb\nc", &[1, 4, 6]);
+        // Given out of order; the second's caret is the primary.
+        e.replace_ranges_with_carets(
+            vec![
+                (4..4, ";\n".to_string(), 2),
+                (1..1, ";".to_string(), 1),
+                (6..6, "!".to_string(), 0),
+            ],
+            0,
+        );
+        assert_eq!(e.text(), "a;\nbb;\n\nc!");
+        assert_eq!(e.cursor(), 7);
+        assert_eq!(carets(&e), vec![2, 7, 9]);
+        e.undo();
+        assert_eq!(e.text(), "a\nbb\nc");
+        assert_eq!(carets(&e), vec![1, 4, 6]);
+        e.redo();
+        assert_eq!(carets(&e), vec![2, 7, 9]);
     }
 
     #[test]

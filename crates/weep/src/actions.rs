@@ -199,6 +199,7 @@ actions!(
         CommentLine,
         CommentBlock,
         JoinLines,
+        CompleteStatement,
         Cancel,
         AddCaretAbove,
         AddCaretBelow,

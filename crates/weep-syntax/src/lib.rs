@@ -10,8 +10,10 @@ use std::ops::Range;
 use std::path::Path;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as TsHighlighter};
 
+pub mod complete;
 pub mod structure;
 pub mod symbols;
+pub use complete::{complete_statement, StatementEdit};
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
 pub use symbols::{symbol_chain, Symbol, SymbolKind};
 

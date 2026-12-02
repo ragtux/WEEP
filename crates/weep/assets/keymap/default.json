@@ -335,6 +335,16 @@
       "action": "insert-snippet"
     },
     {
+      "mac": "cmd-shift-return",
+      "key": "ctrl-shift-return",
+      "action": "complete-statement"
+    },
+    {
+      "mac": "cmd-shift-numpadenter",
+      "key": "ctrl-shift-numpadenter",
+      "action": "complete-statement"
+    },
+    {
       "key": "ctrl-j",
       "action": "join-lines"
     },

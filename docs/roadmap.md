@@ -650,6 +650,10 @@ Mode on (the fixture now has a `Cargo.toml` so both sides can load it).
   ready, to any other server (also one whose sync kind is None or missing),
   and when a lone CR comes before the range's end (servers disagree on
   whether it ends a line). Edits far apart send what is between them too.
+- Done (2026-12-02, ported from `roadmap-leftovers`): `complete-statement` without a
+  server, from the line and the syntax tree (`weep_syntax::complete_statement`; Fleet 1.48
+  does nothing visible with it on this machine, so every form is IntelliJ's, an estimate:
+  `docs/fleet-probe.md`, "Ported leftovers: smart-port").
 
 Left for later: a Fleet pass over the inlay hints' estimates
 (`docs/fleet-probe.md`, "Inlay hints"), their tooltips, links and edits
@@ -666,7 +670,7 @@ name is typed), `rename.autoRenameOnTyping` (a row in Settings that does
 nothing: only its key and default are recorded, not what it does), Fleet's
 own panel for a code vision click (unprobed: WEEP's is the inline usages
 panel) and the separator between two lenses on one row, `insert-snippet` (Fleet's
-`snippets.json` format is unread), `complete-statement`,
+`snippets.json` format is unread), `complete-statement` over several lines (a line is read alone),
 `show-quick-fixes-preview`, `go-to-next|prev-history-item` (what Fleet's
 history items are is unprobed), the inline completion keys (AI), `toolchains`, servers for the other
 languages, a `cargo check` run's diagnostics shown as they arrive (the

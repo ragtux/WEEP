@@ -1851,7 +1851,7 @@ scene's WEEP shots of the quick fixes and the problem card are empty.
 | problem card, expanded | the row at the caret in the warning's colours with its border, the message wrapped over two lines, `:34` at the right, and the first fix as a split button ("Rename to none", a chevron for the rest) (`widget2.png`, `smart-fleet-problem-card.png`) | the message on one line cut with `…` and "No fixes available" (WEEP's server attaches no fix to this warning); a fix is a link row → the wrapping and the split button ("M10 forms: problems-forms") |
 | hover over a warning | nothing in 2.5 s (the problems-forms pass found the card after 4 s with `hover`: the scene's pointer had not settled) | Fleet's card ("M10 forms: problems-forms") |
 | Smart Mode popup | a card under the lightning: "Smart Mode is on", "Analyzes code to provide completion, error detection, fixes, and refactorings", a "Disable" button (focused); the lightning is a filled bolt in the enabled colour, and a filled button under the card (`card-81.png`) | the same card and words (`w-card.png`); WEEP's idle bolt is an outline |
-| `complete-statement` | "Complete Statement" Ctrl+Shift+Enter; in a Rust file it answers with a tooltip "Completion failed" under the caret | not built: nothing to take for Rust |
+| `complete-statement` | "Complete Statement" Ctrl+Shift+Enter; in a Rust file it answers with a tooltip "Completion failed" under the caret | not built: nothing to take for Rust → built from the syntax tree ("Ported leftovers: smart-port") |
 | `go-to-next\|prev-history-item` | no action named "History Item" in the Actions list with an editor focused: not an editor action | not built; what the items are stays unknown |
 | completion popup | none within 6 s of `index.` on a new line (the thirteenth pass's measurements stand) | |
 
@@ -3641,3 +3641,49 @@ again in Fleet's form; what it had not:
   `empty-workspace/initiate-opening-file-or-folder` stay unbound: Fleet answers them with its own
   file picker, and WEEP's departure (a path field, the startup page's "Open...") has no place in
   a workspace window yet.
+
+## Ported leftovers: smart-port (2026-12-02, Linux, `xprobe.py` displays 112 and 212, scale 2)
+
+### `complete-statement`
+
+Ported from `roadmap-leftovers` (`eedfd3c`). Fleet 1.48 was asked first, Ctrl+Shift+Enter at the
+end of an unfinished line in each language WEEP highlights:
+
+| file | Fleet, Smart Mode off (Preview) | Fleet, Smart Mode on (`--trust`) |
+|---|---|---|
+| Rust | (the M10 pass) | "Completion failed" under the caret |
+| JSON (`"a": 1` before another member, `[1, 2` and `{"x": 1` unclosed, `"str` unclosed) | | nothing: no card, no edit, the caret stays (the file on disk unchanged) |
+| TOML (`name = "x`, `v = [1, 2`, `t = { a = 1`, `[dep`) | | nothing, as JSON |
+| Markdown, plain text | the card "Complete Statement is not available" with "Enable Smart Mode" and a cross, over the editor's first row | the card "Please wait for Smart Mode to start" (those languages' Smart Mode is the IntelliJ backend, which this machine does not have: `fleet-backend-252`, "M10" above) |
+
+So Fleet's action does nothing visible anywhere here, and there is no Fleet result to match.
+WEEP's is built on the line's text and the tree-sitter tree (`weep_syntax::complete_statement`,
+tested), in the form of IntelliJ's Complete Current Statement, which is what the id names;
+every row is an estimate. It needs no server, so it works in Preview too, where Fleet shows
+its card. Fleet's id and chord (Ctrl+Shift+Enter, ⌘⇧Enter, the numpad Enter), no new surface:
+WEEP shows no card where it has nothing to do (a complete line opens the line below).
+
+| case | WEEP |
+|---|---|
+| Rust statement without `;` | `;` at the code's end (before a trailing comment, trailing blanks dropped), caret after it |
+| Rust list item (match arm, field, argument, element, by the nearest enclosing list in the tree) | `,` instead of `;` |
+| unclosed `(`, `[`, string, char on the line; a `{` not at its end | closed (` }` when the `{` is followed by a space), then the `;` or `,` |
+| `if`/`while`/`for`/`loop`/`match`/`fn`/`impl`/`struct`/`enum`/`trait`/`else`/`unsafe` head without a body | ` {`, an indented line with the caret, `}` at the line's indentation; a tuple struct and `mod x` take `;` |
+| a line ending in `{` (JSON: `{` or `[`; TOML: either in a value) | an indented line inside; the closer added when the next code line is neither deeper nor that closer |
+| a complete line (`;`, `,`, `}`, an attribute, an operator that goes on, a blank or comment line) | a new line below at the line's indentation |
+| JSON member before another member | `,`; strings, arrays and objects on the line closed |
+| TOML | strings, arrays, inline tables and table headers closed; else the line below; a `"""` string left alone |
+| Markdown, plain text | the line below |
+| several carets | each caret's line once (carets on one line make one edit), all in one undo step |
+| a snippet session | the edit is made; the session follows it, and ends as any session does once a caret leaves the snippet |
+| the inline rename | nothing (the rename catches the action, as it does Enter's neighbours) |
+| a read-only or too large file | nothing (the editor's own refusal) |
+
+Seen on WEEP's screen (`src/main.rs` with Smart Mode on, both skins): `foo(1, 2` → `foo(1, 2);`,
+`vec![1, 2` → `vec![1, 2];`, `if a > 1` → a body with the caret inside, two carets on `"abc` and
+`3` → `"abc";` and `3;` and one Ctrl+Z took both back; in a rename the text stayed; on a
+snippet's `todo!()` tabstop → `todo!();`; in the tui skin a complete line opened the line
+below. The saved file was read back each time. Fleet binds the chord to
+`insert-newline-character` too, after it; WEEP's bundled keymap lists `complete-statement`
+last so it wins in the editor (gpui lets the later binding win; tested). A statement over
+several lines is read by its last line alone (open).
