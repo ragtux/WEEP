@@ -15,6 +15,7 @@
 
 use super::*;
 use crate::dialog::DialogButton;
+use crate::start_page::{session_after, SessionChange};
 // `super::*` brings in the `Copy` action.
 use gpui::{Global, WeakEntity, WindowId};
 use std::marker::Copy;
@@ -735,12 +736,15 @@ fn closing_last_quits(cx: &App) -> bool {
 #[derive(Default)]
 struct OpenWindows {
     windows: Vec<(AnyWindowHandle, WeakEntity<Workspace>)>,
+    /// Each open window's root, in the order they opened, for the session
+    /// (kept here: a workspace may be in an update when another opens).
+    roots: Vec<(WindowId, PathBuf)>,
     /// The window that shows the quit dialog, and what it asks about.
     quit: Option<(WindowId, Vec<EntityId>)>,
     /// The closed windows' runs, for the quit to stop.
     left_runs: LeftRuns,
-    /// M10: the session was written as the last window closed (the quit
-    /// that follows finds no window to write).
+    /// The session was written for good: by the last window closing into
+    /// a quit, or by the quit itself (its windows' closing writes nothing).
     session_saved: bool,
     /// M10: where the last workspace window was, for the startup page.
     last_bounds: Option<gpui::Bounds<gpui::Pixels>>,
@@ -757,13 +761,7 @@ pub fn init(cx: &mut App) {
     cx.on_app_quit(|cx| {
         // M10: the workspaces open now are the session
         // `restoreWorkspacesOnStartup` reopens.
-        if !cx.global::<OpenWindows>().session_saved {
-            let roots: Vec<_> = open_windows(cx)
-                .iter()
-                .map(|(_, w)| w.read(cx).root.clone())
-                .collect();
-            crate::layout::Layout::save_session(&roots);
-        }
+        save_session(SessionChange::Quit, None, cx);
         for (_, workspace) in open_windows(cx) {
             // The recent files shown since the last panel change (the
             // empty pane lists them at the next opening).
@@ -774,6 +772,18 @@ pub fn init(cx: &mut App) {
         async {}
     })
     .detach();
+}
+
+/// Writes `session.json` after `change` (`start_page::session_after`) with
+/// the roots of the workspace windows open; `closed`: the closed one's.
+fn save_session(change: SessionChange, closed: Option<PathBuf>, cx: &mut App) {
+    let windows = cx.global::<OpenWindows>();
+    let open: Vec<PathBuf> = windows.roots.iter().map(|(_, r)| r.clone()).collect();
+    let settled = windows.session_saved;
+    if let Some((roots, settles)) = session_after(change, open, closed, settled) {
+        crate::layout::Layout::save_session(&roots);
+        cx.global_mut::<OpenWindows>().session_saved = settles;
+    }
 }
 
 fn open_windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
@@ -789,7 +799,11 @@ impl Workspace {
     pub(super) fn window_opened(&self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let entry = (self.window, this.clone());
-        cx.global_mut::<OpenWindows>().windows.push(entry);
+        let windows = cx.global_mut::<OpenWindows>();
+        windows.windows.push(entry);
+        windows
+            .roots
+            .push((self.window.window_id(), self.root.clone()));
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |this, cx| this.should_close(cx))
                 .unwrap_or(true)
@@ -800,6 +814,8 @@ impl Workspace {
                                                              // window opens where it was.
         self.save_layout();
         let id = self.window.window_id();
+        // The session follows every window, so a kill reopens them.
+        save_session(SessionChange::Opened, None, cx);
         cx.global_mut::<OpenWindows>().last_bounds = Some(window.bounds());
         cx.observe_window_bounds(window, move |_, window, cx| {
             if window.window_handle().window_id() == id {
@@ -837,20 +853,22 @@ fn window_closed(cx: &mut App, id: WindowId) {
     };
     let (_, workspace) = windows.remove(ix);
     let last = windows.is_empty();
+    let roots = &mut cx.global_mut::<OpenWindows>().roots;
+    let root = roots
+        .iter()
+        .position(|(w, _)| *w == id)
+        .map(|ix| roots.remove(ix).1);
     // The closed window is gone from `cx.windows()` already.
     let quits = last && {
         use crate::start_page::{after_last, AfterLast, LAST_WINDOW_QUITS};
         let show = Workspace::settings(cx).show_empty_state_on_last_closed_window();
         after_last(show, cx.windows().len(), LAST_WINDOW_QUITS) == AfterLast::Quit
     };
+    // M10: when the quit follows, this window is the session (the quit
+    // finds no window to write); else what is left open is.
+    save_session(SessionChange::Closed { quits }, root, cx);
     if let Some(workspace) = workspace.upgrade() {
         workspace.read(cx).save_layout();
-        if quits {
-            // M10: the quit that follows finds no window: this one is the
-            // session.
-            crate::layout::Layout::save_session(&[workspace.read(cx).root.clone()]);
-            cx.global_mut::<OpenWindows>().session_saved = true;
-        }
         if quits {
             workspace.read(cx).stop_runs(cx);
         } else {

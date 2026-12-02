@@ -2924,7 +2924,8 @@ window opens the startup page on every platform; off, Linux and Windows quit as 
 keeps the app without a window. Closing the startup page itself quits where the platform's
 convention does (not on macOS). `restoreWorkspacesOnStartup` (default on): `weep` with no path
 reopens the workspaces open at the last quit (`session.json` beside `layout.json`; closing the
-last window when that quits counts as the session); none, or the key off: the startup page. With a
+last window when that quits counts as the session; since the start-gaps lane the file follows every
+window's opening and closing, so a kill reopens them too); none, or the key off: the startup page. With a
 path WEEP opens it as before. Both decided by tested plain functions (`start_page::startup`,
 `after_last`). A workspace is now recent from its opening (its layout entry is written then).
 
@@ -4178,3 +4179,23 @@ Shots in the session's scratch, `start-gaps-lane/out/` (`f-*` Fleet, `w-*` WEEP)
   into an LF document stays LF and replaces only the line that differs, an LF snapshot into a
   CRLF document is saved as CRLF, a lone CR stays (as a document opening a file keeps one), no
   final newline in the snapshot leaves none, bytes that are not UTF-8 read lossily.
+- **The session after a crash or a kill.** It was written only at the quit, so a kill restored
+  nothing. Fleet (`f-kill-restore.png`): killed with `kill -9` with two workspaces open, it
+  started on its startup page and restored neither; stopped (SIGTERM) with one open, the same;
+  quit from its startup page (its last window closed to the page, then the page closed: Fleet on
+  Linux has no Quit, its Ctrl+Q and the Actions list's "quit" find nothing), the startup page
+  again (`f-sp-quit-restore.png`). A Fleet that restores after a clean quit with windows open
+  could not be brought about on Linux. Losing every open workspace to a crash reads as a defect
+  of Fleet's, not a form, so WEEP keeps `restoreWorkspacesOnStartup`'s promise across a kill:
+  `session.json` is written at every window's opening and closing, through a temporary file
+  renamed over it (`layout.json` too), each window's root kept beside its entry so no
+  workspace is read mid-update. The rule at the quit stays: Ctrl+Q writes what is open, the last
+  window closing into a quit is the session, and the quit's own closings write nothing after it
+  (`start_page::session_after`, tested); the last window closing to the startup page writes an
+  empty session, as Fleet's start page after a quit there. Seen in WEEP (display 221, release
+  build, `XPROBE_KEEP_CONFIG=1`): two windows open (the second through
+  `show-recent-workspaces`), `kill -9`, `weep` with no argument: both windows came back (the X
+  window names `probe-fixture-…` and `second`, `session.json` listing both); Ctrl+Q with both:
+  both kept; Ctrl+Shift+F4 on one: the other alone; on the last: the startup page and `[]`;
+  Ctrl+Q there: `[]`. `xprobe.py` now keeps Fleet's config folder too under
+  `XPROBE_KEEP_CONFIG=1`, and starts Fleet with no argument for a workspace of `-`.

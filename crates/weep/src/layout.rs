@@ -132,6 +132,19 @@ fn exceptions_from_json(value: Option<&Value>) -> Vec<ExceptionBreakpoint> {
         .collect()
 }
 
+/// Writes `text` to a temporary file beside `path` and renames it over
+/// `path`, so a kill mid-write leaves the old file or the new one, never
+/// half of one (the session is written while WEEP runs).
+fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 fn session_json(roots: &[PathBuf]) -> Value {
     Value::Array(
         roots
@@ -379,7 +392,7 @@ impl Layout {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(&Value::Object(all)) {
-            if let Err(e) = std::fs::write(path, text + "\n") {
+            if let Err(e) = write_atomically(path, &(text + "\n")) {
                 eprintln!("weep: cannot save {}: {e}", path.display());
             }
         }
@@ -452,6 +465,20 @@ mod tests {
         );
         assert!(session_from_json(Some("not json")).is_empty());
         assert!(session_from_json(None).is_empty());
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("weep-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        write_atomically(&path, "one\n").unwrap();
+        write_atomically(&path, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        // The temporary file was renamed, not left beside it.
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn saved() -> Vec<SavedBreakpoint> {

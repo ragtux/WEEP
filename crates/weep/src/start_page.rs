@@ -84,6 +84,44 @@ pub fn after_last(show_start_page: bool, others: usize, last_window_quits: bool)
     }
 }
 
+/// What changed in the set of open workspace windows, for `session.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionChange {
+    /// A workspace window opened.
+    Opened,
+    /// A workspace window closed; `quits`: it was the last and the app
+    /// quits after it (`showEmptyStateOnLastClosedWindow` off).
+    Closed { quits: bool },
+    /// The app quits with what is open now (Ctrl+Q, or the startup page
+    /// closed).
+    Quit,
+}
+
+/// The `session.json` to write after `change`, and whether it is the
+/// session for good (what follows in this run writes nothing more). It is
+/// written at every change, so a crash or a kill reopens what was open.
+/// `open`: the workspaces open after the change, in the order they opened;
+/// `closed`: the one that closed; `settled`: the session was already
+/// written for good (a quit is under way, and its windows' closing must not
+/// write the set emptying). A last window that quits is the session; one
+/// that leaves the startup page leaves nothing open, so the startup page
+/// opens next time, as Fleet's did after it was quit from its startup page.
+pub fn session_after(
+    change: SessionChange,
+    open: Vec<PathBuf>,
+    closed: Option<PathBuf>,
+    settled: bool,
+) -> Option<(Vec<PathBuf>, bool)> {
+    if settled {
+        return None;
+    }
+    Some(match change {
+        SessionChange::Opened | SessionChange::Closed { quits: false } => (open, false),
+        SessionChange::Closed { quits: true } => (closed.into_iter().collect(), true),
+        SessionChange::Quit => (open, true),
+    })
+}
+
 /// The rows the search field leaves: those whose name or path holds the
 /// query, any case.
 pub fn filter_rows(rows: &[PathBuf], query: &str) -> Vec<PathBuf> {
@@ -808,6 +846,52 @@ mod tests {
         assert_eq!(after_last(false, 0, false), AfterLast::Nothing);
         assert_eq!(after_last(true, 1, true), AfterLast::Nothing);
         assert_eq!(after_last(false, 1, true), AfterLast::Nothing);
+    }
+
+    #[test]
+    fn the_session_follows_every_window() {
+        use SessionChange::*;
+        let a = PathBuf::from("/w/a");
+        let b = PathBuf::from("/w/b");
+        // Opening and closing write what is open, so a kill reopens it.
+        assert_eq!(
+            session_after(Opened, vec![a.clone(), b.clone()], None, false),
+            Some((vec![a.clone(), b.clone()], false))
+        );
+        assert_eq!(
+            session_after(
+                Closed { quits: false },
+                vec![b.clone()],
+                Some(a.clone()),
+                false
+            ),
+            Some((vec![b.clone()], false))
+        );
+        // The last window to the startup page: nothing open.
+        assert_eq!(
+            session_after(Closed { quits: false }, vec![], Some(b.clone()), false),
+            Some((vec![], false))
+        );
+        // The last window that quits is the session, for good.
+        assert_eq!(
+            session_after(Closed { quits: true }, vec![], Some(b.clone()), false),
+            Some((vec![b.clone()], true))
+        );
+        // A quit writes what is open (none from the startup page), for good.
+        assert_eq!(
+            session_after(Quit, vec![a.clone(), b.clone()], None, false),
+            Some((vec![a.clone(), b.clone()], true))
+        );
+        assert_eq!(
+            session_after(Quit, vec![], None, false),
+            Some((vec![], true))
+        );
+        // Once settled, the quit's own closings write nothing.
+        assert_eq!(
+            session_after(Closed { quits: false }, vec![], Some(a), true),
+            None
+        );
+        assert_eq!(session_after(Quit, vec![b], None, true), None);
     }
 
     #[test]

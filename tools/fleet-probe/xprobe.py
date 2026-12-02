@@ -443,7 +443,8 @@ def fresh(path):
 
 def weep_command(run, workspace, extra):
     # XPROBE_KEEP_CONFIG=1 keeps the previous launch's config and XDG folders (session restore,
-    # recent workspaces); a workspace of `-` starts WEEP with no argument (the start page).
+    # recent workspaces), Fleet's config folder too; a workspace of `-` starts either editor
+    # with no argument (the start page, or what it restores).
     made = (lambda p: (os.makedirs(p, exist_ok=True), p)[1]) if os.environ.get("XPROBE_KEEP_CONFIG") else fresh
     # Its own runtime folder, as Fleet's sandbox has, and no session bus: gpui falls back to the
     # desktop portal over D-Bus when xdg-open fails, which must not reach the user's session.
@@ -484,7 +485,11 @@ def seed_fleet_home(run, workspace=None, settings=None):
             os.rename(dst + ".part", dst)
         elif not os.path.exists(dst):
             print(f"xprobe: {src} is missing: Fleet will want to download it", file=sys.stderr)
-    config = fresh(os.path.join(home, ".config", "JetBrains", "Fleet"))
+    config = os.path.join(home, ".config", "JetBrains", "Fleet")
+    if os.environ.get("XPROBE_KEEP_CONFIG") and os.path.isdir(config):
+        # As for WEEP: the previous launch's config stays (what Fleet restores at its start).
+        return home
+    config = fresh(config)
     storage = os.path.join(config, "localStorage")
     os.makedirs(storage)
     real_storage = os.path.join(REAL_HOME, ".config", "JetBrains", "Fleet", "localStorage")
@@ -529,8 +534,8 @@ def fleet_command(run, workspace, settings, hold=True):
     fleet = shutil.which(os.environ.get("FLEET_EXE", "jetbrains-fleet"))
     if not fleet:
         die("Fleet not found: `jetbrains-fleet` on PATH, or set FLEET_EXE")
-    home = seed_fleet_home(run, workspace, settings)
-    run.state["written"] = with_workspace_settings(workspace)
+    home = seed_fleet_home(run, None if workspace == "-" else workspace, settings)
+    run.state["written"] = None if workspace == "-" else with_workspace_settings(workspace)
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     cmd = [find_bwrap(fleet), "--dev-bind", "/", "/", "--proc", "/proc",
            "--bind", home, REAL_HOME, "--unshare-pid"]
@@ -540,9 +545,10 @@ def fleet_command(run, workspace, settings, hold=True):
         cmd += ["--bind", os.path.join(home, "run"), runtime]
     if not run.online:
         cmd += ["--unshare-net"]
-    if os.path.commonpath([workspace, REAL_HOME]) == REAL_HOME:
+    if workspace != "-" and os.path.commonpath([workspace, REAL_HOME]) == REAL_HOME:
         cmd += ["--bind", workspace, workspace]     # a workspace under the home stays in reach
-    cmd += ["--chdir", "/", "--", fleet, workspace]
+    # A workspace of `-` starts Fleet with no argument (what it restores, or its startup page).
+    cmd += ["--chdir", "/", "--", fleet, *([] if workspace == "-" else [workspace])]
     env = run.env(HOME=REAL_HOME, XDG_CONFIG_HOME=os.path.join(REAL_HOME, ".config"),
                   XDG_DATA_HOME=os.path.join(REAL_HOME, ".local", "share"),
                   XDG_CACHE_HOME=os.path.join(REAL_HOME, ".cache"),
