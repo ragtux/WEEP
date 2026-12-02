@@ -4041,7 +4041,7 @@ run tabs) and the light theme for a sample.
 
 1. *(Settled: "Leftovers: fixes after the walk".)* F2 shows the rename about 2 s later (rust-analyzer's answer); keys typed before it lands go
    to the document as plain typing (Ctrl+A then selects the file). Older than the branch.
-2. A click on the sliver of a part row at the terminal's top edge (y ≈ 507 here, just under the
+2. *(Settled: "Leftovers: fixes after the walk".)* A click on the sliver of a part row at the terminal's top edge (y ≈ 507 here, just under the
    tab row) left no view taking the keys: what was typed next went nowhere. Cause not found.
 3. A link to another file with an anchor (`guide.md#second-part`) opens the file at its top:
    the preview drops the fragment (markdown-port, by its doc).
@@ -4284,3 +4284,18 @@ six; F2, `Item` and Enter all typed before the answer renamed all six (read back
 on `pub` with `zz` typed: the notification, nothing typed, the next key typed as usual; held 5 s:
 the bound's message at 3 s and nothing opened at 5 s. Fleet types the early keys into the file
 first, which a refusal leaves there; WEEP does not, by the walk's rule.
+
+**2. The dead click at the terminal's top edge.** Bisected by clicking every logical pixel from
+495 to 512 with the editor focused first and typing a marker: 495-510 took the keys nowhere, 511
+on went to the terminal. Those pixels are not the terminal's: they are the tool panel's tab row
+(`PANEL_HEADER_PAD_BOTTOM`, 5 px under the tabs) and its empty stretch beside them; the rows'
+room, where a part row is cut, starts 1.33 lower. gpui focuses an element that tracks a focus
+handle on a press inside it, and the island tracks the panel's handle, which holds no keys. Fleet,
+the same clicks (495 and 508) with its editor focused: the editor kept the focus and took the
+typing. A press on the tab row now leaves the focus where it was (`render_panel_tabs`); in the
+tui skin the panel's frame does the same (its top line round the labels and its bottom line were
+dead too: typed `echo AT490`/`AT769` reached nothing; now the editor, or the Files tool when it
+had the focus, keeps it). Seen after: 495-510 keep the editor's focus, 509 and 511-512 and the
+bottom edge (769, 771) give the terminal the keys, scrolled back or not, with the find bar open
+(507 kept the editor, 512 the terminal), and with `nvim -u NONE -c 'set mouse=a'` a press on its
+top row after one on the strip let `:q!` end it (`pgrep`).

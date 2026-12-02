@@ -3411,6 +3411,11 @@ impl Workspace {
             .pb(px(m.panel_header_pad_bottom))
             .px(px(m.panel_pad_x))
             .overflow_hidden()
+            // A press on the row itself (between and under the tabs, down
+            // to the tool's top edge) leaves the focus where it was, as
+            // Fleet's does: the island's own focus took it before and held
+            // no keys (the walk's dead click over a terminal's part row).
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .children(tabs)
             .child(
                 div()
@@ -3614,10 +3619,15 @@ impl Workspace {
         };
         if tui {
             // Placed and filled on the window grid by `render_tui_area`.
-            return div()
-                .size_full()
-                .track_focus(&panel.focus_handle)
-                .child(content);
+            // A press on the frame (its edges, the tab row's line) leaves
+            // the focus where it was, as the Fleet skin's tab row does; the
+            // tools inside take it themselves.
+            return div().size_full().track_focus(&panel.focus_handle).child(
+                div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(content),
+            );
         }
         self.island(theme, m)
             .track_focus(&panel.focus_handle)
