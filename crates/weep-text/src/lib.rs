@@ -15,7 +15,9 @@ pub mod search;
 mod session;
 pub mod snippet;
 
-pub use buffer::{normalise_endings, Buffer, CharKind, Edit, EditText, Piece, Point};
+pub use buffer::{
+    normalise_endings, Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Piece, Point,
+};
 pub use editor::{Cursor, Selection, TextEditor};
 pub use indent::Indent;
 pub use rename::{Lost, Rename};

@@ -27,8 +27,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
-use weep_syntax::{Fold, Highlighter, Language, Span, SyntaxTree};
-use weep_text::{Buffer, CharKind, Edit, EditText, Indent, Piece};
+use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, SyntaxTree};
+use weep_text::{Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Indent, Piece};
 
 #[derive(Clone, Debug)]
 pub enum DocumentEvent {
@@ -584,11 +584,21 @@ impl Document {
     pub fn syntax(&mut self) -> Option<&SyntaxTree> {
         let version = self.buffer.version();
         if self.tree_version != Some(version) {
-            let text = self.buffer.text();
-            match (&mut self.tree, self.language) {
-                (Some(tree), Some(lang)) if tree.language() == lang => tree.reparse(&text),
-                (slot, Some(lang)) => *slot = SyntaxTree::parse(lang, &text),
-                (slot, None) => *slot = None,
+            let rope = self.buffer.rope();
+            // The edits since the tree's text, when the log still has them:
+            // the tree is told each and parsed again from itself.
+            let edits = self
+                .tree_version
+                .and_then(|v| self.buffer.byte_edits_since(v));
+            match (&mut self.tree, self.language, edits) {
+                (Some(tree), Some(lang), Some(edits)) if tree.language() == lang => {
+                    for e in &edits {
+                        tree.edit(&input_edit(e));
+                    }
+                    tree.reparse_source(rope);
+                }
+                (slot, Some(lang), _) => *slot = SyntaxTree::parse_source(lang, rope),
+                (slot, None, _) => *slot = None,
             }
             self.tree_version = Some(version);
         }
@@ -977,6 +987,19 @@ impl Document {
             self.folds_version = Some(version);
         }
         &self.folds
+    }
+}
+
+/// A buffer edit as tree-sitter is told it.
+fn input_edit(e: &ByteEdit) -> InputEdit {
+    let point = |p: BytePoint| weep_syntax::Point::new(p.row, p.column);
+    InputEdit {
+        start_byte: e.start_byte,
+        old_end_byte: e.old_end_byte,
+        new_end_byte: e.new_end_byte,
+        start_position: point(e.start),
+        old_end_position: point(e.old_end),
+        new_end_position: point(e.new_end),
     }
 }
 
@@ -1453,5 +1476,110 @@ mod tests {
     fn a_semantic_span_covering_a_syntax_span_replaces_it() {
         let merged = merge_spans(vec![span(3..6, "a")], vec![(0..10, "b")]);
         assert_eq!(merged, vec![span(0..10, "b")]);
+    }
+
+    /// Every path that changes the text tells the tree: typing at one
+    /// caret and at several, deleting, undo and redo, a replaced text (a
+    /// reload, a restore), edits at given ranges (a server's, a rename's, a
+    /// snippet's), a trim on save. The tree caught up through the edits is
+    /// the one a fresh parse of the text gives.
+    #[test]
+    fn the_syntax_tree_follows_every_edit_incrementally() {
+        let mut seed: u64 = 0x0dd5_eed5_1234_5678;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let pieces = [
+            "a",
+            "{",
+            "}\n",
+            "\"",
+            "é",
+            "fn f() {\n",
+            "# h\n",
+            "\n",
+            " ",
+            "日本",
+        ];
+        let settings = Settings::parse("{}").unwrap();
+        for (path, text) in [
+            ("a.rs", "fn main() {\n    let x = \"s\";\n}\n// é\n"),
+            ("a.json", "{\n  \"a\": [1, 2],\n  \"b\": {}\n}\n"),
+            ("a.toml", "[a]\nx = 1\n\n[b]\ny = \"z\"\n"),
+            (
+                "a.md",
+                "# One\n\ntext `c`\n\n```rust\nfn f() {}\n```\n\n## Two\n- x\n",
+            ),
+        ] {
+            let mut doc = Document::new(Some(PathBuf::from(path)), text, &settings);
+            let mut cursor = weep_text::Cursor::new(&doc.buffer);
+            let language = doc.language.unwrap();
+            for step in 0..400 {
+                let len = doc.buffer.len_chars();
+                let b = &mut doc.buffer;
+                match next(12) {
+                    0 => cursor.undo(b),
+                    1 => cursor.redo(b),
+                    2 => {
+                        cursor.set_cursor(b, next(len + 1));
+                        cursor.add_caret_at(b, next(len + 1));
+                        cursor.insert(b, pieces[next(pieces.len())]);
+                    }
+                    3 => {
+                        cursor.set_cursor(b, next(len + 1));
+                        cursor.backspace(b);
+                    }
+                    4 => {
+                        cursor.set_cursor(b, next(len + 1));
+                        cursor.newline(b);
+                    }
+                    5 => {
+                        let mut t = b.text();
+                        let at = t
+                            .char_indices()
+                            .map(|(i, _)| i)
+                            .nth(next(len + 1))
+                            .unwrap_or(t.len());
+                        t.insert_str(at, pieces[next(pieces.len())]);
+                        b.set_text(&t);
+                    }
+                    6 => {
+                        let a = next(len + 1);
+                        let c = next(len + 1);
+                        let mut ranges = vec![(a.min(c)..a.max(c), "x".to_string())];
+                        let d = next(len + 1);
+                        if d < a.min(c) {
+                            ranges.push((d..d, "\n}".to_string()));
+                        }
+                        cursor.replace_ranges(b, ranges);
+                    }
+                    7 => {
+                        b.trim_trailing_whitespace(&[]);
+                        b.ensure_final_newline();
+                    }
+                    _ => {
+                        cursor.set_cursor(b, next(len + 1));
+                        cursor.insert(b, pieces[next(pieces.len())]);
+                    }
+                }
+                // Several edits may come between two reads of the tree.
+                if next(3) == 0 {
+                    continue;
+                }
+                let text = doc.buffer.text();
+                let fresh = SyntaxTree::parse(language, &text).unwrap();
+                let tree = doc.syntax().unwrap();
+                assert_eq!(
+                    tree.tree().root_node().to_sexp(),
+                    fresh.tree().root_node().to_sexp(),
+                    "{path} step {step}: {text:?}"
+                );
+                assert_eq!(tree.folds(&text), fresh.folds(&text), "{path} step {step}");
+                assert_eq!(tree.problems(), fresh.problems(), "{path} step {step}");
+            }
+        }
     }
 }

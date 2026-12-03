@@ -4,6 +4,7 @@
 //! Every offset here is a BYTE offset into the source text (the editor maps
 //! them to char offsets itself); rows are 0-based line indices.
 
+use crate::source::Source;
 use crate::Language;
 use std::cmp::Reverse;
 use std::ops::Range;
@@ -133,8 +134,39 @@ impl SyntaxTree {
     /// `edit` describes the change in bytes and points as tree-sitter wants it;
     /// `text` is the document after the edit.
     pub fn reparse_edited(&mut self, edit: &InputEdit, text: &str) {
+        self.edit(edit);
+        self.reparse_source(text);
+    }
+
+    /// [`SyntaxTree::parse`] reading `source` in pieces (the editor's rope).
+    pub fn parse_source<S: Source + ?Sized>(language: Language, source: &S) -> Option<SyntaxTree> {
+        let mut parser = Parser::new();
+        parser.set_language(&grammar(language)).ok()?;
+        let tree = parser.parse_with_options(&mut |byte, _| source.piece_at(byte), None, None)?;
+        Some(SyntaxTree {
+            language,
+            parser,
+            tree,
+        })
+    }
+
+    /// Tells the tree about one change to its text, without parsing: a
+    /// [`SyntaxTree::reparse_source`] follows the edits, in the order they
+    /// were made. Each edit's bytes and points are in the text as it was
+    /// just before it.
+    pub fn edit(&mut self, edit: &InputEdit) {
         self.tree.edit(edit);
-        if let Some(tree) = self.parser.parse(text, Some(&self.tree)) {
+    }
+
+    /// Parses `source` again after [`SyntaxTree::edit`]s, reusing every
+    /// part of the old tree the edits left (the tree is kept as it was if
+    /// parsing fails).
+    pub fn reparse_source<S: Source + ?Sized>(&mut self, source: &S) {
+        if let Some(tree) = self.parser.parse_with_options(
+            &mut |byte, _| source.piece_at(byte),
+            Some(&self.tree),
+            None,
+        ) {
             self.tree = tree;
         }
     }

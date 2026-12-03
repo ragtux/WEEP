@@ -125,6 +125,29 @@ pub struct EditText {
     pub history: bool,
 }
 
+/// A place as a parser counts it: rows end at `\n` only (not at the other
+/// breaks a rope's lines end at), and the column counts bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BytePoint {
+    pub row: usize,
+    pub column: usize,
+}
+
+/// An [`Edit`] in bytes and [`BytePoint`]s: what an incremental parser is
+/// told (tree-sitter's `InputEdit`). `start` and `old_end` are in the text
+/// before the edit, `new_end` in the text after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteEdit {
+    /// The buffer's version once this edit was applied.
+    pub version: u64,
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+    pub start: BytePoint,
+    pub old_end: BytePoint,
+    pub new_end: BytePoint,
+}
+
 /// How many recent edits a buffer remembers for views that catch up late.
 const EDIT_LOG: usize = 512;
 
@@ -144,8 +167,12 @@ pub struct Buffer {
     /// count of edits, so undoing back to the saved text (or redoing to it
     /// after a save in the middle of the history) is clean again.
     dirty: bool,
-    /// The last `EDIT_LOG` changes, oldest first, for `edits_since`.
-    edits: VecDeque<(Edit, EditText)>,
+    /// The last `EDIT_LOG` changes, oldest first, for `edits_since` (and
+    /// in bytes for `byte_edits_since`).
+    edits: VecDeque<(Edit, EditText, ByteEdit)>,
+    /// The text holds (or held) a line break other than `\n`, where the
+    /// rope's rows are not a parser's: [`BytePoint`]s are then counted.
+    odd_breaks: bool,
     /// The line ending the file came with, written back on save.
     crlf: bool,
     /// How this document indents: the width of a level and tab stop, and
@@ -163,6 +190,38 @@ pub fn normalise_endings(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// A line break of the rope's other than `\n` (`\r\n` arrives as `\n`).
+fn is_odd_break(c: char) -> bool {
+    matches!(
+        c,
+        '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+fn has_odd_breaks(rope: &Rope) -> bool {
+    rope.chunks().any(|c| c.contains(is_odd_break))
+}
+
+/// The parser point of `byte`, counting the `\n` before it.
+fn counted_point(rope: &Rope, byte: usize) -> BytePoint {
+    let mut row = 0;
+    let mut line_start = 0;
+    let mut at = 0;
+    for chunk in rope.byte_slice(..byte).chunks() {
+        for (i, b) in chunk.bytes().enumerate() {
+            if b == b'\n' {
+                row += 1;
+                line_start = at + i + 1;
+            }
+        }
+        at += chunk.len();
+    }
+    BytePoint {
+        row,
+        column: byte - line_start,
+    }
+}
+
 impl Default for Buffer {
     fn default() -> Self {
         Buffer::new("")
@@ -177,6 +236,7 @@ impl Buffer {
         let rope = Rope::from_str(&normalise_endings(text));
         Buffer {
             saved: rope.clone(),
+            odd_breaks: has_odd_breaks(&rope),
             rope,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -383,22 +443,58 @@ impl Buffer {
         if version >= self.version {
             return Some(Vec::new());
         }
-        let (first, _) = self.edits.front()?;
+        let (first, _, _) = self.edits.front()?;
         if first.version > version + 1 {
             return None;
         }
         Some(
             self.edits
                 .iter()
-                .filter(|(e, _)| e.version > version)
-                .copied()
+                .filter(|(e, _, _)| e.version > version)
+                .map(|(e, t, _)| (*e, *t))
                 .collect(),
         )
+    }
+
+    /// `edits_since` in bytes and parser points, oldest first: what a
+    /// syntax tree of version `version` is told to catch up incrementally.
+    pub fn byte_edits_since(&self, version: u64) -> Option<Vec<ByteEdit>> {
+        if version >= self.version {
+            return Some(Vec::new());
+        }
+        let (first, _, _) = self.edits.front()?;
+        if first.version > version + 1 {
+            return None;
+        }
+        Some(
+            self.edits
+                .iter()
+                .filter(|(e, _, _)| e.version > version)
+                .map(|(_, _, b)| *b)
+                .collect(),
+        )
+    }
+
+    /// The byte at char `offset` and its parser point.
+    fn byte_point(&self, offset: usize) -> (usize, BytePoint) {
+        let byte = self.rope.char_to_byte(offset);
+        if !self.odd_breaks {
+            let row = self.rope.byte_to_line(byte);
+            let column = byte - self.rope.line_to_byte(row);
+            return (byte, BytePoint { row, column });
+        }
+        (byte, counted_point(&self.rope, byte))
     }
 
     /// Applies one change to the rope, without touching history.
     fn apply(&mut self, change: &Change, history: bool) {
         let old_len = change.removed.chars().count();
+        let new_len = change.inserted.chars().count();
+        if !self.odd_breaks && change.inserted.contains(is_odd_break) {
+            self.odd_breaks = true;
+        }
+        let (start_byte, start) = self.byte_point(change.offset);
+        let (old_end_byte, old_end) = self.byte_point(change.offset + old_len);
         let before = change.offset.checked_sub(1);
         let text = EditText {
             removed: Piece::of(&change.removed),
@@ -423,9 +519,19 @@ impl Buffer {
             version: self.version,
             offset: change.offset,
             old_len,
-            new_len: change.inserted.chars().count(),
+            new_len,
         };
-        self.edits.push_back((edit, text));
+        let (new_end_byte, new_end) = self.byte_point(change.offset + new_len);
+        let bytes = ByteEdit {
+            version: self.version,
+            start_byte,
+            old_end_byte,
+            new_end_byte,
+            start,
+            old_end,
+            new_end,
+        };
+        self.edits.push_back((edit, text, bytes));
     }
 
     /// Replaces `range` with `text`, recording the change into `tx`.
@@ -720,5 +826,72 @@ mod tests {
         );
         b.undo();
         assert_eq!(b.text(), "a");
+    }
+
+    /// The point a parser gives `byte` of `text`: rows at `\n` only.
+    fn point_in(text: &str, byte: usize) -> BytePoint {
+        let head = &text[..byte];
+        BytePoint {
+            row: head.matches('\n').count(),
+            column: byte - head.rfind('\n').map_or(0, |i| i + 1),
+        }
+    }
+
+    #[test]
+    fn byte_edits_tell_a_parser_each_change() {
+        // A small generator of its own: the same edits every run.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let pieces = [
+            "a", "é", "日本", "\n", "\r", "x\ny", "🙂", "", "\u{2028}", "  ",
+        ];
+        for start in ["", "fn a() {}\n", "été\n\nz", "a\rb\nc"] {
+            let mut b = Buffer::new(start);
+            for step in 0..400 {
+                let before = b.text();
+                let v = b.version();
+                let len = b.len_chars();
+                match next(10) {
+                    0 if b.can_undo() => {
+                        b.undo();
+                    }
+                    1 if b.can_redo() => {
+                        b.redo();
+                    }
+                    _ => {
+                        // One change per step, so an undo or a redo is one too.
+                        let at = next(len + 1);
+                        let end = (at + next(4)).min(len);
+                        let mut tx = Transaction::default();
+                        b.replace_in(&mut tx, at..end, pieces[next(pieces.len())]);
+                        b.push_transaction(tx);
+                    }
+                }
+                let after = b.text();
+                let bytes = b.byte_edits_since(v).unwrap();
+                let edits = b.edits_since(v).unwrap();
+                assert!(bytes.len() <= 1, "step {step}");
+                let (Some(e), Some(edit)) = (bytes.first(), edits.first()) else {
+                    assert_eq!(before, after);
+                    continue;
+                };
+                assert_eq!(e.version, b.version());
+                assert_eq!(e.start, point_in(&before, e.start_byte), "step {step}");
+                assert_eq!(e.old_end, point_in(&before, e.old_end_byte), "step {step}");
+                assert_eq!(e.new_end, point_in(&after, e.new_end_byte), "step {step}");
+                // The bytes say the same replacement the chars do.
+                let inserted = b.slice(edit.offset..edit.offset + edit.new_len);
+                let mut replayed = before[..e.start_byte].to_string();
+                replayed.push_str(&inserted);
+                assert_eq!(replayed.len(), e.new_end_byte, "step {step}");
+                replayed.push_str(&before[e.old_end_byte..]);
+                assert_eq!(replayed, after, "step {step}");
+            }
+        }
     }
 }

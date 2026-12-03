@@ -1,0 +1,208 @@
+//! An incremental reparse must give the tree a fresh parse of the same text
+//! gives: random edits (inserts, deletes, replacements, at the ends, across
+//! multi-byte chars and CRLF), one or several before each reparse, for every
+//! grammar WEEP has.
+
+use weep_syntax::{InputEdit, Language, Point, SyntaxTree};
+
+/// A small generator of its own: the same edits every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+const RUST: &str = "//! Crate doc.\nuse std::fmt;\n\n/// A thing, `code` and [link].\n#[derive(Debug)]\npub struct S<'a, T: Clone> {\n    name: &'a str,\n    v: Vec<T>,\n}\n\nimpl<'a, T: Clone> S<'a, T> {\n    /* block\n       comment */\n    pub fn new(name: &'a str) -> Self {\n        let r = r#\"raw \"q\" é\"#;\n        println!(\"{} {}\", name, r);\n        match name.len() { 0 => {}, n if n > 2 => { let _ = 'c'; } _ => () }\n        S { name, v: Vec::new() }\n    }\n}\n\nfn main() { let x = 1 + 2 * 3; if x > 2 { return; } }\n";
+
+const JSON: &str = "{\n  \"name\": \"weep\",\n  \"list\": [1, 2.5, -3e4, true, false, null],\n  \"nested\": { \"a\": { \"b\": [\"x\", \"日本\"] } },\n  \"esc\": \"q\\\"u\\n\"\n}\n";
+
+const TOML: &str = "# top\ntitle = \"x\"\n\n[package]\nname = \"weep\"\nversion = \"0.1.0\"\nauthors = [\"a\", \"b\"]\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\n[[bin]]\nname = 'b'\npath = \"\"\"\nmulti\nline\"\"\"\n";
+
+const MARKDOWN: &str = "# Title\n\nSome *text* with `code` and a [link](#x).\n\nSetext\n======\n\n## Part\n\n- [ ] task\n- [x] done\n  - nested\n\n1. one\n2. two\n\n```rust\nfn f() -> u8 {\n    1\n}\n```\n\n> quote\n> more\n\n| a | b |\n|---|---|\n| 1 | é |\n\n---\n\n<div>html</div>\n\n    indented code\n";
+
+const PIECES: &[&str] = &[
+    "",
+    "a",
+    "é",
+    "日本",
+    "🙂",
+    "\n",
+    "\r\n",
+    "\n\n",
+    " ",
+    "\t",
+    "{",
+    "}",
+    "[",
+    "]",
+    "(",
+    ")",
+    "\"",
+    "'",
+    "`",
+    "```",
+    "\\",
+    "/*",
+    "*/",
+    "//",
+    "#",
+    "# ",
+    "- ",
+    "> ",
+    "|",
+    "**",
+    "=",
+    ",",
+    ":",
+    "fn x() {",
+    "let y = 2;",
+    "[t]\nk = 1\n",
+    "\"k\": [1, {}]",
+    "<b>",
+    "---\n",
+    "1. ",
+];
+
+/// The place a parser gives `byte` of `text`: rows at `\n` only.
+fn point(text: &str, byte: usize) -> Point {
+    let head = &text[..byte];
+    Point::new(
+        head.matches('\n').count(),
+        byte - head.rfind('\n').map_or(0, |i| i + 1),
+    )
+}
+
+/// A char boundary of `text` near `byte`.
+fn boundary(text: &str, mut byte: usize) -> usize {
+    byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+/// Replaces `start..end` of `text` with `new`, telling `tree`.
+fn edit(tree: &mut SyntaxTree, text: &mut String, start: usize, end: usize, new: &str) {
+    let edit = InputEdit {
+        start_byte: start,
+        old_end_byte: end,
+        new_end_byte: start + new.len(),
+        start_position: point(text, start),
+        old_end_position: point(text, end),
+        new_end_position: Point::default(),
+    };
+    text.replace_range(start..end, new);
+    let edit = InputEdit {
+        new_end_position: point(text, start + new.len()),
+        ..edit
+    };
+    tree.edit(&edit);
+}
+
+/// Every node in order with its kind, bytes, points and error state.
+fn dump(tree: &SyntaxTree) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cursor = tree.tree().walk();
+    loop {
+        let n = cursor.node();
+        out.push(format!(
+            "{}{} {:?} {:?}-{:?}{}{}",
+            "  ".repeat(cursor.depth() as usize),
+            n.kind(),
+            n.byte_range(),
+            n.start_position(),
+            n.end_position(),
+            if n.is_missing() { " MISSING" } else { "" },
+            if n.is_error() { " ERROR" } else { "" },
+        ));
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
+fn check(language: Language, start: &str, seed: u64, rounds: usize) {
+    let mut rng = Rng(seed);
+    let mut text = start.to_string();
+    let mut tree = SyntaxTree::parse_source(language, text.as_str()).unwrap();
+    for round in 0..rounds {
+        // One edit, or several before one reparse (several carets).
+        for _ in 0..1 + rng.below(4) * (rng.below(3) == 0) as usize {
+            let len = text.len();
+            let at = match rng.below(8) {
+                0 => 0,
+                1 => len,
+                _ => rng.below(len + 1),
+            };
+            let start = boundary(&text, at);
+            let end = boundary(&text, start + rng.below(12) * rng.below(2));
+            let end = end.max(start);
+            let new = PIECES[rng.below(PIECES.len())];
+            edit(&mut tree, &mut text, start, end, new);
+        }
+        tree.reparse_source(text.as_str());
+        let fresh = SyntaxTree::parse(language, &text).unwrap();
+        let (a, b) = (dump(&tree), dump(&fresh));
+        if a != b {
+            let at = a
+                .iter()
+                .zip(&b)
+                .position(|(x, y)| x != y)
+                .unwrap_or(a.len().min(b.len()));
+            panic!(
+                "{language:?} round {round}: the incremental tree differs at node {at}:\n  incremental {:?}\n  fresh       {:?}\ntext: {text:?}",
+                a.get(at),
+                b.get(at)
+            );
+        }
+        assert_eq!(
+            tree.tree().root_node().to_sexp(),
+            fresh.tree().root_node().to_sexp()
+        );
+    }
+}
+
+#[test]
+fn incremental_trees_equal_fresh_parses() {
+    for (language, text) in [
+        (Language::Rust, RUST),
+        (Language::Json, JSON),
+        (Language::Toml, TOML),
+        (Language::Markdown, MARKDOWN),
+    ] {
+        for seed in 1..=6u64 {
+            check(
+                language,
+                text,
+                seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                250,
+            );
+        }
+        // From an empty file, as a new one is typed.
+        check(language, "", 0x1234_5678_9abc_def1, 200);
+    }
+}
+
+#[test]
+fn a_rope_parses_as_its_string() {
+    let rope = ropey::Rope::from_str(&MARKDOWN.repeat(200));
+    let text = rope.to_string();
+    for language in Language::all() {
+        let a = SyntaxTree::parse_source(language, &rope).unwrap();
+        let b = SyntaxTree::parse(language, &text).unwrap();
+        assert_eq!(dump(&a), dump(&b));
+    }
+}

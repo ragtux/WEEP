@@ -4479,3 +4479,63 @@ to line 20,001 (revealed a third of the way down), `[to part 40](#part-40)` scro
 heading 29,000 lines down that was never laid out, Alt+P hiding and showing, a typed `ZZZ` in
 the preview's heading, the tui skin's rows on the grid after a jump to line 29,120. The other
 layouts, a split and a second window go through the same code and were not walked again.
+
+## Leftover gaps: editor-perf (Linux, `xprobe.py` displays 126 and 226, scale 2, 2026-12-02)
+
+What md-perf left: a key typed into a long file with a grammar waits for the editor. WEEP only,
+release builds, timed by a probe build of the lane's own (not committed: timers to stderr from
+the window's render to the end of the editor's paint, a key's arrival, and named steps inside
+them; `perf` is not allowed here). Fixtures from a generator of the lane's: 40,000-line files of
+each grammar (`long.md` 1.7 MB with headings, paragraphs of 120 words, lists with tasks, `rust`
+fences, tables, quotes, rules; `long.rs` 1.0 MB of structs and impls with doc comments,
+attributes, macros and strings, which parses without an error; `long.json` 0.5 MB, 33,344
+lines; `long.toml` 0.6 MB of `[[item]]` tables), and 10,000 and 1,000 lines of each. Keys typed
+at 1:1 with `xdotool` on the run's display, three per run; rust-analyzer hidden (`--hide`)
+unless said.
+
+**Before** (per key; ms; every step is per key and grows with the file):
+
+| 40,000 lines | frame | parse again (`Document::syntax`) | folds from the tree | highlight (`syntax_spans`) | display map |
+|---|---|---|---|---|---|
+| Markdown | 1,007 | 455 (from scratch) | 20 | 511 (a second parse inside) | 43 (always wrapped) |
+| Rust | 497-516 | 160-170 | 13 | 294-303 | 1.4 |
+| JSON | 160-168 | 51 | 9 | 90-96 | 1.2 |
+| TOML | 282-292 | 91-95 | 12 | 154-160 | 1.3 |
+
+Besides: the identifier occurrences under the caret are searched in the whole text once per
+key (`occurrences`, 2-10 ms), and every idle frame of the 40,000-line files takes 10 ms,
+1.5 ms of it the editor's prepaint.
+
+### A document parses again from its old tree
+
+The buffer's edit log now keeps each change in bytes and in the points a parser counts (rows at
+`\n` only, columns in bytes; counted from the text when it holds another line break, a lone CR
+or U+2028, where a rope's rows are not a parser's): `Buffer::byte_edits_since`. The document
+tells its tree every edit since the tree's text, in order, and parses again from the old tree
+(`SyntaxTree::edit`, `reparse_source`), reading the rope in pieces instead of a string of the
+whole text. A full parse is left only for a tree the log no longer reaches back to. Every path
+that changes the text goes through the buffer's one `apply`, so typing at one caret or several,
+undo and redo, a reload, a server's or a rename's edits, a snippet, a restore and a conflict's
+resolution all reach it.
+
+Tested: `byte_edits_tell_a_parser_each_change` (weep-text: 1,600 random edits, undo and redo
+over multi-byte chars, CR, U+2028; each edit's bytes and points against the texts before and
+after it), `incremental_trees_equal_fresh_parses` (weep-syntax: every grammar, seven seeds of
+250 rounds each from a sample text and one from an empty file; one edit or up to four before a
+reparse, at the ends and anywhere, inserts, deletions and replacements of pieces with
+multi-byte chars, CRLF and each grammar's delimiters; every node's kind, bytes, points and
+error state equal to a fresh parse's, and the S-expression), `a_rope_parses_as_its_string`, and
+`the_syntax_tree_follows_every_edit_incrementally` (weep: a document of each grammar through
+1,600 random typed keys at one and two carets, backspaces, line breaks, undo, redo, a replaced
+text, edits at ranges, a trim on save; the tree, its folds and its problems equal a fresh
+parse's). Markdown's grammar is tree-sitter-md's block grammar only, in the tree and in the
+highlighting (the inline grammar is never parsed: the highlighter's injection callback answers
+no language, so neither the inline nodes nor a fence's code were ever coloured by it; the
+md-perf section's "with the inline grammar injected" was not so).
+
+What the reparse costs, per key in the 40,000-line files (ms; a letter, a line break and a `{`
+at a line's start near the file's start, middle and end): Rust 9-20, TOML 8-10 (46 for a line
+break at the top), JSON 0.02-2.8, and Markdown 270: the block grammar's external scanner lets
+tree-sitter reuse little, a third less than parsing from scratch. Before and after in the app,
+per key: Rust's parse 160-170 → 11-15, TOML's 91-95 → 10-11.5, JSON's 51 → under 0.05,
+Markdown's 455 → 110-270. Hence the parse leaves the main thread below.
