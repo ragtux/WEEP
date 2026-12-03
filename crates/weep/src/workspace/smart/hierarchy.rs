@@ -51,7 +51,8 @@ impl Workspace {
     /// The server the hierarchy is asked of: the Rust one, ready.
     fn hierarchy_server(&self) -> Option<usize> {
         self.smart.servers.iter().position(|s| {
-            s.language == Language::Rust
+            s.row.rust_analyzer
+                && !s.exited
                 && s.ready
                 && s.client.capabilities().is_some_and(h::provided)
         })
@@ -96,7 +97,8 @@ impl Workspace {
             self.jump_to_tool(Tool::CallHierarchy, window, cx);
             return;
         };
-        let Some(located) = self.locate(&editor, None, cx) else {
+        let Some(located) = self.locate(&editor, None, method::<h::CallHierarchyPrepare>(), cx)
+        else {
             self.jump_to_tool(Tool::CallHierarchy, window, cx);
             return;
         };

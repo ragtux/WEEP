@@ -390,12 +390,7 @@ impl Workspace {
     }
 
     fn send_outline_request(&mut self, path: &Path, epoch: u64, _cx: &mut Context<Self>) {
-        let Some(ix) = self
-            .smart
-            .servers
-            .iter()
-            .position(|s| s.open.contains_key(path))
-        else {
+        let Some(ix) = self.serving(path, method::<DocumentSymbolRequest>()) else {
             return;
         };
         let server = &self.smart.servers[ix];
@@ -403,7 +398,7 @@ impl Workspace {
             .client
             .capabilities()
             .is_some_and(|c| c.document_symbol_provider.is_some());
-        if !server.ready || !symbols || server.language != Language::Rust {
+        if !server.ready || !symbols || !server.row.rust_analyzer {
             return;
         }
         let (Some(uri), Some(synced)) = (weep_lsp::uri(path), server.open.get(path)) else {
@@ -567,7 +562,9 @@ impl Workspace {
         match mark.kind {
             MarkKind::Implemented => self.list_implementations(editor, Some(mark.offset), cx),
             MarkKind::Implementing => {
-                let Some(located) = self.locate(editor, Some(mark.offset), cx) else {
+                let Some(located) =
+                    self.locate(editor, Some(mark.offset), method::<GotoDeclaration>(), cx)
+                else {
                     return;
                 };
                 let server = located.server;
@@ -598,7 +595,7 @@ impl Workspace {
         offset: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, offset, cx) else {
+        let Some(located) = self.locate(editor, offset, method::<GotoImplementation>(), cx) else {
             return;
         };
         let row = editor.update(cx, |e, cx| {
@@ -641,7 +638,9 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        let Some(located) = self.locate(&editor, None, cx) else {
+        let Some(located) =
+            self.locate(&editor, None, method::<weep_lsp::expand::ExpandMacro>(), cx)
+        else {
             return;
         };
         let version = located.version;

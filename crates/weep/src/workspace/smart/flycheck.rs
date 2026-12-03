@@ -100,7 +100,7 @@ impl Workspace {
         self.smart
             .servers
             .iter()
-            .position(|s| s.language == Language::Rust && s.ready)
+            .position(|s| s.row.rust_analyzer && s.ready && !s.exited)
     }
 
     /// The status bar's linter item, while a Rust server runs.

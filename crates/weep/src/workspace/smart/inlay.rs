@@ -151,11 +151,10 @@ impl Workspace {
     /// `textDocument/inlayHint` for the whole file, when its server is
     /// ready and has hints.
     fn send_inlay_request(&mut self, path: &Path, _cx: &mut Context<Self>) {
-        let servers = &self.smart.servers;
-        let Some(ix) = servers.iter().position(|s| s.open.contains_key(path)) else {
+        let Some(ix) = self.serving(path, method::<InlayHintRequest>()) else {
             return;
         };
-        let server = &servers[ix];
+        let server = &self.smart.servers[ix];
         if !server.ready || !server.client.capabilities().is_some_and(inlay::provided) {
             return;
         }
@@ -195,10 +194,10 @@ impl Workspace {
         answer: Value,
         cx: &mut Context<Self>,
     ) {
-        let servers = &self.smart.servers;
-        let Some(server) = servers.iter().find(|s| s.open.contains_key(path)) else {
+        let Some(ix) = self.serving(path, method::<InlayHintRequest>()) else {
             return;
         };
+        let server = &self.smart.servers[ix];
         let Some(synced) = server.open.get(path) else {
             return;
         };

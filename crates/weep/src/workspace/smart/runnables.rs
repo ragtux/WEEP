@@ -42,11 +42,16 @@ impl Workspace {
     }
 
     fn send_run_icons_request(&mut self, path: PathBuf, number: u64) {
-        let servers = &self.smart.servers;
-        let Some(ix) = servers.iter().position(|s| s.open.contains_key(&path)) else {
+        // rust-analyzer's own request: of a file's servers, the one whose
+        // row says it is one.
+        let on = self.servers_on(&path);
+        let Some(ix) = on
+            .into_iter()
+            .find(|&ix| self.smart.servers[ix].row.rust_analyzer)
+        else {
             return;
         };
-        let server = &servers[ix];
+        let server = &self.smart.servers[ix];
         if !server.ready
             || !server
                 .client
@@ -90,6 +95,7 @@ impl Workspace {
         let servers = &self.smart.servers;
         let Some((server, synced)) = servers
             .iter()
+            .filter(|s| s.row.rust_analyzer)
             .find_map(|s| s.open.get(path).map(|synced| (s, synced)))
         else {
             return;

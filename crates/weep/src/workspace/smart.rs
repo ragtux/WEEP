@@ -1,6 +1,11 @@
 //! Smart Mode in the workspace (M7): the language servers behind the
-//! toolbar's lightning, one per language (`weep_lsp::servers`), fed the open
-//! documents and asked on the editors' behalf. The servers' answers arrive
+//! toolbar's lightning, fed the open documents and asked on the editors'
+//! behalf. Which servers run on a file is the language table's (M11,
+//! `weep_lang`): each of its language's rows, started once per root
+//! (`weep_lang::Server::root`). A file may have several: every one is told
+//! its text, a request goes to the first that answers its method
+//! ([`Workspace::serving`]), and their diagnostics and code actions are
+//! laid together. The servers' answers arrive
 //! through a wake channel and [`Workspace::drain_servers`], as a run
 //! configuration's output does; each request carries a reply closure that
 //! runs with the answer.
@@ -49,7 +54,6 @@ use weep_lsp::lsp_types::request::{
 use weep_lsp::stale::{is_stale, FileState, Moment, Sent, Source, Versions};
 use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
-use weep_syntax::Language;
 
 mod inlay;
 mod rename;
@@ -195,7 +199,12 @@ impl Synced {
 
 pub(super) struct Server {
     client: Client,
-    language: Language,
+    /// M11: the language table's row, and the folder it was started in.
+    row: &'static weep_lang::Server,
+    root: PathBuf,
+    /// The process has ended. The entry keeps its place until the servers
+    /// are stopped, so an index a reply holds names the same server.
+    exited: bool,
     ready: bool,
     error: Option<String>,
     /// Progress in flight: token, title, message, percentage.
@@ -219,8 +228,9 @@ pub(super) struct SmartMode {
     pub enabled: bool,
     servers: Vec<Server>,
     versions: Versions,
-    /// Languages whose server failed; not retried until the mode is toggled.
-    failed: HashMap<Language, String>,
+    /// Servers (their row's id and root) that failed or are missing; not
+    /// tried again until the mode is toggled.
+    failed: HashMap<(&'static str, PathBuf), String>,
     /// `back` and `forward`: positions jumped from, and where in them we are
     /// (`history.len()` is the present).
     history: Vec<(PathBuf, usize)>,
@@ -244,9 +254,9 @@ pub(super) struct SmartMode {
     rename: rename::State,
     /// The code actions behind the quick-fix menu and the problem card's
     /// rows, with when they were asked for.
-    fix_actions: Vec<(usize, (Moment, lsp::CodeActionOrCommand))>,
+    fix_actions: Vec<(usize, Fix)>,
     /// M10: the actions behind the open quick fixes popup (Alt+Enter): its
-    /// editor, the server and each row's action (resolved once previewed).
+    /// editor and each row's action (resolved once previewed).
     quick_fix: Option<QuickFixActions>,
     /// The last completion answer's items (`completionItem/resolve` needs them).
     completion_items: Vec<lsp::CompletionItem>,
@@ -291,6 +301,12 @@ impl SmartMode {
             synced: HashMap::new(),
         }
     }
+}
+
+/// The method of a request, for [`Workspace::serving`] and
+/// [`Workspace::locate`].
+fn method<R: lsp::request::Request>() -> &'static str {
+    R::METHOD
 }
 
 /// A code lens answer while its lenses resolve: how many are still out,
@@ -344,22 +360,24 @@ impl Workspace {
         if !self.smart.enabled {
             return (SmartIndicator::Off, "".into());
         }
-        if let Some(s) = self.smart.servers.iter().find(|s| s.error.is_some()) {
+        let running = || self.smart.servers.iter().filter(|s| !s.exited);
+        if let Some(s) = running().find(|s| s.error.is_some()) {
             let e = s.error.clone().unwrap_or_default();
             return (
                 SmartIndicator::Error,
                 format!("{}: {e}", s.client.name()).into(),
             );
         }
-        if let Some((language, e)) = self.smart.failed.iter().next() {
-            return (
-                SmartIndicator::Error,
-                format!("{}: {e}", language.display_name()).into(),
-            );
+        if let Some(((id, _), e)) = self.smart.failed.iter().next() {
+            // Under the name of the language the server is for.
+            let row = weep_lang::server(id);
+            let language = row.and_then(|r| r.languages().next());
+            let name = language.map_or(*id, |l| l.name);
+            return (SmartIndicator::Error, format!("{name}: {e}").into());
         }
         let mut details = Vec::new();
         let mut starting = false;
-        for s in &self.smart.servers {
+        for s in running() {
             if !s.ready {
                 starting = true;
                 details.push(format!("{}: starting", s.client.name()));
@@ -665,40 +683,97 @@ impl Workspace {
 
     // ---- servers ------------------------------------------------------------------
 
-    fn server_for(&self, language: Language) -> Option<usize> {
-        self.smart
-            .servers
-            .iter()
-            .position(|s| s.language == language)
+    /// The running server of `row` started in `root`.
+    fn server_at(&self, row: &weep_lang::Server, root: &Path) -> Option<usize> {
+        let mut servers = self.smart.servers.iter();
+        servers.position(|s| !s.exited && s.row.id == row.id && s.root == root)
     }
 
-    /// The server for a language, started when there is none yet.
-    fn ensure_server(&mut self, language: Language, cx: &mut Context<Self>) -> Option<usize> {
+    /// `ix` while the server there still runs.
+    fn running(&self, ix: usize) -> Option<usize> {
+        let server = self.smart.servers.get(ix)?;
+        (!server.exited).then_some(ix)
+    }
+
+    /// The running servers of `path`'s language, in the order the language
+    /// table asks them.
+    fn servers_of(&self, path: &Path) -> Vec<usize> {
+        let Some(language) = weep_lang::of_path(path) else {
+            return Vec::new();
+        };
+        language
+            .servers()
+            .filter_map(|row| self.server_at(row, &row.root_on_disk(&self.root, path)))
+            .collect()
+    }
+
+    /// Those of them that have the file open.
+    fn servers_on(&self, path: &Path) -> Vec<usize> {
+        let mut on = self.servers_of(path);
+        on.retain(|&ix| self.smart.servers[ix].open.contains_key(path));
+        on
+    }
+
+    /// The server asked `method` about `path`: the file's one server, or of
+    /// several the first that answers the method (`Client::provides`), the
+    /// first of all when none says so yet.
+    fn serving(&self, path: &Path, method: &str) -> Option<usize> {
+        let on = self.servers_on(path);
+        if on.len() <= 1 {
+            return on.first().copied();
+        }
+        let provides = |ix: &usize| self.smart.servers[*ix].client.provides(method);
+        on.iter().copied().find(provides).or(on.first().copied())
+    }
+
+    /// The servers for a file, each started when it is not running yet.
+    fn ensure_servers(&mut self, path: &Path, cx: &mut Context<Self>) -> Vec<usize> {
         if !self.smart.enabled {
-            return None;
+            return Vec::new();
         }
-        if let Some(ix) = self.server_for(language) {
-            return Some(ix);
+        let Some(language) = weep_lang::of_path(path) else {
+            return Vec::new();
+        };
+        let mut servers = Vec::new();
+        for row in language.servers() {
+            let root = row.root_on_disk(&self.root, path);
+            if let Some(ix) = self.server_at(row, &root) {
+                servers.push(ix);
+            } else if !self.smart.failed.contains_key(&(row.id, root.clone())) {
+                servers.extend(self.start_server(row, root, cx));
+            }
         }
-        if self.smart.failed.contains_key(&language) {
-            return None;
-        }
-        let id = weep_lsp::language_id(language.display_name());
+        servers
+    }
+
+    /// Starts `row`'s server in `root`.
+    fn start_server(
+        &mut self,
+        row: &'static weep_lang::Server,
+        root: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
         // M10: the toolchain chosen for the workspace's (`workspace/toolchains.rs`).
-        let command = weep_lsp::servers::for_language_in(id, &self.root)?;
+        let command = match weep_lsp::servers::find(row, &self.root) {
+            Ok(command) => command,
+            Err(missing) => {
+                self.server_missing(missing, root, cx);
+                return None;
+            }
+        };
         // The workspace's own `.fleet/settings.json` over the user's (M10:
         // the Cargo tool's feature keys are the workspace's).
         let config = config_from_settings(
-            &command.name,
+            row.settings,
             crate::settings::for_root(cx, &self.root).values(),
         );
         let (tx, mut rx) = unbounded::<()>();
-        let client = match Client::spawn(&command, &self.root, config, move || {
+        let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
         }) {
             Ok(c) => c,
             Err(e) => {
-                self.smart.failed.insert(language, e.clone());
+                self.smart.failed.insert((row.id, root), e.clone());
                 self.notify_error("Smart Mode", format!("{}: {e}", command.name), cx);
                 return None;
             }
@@ -712,7 +787,9 @@ impl Workspace {
         });
         self.smart.servers.push(Server {
             client,
-            language,
+            row,
+            root,
+            exited: false,
             ready: false,
             error: None,
             progress: Vec::new(),
@@ -725,21 +802,37 @@ impl Workspace {
         Some(self.smart.servers.len() - 1)
     }
 
+    /// A server that is not on this machine: said once, with where it was
+    /// looked for and the line that installs it (rule 4 of admission), and
+    /// not looked for again until the mode is toggled.
+    fn server_missing(
+        &mut self,
+        missing: weep_lsp::servers::Missing,
+        root: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let mut text = missing.summary();
+        if let Some(install) = &missing.server.install {
+            text.push_str(&format!("\nInstall it with: {}", install.line));
+        }
+        let key = (missing.server.id, root);
+        self.smart.failed.insert(key, "not installed".into());
+        self.notify_error("Smart Mode", text, cx);
+    }
+
     /// Polls every server and acts on what arrived.
     fn drain_servers(&mut self, cx: &mut Context<Self>) {
+        // By index: an event may start a server, and none leaves its place.
         let mut ix = 0;
         while ix < self.smart.servers.len() {
-            let events = self.smart.servers[ix].client.poll();
-            let mut removed = false;
-            for event in events {
-                if self.server_event(ix, event, cx) {
-                    removed = true;
-                    break;
+            if !self.smart.servers[ix].exited {
+                for event in self.smart.servers[ix].client.poll() {
+                    if self.server_event(ix, event, cx) {
+                        break;
+                    }
                 }
             }
-            if !removed {
-                ix += 1;
-            }
+            ix += 1;
         }
     }
 
@@ -854,18 +947,22 @@ impl Workspace {
                 }
             }
             Event::Exited(code) => {
-                let server = self.smart.servers.remove(ix);
-                for path in server.open.keys() {
+                let server = &mut self.smart.servers[ix];
+                server.exited = true;
+                let open = std::mem::take(&mut server.open);
+                let pending = std::mem::take(&mut server.pending);
+                let (row, root) = (server.row, server.root.clone());
+                let name = server.client.name().to_string();
+                let last: Vec<String> = server.log.iter().rev().take(3).cloned().collect();
+                for path in open.keys() {
                     self.smart.versions.close(path);
                 }
-                let name = server.client.name().to_string();
                 let message = match code {
                     Some(c) => format!("{name} exited with code {c}"),
                     None => format!("{name} stopped"),
                 };
                 if self.smart.enabled {
-                    self.smart.failed.insert(server.language, message.clone());
-                    let last: Vec<String> = server.log.iter().rev().take(3).cloned().collect();
+                    self.smart.failed.insert((row.id, root), message.clone());
                     let detail = if last.is_empty() {
                         message
                     } else {
@@ -873,13 +970,20 @@ impl Workspace {
                     };
                     self.notify_error("Smart Mode", detail, cx);
                 }
-                for doc in &self.documents {
-                    if doc.read(cx).language == Some(server.language) {
-                        doc.update(cx, |d, cx| d.clear_server_state(cx));
-                    }
+                // What it gave its files goes; another server's on a file stays.
+                for path in open.keys() {
+                    let Some(doc) = self.document_at(path, cx) else {
+                        continue;
+                    };
+                    let shared = !self.servers_on(path).is_empty();
+                    doc.update(cx, |d, cx| {
+                        if !shared || !d.drop_diagnostics_from(row.id, cx) {
+                            d.clear_server_state(cx);
+                        }
+                    });
                 }
                 self.smart_refresh_editors(cx);
-                self.server_gone(server.pending, cx);
+                self.server_gone(pending, cx);
                 cx.notify();
                 return true;
             }
@@ -896,7 +1000,7 @@ impl Workspace {
     ) where
         R::Params: serde::Serialize,
     {
-        let Some(s) = self.smart.servers.get_mut(server) else {
+        let Some(s) = self.smart.servers.get_mut(server).filter(|s| !s.exited) else {
             return;
         };
         let about = serde_json::to_value(&params).unwrap_or_default();
@@ -934,42 +1038,45 @@ impl Workspace {
     /// A document opened (or Smart Mode turned on): its server starts if
     /// needed and gets `didOpen`; the document's edits and saves follow.
     pub(super) fn smart_document_opened(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let (path, language, text, buffer_version) = {
+        let (path, text, buffer_version) = {
             let d = doc.read(cx);
             let Some(path) = d.path.clone() else { return };
-            let Some(language) = d.language else { return };
-            (path, language, d.buffer.text(), d.buffer.version())
+            (path, d.buffer.text(), d.buffer.version())
         };
-        let Some(ix) = self.ensure_server(language, cx) else {
-            return;
-        };
-        if self.smart.servers[ix].open.contains_key(&path) {
-            return;
-        }
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
-        let version = self.smart.versions.advance();
-        let server = &mut self.smart.servers[ix];
-        server
-            .client
-            .notify::<DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
-                text_document: lsp::TextDocumentItem {
-                    uri,
-                    language_id: weep_lsp::language_id(language.display_name()).to_string(),
+        let mut opened = Vec::new();
+        for ix in self.ensure_servers(&path, cx) {
+            if self.smart.servers[ix].open.contains_key(&path) {
+                continue;
+            }
+            let version = self.smart.versions.advance();
+            let server = &mut self.smart.servers[ix];
+            server
+                .client
+                .notify::<DidOpenTextDocument>(lsp::DidOpenTextDocumentParams {
+                    text_document: lsp::TextDocumentItem {
+                        uri: uri.clone(),
+                        language_id: weep_lsp::language_id(&path).to_string(),
+                        version,
+                        text: text.clone(),
+                    },
+                });
+            server.open.insert(
+                path.clone(),
+                Synced {
+                    opened: version,
                     version,
+                    buffer_version,
                     text: text.clone(),
                 },
-            });
-        server.open.insert(
-            path.clone(),
-            Synced {
-                opened: version,
-                version,
-                buffer_version,
-                text,
-            },
-        );
+            );
+            opened.push(ix);
+        }
+        if opened.is_empty() {
+            return;
+        }
         // One each: a document opened again (under a new path) replaces it.
         let subscription = cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| match event {
             DocumentEvent::Changed => this.smart_document_changed(&doc, cx),
@@ -980,7 +1087,7 @@ impl Workspace {
         let synced = &mut self.smart.synced;
         synced.retain(|id, _| documents.iter().any(|d| d.entity_id() == *id));
         synced.insert(doc.entity_id(), subscription);
-        if self.smart.servers[ix].ready {
+        if opened.iter().any(|&ix| self.smart.servers[ix].ready) {
             self.request_run_icons(&path, cx);
             self.request_semantic_tokens(&path, cx);
             self.request_code_vision(&path, cx);
@@ -997,40 +1104,39 @@ impl Workspace {
             let Some(path) = d.path.clone() else { return };
             (path, d.buffer.text(), d.buffer.version())
         };
-        let Some(ix) = self
-            .smart
-            .servers
-            .iter()
-            .position(|s| s.open.contains_key(&path))
-        else {
-            return;
-        };
+        let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
-        if self.rename_holds(&path) {
+        if on.is_empty() || self.rename_holds(&path) {
             return;
         }
-        let server = &mut self.smart.servers[ix];
-        let Some(synced) = server.open.get_mut(&path) else {
-            return;
-        };
-        let incremental = incremental(server.client.capabilities());
-        if synced.buffer_version != buffer_version && synced.text == text {
-            // M10: the text the server has, again (a rename's typing undone
-            // on Enter): nothing to send, and its version stays the one a
-            // request was asked about.
-            synced.buffer_version = buffer_version;
-        } else {
-            let Some(params) = synced.change(
+        // Every server on the file has its own count of what it was sent.
+        let mut told = false;
+        for ix in on {
+            let server = &mut self.smart.servers[ix];
+            let Some(synced) = server.open.get_mut(&path) else {
+                continue;
+            };
+            let incremental = incremental(server.client.capabilities());
+            if synced.buffer_version != buffer_version && synced.text == text {
+                // M10: the text the server has, again (a rename's typing
+                // undone on Enter): nothing to send, and its version stays
+                // the one a request was asked about.
+                synced.buffer_version = buffer_version;
+                told = true;
+            } else if let Some(params) = synced.change(
                 weep_lsp::uri(&path),
-                text,
+                text.clone(),
                 buffer_version,
                 incremental.then(|| server.client.encoding()),
                 &mut self.smart.versions,
-            ) else {
-                return;
-            };
-            server.client.notify::<DidChangeTextDocument>(params);
+            ) {
+                server.client.notify::<DidChangeTextDocument>(params);
+                told = true;
+            }
+        }
+        if !told {
+            return;
         }
         self.request_run_icons(&path, cx);
         self.request_semantic_tokens(&path, cx);
@@ -1043,23 +1149,17 @@ impl Workspace {
         let Some(path) = doc.read(cx).path.clone() else {
             return;
         };
-        let Some(ix) = self
-            .smart
-            .servers
-            .iter()
-            .position(|s| s.open.contains_key(&path))
-        else {
-            return;
-        };
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
-        self.smart.servers[ix].client.notify::<DidSaveTextDocument>(
-            lsp::DidSaveTextDocumentParams {
-                text_document: lsp::TextDocumentIdentifier { uri },
-                text: None,
-            },
-        );
+        for ix in self.servers_on(&path) {
+            self.smart.servers[ix].client.notify::<DidSaveTextDocument>(
+                lsp::DidSaveTextDocumentParams {
+                    text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
+                    text: None,
+                },
+            );
+        }
     }
 
     /// The last tab on a file closed: `didClose`.
@@ -1124,17 +1224,36 @@ impl Workspace {
         if self.manifest_editor_created(editor, cx) {
             return;
         }
-        let language = editor.read(cx).language(cx);
-        let on = self.smart.enabled
-            && language
-                .and_then(|l| self.server_for(l))
-                .is_some_and(|ix| self.smart.servers[ix].ready);
-        let (ct, st) = match language.and_then(|l| self.server_for(l)) {
-            Some(ix) if on => (
-                first_chars(self.smart.servers[ix].client.completion_triggers()),
-                first_chars(self.smart.servers[ix].client.signature_triggers()),
-            ),
-            _ => (Vec::new(), Vec::new()),
+        // The servers of the file's language, also before it is opened in
+        // them: of several, the first that completes gives the triggers.
+        let servers = match editor.read(cx).path(cx) {
+            Some(path) => self.servers_of(&path),
+            None => Vec::new(),
+        };
+        let ready = |ix: &&usize| self.smart.servers[**ix].ready;
+        let on = self.smart.enabled && servers.iter().any(|ix| ready(&ix));
+        let triggers = |method: &str| {
+            let provides = |ix: &&usize| self.smart.servers[**ix].client.provides(method);
+            let ready = servers.iter().filter(ready);
+            ready
+                .clone()
+                .find(provides)
+                .or(ready.clone().next())
+                .copied()
+        };
+        let (ct, st) = if on {
+            let completes = triggers(method::<CompletionRequest>());
+            let signs = triggers(method::<SignatureHelpRequest>());
+            (
+                completes.map_or(Vec::new(), |ix| {
+                    first_chars(self.smart.servers[ix].client.completion_triggers())
+                }),
+                signs.map_or(Vec::new(), |ix| {
+                    first_chars(self.smart.servers[ix].client.signature_triggers())
+                }),
+            )
+        } else {
+            (Vec::new(), Vec::new())
         };
         editor.update(cx, |e, cx| e.set_smart(on, ct, st, cx));
     }
@@ -1192,9 +1311,15 @@ impl Workspace {
                 },
             )
             .collect();
+        // Several servers on a file: each one's problems beside the others',
+        // the related spans' labels from the first alone.
+        let source = self.smart.servers[ix].row.id;
+        let first = self.servers_on(&path).first() == Some(&ix);
         doc.update(cx, |d, cx| {
-            d.set_diagnostics(buffer_version, problems, cx);
-            d.set_span_labels(buffer_version, labels, cx);
+            d.set_diagnostics_from(source, buffer_version, problems, cx);
+            if first {
+                d.set_span_labels(buffer_version, labels, cx);
+            }
         });
     }
 
@@ -1226,12 +1351,7 @@ impl Workspace {
     }
 
     fn send_semantic_tokens_request(&mut self, path: &Path, _cx: &mut Context<Self>) {
-        let Some(ix) = self
-            .smart
-            .servers
-            .iter()
-            .position(|s| s.open.contains_key(path))
-        else {
+        let Some(ix) = self.serving(path, method::<SemanticTokensFullRequest>()) else {
             return;
         };
         let server = &self.smart.servers[ix];
@@ -1255,12 +1375,7 @@ impl Workspace {
             },
             move |this, result, cx| {
                 let Ok(value) = result else { return };
-                let Some(ix) = this
-                    .smart
-                    .servers
-                    .iter()
-                    .position(|s| s.open.contains_key(&path))
-                else {
+                let Some(ix) = this.serving(&path, method::<SemanticTokensFullRequest>()) else {
                     return;
                 };
                 let server = &this.smart.servers[ix];
@@ -1351,12 +1466,7 @@ impl Workspace {
     /// came without its command (rust-analyzer's implementations); the
     /// titles land on the document together, runnables left to the gutter.
     fn send_code_vision_request(&mut self, path: &Path, _cx: &mut Context<Self>) {
-        let Some(ix) = self
-            .smart
-            .servers
-            .iter()
-            .position(|s| s.open.contains_key(path))
-        else {
+        let Some(ix) = self.serving(path, method::<CodeLensRequest>()) else {
             return;
         };
         let server = &self.smart.servers[ix];
@@ -1463,10 +1573,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(server) = self
-            .smart
-            .servers
-            .iter()
-            .find(|s| s.open.contains_key(path))
+            .serving(path, method::<CodeLensRequest>())
+            .map(|ix| &self.smart.servers[ix])
         else {
             return;
         };
@@ -1510,7 +1618,8 @@ impl Workspace {
         lens: &Lens,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, Some(lens.offset), cx) else {
+        let Some(located) = self.locate(editor, Some(lens.offset), method::<CodeLensRequest>(), cx)
+        else {
             return;
         };
         let locations = weep_lsp::lens::locations(&lens.command);
@@ -1604,16 +1713,14 @@ impl Workspace {
         &self,
         editor: &Entity<EditorView>,
         offset: Option<usize>,
+        method: &str,
         cx: &mut App,
     ) -> Option<Located> {
-        let (path, language) = {
-            let e = editor.read(cx);
-            (e.path(cx)?, e.language(cx)?)
-        };
-        let server = self.server_for(language)?;
+        let path = editor.read(cx).path(cx)?;
+        let server = self.serving(&path, method)?;
         let s = &self.smart.servers[server];
         // M10: nothing is asked about a text the server does not have yet.
-        if !s.ready || !s.open.contains_key(&path) || self.rename_holds(&path) {
+        if !s.ready || self.rename_holds(&path) {
             return None;
         }
         let enc = s.client.encoding();
@@ -1692,30 +1799,22 @@ impl Workspace {
                 self.preview_quick_fix(editor, *source, *item, cx)
             }
             EditorEvent::ApplyQuickFix { item } => {
-                let action = self
-                    .smart
-                    .quick_fix
-                    .as_ref()
-                    .filter(|(e, _, _)| e == editor)
-                    .and_then(|(_, server, actions)| {
-                        actions.get(*item).map(|a| (*server, a.clone()))
-                    });
-                if let Some((server, (asked, action))) = action {
-                    self.apply_action(server, asked, action, cx);
+                let quick_fix = self.smart.quick_fix.as_ref();
+                let fixes = quick_fix.filter(|(e, _)| e == editor);
+                if let Some(fix) = fixes.and_then(|(_, fixes)| fixes.get(*item).cloned()) {
+                    self.apply_fix(fix, cx);
                 }
             }
             EditorEvent::ApplyProblemFix { problem, fix } => {
-                let action = self
-                    .smart
-                    .fix_actions
-                    .iter()
-                    .filter(|(p, _)| p == problem)
-                    .nth(*fix)
-                    .map(|(_, a)| a.clone());
-                if let (Some((asked, action)), Some(located)) =
-                    (action, self.locate(editor, None, cx))
-                {
-                    self.apply_action(located.server, asked, action, cx);
+                let fixes = self.smart.fix_actions.iter();
+                let fix = fixes.filter(|(p, _)| p == problem).nth(*fix);
+                if let Some(fix) = fix.map(|(_, fix)| fix.clone()) {
+                    // M10: nothing is applied to a text the server lacks.
+                    let path = editor.read(cx).path(cx);
+                    let ready = self.smart.servers.get(fix.server).is_some_and(|s| s.ready);
+                    if ready && path.is_some_and(|p| !self.rename_holds(&p)) {
+                        self.apply_fix(fix, cx);
+                    }
                 }
             }
             EditorEvent::ResolveCompletion(ix) => self.resolve_completion(editor, *ix, cx),
@@ -1727,7 +1826,9 @@ impl Workspace {
             } => {
                 if command.command.ends_with("triggerParameterHints") {
                     self.request_signature(editor, cx);
-                } else if let Some(located) = self.locate(editor, None, cx) {
+                } else if let Some(located) =
+                    self.locate(editor, None, method::<CompletionRequest>(), cx)
+                {
                     self.request::<ExecuteCommand>(
                         located.server,
                         lsp::ExecuteCommandParams {
@@ -1749,7 +1850,7 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, None, cx) else {
+        let Some(located) = self.locate(editor, None, method::<CompletionRequest>(), cx) else {
             // M10: no server: the file's snippets alone (`editor/snippet.rs`).
             editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));
             return;
@@ -1892,7 +1993,7 @@ impl Workspace {
     }
 
     fn request_signature(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
-        let Some(located) = self.locate(editor, None, cx) else {
+        let Some(located) = self.locate(editor, None, method::<SignatureHelpRequest>(), cx) else {
             return;
         };
         let editor = editor.clone();
@@ -1923,7 +2024,7 @@ impl Workspace {
         mouse: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, offset, cx) else {
+        let Some(located) = self.locate(editor, offset, method::<HoverRequest>(), cx) else {
             return;
         };
         let anchor = offset.unwrap_or_else(|| editor.update(cx, |e, cx| e.caret(cx)));
@@ -2026,7 +2127,12 @@ impl Workspace {
         type_def: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, offset, cx) else {
+        let asked = if type_def {
+            method::<GotoTypeDefinition>()
+        } else {
+            method::<GotoDefinition>()
+        };
+        let Some(located) = self.locate(editor, offset, asked, cx) else {
             return;
         };
         // Asked from the caret on the declaration itself, Fleet lists the
@@ -2347,6 +2453,10 @@ impl Workspace {
         }
     }
 
+    fn apply_fix(&mut self, fix: Fix, cx: &mut Context<Self>) {
+        self.apply_action(fix.server, fix.asked, fix.action, cx);
+    }
+
     /// Applies an action of the answer to a request sent at `asked`.
     fn apply_action(
         &mut self,
@@ -2409,65 +2519,94 @@ impl Workspace {
     }
 
     /// Code actions for a range of the active editor, with the problems
-    /// there as the context. `reply` gets when they were asked for.
+    /// there as the context. M11: every server on the file that offers code
+    /// actions is asked, and `reply` gets them all at once, in the servers'
+    /// order, each with its server and when it was asked for.
     fn request_code_actions(
         &mut self,
         editor: &Entity<EditorView>,
         range: Range<usize>,
         only: Option<Vec<lsp::CodeActionKind>>,
-        reply: impl FnOnce(
-                &mut Workspace,
-                usize,
-                Moment,
-                Vec<lsp::CodeActionOrCommand>,
-                &mut Context<Workspace>,
-            ) + 'static,
+        reply: impl FnOnce(&mut Workspace, Vec<Fix>, &mut Context<Workspace>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, Some(range.start), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
-        let enc = self.encoding_of(located.server);
-        let (end, diagnostics) = editor.update(cx, |e, cx| {
-            let problems = e.problems(cx);
-            let doc = e.document.read(cx);
-            let end = sent(&doc.buffer, range.end, enc);
-            let diagnostics: Vec<lsp::Diagnostic> = problems
-                .iter()
-                .filter(|p| {
-                    p.range.start <= range.end && range.start <= p.range.end.max(p.range.start + 1)
-                })
-                .filter_map(|p| p.diagnostic.clone())
-                .collect();
-            (end, diagnostics)
-        });
-        let server = located.server;
+        let Some(uri) = weep_lsp::uri(&path) else {
+            return;
+        };
+        let mut servers = self.servers_on(&path);
+        let several = servers.len() > 1;
+        if several {
+            let asked = method::<CodeActionRequest>();
+            servers.retain(|&ix| self.smart.servers[ix].client.provides(asked));
+        }
+        // M10: nothing is asked about a text the server does not have yet.
+        servers.retain(|&ix| self.smart.servers[ix].ready);
+        if servers.is_empty() || self.rename_holds(&path) {
+            return;
+        }
         let asked = self.smart.versions.moment();
-        self.request::<CodeActionRequest>(
-            server,
-            lsp::CodeActionParams {
-                text_document: lsp::TextDocumentIdentifier { uri: located.uri },
-                range: lsp::Range {
-                    start: located.position,
-                    end,
+        let gather = Rc::new(RefCell::new(Gather::new(servers.len())));
+        let reply = Rc::new(RefCell::new(Some(reply)));
+        for (place, server) in servers.into_iter().enumerate() {
+            let enc = self.encoding_of(server);
+            let source = self.smart.servers[server].row.id;
+            let (start, end, diagnostics) = editor.update(cx, |e, cx| {
+                let problems = e.problems(cx);
+                let doc = e.document.read(cx);
+                let start = sent(&doc.buffer, range.start, enc);
+                let end = sent(&doc.buffer, range.end, enc);
+                let diagnostics: Vec<lsp::Diagnostic> = problems
+                    .iter()
+                    .filter(|p| {
+                        p.range.start <= range.end
+                            && range.start <= p.range.end.max(p.range.start + 1)
+                    })
+                    .filter_map(|p| p.diagnostic.clone())
+                    // Of several servers each is told its own problems.
+                    .filter(|d| !several || doc.published_by(source, d))
+                    .collect();
+                (start, end, diagnostics)
+            });
+            let (asked, gather, reply) = (asked.clone(), gather.clone(), reply.clone());
+            self.request::<CodeActionRequest>(
+                server,
+                lsp::CodeActionParams {
+                    text_document: lsp::TextDocumentIdentifier { uri: uri.clone() },
+                    range: lsp::Range { start, end },
+                    context: lsp::CodeActionContext {
+                        diagnostics,
+                        only: only.clone(),
+                        trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
+                    },
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: Default::default(),
                 },
-                context: lsp::CodeActionContext {
-                    diagnostics,
-                    only,
-                    trigger_kind: Some(lsp::CodeActionTriggerKind::INVOKED),
+                move |this, result, cx| {
+                    let actions = result
+                        .ok()
+                        .and_then(|v| {
+                            serde_json::from_value::<Option<lsp::CodeActionResponse>>(v).ok()
+                        })
+                        .flatten()
+                        .unwrap_or_default();
+                    let fixes: Vec<Fix> = actions
+                        .into_iter()
+                        .map(|action| Fix {
+                            server,
+                            asked: asked.clone(),
+                            action,
+                        })
+                        .collect();
+                    let all = gather.borrow_mut().answer(place, fixes);
+                    if let (Some(all), Some(reply)) = (all, reply.borrow_mut().take()) {
+                        reply(this, all.into_iter().flatten().collect(), cx);
+                    }
                 },
-                work_done_progress_params: no_progress(),
-                partial_result_params: Default::default(),
-            },
-            move |this, result, cx| {
-                let actions = result
-                    .ok()
-                    .and_then(|v| serde_json::from_value::<Option<lsp::CodeActionResponse>>(v).ok())
-                    .flatten()
-                    .unwrap_or_default();
-                reply(this, server, asked, actions, cx);
-            },
-        );
+            );
+        }
     }
 
     fn request_problem_fixes(
@@ -2489,24 +2628,18 @@ impl Workspace {
             editor,
             range,
             None,
-            move |this, _, asked, actions, cx| {
+            move |this, fixes, cx| {
                 let editor = target;
                 this.smart.fix_actions.retain(|(p, _)| *p != ix);
-                let enabled: Vec<lsp::CodeActionOrCommand> = actions
-                    .into_iter()
-                    .filter(|a| match a {
-                        lsp::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none(),
-                        lsp::CodeActionOrCommand::Command(_) => true,
-                    })
-                    .collect();
-                let kinds: Vec<(bool, bool)> = enabled.iter().map(primary_kind).collect();
+                let enabled: Vec<Fix> = fixes.into_iter().filter(Fix::enabled).collect();
+                let kinds: Vec<(bool, bool)> =
+                    enabled.iter().map(|f| primary_kind(&f.action)).collect();
                 let order = crate::editor::problems::primary_first(&kinds);
-                let ordered: Vec<lsp::CodeActionOrCommand> =
-                    order.into_iter().map(|i| enabled[i].clone()).collect();
-                let titles: Vec<String> = ordered.iter().map(action_title).collect();
+                let ordered: Vec<Fix> = order.into_iter().map(|i| enabled[i].clone()).collect();
+                let titles: Vec<String> = ordered.iter().map(|f| action_title(&f.action)).collect();
                 this.smart
                     .fix_actions
-                    .extend(ordered.into_iter().map(|a| (ix, (asked.clone(), a))));
+                    .extend(ordered.into_iter().map(|fix| (ix, fix)));
                 editor.update(cx, |e, cx| e.set_fixes(ix, titles, cx));
             },
             cx,
@@ -2593,7 +2726,7 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        let Some(located) = self.locate(&editor, None, cx) else {
+        let Some(located) = self.locate(&editor, None, method::<References>(), cx) else {
             return;
         };
         let (word, caret_row) = editor.update(cx, |e, cx| {
@@ -2668,8 +2801,8 @@ impl Workspace {
             &editor,
             range,
             None,
-            move |this, server, asked, actions, cx| {
-                if actions.is_empty() {
+            move |this, fixes, cx| {
+                if fixes.is_empty() {
                     this.notify(
                         Level::Info,
                         "Quick Fixes",
@@ -2678,18 +2811,11 @@ impl Workspace {
                     );
                     return;
                 }
-                let items: Vec<(String, bool)> = actions
+                let items: Vec<(String, bool)> = fixes
                     .iter()
-                    .map(|a| {
-                        let enabled = !matches!(a, lsp::CodeActionOrCommand::CodeAction(c) if c.disabled.is_some());
-                        (action_title(a), enabled)
-                    })
+                    .map(|f| (action_title(&f.action), f.enabled()))
                     .collect();
-                this.smart.quick_fix = Some((
-                    target.clone(),
-                    server,
-                    actions.into_iter().map(|a| (asked.clone(), a)).collect(),
-                ));
+                this.smart.quick_fix = Some((target.clone(), fixes));
                 target.update(cx, |e, cx| {
                     e.show_quick_fixes(
                         header,
@@ -2720,22 +2846,20 @@ impl Workspace {
                 .smart
                 .quick_fix
                 .as_ref()
-                .filter(|(e, _, _)| e == editor)
-                .and_then(|(_, server, actions)| actions.get(item).map(|a| (*server, a.clone()))),
+                .filter(|(e, _)| e == editor)
+                .and_then(|(_, fixes)| fixes.get(item).cloned()),
             FixSource::Problem(problem) => {
-                let action = self
-                    .smart
-                    .fix_actions
-                    .iter()
-                    .filter(|(p, _)| *p == problem)
-                    .nth(item)
-                    .map(|(_, a)| a.clone());
-                action
-                    .zip(self.locate(editor, None, cx).map(|l| l.server))
-                    .map(|(a, server)| (server, a))
+                let fixes = self.smart.fix_actions.iter();
+                let fix = fixes.filter(|(p, _)| *p == problem).nth(item);
+                fix.map(|(_, fix)| fix.clone())
             }
         };
-        let Some((server, (asked, action))) = found else {
+        let Some(Fix {
+            server,
+            asked,
+            action,
+        }) = found
+        else {
             return;
         };
         let lsp::CodeActionOrCommand::CodeAction(action) = action else {
@@ -2757,12 +2881,16 @@ impl Workspace {
                 return;
             };
             // Applied later as resolved: no second request.
-            let stored = lsp::CodeActionOrCommand::CodeAction(resolved.clone());
+            let stored = Fix {
+                server,
+                asked: asked.clone(),
+                action: lsp::CodeActionOrCommand::CodeAction(resolved.clone()),
+            };
             match source {
                 FixSource::Caret => {
-                    if let Some((_, _, actions)) = this.smart.quick_fix.as_mut() {
-                        if let Some(slot) = actions.get_mut(item) {
-                            *slot = (asked.clone(), stored);
+                    if let Some((_, fixes)) = this.smart.quick_fix.as_mut() {
+                        if let Some(slot) = fixes.get_mut(item) {
+                            *slot = stored;
                         }
                     }
                 }
@@ -2774,7 +2902,7 @@ impl Workspace {
                         .filter(|(p, _)| *p == problem)
                         .nth(item)
                     {
-                        slot.1 = (asked.clone(), stored);
+                        slot.1 = stored;
                     }
                 }
             }
@@ -2873,25 +3001,16 @@ impl Workspace {
             &editor,
             range,
             None,
-            |this, server, asked, actions, cx| {
-                let enabled: Vec<lsp::CodeActionOrCommand> = actions
-                    .into_iter()
-                    .filter(|a| match a {
-                        lsp::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none(),
-                        lsp::CodeActionOrCommand::Command(_) => true,
-                    })
-                    .collect();
-                let preferred = enabled.iter().position(|a| {
-                    matches!(a, lsp::CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true))
+            |this, fixes, cx| {
+                let enabled: Vec<Fix> = fixes.into_iter().filter(Fix::enabled).collect();
+                let preferred = enabled.iter().position(|f| {
+                    matches!(&f.action, lsp::CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true))
                 });
-                let quickfix = enabled.iter().position(|a| {
-                    matches!(a, lsp::CodeActionOrCommand::CodeAction(a) if a.kind.as_ref().is_some_and(|k| k.as_str().starts_with("quickfix")))
+                let quickfix = enabled.iter().position(|f| {
+                    matches!(&f.action, lsp::CodeActionOrCommand::CodeAction(a) if a.kind.as_ref().is_some_and(|k| k.as_str().starts_with("quickfix")))
                 });
                 match preferred.or(quickfix).or((!enabled.is_empty()).then_some(0)) {
-                    Some(ix) => {
-                        let action = enabled[ix].clone();
-                        this.apply_action(server, asked, action, cx);
-                    }
+                    Some(ix) => this.apply_fix(enabled[ix].clone(), cx),
                     None => this.notify(Level::Info, "Quick Fixes", Some("No fixes available".into()), cx),
                 }
             },
@@ -2914,8 +3033,8 @@ impl Workspace {
             &editor,
             range,
             Some(vec![lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS]),
-            |this, server, asked, actions, cx| match actions.into_iter().next() {
-                Some(action) => this.apply_action(server, asked, action, cx),
+            |this, fixes, cx| match fixes.into_iter().next() {
+                Some(fix) => this.apply_fix(fix, cx),
                 None => this.notify(
                     Level::Info,
                     "Optimize Imports",
@@ -2954,7 +3073,7 @@ impl Workspace {
         // The text the edits are for: the one at `located.version`.
         let document = editor.read(cx).document.clone();
         self.smart_document_changed(&document, cx);
-        let Some(located) = self.locate(editor, None, cx) else {
+        let Some(located) = self.locate(editor, None, method::<Formatting>(), cx) else {
             return false;
         };
         let (tab_size, insert_spaces) = {
@@ -3389,6 +3508,18 @@ mod request_tests {
 
     const A: &str = "file:///w/a.rs";
 
+    #[test]
+    fn several_servers_answers_come_together_in_the_servers_order() {
+        let mut gather = Gather::new(3);
+        assert_eq!(gather.answer(2, "c"), None);
+        assert_eq!(gather.answer(0, "a"), None);
+        assert_eq!(gather.answer(1, "b"), Some(vec!["a", "b", "c"]));
+        // One server alone is answered at once.
+        assert_eq!(Gather::new(1).answer(0, 7), Some(vec![7]));
+        // An answer for no place is dropped.
+        assert_eq!(Gather::new(1).answer(4, 7), None);
+    }
+
     fn pending(method: &str, params: Value) -> Pending {
         Pending::new(method, &params, Box::new(|_, _, _| {}))
     }
@@ -3582,11 +3713,48 @@ mod request_tests {
 }
 
 /// The open quick fixes popup's editor, server and actions.
-type QuickFixActions = (
-    Entity<EditorView>,
-    usize,
-    Vec<(Moment, lsp::CodeActionOrCommand)>,
-);
+type QuickFixActions = (Entity<EditorView>, Vec<Fix>);
+
+/// A code action, with the server that offered it (M11: a file's servers
+/// each offer their own) and when it was asked for.
+#[derive(Clone)]
+struct Fix {
+    server: usize,
+    asked: Moment,
+    action: lsp::CodeActionOrCommand,
+}
+
+impl Fix {
+    fn enabled(&self) -> bool {
+        match &self.action {
+            lsp::CodeActionOrCommand::CodeAction(a) => a.disabled.is_none(),
+            lsp::CodeActionOrCommand::Command(_) => true,
+        }
+    }
+}
+
+/// The answers to one question asked of several servers, each landing in
+/// the place of its server: `Some` of them all, in the servers' order, with
+/// the last to arrive.
+struct Gather<T> {
+    answers: Vec<Option<T>>,
+}
+
+impl<T> Gather<T> {
+    fn new(asked: usize) -> Gather<T> {
+        Gather {
+            answers: (0..asked).map(|_| None).collect(),
+        }
+    }
+
+    fn answer(&mut self, place: usize, answer: T) -> Option<Vec<T>> {
+        *self.answers.get_mut(place)? = Some(answer);
+        if self.answers.iter().any(Option::is_none) {
+            return None;
+        }
+        Some(self.answers.drain(..).flatten().collect())
+    }
+}
 
 /// A code action's or command's title.
 fn action_title(a: &lsp::CodeActionOrCommand) -> String {

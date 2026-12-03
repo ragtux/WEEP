@@ -140,6 +140,9 @@ pub struct Document {
     /// The server's diagnostics (M7), for the version they were received
     /// at; `None` while no server has published for this file.
     diagnostics: Option<(u64, Vec<Problem>)>,
+    /// M11: what each server on this file last published, by the server's
+    /// id, with the version it is in; `diagnostics` is these together.
+    diagnostic_sources: Vec<(&'static str, u64, Vec<Problem>)>,
     /// The server's semantic tokens (M7) for the version they were
     /// computed at, and a counter bumped whenever they are replaced.
     semantic: Option<(u64, Vec<SemanticSpan>)>,
@@ -239,6 +242,7 @@ impl Document {
             symbols_version: None,
             chain: None,
             diagnostics: None,
+            diagnostic_sources: Vec::new(),
             semantic: None,
             semantic_generation: 0,
             code_vision: None,
@@ -449,6 +453,7 @@ impl Document {
         self.symbols_version = None;
         self.chain = None;
         self.diagnostics = None;
+        self.diagnostic_sources.clear();
         self.semantic = None;
         self.code_vision = None;
         self.code_vision_generation += 1;
@@ -955,8 +960,78 @@ impl Document {
         cx: &mut Context<Self>,
     ) {
         problems.sort_by_key(|p| (p.range.start, p.range.end));
+        self.diagnostic_sources.clear();
         self.diagnostics = Some((version, problems));
         cx.notify();
+    }
+
+    /// M11: the server `source` published for this file, one of several
+    /// that may: its problems replace its last ones and the others' stay.
+    pub fn set_diagnostics_from(
+        &mut self,
+        source: &'static str,
+        version: u64,
+        problems: Vec<Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_diagnostics(source, version, problems);
+        cx.notify();
+    }
+
+    fn put_diagnostics(&mut self, source: &'static str, version: u64, mut problems: Vec<Problem>) {
+        problems.sort_by_key(|p| (p.range.start, p.range.end));
+        match self.diagnostic_sources.iter_mut().find(|s| s.0 == source) {
+            Some(entry) => (entry.1, entry.2) = (version, problems),
+            None => self.diagnostic_sources.push((source, version, problems)),
+        }
+        self.merge_diagnostics();
+    }
+
+    /// M11: the server `source` left; the other servers' problems stay
+    /// (`false` when it was the last that had published).
+    pub fn drop_diagnostics_from(&mut self, source: &'static str, cx: &mut Context<Self>) -> bool {
+        let others = self.take_diagnostics_of(source);
+        if others {
+            cx.notify();
+        }
+        others
+    }
+
+    fn take_diagnostics_of(&mut self, source: &'static str) -> bool {
+        self.diagnostic_sources.retain(|s| s.0 != source);
+        if self.diagnostic_sources.is_empty() {
+            return false;
+        }
+        self.merge_diagnostics();
+        true
+    }
+
+    /// M11: whether `diagnostic` is one the server `source` published for
+    /// this file (a code action request tells a server its own problems).
+    pub fn published_by(&self, source: &str, diagnostic: &weep_lsp::lsp_types::Diagnostic) -> bool {
+        let mut sources = self.diagnostic_sources.iter().filter(|s| s.0 == source);
+        sources.any(|s| {
+            s.2.iter()
+                .any(|p| p.diagnostic.as_ref() == Some(diagnostic))
+        })
+    }
+
+    /// `diagnostics` from the servers' own lists: one server's as it
+    /// published them, several servers' moved into the current text and
+    /// laid together in document order.
+    fn merge_diagnostics(&mut self) {
+        if let [(_, version, problems)] = self.diagnostic_sources.as_slice() {
+            self.diagnostics = Some((*version, problems.clone()));
+            return;
+        }
+        let now = self.buffer.version();
+        let mut all = Vec::new();
+        for (_, at, problems) in &mut self.diagnostic_sources {
+            move_problems(&self.buffer, at, problems);
+            all.extend(problems.iter().cloned());
+        }
+        all.sort_by_key(|p| (p.range.start, p.range.end));
+        self.diagnostics = Some((now, all));
     }
 
     /// Smart Mode went off (or the server left): back to the parser's errors.
@@ -967,6 +1042,7 @@ impl Document {
             || !self.inlay_hints.is_empty()
             || self.run_icons.is_some();
         self.diagnostics = None;
+        self.diagnostic_sources.clear();
         self.semantic = None;
         self.code_vision = None;
         self.code_vision_generation += 1;
@@ -1202,30 +1278,9 @@ impl Document {
 
     /// Moves the diagnostics' ranges through the edits since their version.
     fn catch_up_diagnostics(&mut self) {
-        let version = self.buffer.version();
-        let Some((at, problems)) = &mut self.diagnostics else {
-            return;
-        };
-        if *at == version {
-            return;
+        if let Some((at, problems)) = &mut self.diagnostics {
+            move_problems(&self.buffer, at, problems);
         }
-        match self.buffer.edits_since(*at) {
-            Some(edits) => {
-                for p in problems.iter_mut() {
-                    for e in &edits {
-                        p.range = e.adjust(p.range.start)..e.adjust(p.range.end);
-                    }
-                    if p.range.end < p.range.start {
-                        p.range.end = p.range.start;
-                    }
-                }
-            }
-            None => {
-                // Too far behind the log: the ranges would be guesses.
-                problems.clear();
-            }
-        }
-        *at = version;
     }
 
     /// Moves the semantic spans through the edits since their version; a
@@ -1568,6 +1623,30 @@ fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
         .map(|s| s.attribute)
 }
 
+/// Moves `problems`, in char offsets of buffer version `at`, through the
+/// edits since into the current text, which `at` then names. Too far
+/// behind the log the ranges would be guesses: none is kept.
+fn move_problems(buffer: &Buffer, at: &mut u64, problems: &mut Vec<Problem>) {
+    let version = buffer.version();
+    if *at == version {
+        return;
+    }
+    match buffer.edits_since(*at) {
+        Some(edits) => {
+            for p in problems.iter_mut() {
+                for e in &edits {
+                    p.range = e.adjust(p.range.start)..e.adjust(p.range.end);
+                }
+                if p.range.end < p.range.start {
+                    p.range.end = p.range.start;
+                }
+            }
+        }
+        None => problems.clear(),
+    }
+    *at = version;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1583,6 +1662,71 @@ mod tests {
         assert_eq!(attribute_at(&spans, 0), Some("string"));
         assert_eq!(attribute_at(&spans, 7), Some("string"));
         assert_eq!(attribute_at(&spans, 25), None);
+    }
+
+    fn problem(range: Range<usize>, message: &str) -> Problem {
+        Problem {
+            range,
+            message: message.into(),
+            severity: Severity::Error,
+            unused: false,
+            deprecated: false,
+            diagnostic: None,
+        }
+    }
+
+    /// The problems shown, as `start..end message`.
+    fn shown(doc: &mut Document) -> Vec<String> {
+        let problems = doc.problems(false).iter();
+        problems
+            .map(|p| format!("{}..{} {}", p.range.start, p.range.end, p.message))
+            .collect()
+    }
+
+    #[test]
+    fn several_servers_problems_lie_together_in_document_order() {
+        let mut doc = Document::new(
+            None,
+            "let a = b;\nlet c = d;\n",
+            &Settings::parse("{}").unwrap(),
+        );
+        let first = doc.buffer.version();
+        doc.put_diagnostics(
+            "types",
+            first,
+            vec![problem(19..20, "no d"), problem(8..9, "no b")],
+        );
+        assert_eq!(shown(&mut doc), ["8..9 no b", "19..20 no d"]);
+        // The second server answers for the same text after an edit: its
+        // ranges are moved through the edit, the first one's too.
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.set_cursor(&doc.buffer, 0);
+        cursor.insert(&mut doc.buffer, "  ");
+        doc.put_diagnostics("lint", first, vec![problem(4..5, "unused a")]);
+        assert_eq!(
+            shown(&mut doc),
+            ["6..7 unused a", "10..11 no b", "21..22 no d"]
+        );
+        // One server publishes again: its own problems are replaced alone.
+        let now = doc.buffer.version();
+        doc.put_diagnostics("types", now, vec![problem(21..22, "no d")]);
+        assert_eq!(shown(&mut doc), ["6..7 unused a", "21..22 no d"]);
+        // An empty list is a server's answer too, not its absence.
+        doc.put_diagnostics("lint", now, Vec::new());
+        assert_eq!(shown(&mut doc), ["21..22 no d"]);
+        assert!(doc.diagnostics.is_some());
+    }
+
+    #[test]
+    fn a_server_that_leaves_takes_its_problems_and_the_last_one_all() {
+        let mut doc = Document::new(None, "abc", &Settings::parse("{}").unwrap());
+        let version = doc.buffer.version();
+        doc.put_diagnostics("types", version, vec![problem(0..1, "t")]);
+        doc.put_diagnostics("lint", version, vec![problem(1..2, "l")]);
+        assert!(doc.take_diagnostics_of("types"));
+        assert_eq!(shown(&mut doc), ["1..2 l"]);
+        // The last: the caller clears the server state.
+        assert!(!doc.take_diagnostics_of("lint"));
     }
 
     fn span(range: Range<usize>, attribute: &'static str) -> Span {
