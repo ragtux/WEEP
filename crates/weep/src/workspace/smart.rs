@@ -750,6 +750,10 @@ impl Workspace {
         };
         let mut servers = Vec::new();
         for row in language.servers() {
+            // A linter only where the project set it up.
+            if !row.wanted_on_disk(&self.root, path) {
+                continue;
+            }
             let root = row.root_on_disk(&self.root, path);
             if let Some(ix) = self.server_at(row, &root) {
                 servers.push(ix);
@@ -2620,8 +2624,7 @@ impl Workspace {
             return;
         }
         let asked = self.smart.versions.moment();
-        let gather = Rc::new(RefCell::new(Gather::new(servers.len())));
-        let reply = Rc::new(RefCell::new(Some(reply)));
+        let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply)));
         for (place, server) in servers.into_iter().enumerate() {
             let enc = self.encoding_of(server);
             let source = self.smart.servers[server].row.id;
@@ -2642,7 +2645,7 @@ impl Workspace {
                     .collect();
                 (start, end, diagnostics)
             });
-            let (asked, gather, reply) = (asked.clone(), gather.clone(), reply.clone());
+            let (asked, gather) = (asked.clone(), gather.clone());
             self.request::<CodeActionRequest>(
                 server,
                 lsp::CodeActionParams {
@@ -2672,9 +2675,10 @@ impl Workspace {
                             action,
                         })
                         .collect();
+                    // With the last answer: the reply, and every server's fixes.
                     let all = gather.borrow_mut().answer(place, fixes);
-                    if let (Some(all), Some(reply)) = (all, reply.borrow_mut().take()) {
-                        reply(this, all.into_iter().flatten().collect(), cx);
+                    if let Some((all, reply)) = all {
+                        reply(this, fixes_together(all), cx);
                     }
                 },
             );
@@ -3580,16 +3584,63 @@ mod request_tests {
 
     const A: &str = "file:///w/a.rs";
 
+    fn fix(server: usize, title: &str, kind: Option<&str>) -> Fix {
+        let action = serde_json::from_value(serde_json::json!({"title": title, "kind": kind}));
+        Fix {
+            server,
+            asked: Versions::default().moment(),
+            action: lsp::CodeActionOrCommand::CodeAction(action.unwrap()),
+        }
+    }
+
+    #[test]
+    fn several_servers_quick_fixes_come_before_their_other_actions() {
+        let titles = |fixes: Vec<Fix>| -> Vec<(usize, String)> {
+            let titled = fixes.iter().map(|f| (f.server, action_title(&f.action)));
+            titled.collect()
+        };
+        let types = vec![
+            fix(0, "Inline variable", Some("refactor.inline.variable")),
+            fix(0, "Add missing import", Some("quickfix")),
+        ];
+        let lint = vec![
+            fix(1, "Fix this no-var problem", Some("quickfix")),
+            fix(
+                1,
+                "Fix all auto-fixable problems",
+                Some("source.fixAll.eslint"),
+            ),
+            fix(1, "Disable no-var", Some("quickfix.suppress")),
+        ];
+        let got = titles(fixes_together(vec![types.clone(), lint]));
+        let want = [
+            (0, "Add missing import"),
+            (1, "Fix this no-var problem"),
+            (1, "Disable no-var"),
+            (0, "Inline variable"),
+            (1, "Fix all auto-fixable problems"),
+        ];
+        let want: Vec<(usize, String)> = want.iter().map(|(s, t)| (*s, t.to_string())).collect();
+        assert_eq!(got, want);
+        // One server's order is its own.
+        let alone = titles(fixes_together(vec![types]));
+        assert_eq!(alone[0].1, "Inline variable");
+    }
+
     #[test]
     fn several_servers_answers_come_together_in_the_servers_order() {
-        let mut gather = Gather::new(3);
+        // What waits is handed over once, with the last answer: an earlier
+        // answer must not take it (the quick fixes popup never opened on a
+        // file with two servers).
+        let mut gather = Gather::new(3, "reply");
         assert_eq!(gather.answer(2, "c"), None);
         assert_eq!(gather.answer(0, "a"), None);
-        assert_eq!(gather.answer(1, "b"), Some(vec!["a", "b", "c"]));
+        assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b", "c"], "reply")));
+        assert_eq!(gather.answer(1, "again"), None);
         // One server alone is answered at once.
-        assert_eq!(Gather::new(1).answer(0, 7), Some(vec![7]));
+        assert_eq!(Gather::new(1, ()).answer(0, 7), Some((vec![7], ())));
         // An answer for no place is dropped.
-        assert_eq!(Gather::new(1).answer(4, 7), None);
+        assert_eq!(Gather::new(1, ()).answer(4, 7), None);
     }
 
     fn pending(method: &str, params: Value) -> Pending {
@@ -3803,28 +3854,57 @@ impl Fix {
             lsp::CodeActionOrCommand::Command(_) => true,
         }
     }
+
+    /// An action of kind `quickfix` (or below it).
+    fn is_quick_fix(&self) -> bool {
+        match &self.action {
+            lsp::CodeActionOrCommand::CodeAction(a) => {
+                let kind = a.kind.as_ref().map(|k| k.as_str());
+                kind.is_some_and(|k| k == "quickfix" || k.starts_with("quickfix."))
+            }
+            lsp::CodeActionOrCommand::Command(_) => false,
+        }
+    }
+}
+
+/// The fixes of every server asked, as one list. One server's are left as
+/// it ordered them. Several servers': the quick fixes of all first, then
+/// the rest, each group in the servers' order, so that a linter's fix for
+/// the problem at the caret is not below a type server's refactorings.
+fn fixes_together(answers: Vec<Vec<Fix>>) -> Vec<Fix> {
+    let several = answers.len() > 1;
+    let mut fixes: Vec<Fix> = answers.into_iter().flatten().collect();
+    if several {
+        // Stable: within a group the order stays.
+        fixes.sort_by_key(|f| !f.is_quick_fix());
+    }
+    fixes
 }
 
 /// The answers to one question asked of several servers, each landing in
-/// the place of its server: `Some` of them all, in the servers' order, with
-/// the last to arrive.
-struct Gather<T> {
+/// the place of its server, and what waits for them (`then`: the reply).
+/// The last answer to arrive gets them all, in the servers' order, with
+/// what waited; no answer before it takes that.
+struct Gather<T, W> {
     answers: Vec<Option<T>>,
+    then: Option<W>,
 }
 
-impl<T> Gather<T> {
-    fn new(asked: usize) -> Gather<T> {
+impl<T, W> Gather<T, W> {
+    fn new(asked: usize, then: W) -> Gather<T, W> {
         Gather {
             answers: (0..asked).map(|_| None).collect(),
+            then: Some(then),
         }
     }
 
-    fn answer(&mut self, place: usize, answer: T) -> Option<Vec<T>> {
+    fn answer(&mut self, place: usize, answer: T) -> Option<(Vec<T>, W)> {
         *self.answers.get_mut(place)? = Some(answer);
         if self.answers.iter().any(Option::is_none) {
             return None;
         }
-        Some(self.answers.drain(..).flatten().collect())
+        let then = self.then.take()?;
+        Some((self.answers.drain(..).flatten().collect(), then))
     }
 }
 

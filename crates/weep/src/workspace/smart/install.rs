@@ -138,15 +138,17 @@ mod tests {
     fn a_missing_server_says_where_it_was_looked_for_and_how_to_get_it() {
         let missing = Missing {
             server: weep_lang::server("eslint").unwrap(),
-            looked: vec![
-                "vscode-eslint-language-server in /w/node_modules/.bin".into(),
-                "vscode-eslint-language-server on PATH".into(),
+            programs: vec!["vscode-eslint-language-server"],
+            places: vec![
+                weep_lsp::servers::IN_PROJECT,
+                weep_lsp::servers::IN_OWN_FOLDER,
+                weep_lsp::servers::ON_PATH,
             ],
         };
         assert_eq!(
             missing_text(&missing),
-            "ESLint was not found (vscode-eslint-language-server in /w/node_modules/.bin, \
-             vscode-eslint-language-server on PATH)\n\
+            "ESLint was not found: no vscode-eslint-language-server in the project's \
+             node_modules/.bin, in WEEP's servers folder or on PATH\n\
              Install it with: npm install -g vscode-langservers-extracted"
         );
     }
