@@ -24,8 +24,10 @@
 //! What a run needs from the machine is asked once a window
 //! ([`TestsState`]): WEEP's test helper, written into WEEP's cache folder
 //! ([`cache_dir`]: `$XDG_CACHE_HOME/weep`, `~/Library/Caches/weep` on
-//! macOS), and the host's target triple (`rustc -vV`). Without a helper
-//! (Windows, until WEEP is its own) the tests report as text.
+//! macOS), and the host's target triple (`rustc -vV`). Where there is no
+//! shell for the script (Windows), WEEP's own executable is the helper:
+//! `main` calls `testing::helper_main` first thing. Without a helper the
+//! tests report as text.
 //! `weep.tests.runner` = `nextest` turns a `cargo test` into
 //! `cargo nextest run` where nextest can run it.
 
@@ -156,7 +158,12 @@ impl Workspace {
         if let Some(setup) = &self.tests.setup {
             return setup.clone();
         }
-        let helper = cache_dir().and_then(|dir| testing::install_helper(&dir).ok());
+        let helper = if cfg!(unix) {
+            cache_dir().and_then(|dir| testing::install_helper(&dir).ok())
+        } else {
+            // No shell script there: WEEP answers as the helper itself.
+            std::env::current_exe().ok()
+        };
         // The triple is only for the helper's runner.
         let triple = helper.as_ref().and_then(|_| testing::host_triple(command));
         let setup = Setup { helper, triple };

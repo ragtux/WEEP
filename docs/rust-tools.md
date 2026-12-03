@@ -505,7 +505,7 @@ The runner. A helper program is set as cargo's runner for the run's target and a
 gives `RUSTC_BOOTSTRAP=1` to the test process only and prints one marker line on stdout before
 each binary (`##weep-test-binary<TAB>package<TAB>manifest dir<TAB>executable`). On Unix the helper
 is a shell script the library writes (`install_helper(dir)`); on Windows WEEP itself has to be the
-helper, by calling `testing::helper_main` first thing in `main` (not wired yet, see Requests).
+helper, by calling `testing::helper_main` first thing in `main` (wired: `Setup::helper` is WEEP's own path there).
 
 - Against setting the variable on cargo: every rustc of the build would accept unstable features,
   and crates whose build scripts watch `RUSTC_BOOTSTRAP` (`rerun-if-env-changed`) would rebuild,
@@ -537,7 +537,8 @@ or rustc builds with unstable features allowed); a doctest's own compilation too
 
 **Left, and known gaps**
 
-- Windows: no helper until WEEP calls `helper_main`; until then tests report as text there.
+- Windows: WEEP's own executable is the helper (`main` calls `helper_main`, `test_setup` in
+  `workspace/tests.rs` hands `current_exe` over as `Setup::helper`); not run on Windows yet.
 - `CARGO_BUILD_TARGET` or `build.target` in a config: the runner is set for the host, the binaries
   refuse the flags, and the fallback takes over. A `--target` in the row is followed.
 - The assert format before Rust 1.73 (`assertion failed: `(left == right)``) and the
@@ -616,7 +617,7 @@ configuration's run replaces the tree instead of joining it.
   running run tabs (`workspace/closing.rs`); the run is stopped.
 - No filter or sort of the rows, no fold-all, no following of the console's end.
 - A running test's own elapsed time; a line diff inside the output pane.
-- Windows: text format only until `helper_main` is called from `main`.
+- Windows: the helper is WEEP itself (wired 2026-12-03); not run there yet.
 
 **Requests**
 
