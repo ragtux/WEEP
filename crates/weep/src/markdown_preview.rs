@@ -133,15 +133,16 @@ impl Focusable for MarkdownPreview {
     }
 }
 
-/// The language a fence's info string names, for the ones `weep-syntax` has.
+/// The language a fence's info string names, for the ones `weep-syntax`
+/// has: a language's id in the language table or one of its extensions.
 pub fn fence_language(info: &str) -> Option<Language> {
-    match info.to_ascii_lowercase().as_str() {
-        "rust" | "rs" => Some(Language::Rust),
-        "json" | "jsonc" | "json5" => Some(Language::Json),
-        "toml" => Some(Language::Toml),
-        "md" | "markdown" => Some(Language::Markdown),
-        _ => None,
+    let info = info.to_ascii_lowercase();
+    if info == "json5" {
+        return Some(Language::Json);
     }
+    let row = weep_lang::language(&info)
+        .or_else(|| weep_lang::of_path(std::path::Path::new(&format!("x.{info}"))))?;
+    Language::from_grammar(row.grammar?)
 }
 
 /// Where a link goes, from the document at `base` (its folder).
@@ -1427,6 +1428,14 @@ mod tests {
     #[test]
     fn fences_and_tabs() {
         assert_eq!(fence_language("Rust"), Some(Language::Rust));
+        assert_eq!(fence_language("rs"), Some(Language::Rust));
+        assert_eq!(fence_language("json5"), Some(Language::Json));
+        assert_eq!(fence_language("md"), Some(Language::Markdown));
+        assert_eq!(fence_language("ts"), Some(Language::TypeScript));
+        assert_eq!(fence_language("typescript"), Some(Language::TypeScript));
+        assert_eq!(fence_language("tsx"), Some(Language::Tsx));
+        assert_eq!(fence_language("js"), Some(Language::JavaScript));
+        assert_eq!(fence_language("javascript"), Some(Language::JavaScript));
         assert_eq!(fence_language("toml"), Some(Language::Toml));
         assert_eq!(fence_language("python"), None);
         assert_eq!(expand_tabs("\ta\tb\n\tc"), "    a   b\n    c");

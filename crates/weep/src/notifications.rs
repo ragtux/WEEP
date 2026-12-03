@@ -163,7 +163,20 @@ impl Notifications {
         link: (SharedString, LinkFn),
         cx: &mut Context<Self>,
     ) -> u64 {
-        let id = self.push(level, title, None, cx);
+        self.push_linked(level, title, None, link, cx)
+    }
+
+    /// The same with a text between the title and the link (M11: a missing
+    /// language server, what was looked for and the install's link).
+    pub fn push_linked(
+        &mut self,
+        level: Level,
+        title: impl Into<SharedString>,
+        message: Option<String>,
+        link: (SharedString, LinkFn),
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.push(level, title, message, cx);
         if let Some(n) = self.items.iter_mut().find(|n| n.id == id) {
             n.link = Some(NotificationLink {
                 label: link.0,

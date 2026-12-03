@@ -39,7 +39,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
-use weep_lsp::client::{config_from_settings, no_progress};
+use weep_lsp::client::no_progress;
 use weep_lsp::edits::LineIndex;
 use weep_lsp::lsp_types as lsp;
 use weep_lsp::lsp_types::notification::{
@@ -56,6 +56,7 @@ use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
 mod inlay;
+mod install; // M11: a missing server, and its install on a click
 mod rename;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
@@ -231,11 +232,15 @@ pub(super) struct SmartMode {
     /// Servers (their row's id and root) that failed or are missing; not
     /// tried again until the mode is toggled.
     failed: HashMap<(&'static str, PathBuf), String>,
+    /// M11: the servers an install is running for (`smart/install.rs`).
+    installing: std::collections::HashSet<&'static str>,
     /// `back` and `forward`: positions jumped from, and where in them we are
     /// (`history.len()` is the present).
     history: Vec<(PathBuf, usize)>,
     history_ix: usize,
     tokens_epoch: HashMap<PathBuf, u64>,
+    /// M11: the same count for the diagnostics a server is asked for.
+    pull_epoch: HashMap<PathBuf, u64>,
     /// The buffer version of the tokens last set per file: tokens read off
     /// the main thread may come back out of order, and an older answer
     /// never replaces a newer one.
@@ -280,9 +285,11 @@ impl SmartMode {
             servers: Vec::new(),
             versions: Versions::default(),
             failed: HashMap::new(),
+            installing: Default::default(),
             history: Vec::new(),
             history_ix: 0,
             tokens_epoch: HashMap::new(),
+            pull_epoch: HashMap::new(),
             tokens_landed: HashMap::new(),
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
@@ -301,6 +308,13 @@ impl SmartMode {
             synced: HashMap::new(),
         }
     }
+}
+
+/// WEEP's own folder for language servers (rule 4 of admission: where an
+/// install the user clicked for goes, a folder per server): `servers` in
+/// WEEP's config folder.
+fn servers_dir() -> Option<PathBuf> {
+    Some(weep_settings::weep_config_dir()?.join("servers"))
 }
 
 /// The method of a request, for [`Workspace::serving`] and
@@ -754,7 +768,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         // M10: the toolchain chosen for the workspace's (`workspace/toolchains.rs`).
-        let command = match weep_lsp::servers::find(row, &self.root) {
+        let own = servers_dir();
+        let command = match weep_lsp::servers::find(row, &self.root, own.as_deref()) {
             Ok(command) => command,
             Err(missing) => {
                 self.server_missing(missing, root, cx);
@@ -763,15 +778,17 @@ impl Workspace {
         };
         // The workspace's own `.fleet/settings.json` over the user's (M10:
         // the Cargo tool's feature keys are the workspace's).
-        let config = config_from_settings(
-            row.settings,
-            crate::settings::for_root(cx, &self.root).values(),
-        );
+        let settings = crate::settings::for_root(cx, &self.root);
+        let config = weep_lsp::servers::config(row, settings.values());
+        let sections = weep_lsp::servers::sections(row, settings.values());
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
         }) {
-            Ok(c) => c,
+            Ok(mut c) => {
+                c.set_sections(sections);
+                c
+            }
             Err(e) => {
                 self.smart.failed.insert((row.id, root), e.clone());
                 self.notify_error("Smart Mode", format!("{}: {e}", command.name), cx);
@@ -802,24 +819,6 @@ impl Workspace {
         Some(self.smart.servers.len() - 1)
     }
 
-    /// A server that is not on this machine: said once, with where it was
-    /// looked for and the line that installs it (rule 4 of admission), and
-    /// not looked for again until the mode is toggled.
-    fn server_missing(
-        &mut self,
-        missing: weep_lsp::servers::Missing,
-        root: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let mut text = missing.summary();
-        if let Some(install) = &missing.server.install {
-            text.push_str(&format!("\nInstall it with: {}", install.line));
-        }
-        let key = (missing.server.id, root);
-        self.smart.failed.insert(key, "not installed".into());
-        self.notify_error("Smart Mode", text, cx);
-    }
-
     /// Polls every server and acts on what arrived.
     fn drain_servers(&mut self, cx: &mut Context<Self>) {
         // By index: an event may start a server, and none leaves its place.
@@ -848,6 +847,7 @@ impl Workspace {
                     self.request_code_vision(&path, cx);
                     self.request_gutter_marks(&path, cx);
                     self.request_inlay_hints(&path, cx);
+                    self.request_pulled_diagnostics(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
                 cx.notify();
@@ -1093,6 +1093,7 @@ impl Workspace {
             self.request_code_vision(&path, cx);
             self.request_gutter_marks(&path, cx);
             self.request_inlay_hints(&path, cx);
+            self.request_pulled_diagnostics(&path, cx);
         }
     }
 
@@ -1143,6 +1144,7 @@ impl Workspace {
         self.request_code_vision(&path, cx);
         self.request_gutter_marks(&path, cx);
         self.request_inlay_hints(&path, cx);
+        self.request_pulled_diagnostics(&path, cx);
     }
 
     fn smart_document_saved(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
@@ -1160,6 +1162,8 @@ impl Workspace {
                 },
             );
         }
+        // A linter that runs on save has its answer now.
+        self.request_pulled_diagnostics(&path, cx);
     }
 
     /// The last tab on a file closed: `didClose`.
@@ -1178,6 +1182,7 @@ impl Workspace {
         }
         self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
+        self.smart.pull_epoch.remove(path);
         self.smart.tokens_landed.remove(path);
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
@@ -1321,6 +1326,73 @@ impl Workspace {
                 d.set_span_labels(buffer_version, labels, cx);
             }
         });
+    }
+
+    /// M11: asks the servers that publish nothing by themselves for the
+    /// file's diagnostics (`weep_lsp::pull`: ESLint's), 250 ms after the
+    /// last change, as the tokens are asked for.
+    fn request_pulled_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let pulls = |ix: &usize| {
+            let capabilities = self.smart.servers[*ix].client.capabilities();
+            capabilities.is_some_and(weep_lsp::pull::provided)
+        };
+        if !self.servers_on(path).iter().any(pulls) {
+            return;
+        }
+        let epoch = self.smart.pull_epoch.entry(path.to_path_buf()).or_insert(0);
+        *epoch += 1;
+        let epoch = *epoch;
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.smart.pull_epoch.get(&path) == Some(&epoch) {
+                    this.pull_diagnostics(&path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pull_diagnostics(&mut self, path: &Path, _cx: &mut Context<Self>) {
+        let Some(uri) = weep_lsp::uri(path) else {
+            return;
+        };
+        for ix in self.servers_on(path) {
+            let server = &self.smart.servers[ix];
+            let pulls = server
+                .client
+                .capabilities()
+                .is_some_and(weep_lsp::pull::provided);
+            let Some(synced) = server.open.get(path).filter(|_| server.ready && pulls) else {
+                continue;
+            };
+            let asked = synced.buffer_version;
+            let (path, answered) = (path.to_path_buf(), uri.clone());
+            self.request::<weep_lsp::pull::DocumentDiagnosticRequest>(
+                ix,
+                weep_lsp::pull::params(uri.clone()),
+                move |this, result, cx| {
+                    let Some(diagnostics) = result.ok().as_ref().and_then(weep_lsp::pull::items)
+                    else {
+                        return;
+                    };
+                    // The text moved on: the next answer is on its way.
+                    let open = this.smart.servers.get(ix).and_then(|s| s.open.get(&path));
+                    if open.is_none_or(|synced| synced.buffer_version != asked) {
+                        return;
+                    }
+                    let params = lsp::PublishDiagnosticsParams {
+                        uri: answered,
+                        diagnostics,
+                        version: None,
+                    };
+                    this.publish_diagnostics(ix, params, cx);
+                },
+            );
+        }
     }
 
     /// Asks for the file's semantic tokens 250 ms after the last change

@@ -173,10 +173,12 @@ impl Workspace {
         // The workspace's settings: its own file's keys over the user's.
         let settings = crate::settings::for_root(cx, &self.root).values().clone();
         let mut changed = false;
-        for server in &mut self.smart.servers {
-            let name = server.client.name().to_string();
-            let config = config_from_settings(&name, &settings);
-            if server.client.config() != &config {
+        // M11: every server's own keys, as its row names them.
+        for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
+            let config = weep_lsp::servers::config(server.row, &settings);
+            let sections = weep_lsp::servers::sections(server.row, &settings);
+            if server.client.config() != &config || server.client.sections() != sections {
+                server.client.set_sections(sections);
                 server.client.set_config(config);
                 changed = true;
             }
