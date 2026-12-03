@@ -394,6 +394,117 @@ fn walk_markdown(node: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
     }
 }
 
+/// What a JavaScript or TypeScript node declares.
+fn script_kind(kind: &str) -> Option<SymbolKind> {
+    Some(match kind {
+        "function_declaration" | "generator_function_declaration" | "function_signature" => {
+            SymbolKind::Function
+        }
+        "method_definition" | "method_signature" | "abstract_method_signature" => {
+            SymbolKind::Method
+        }
+        "class_declaration" | "abstract_class_declaration" => SymbolKind::Struct,
+        "interface_declaration" => SymbolKind::Trait,
+        "enum_declaration" => SymbolKind::Enum,
+        "type_alias_declaration" => SymbolKind::Type,
+        "internal_module" | "module" => SymbolKind::Module,
+        "public_field_definition" | "field_definition" | "property_signature" => SymbolKind::Field,
+        _ => return None,
+    })
+}
+
+/// JavaScript's and TypeScript's declarations: functions, classes with
+/// their members, interfaces, enums, type aliases, namespaces, and the
+/// names a top-level `const`, `let` or `var` binds (a function when the
+/// value is one). What is inside a function's body is left out.
+fn walk_script(
+    node: Node<'_>,
+    text: &str,
+    depth: usize,
+    container: Option<&str>,
+    out: &mut Vec<Symbol>,
+) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        let kind = child.kind();
+        // `export`, `export default` and `declare` wrap what they declare.
+        if matches!(kind, "export_statement" | "ambient_declaration") {
+            walk_script(child, text, depth, container, out);
+            continue;
+        }
+        if matches!(kind, "lexical_declaration" | "variable_declaration") {
+            let mut inner = child.walk();
+            for declarator in child.named_children(&mut inner) {
+                let Some(name) = declarator.child_by_field_name("name") else {
+                    continue;
+                };
+                if name.kind() != "identifier" {
+                    continue;
+                }
+                let value = declarator.child_by_field_name("value");
+                let function = value
+                    .is_some_and(|v| matches!(v.kind(), "arrow_function" | "function_expression"));
+                let name_text = text_of(name, text);
+                out.push(Symbol {
+                    signature: name_text.clone(),
+                    name: name_text,
+                    kind: if function {
+                        SymbolKind::Function
+                    } else {
+                        SymbolKind::Constant
+                    },
+                    range: name.start_byte()..name.end_byte(),
+                    row: child.start_position().row,
+                    start: child.start_byte(),
+                    depth,
+                    container: container.map(str::to_string),
+                });
+            }
+            continue;
+        }
+        let Some(symbol_kind) = script_kind(kind) else {
+            continue;
+        };
+        let Some(name) = child.child_by_field_name("name") else {
+            continue;
+        };
+        let name_text = text_of(name, text);
+        // A function's parameters and return type beside its name.
+        let signature = match child.child_by_field_name("parameters") {
+            Some(parameters) => {
+                let end = child
+                    .child_by_field_name("return_type")
+                    .map_or(parameters.end_byte(), |r| r.end_byte());
+                let rest = text.get(name.end_byte()..end).unwrap_or("");
+                format!(
+                    "{name_text}{}",
+                    rest.split_whitespace().collect::<Vec<_>>().join(" ")
+                )
+            }
+            None => name_text.clone(),
+        };
+        out.push(Symbol {
+            name: name_text.clone(),
+            signature,
+            kind: symbol_kind,
+            range: name.start_byte()..name.end_byte(),
+            row: child.start_position().row,
+            start: child.start_byte(),
+            depth,
+            container: container.map(str::to_string),
+        });
+        if let Some(body) = child.child_by_field_name("body") {
+            if matches!(
+                body.kind(),
+                "class_body" | "interface_body" | "object_type" | "statement_block" | "enum_body"
+            ) && !matches!(symbol_kind, SymbolKind::Function | SymbolKind::Method)
+            {
+                walk_script(body, text, depth + 1, Some(&name_text), out);
+            }
+        }
+    }
+}
+
 impl SyntaxTree {
     /// The symbols the file declares, in source order.
     pub fn symbols(&self, text: &str) -> Vec<Symbol> {
@@ -404,6 +515,9 @@ impl SyntaxTree {
             Language::Json => walk_json(root, text, 0, &mut out),
             Language::Toml => walk_toml(root, text, &mut out),
             Language::Markdown => walk_markdown(root, text, &mut out),
+            Language::JavaScript | Language::TypeScript | Language::Tsx => {
+                walk_script(root, text, 0, None, &mut out)
+            }
         }
         out
     }
@@ -464,5 +578,57 @@ mod tests {
         let got = names(Language::Markdown, "# Title\n\ntext\n\n## Part\n");
         assert_eq!(got[0], ("Title".into(), SymbolKind::Heading, 0));
         assert_eq!(got[1], ("Part".into(), SymbolKind::Heading, 1));
+    }
+
+    #[test]
+    fn typescript_declarations_with_their_members() {
+        let text = "export interface Shape { area(): number; name: string }\n\
+                    export class Circle implements Shape {\n  name = \"c\";\n  constructor(private r: number) {}\n  area(): number { const two = 2; return two; }\n}\n\
+                    type Id = string;\nenum Colour { Red }\n\
+                    export const double = (n: number) => n * 2;\nconst limit = 3;\n\
+                    export default function main(args: string[]): void { function inner() {} }\n";
+        let got = names(Language::TypeScript, text);
+        let want = [
+            ("Shape", SymbolKind::Trait, 0),
+            ("area", SymbolKind::Method, 1),
+            ("name", SymbolKind::Field, 1),
+            ("Circle", SymbolKind::Struct, 0),
+            ("name", SymbolKind::Field, 1),
+            ("constructor", SymbolKind::Method, 1),
+            ("area", SymbolKind::Method, 1),
+            ("Id", SymbolKind::Type, 0),
+            ("Colour", SymbolKind::Enum, 0),
+            ("double", SymbolKind::Function, 0),
+            ("limit", SymbolKind::Constant, 0),
+            ("main", SymbolKind::Function, 0),
+        ];
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, k, d)| (n.to_string(), *k, *d))
+            .collect();
+        assert_eq!(got, want);
+        let symbols = SyntaxTree::parse(Language::TypeScript, text)
+            .unwrap()
+            .symbols(text);
+        let main = symbols.iter().find(|s| s.name == "main").unwrap();
+        assert_eq!(main.signature, "main(args: string[]): void");
+    }
+
+    #[test]
+    fn javascript_functions_and_classes() {
+        let text = "function a(x) {}\nclass B { m() {} }\nconst c = function () {};\nvar d = 1;\n";
+        let got = names(Language::JavaScript, text);
+        let want = [
+            ("a", SymbolKind::Function, 0),
+            ("B", SymbolKind::Struct, 0),
+            ("m", SymbolKind::Method, 1),
+            ("c", SymbolKind::Function, 0),
+            ("d", SymbolKind::Constant, 0),
+        ];
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, k, d)| (n.to_string(), *k, *d))
+            .collect();
+        assert_eq!(got, want);
     }
 }

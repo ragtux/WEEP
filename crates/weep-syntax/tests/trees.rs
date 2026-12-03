@@ -24,6 +24,68 @@ const JSON: &str = "{\n  \"name\": \"weep\",\n  \"list\": [1, 2.5, -3e4, true, f
 
 const TOML: &str = "# top\ntitle = \"x\"\n\n[package]\nname = \"weep\"\nversion = \"0.1.0\"\nauthors = [\"a\", \"b\"]\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n\n[[bin]]\nname = 'b'\npath = \"\"\"\nmulti\nline\"\"\"\n";
 
+const JAVASCRIPT: &str = r#"// A counter.
+import { readFile } from "node:fs/promises";
+
+export class Counter {
+    #count = 0;
+    static from(n) { const c = new Counter(); c.#count = n; return c; }
+    add(step = 1, ...more) { this.#count += step; return this; }
+    get value() { return this.#count; }
+}
+
+/* A block
+   comment. */
+export async function load(path, { encoding = "utf8" } = {}) {
+    const text = await readFile(path, encoding);
+    const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+    return lines.map((line, i) => `${i + 1}: ${line}`);
+}
+
+const view = (props) => <ul className="list">{props.items.map((x) => <li key={x}>{x}</li>)}</ul>;
+"#;
+
+const TYPESCRIPT: &str = r#"// Shapes.
+import type { Reader } from "./reader";
+
+export interface Shape { readonly name: string; area(): number }
+
+export enum Colour { Red = "red", Green = "green" }
+
+type Id<T extends string = string> = `${T}-id`;
+
+export abstract class Base implements Shape {
+    constructor(public readonly name: string, private scale?: number) {}
+    abstract area(): number;
+    describe<T>(this: Base, extra: T[] = [], ...rest: unknown[]): string {
+        return `${this.name}: ${this.area() as number} ${extra.length}`;
+    }
+}
+
+export function total(shapes: Shape[], by: (s: Shape) => number = (s) => s.area()): number {
+    let sum = 0;
+    for (const shape of shapes) { sum += by(shape) satisfies number; }
+    return sum;
+}
+
+declare namespace Geometry { const unit: number; }
+"#;
+
+const TSX: &str = r#"import { useState } from "react";
+
+interface Props { title: string; items?: string[] }
+
+export function List({ title, items = [] }: Props): JSX.Element {
+    const [open, setOpen] = useState<boolean>(false);
+    return (
+        <section className="list" onClick={() => setOpen(!open)}>
+            <h1>{title}</h1>
+            {open && items.map((item: string) => <li key={item}>{item as string}</li>)}
+        </section>
+    );
+}
+"#;
+
 const MARKDOWN: &str = "# Title\n\nSome *text* with `code` and a [link](#x).\n\nSetext\n======\n\n## Part\n\n- [ ] task\n- [x] done\n  - nested\n\n1. one\n2. two\n\n```rust\nfn f() -> u8 {\n    1\n}\n```\n\n> quote\n> more\n\n| a | b |\n|---|---|\n| 1 | é |\n\n---\n\n<div>html</div>\n\n    indented code\n";
 
 const PIECES: &[&str] = &[
@@ -183,6 +245,9 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Json, JSON),
         (Language::Toml, TOML),
         (Language::Markdown, MARKDOWN),
+        (Language::JavaScript, JAVASCRIPT),
+        (Language::TypeScript, TYPESCRIPT),
+        (Language::Tsx, TSX),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -237,6 +302,9 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Json, JSON),
         (Language::Toml, TOML),
         (Language::Markdown, MARKDOWN),
+        (Language::JavaScript, JAVASCRIPT),
+        (Language::TypeScript, TYPESCRIPT),
+        (Language::Tsx, TSX),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

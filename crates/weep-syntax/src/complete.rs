@@ -11,7 +11,9 @@
 //! ending in `{` opens an indented line inside the block (with the `}` when
 //! none follows); a complete line opens a line below at its indentation.
 //! JSON and TOML close strings and brackets, JSON adds the `,` between two
-//! members, else the same line below.
+//! members, else the same line below. JavaScript and TypeScript (M11) close
+//! strings and brackets and open the line inside a `{` or below; no `;` is
+//! added, a project's style deciding that, and a block head gets no body yet.
 //!
 //! A statement over several lines is read from where the tree says it
 //! starts (the item of the nearest block, or of the nearest list that closes
@@ -106,6 +108,9 @@ fn inside_string_or_comment(
                 "string_literal" | "raw_string_literal" | "char_literal"
             ),
             Language::Json | Language::Toml => kind == "string",
+            Language::JavaScript | Language::TypeScript | Language::Tsx => {
+                matches!(kind, "string" | "template_string" | "regex")
+            }
             Language::Markdown => false,
         };
         if string {
@@ -173,7 +178,10 @@ fn statement_start(
                 matches!(kind, "document" | "table" | "table_array_element"),
                 matches!(kind, "array" | "inline_table"),
             ),
-            Language::Markdown => return None,
+            // M11: the web languages take the line's logic alone so far.
+            Language::Markdown | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+                return None
+            }
         };
         if root || (container && closes_after(parent, line_end)) {
             return Some(node.start_byte());
@@ -368,7 +376,11 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown => {}
+        Language::Toml
+        | Language::Markdown
+        | Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx => {}
     }
     let caret = insert.len() + tail_len;
     Some(StatementEdit {
@@ -518,7 +530,11 @@ fn complete_line(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown => {}
+        Language::Toml
+        | Language::Markdown
+        | Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx => {}
     }
     if insert.is_empty() {
         return below("");
@@ -557,6 +573,7 @@ fn closer(open: char) -> &'static str {
 fn is_block_opener(language: Language, open: char, code: &str) -> bool {
     match language {
         Language::Rust => open == '{',
+        Language::JavaScript | Language::TypeScript | Language::Tsx => open == '{',
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Markdown => false,
@@ -682,7 +699,11 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
         let b = bytes[i];
         let rest = &line[i..];
         let comment = match language {
-            Language::Rust | Language::Json => rest.starts_with("//"),
+            Language::Rust
+            | Language::Json
+            | Language::JavaScript
+            | Language::TypeScript
+            | Language::Tsx => rest.starts_with("//"),
             Language::Toml => b == b'#',
             Language::Markdown => false,
         };

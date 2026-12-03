@@ -29,6 +29,11 @@ pub enum Language {
     Json,
     Toml,
     Markdown,
+    /// JavaScript, with JSX.
+    JavaScript,
+    TypeScript,
+    /// TypeScript with JSX.
+    Tsx,
 }
 
 impl Language {
@@ -51,12 +56,24 @@ impl Language {
             Language::Json => "json",
             Language::Toml => "toml",
             Language::Markdown => "markdown",
+            Language::JavaScript => "javascript",
+            Language::TypeScript => "typescript",
+            Language::Tsx => "tsx",
+        }
+    }
+
+    /// The row of the language this grammar is named after (`tsx` is the
+    /// grammar of `typescriptreact`).
+    fn row_id(self) -> &'static str {
+        match self {
+            Language::Tsx => "typescriptreact",
+            other => other.grammar(),
         }
     }
 
     /// The table's row of the language this grammar is named after.
     pub fn row(self) -> &'static weep_lang::Language {
-        weep_lang::language(self.grammar()).expect("a row for every grammar")
+        weep_lang::language(self.row_id()).expect("a row for every grammar")
     }
 
     /// The name the status bar shows, Fleet's spelling.
@@ -79,12 +96,15 @@ impl Language {
         self.row().auto_pairs
     }
 
-    pub fn all() -> [Language; 4] {
+    pub fn all() -> [Language; 7] {
         [
             Language::Rust,
             Language::Json,
             Language::Toml,
             Language::Markdown,
+            Language::JavaScript,
+            Language::TypeScript,
+            Language::Tsx,
         ]
     }
 }
@@ -209,6 +229,55 @@ impl Highlighter {
                 "",
             ),
         );
+        // The web languages (M11). The last matching pattern wins, so what
+        // is more particular comes later: JSX's tags over JavaScript's
+        // names, TypeScript's types over both.
+        let javascript = format!(
+            "{}\n{}\n{}",
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            SCRIPT_PARAMETERS,
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+        );
+        add(
+            Language::JavaScript,
+            HighlightConfiguration::new(
+                tree_sitter_javascript::LANGUAGE.into(),
+                "javascript",
+                &javascript,
+                injections(Language::JavaScript),
+                "",
+            ),
+        );
+        let typescript = format!(
+            "{}\n{}\n{}",
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            TYPESCRIPT_PARAMETERS,
+            tree_sitter_typescript::HIGHLIGHTS_QUERY
+        );
+        add(
+            Language::TypeScript,
+            HighlightConfiguration::new(
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                "typescript",
+                &typescript,
+                injections(Language::TypeScript),
+                "",
+            ),
+        );
+        let tsx = format!(
+            "{typescript}\n{}",
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+        );
+        add(
+            Language::Tsx,
+            HighlightConfiguration::new(
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                "tsx",
+                &tsx,
+                injections(Language::Tsx),
+                "",
+            ),
+        );
         Highlighter {
             configs,
             inner: TsHighlighter::new(),
@@ -271,9 +340,30 @@ fn injections(language: Language) -> &'static str {
     match language {
         Language::Rust => tree_sitter_rust::INJECTIONS_QUERY,
         Language::Markdown => tree_sitter_md::INJECTION_QUERY_BLOCK,
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            tree_sitter_javascript::INJECTIONS_QUERY
+        }
         Language::Json | Language::Toml => "",
     }
 }
+
+/// A function's parameters, which the grammars' own highlight queries leave
+/// as plain names (JavaScript's ships them as a separate file, written for
+/// its own grammar).
+const SCRIPT_PARAMETERS: &str = "
+(formal_parameters (identifier) @variable.parameter)
+(formal_parameters (assignment_pattern left: (identifier) @variable.parameter))
+(formal_parameters (rest_pattern (identifier) @variable.parameter))
+(arrow_function parameter: (identifier) @variable.parameter)
+";
+
+/// The same for TypeScript's grammars, where a parameter is a node of its own.
+const TYPESCRIPT_PARAMETERS: &str = "
+(required_parameter pattern: (identifier) @variable.parameter)
+(optional_parameter pattern: (identifier) @variable.parameter)
+(required_parameter pattern: (rest_pattern (identifier) @variable.parameter))
+(arrow_function parameter: (identifier) @variable.parameter)
+";
 
 #[cfg(test)]
 mod tests {
@@ -323,6 +413,64 @@ mod tests {
     }
 
     #[test]
+    fn the_web_languages_are_coloured_by_their_own_grammars() {
+        let js = "function add(a, b) { return a + b; } // sum";
+        assert_eq!(attrs_for(Language::JavaScript, js, "function"), ["keyword"]);
+        assert_eq!(
+            attrs_for(Language::JavaScript, js, "add"),
+            ["identifier.function.call"]
+        );
+        assert_eq!(
+            attrs_for(Language::JavaScript, js, "a,"),
+            ["identifier.parameter"]
+        );
+        assert_eq!(attrs_for(Language::JavaScript, js, "// sum"), ["comment"]);
+        let ts =
+            "interface Point { x: number }\nconst p: Point = { x: 1 };\nfunction f(q: Point) {}";
+        assert_eq!(
+            attrs_for(Language::TypeScript, ts, "interface"),
+            ["keyword"]
+        );
+        assert_eq!(
+            attrs_for(Language::TypeScript, ts, "Point"),
+            ["identifier.type"]
+        );
+        assert_eq!(
+            attrs_for(Language::TypeScript, ts, "number"),
+            ["identifier.type"]
+        );
+        assert_eq!(
+            attrs_for(Language::TypeScript, ts, "q:"),
+            ["identifier.parameter"]
+        );
+        let tsx = "const a = <div className=\"x\">{n as number}</div>;";
+        assert_eq!(attrs_for(Language::Tsx, tsx, "div"), ["tagName.html"]);
+        assert_eq!(attrs_for(Language::Tsx, tsx, "number"), ["identifier.type"]);
+        assert_eq!(attrs_for(Language::Tsx, tsx, "\"x\""), ["string"]);
+        // JSX is JavaScript's grammar too.
+        assert_eq!(
+            attrs_for(
+                Language::JavaScript,
+                tsx.replace(" as number", "").as_str(),
+                "div"
+            ),
+            ["tagName.html"]
+        );
+    }
+
+    #[test]
+    fn a_web_file_is_parsed_with_the_grammar_of_its_extension() {
+        let of = |p: &str| Language::from_path(Path::new(p));
+        assert_eq!(of("a.ts"), Some(Language::TypeScript));
+        assert_eq!(of("a.mts"), Some(Language::TypeScript));
+        assert_eq!(of("a.tsx"), Some(Language::Tsx));
+        assert_eq!(of("a.js"), Some(Language::JavaScript));
+        assert_eq!(of("a.jsx"), Some(Language::JavaScript));
+        assert_eq!(Language::Tsx.display_name(), "TypeScript JSX");
+        assert_eq!(Language::JavaScript.line_comment(), Some("// "));
+    }
+
+    #[test]
     fn language_from_path() {
         assert_eq!(
             Language::from_path(Path::new("a/b.rs")),
@@ -343,6 +491,14 @@ mod tests {
     fn every_grammar_has_its_row_and_every_rows_grammar_is_shipped() {
         for l in Language::all() {
             assert_eq!(l.row().grammar, Some(l.grammar()));
+            assert_eq!(
+                Language::from_path(
+                    Path::new("x")
+                        .with_extension(l.row().extensions[0])
+                        .as_path()
+                ),
+                Some(l)
+            );
             assert_eq!(Language::from_grammar(l.grammar()), Some(l));
         }
         for row in weep_lang::LANGUAGES {

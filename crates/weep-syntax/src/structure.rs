@@ -50,6 +50,9 @@ fn grammar(language: Language) -> tree_sitter::Language {
         Language::Json => tree_sitter_json::LANGUAGE.into(),
         Language::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
         Language::Markdown => tree_sitter_md::LANGUAGE.into(),
+        Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
+        Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
     }
 }
 
@@ -391,7 +394,8 @@ fn bracket_fold(node: Node<'_>) -> Option<Fold> {
 /// Rule (b): a language-specific region.
 fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
     match (language, node.kind()) {
-        (Language::Rust, "block_comment") => {
+        (Language::Rust, "block_comment")
+        | (Language::JavaScript | Language::TypeScript | Language::Tsx, "comment") => {
             let range = byte_range(node);
             let body = text.get(range.clone())?;
             if !body.starts_with("/*") || !body.ends_with("*/") || body.len() < 4 {
