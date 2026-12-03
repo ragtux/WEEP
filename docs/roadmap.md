@@ -1000,7 +1000,8 @@ stands on the one below.
 | 5 Build | The build tool's tree, help in the manifest | The build tool's metadata, the registry's index |
 | 6 The IDE's own | What that IDE adds beyond the above, sorted into tiers as RustRover's was | A probe of the IDE |
 
-Rust stands on rung 6 (M7 to M9). JSON, TOML and Markdown on rung 0.
+Rust stands on rung 6 (M7 to M9). JavaScript, TypeScript and their JSX
+forms on rung 1 (M11's proof). JSON, TOML and Markdown on rung 0.
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1022,7 +1023,8 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 
 ### Milestones
 
-Sizes as above. M10 is done; M11 and M12 follow in this order. The
+Sizes as above. M10 is done and M11 is built but for one item (the Rust
+tools' seams, below); M12 follows. The
 database tools need neither and can run beside them; the other packs follow
 M12, in the order below.
 
@@ -1164,7 +1166,7 @@ since in the light and `dark_purple` themes, at zoom 0.8 and 1.5, in a split and
 window, its images, lines and Below layout fixed (`docs/fleet-probe.md`, "Leftover gaps:
 editor-gaps").
 
-#### M11 The language seam (L)
+#### M11 The language seam (L; built 2026-12-03 but for the tools' seams, Linux only)
 
 WEEP knows one server, one adapter, one test runner and one build tool, each
 by name. This milestone makes the place a second one goes, with nothing new
@@ -1190,6 +1192,70 @@ on the screen.
   pack, the second priority, and it tries the seam where it is hardest: two
   servers on a file. The adapter's side of the seam is not proved here; the
   web pack's debugger does that.
+
+**Built** (2026-12-03, branch `m11`; `docs/fleet-probe.md`, "M11").
+
+- The table is `crates/weep-lang`, with no dependency: a row per language
+  and a row per server. Rust is the first row and behaves as before (seen
+  with the real rust-analyzer: diagnostics with their related labels,
+  inlay hints, code vision, run icons, the linter's item, quick fixes with
+  the preview, completion typed and asked for). `weep-syntax` takes a
+  file's grammar, name and comment marks from it, `weep-lsp` a file's
+  language id and a server's lookup, settings and install line, the app
+  which servers a file gets.
+- Several servers on a file (`workspace/smart.rs`): each of the language's
+  rows is started in its root (a row says whether that is the workspace or
+  the outermost folder with one of its markers, tested; every row so far
+  says the workspace), all are told the text, a request goes to the first
+  that answers its method, diagnostics are kept per server by the document
+  and shown together in document order, code actions are asked of every
+  server that offers them and applied through the one that offered each
+  (quick fixes before the other kinds when several answer). A server that
+  exits keeps its place in the list, so a reply's index still names it.
+  A server that publishes nothing by itself is asked
+  (`textDocument/diagnostic`, `weep_lsp::pull`): ESLint's does.
+- A missing server: one notification with what was looked for and where
+  and the row's install line; where the row names a package manager that
+  installs into a folder and it is on `PATH`, a link, "Install into WEEP's
+  folder", runs it into `servers/<id>` in WEEP's config folder on the
+  click and starts the server for the open files. A linter's row may say
+  it runs only where the project has its configuration
+  (`Server::needs_marker`), so ESLint is neither started nor missed
+  elsewhere. A TypeScript server's own download of `@types` packages is
+  off unless `weep.typescript.disableAutomaticTypeAcquisition` is false.
+- The ids table is `docs/weep-ids.md`.
+- The proof: JavaScript (with JSX), TypeScript and TSX at rung 0 (the
+  grammars' highlighting on Fleet's keys, folds, the outline's symbols,
+  comment marks, fences in the Markdown preview) and rung 1 with vtsls
+  (else typescript-language-server) and ESLint's server on one file. Tested
+  against the real servers (`weep-lsp`'s `web.rs`) and seen in the app: a
+  checked `.js` file with the type server's error and ESLint's two, one
+  popup with both servers' fixes, ESLint's fix applied through its own
+  command.
+
+**Left.**
+
+- The third item: `rust_tools.rs`, `weep-cargo`, `weep-crates` and
+  `weep-run::testing` are still asked for by name. The table names what a
+  language has (`test_runner`, `build_tool`, `manifests`, `adapter`,
+  `run_types`, `toolchain`) and nothing reads those fields yet. The seam is
+  better cut when its second user exists, which is the web pack's steps 4
+  and 5 (`package.json`, the test reporters) or M12, whichever comes first.
+- The quiet test was run by hand, not as scenes: on a Rust fixture no
+  `node` process starts and nothing new shows. The Fleet scenes were not
+  run again against `compare.py` after the change.
+- A server's root other than the workspace's (`Roots::Marker`) is tested
+  as a function and used by no row; the toolchain of such a server is
+  still looked up at the workspace's root.
+- The related spans' labels come from a file's first server alone; an
+  answer that never comes from one of several servers holds the others'
+  code actions back; a second server's formatting is never asked for (the
+  on-save pipeline is the web pack's step 2).
+- The web languages have no file icon of their own, no `;` or block body
+  from `complete-statement`, and no `weep-toolchain` kind (Node is the web
+  pack's step 4). TypeScript's version is whatever the server finds.
+- macOS and Windows unseen; on Windows npm is `npm.cmd`, which the install
+  finds on `PATH` but has not run.
 
 What an older branch showed (`roadmap-leftovers`, `de958dc`, built before
 this milestone was written and not merged; looked at again 2026-12-02). It

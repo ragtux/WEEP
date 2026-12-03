@@ -60,3 +60,19 @@ and the `toolchains` key are Fleet's too; M10 built them for Rust (`weep-toolcha
 The seven tool names (Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly, Parallel
 Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
 
+## The language seam (M11) and the web languages' servers
+
+Fleet has `nodejs.eslint` and `nodejs.typescript` (the paths of the two packages) and no key
+for a server's own settings, so each server's settings live under a prefix of WEEP's own, the
+one its row in the language table names (`crates/weep-lang/src/table.rs`). The keys below a
+prefix are the server's, passed through as they are.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.vtsls.*` | settings, a prefix | The TypeScript server's own section (`vtsls`), when the server is vtsls: `weep.vtsls.autoUseWorkspaceTsdk` reaches it as `vtsls.autoUseWorkspaceTsdk` |
+| `weep.typescript.*` | settings, a prefix | The `typescript` section a TypeScript server asks for (VS Code's keys: `weep.typescript.inlayHints.parameterNames.enabled`) |
+| `weep.typescript.disableAutomaticTypeAcquisition` | setting, bool, default `true` | Under that prefix, and the one key WEEP sets itself: a TypeScript server left alone fetches `@types` packages through npm for what a file imports. WEEP downloads nothing unasked, so it is off; `false` lets the server do it (VS Code's key and default are the other way round) |
+| `weep.javascript.*` | settings, a prefix | The same server's `javascript` section |
+| `weep.eslint.*` | settings, a prefix | ESLint's server's settings over WEEP's defaults for them (the VS Code extension's keys without their `eslint.`: `weep.eslint.run`, `weep.eslint.nodePath`, `weep.eslint.workingDirectory`) |
+| `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP |
+

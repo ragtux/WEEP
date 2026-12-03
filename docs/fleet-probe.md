@@ -4729,3 +4729,101 @@ made) recolours and refolds that much later; tree-sitter's changed ranges would 
 background recompute fewer folds but nothing on the main thread waits for them. The first wrap
 of a long soft-wrapped file is whole (41 ms); several carets far apart rewrap everything between
 them. A long file's Fleet was not timed: the lane's measuring is WEEP's own.
+
+## M11: the language seam, and the web languages' first two rungs (Linux, `xprobe.py` displays 131 to 133, scale 2, 2026-12-03)
+
+M11 puts nothing new on the screen but what a second language needs to be seen at all: its
+name in the status bar, its colours, its problems, and a notification where a server is
+missing. Fleet 1.48 was looked at for the first two (its sandbox, offline, Smart Mode off, a
+fixture of one `.js`, `.ts`, `.jsx` and `.tsx` file with a `tsconfig.json` and a
+`package.json`); the rest is WEEP's own and listed as estimates. Shots in the session's
+scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
+
+**Seen in Fleet.**
+
+- The status bar's language names: "JavaScript" (`.js`), "TypeScript" (`.ts`), "JavaScript
+  React" (`.jsx`), "TypeScript React" (`.tsx`). WEEP's rows carry these four
+  (`crates/weep-lang/src/table.rs`).
+- Right of the name, a toolchain item, "Node.js 24.22.3" (the `node` on `PATH`), in every
+  one of the four and in no JSON file: Fleet's `toolchains` form for Node, which M10 found
+  listed for Node.js and TypeScript only. WEEP shows none yet: Node as a `weep-toolchain`
+  kind is the web pack's step 4.
+- File icons in the tree and on the tabs: a yellow "JS" tile, a blue "TS" tile, the React
+  atom for both `.jsx` and `.tsx`. WEEP draws its generic document for all four (its
+  monograms are its own drawings, and none is made for these yet).
+- Colours without Smart Mode (`shape.ts`, `view.tsx`; by eye, not by pixel): keywords and
+  the builtin types `string` and `number` in the keyword colour, the names of interfaces
+  and classes in the type colour, a property and a field in the field colour, a function's
+  and a method's name (declared or called) in the function colour, `this` in its own,
+  strings and numbers as elsewhere, a JSX tag's name in the tag colour and its attributes
+  in the field colour. WEEP's come from the tree-sitter grammars' own queries on the same
+  Fleet keys and were not compared pixel by pixel: that comparison is the web pack's.
+
+**Estimates** (WEEP's own; Fleet has no form for any of them).
+
+| What | Value | Why |
+|---|---|---|
+| A missing server's notification | Title "Smart Mode", then "`<name>` was not found: no `<program>` [or `<program>`] in the project's node_modules/.bin, in WEEP's servers folder or on PATH" (for Rust: "in the chosen toolchain, on PATH or through rustup") and "Install it with: `<line>`" | Fleet's Smart Mode for these languages is its own backend, which it downloads itself; a server that is looked for and not found has no Fleet form. The card is Fleet's notification with a link (M10, "Deleted branch" with "Restore") |
+| The link's words | "Install into WEEP's folder" | Rule 4 of admission: only on the user's click |
+| The install's notifications | "Installing `<name>`...", "Installed `<name>`", "`<name>` was not installed" with the command's last four lines | |
+| The delay before a server that only answers is asked for diagnostics | 250 ms after the last change | The semantic tokens' delay (M7) |
+| The order of several servers' code actions | Quick fixes of all servers first, then the rest, each in the servers' order | The linter's fix for the problem at the caret came below the type server's refactorings otherwise. One server's order is left as it is |
+| The settings prefixes `weep.vtsls`, `weep.typescript`, `weep.javascript`, `weep.eslint` | `docs/weep-ids.md` | Fleet's `nodejs.eslint` and `nodejs.typescript` are package paths, not the servers' settings |
+| ESLint's default settings | The VS Code extension's defaults, with `workingDirectory` `{"mode": "auto"}` | The server reads each of them without a fallback |
+
+**Seen in WEEP** (release build, both servers from nixpkgs on `PATH`, ESLint 10.3 through
+`weep.eslint.nodePath` in the fixture's `.fleet/settings.json`).
+
+- Rust, after the servers became rows: the lightning, inlay hints, code vision ("0
+  implementations"), the run icon at `main`, a type error with its message at the line's end
+  and the related span's label, the linter's "cargo check" item, the quick fixes popup with
+  its preview, completion on Ctrl+Space, while typing a word and after a `.`. As before.
+- A checked JavaScript file (`// @ts-check`) with both servers: the type server's "Type
+  'string' is not assignable to type 'number'." on line 3 and ESLint's "Unexpected var" and
+  "'fixed' is never reassigned" on lines 4 and 5, three problems in the badge, each
+  underlined, the status bar's "JavaScript".
+- Alt+Enter on the `var` line: one popup headed by the problem, ESLint's five rows ("Fix
+  this no-var problem", the two "Disable no-var" rows, "Show documentation for no-var",
+  "Fix all auto-fixable problems") and then the type server's "Inline variable" and "Move to
+  a new file". Enter on the first: `var` became `let`, through ESLint's own command and the
+  `workspace/applyEdit` it sends.
+
+- No server on `PATH`: two notifications, "TypeScript was not found ..." and "ESLint was
+  not found ...", each with its install line and the link; the lightning red ("Smart Mode
+  is partially on"). A click on ESLint's link ran `npm install --prefix
+  <config>/servers/eslint --no-audit --no-fund vscode-langservers-extracted` (a scratch
+  config folder), which left `servers/eslint/node_modules/.bin/vscode-eslint-language-server`.
+- A TypeScript refactoring from the same popup ("Inline variable", the type server's row
+  below ESLint's): the declaration's line gone and its use replaced by the value.
+- `view.tsx`: the status bar's "TypeScript React", the grammar's colours with the server's
+  semantic tokens over them, the type server's errors for a project without React's types.
+
+**Found on the way.**
+
+- **A TypeScript server downloads by itself.** Left alone, tsserver starts a typings
+  installer that runs `npm install @types/<package>` for what a file imports (a file
+  importing `react` was enough). The lane's first test runs and app runs did this into the
+  real `~/.npm` cache and `~/.cache/typescript`. It is rule 4's case: the row now sets
+  `typescript.disableAutomaticTypeAcquisition` (vtsls) and the
+  `disableAutomaticTypingAcquisition` option (typescript-language-server), the user's
+  `weep.typescript.disableAutomaticTypeAcquisition: false` turns it back on, and a test
+  against the real server checks that no typings installer runs below it.
+- vtsls asks for all its settings in one `workspace/configuration` item with an empty
+  section and expects an object of sections (`typescript`, `javascript`, `vtsls`). WEEP
+  answered its own section's tree, so nothing set under `weep.typescript.*` reached it,
+  the line above included. A server with further sections now gets them all by name.
+
+- ESLint's server (3.x, as `vscode-langservers-extracted` ships it) publishes no diagnostics:
+  it advertises a diagnostic provider and waits to be asked. `weep_lsp::pull` asks; the
+  client capability is not declared, so rust-analyzer and the type server go on publishing.
+- The grammars' locals queries make tree-sitter-highlight colour a local's uses by its
+  definition, which the document's own highlighting (from the tree it keeps) does not read:
+  the two paths disagreed on the first JavaScript text. They are left out, and the equality
+  test covers the three new grammars.
+- vtsls puts `{"kind": "create", "options": {"ignoreIfExists": true}}` for the file it is
+  about to edit in front of every refactoring's text edits. WEEP refused such an edit ("It
+  creates, renames or deletes files"); a create that keeps an existing file is now no file
+  operation (`weep_lsp::has_file_operations`).
+- With two servers the quick fixes popup never opened: the first answer took the reply the
+  last was to call. The gather now holds the reply and hands it over with the last answer
+  only (tested).
