@@ -232,11 +232,17 @@ pub fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Polls both settings files once a second; a change reloads them.
+/// Polls both settings files once a second; a change reloads them. The
+/// look itself only reads the global: taking it mutably tells every
+/// observer of the settings, and some repaint, so an idle window drew a
+/// frame a second.
 pub fn watch(cx: &mut App) {
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(Duration::from_secs(1)).await;
         let changed = cx.update(|cx| {
+            let app = cx.global::<AppSettings>();
+            app.watcher.as_ref().is_some_and(Watcher::has_changed)
+        }) && cx.update(|cx| {
             cx.global_mut::<AppSettings>()
                 .watcher
                 .as_mut()
@@ -244,12 +250,21 @@ pub fn watch(cx: &mut App) {
         });
         if changed {
             cx.update(reload);
-        } else if cx.update(|cx| relayer(cx.global_mut::<AppSettings>(), true)) {
+        } else if cx.update(|cx| workspace_files_changed(cx.global::<AppSettings>()))
+            && cx.update(|cx| relayer(cx.global_mut::<AppSettings>(), true))
+        {
             // M10: a workspace's own file changed.
             cx.update(apply);
         }
     })
     .detach();
+}
+
+/// Whether a workspace's own settings file was written since it was read.
+fn workspace_files_changed(app: &AppSettings) -> bool {
+    app.workspaces
+        .iter()
+        .any(|(root, layer)| weep_settings::workspace::stamp(root) != layer.stamp)
 }
 
 /// Writes the changed keys to WEEP's file. A failure (the file there cannot

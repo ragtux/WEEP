@@ -4628,3 +4628,14 @@ Tested: `a_rewrap_after_edits_equals_a_whole_wrap` (300 random edits at one and 
 undo, redo, a replaced text, with a closed fold: every row's display start and segments, and
 the total, equal a wrap of every row; it fails with the last edited row taken as unchanged),
 `unchanged_rows_are_those_no_edit_touched`.
+
+### No frame while nothing changes
+
+md-perf's idle 21-24 % was a frame a second: the settings poll took the settings global mutably
+every second to ask whether a file had changed, and gpui tells every observer of a global taken
+mutably, which repaints (the toolchain popup's observer, the debug panel's and others notify).
+The poll now only reads the global to look at the files' times (`Watcher::has_changed`, and
+each workspace's own file's stamp), and takes it mutably only when one changed. The disk poll
+already repainted only on a change. Idle, the window untouched, with the 40,000-line files and
+a 3-line one: 10-11 frames in 10 s and 19-27 % CPU before, no frame and 0 % now (the caret's
+blink, once a key started it, draws its own two frames a second, a change on the screen).

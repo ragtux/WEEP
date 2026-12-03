@@ -1152,6 +1152,12 @@ impl Watcher {
         }
     }
 
+    /// Whether a file was written since the last look, without taking the
+    /// change (`changed` takes it).
+    pub fn has_changed(&self) -> bool {
+        [stamp(&self.paths.fleet), stamp(&self.paths.weep)] != self.stamps
+    }
+
     /// Forgets the current state, so a write the app made itself is not
     /// reported back as a change.
     pub fn settle(&mut self) {
