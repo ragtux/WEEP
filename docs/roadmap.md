@@ -1340,7 +1340,29 @@ Rust, databases and the web first, then C#, Python, Go and Java.
       the schema can carry (44 of DataGrip's 68).
 
    Before step 2: check that the driver crate hands up each result
-   column's origin table, without which step 7 cannot be built. Out: exact
+   column's origin table, without which step 7 cannot be built. Checked
+   2026-12-03 (the crates' sources, a run for SQLite, DuckDB's own parse
+   for DuckDB; PostgreSQL read, not run against a server):
+   - SQLite, `rusqlite` 0.43 (MIT) with `bundled` and `column_metadata`:
+     `Statement::columns_with_metadata()` gives the database, table and
+     column of each result column. Run on joins, aliases, a view and a
+     subquery: every plain column comes with its base table (through the
+     view and the subquery too, `rowid` as the key column it is), an
+     expression or a window function with none. Enough for step 7.
+   - PostgreSQL, `tokio-postgres` 0.7 (MIT or Apache-2.0):
+     `Column::table_oid()` and `Column::column_id()`, the table's OID and
+     the attribute number the server's row description carries; the names
+     are then two catalog lookups. Enough for step 7.
+   - DuckDB, `duckdb` 1.x (MIT): **no origin for a result column**, in the
+     crate or in DuckDB's C API (548 functions: a column's name and type,
+     and `duckdb_get_table_names` for the tables a statement names). What
+     DuckDB does give is its parse of a statement, `json_serialize_sql`: the
+     select list (a plain column reference or not, with its alias) and the
+     tables in `FROM` with theirs. So for DuckDB step 7 needs a resolver of
+     WEEP's own over that tree, and a result is editable only where it can
+     be sure: plain column references to one base table whose key is among
+     them; `*`, views and subqueries are read-only until the resolver
+     expands them. Out: exact
    errors in every dialect, the 13 inspections that need a type system,
    database debuggers, any database reached only through JDBC. All eight
    IDEs bundle these tools, so every later pack gains from them.
