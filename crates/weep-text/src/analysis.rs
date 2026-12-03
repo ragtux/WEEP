@@ -33,27 +33,27 @@ pub fn identifier_at(buffer: &Buffer, offset: usize) -> Option<Range<usize>> {
 }
 
 /// Every whole-word occurrence of `word` in the text, as char ranges.
+/// The text is searched by bytes and the offsets counted between matches
+/// (a scan of every char was 6-12 ms in a 40,000-line file). `word` is an
+/// identifier, so a match beside a word char never overlaps a whole one.
 pub fn whole_word_occurrences(buffer: &Buffer, word: &str) -> Vec<Range<usize>> {
-    let text = buffer.text();
-    let word_chars = word.chars().count();
     let mut out = Vec::new();
     if word.is_empty() {
         return out;
     }
-    let chars: Vec<char> = text.chars().collect();
-    let needle: Vec<char> = word.chars().collect();
-    let mut i = 0;
-    while i + word_chars <= chars.len() {
-        if chars[i..i + word_chars] == needle[..] {
-            let before_ok = i == 0 || !is_word(chars[i - 1]);
-            let after_ok = i + word_chars == chars.len() || !is_word(chars[i + word_chars]);
-            if before_ok && after_ok {
-                out.push(i..i + word_chars);
-                i += word_chars;
-                continue;
-            }
+    let text = buffer.text();
+    let word_chars = word.chars().count();
+    // The char offset of byte `counted_to`.
+    let (mut counted_to, mut chars) = (0, 0);
+    for (at, _) in text.match_indices(word) {
+        let end = at + word.len();
+        let before_ok = !text[..at].chars().next_back().is_some_and(is_word);
+        let after_ok = !text[end..].chars().next().is_some_and(is_word);
+        if before_ok && after_ok {
+            chars += text[counted_to..at].chars().count();
+            counted_to = at;
+            out.push(chars..chars + word_chars);
         }
-        i += 1;
     }
     out
 }
@@ -182,6 +182,54 @@ pub fn current_block(buffer: &Buffer, caret_row: usize) -> Option<(usize, Range<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scan `whole_word_occurrences` replaced, char by char.
+    fn scanned_occurrences(buffer: &Buffer, word: &str) -> Vec<Range<usize>> {
+        let text = buffer.text();
+        let word_chars = word.chars().count();
+        let mut out = Vec::new();
+        if word.is_empty() {
+            return out;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let needle: Vec<char> = word.chars().collect();
+        let mut i = 0;
+        while i + word_chars <= chars.len() {
+            if chars[i..i + word_chars] == needle[..] {
+                let before_ok = i == 0 || !is_word(chars[i - 1]);
+                let after_ok = i + word_chars == chars.len() || !is_word(chars[i + word_chars]);
+                if before_ok && after_ok {
+                    out.push(i..i + word_chars);
+                    i += word_chars;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn occurrences_by_bytes_equal_the_char_scan() {
+        let texts = [
+            "a ab a_a a\na",
+            "été été_ été\n日本 été",
+            "x",
+            "",
+            "xx x xxx x",
+            "ab\u{2028}ab ab",
+        ];
+        for text in texts {
+            let b = Buffer::new(text);
+            for word in ["a", "été", "x", "xx", "ab", "日本"] {
+                assert_eq!(
+                    whole_word_occurrences(&b, word),
+                    scanned_occurrences(&b, word),
+                    "{word:?} in {text:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn identifier_and_occurrences() {

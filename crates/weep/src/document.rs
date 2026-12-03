@@ -128,6 +128,8 @@ pub struct Document {
     /// The file's symbols (Goto's, the crumbs'), the same way.
     symbols: Vec<Symbol>,
     symbols_version: Option<(u64, u64)>,
+    /// The crumbs' chain of names for a row, the same way and per row.
+    chain: Option<((u64, u64, usize), Vec<String>)>,
     /// The server's diagnostics (M7), for the version they were received
     /// at; `None` while no server has published for this file.
     diagnostics: Option<(u64, Vec<Problem>)>,
@@ -223,6 +225,7 @@ impl Document {
             syntax_problems_version: None,
             symbols: Vec::new(),
             symbols_version: None,
+            chain: None,
             diagnostics: None,
             semantic: None,
             semantic_generation: 0,
@@ -430,6 +433,7 @@ impl Document {
         self.syntax_problems_version = None;
         self.symbols.clear();
         self.symbols_version = None;
+        self.chain = None;
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
@@ -1285,6 +1289,49 @@ impl Document {
         &self.folds
     }
 
+    /// The names of the blocks around `row`, outer first, for the status
+    /// bar's crumbs (`symbol_chain` over the folds and symbols shown); kept
+    /// until the text, the parse or the row changes, as the crumbs are
+    /// drawn every frame.
+    pub fn symbol_chain(&mut self, row: usize) -> Vec<String> {
+        self.folds();
+        self.symbols();
+        let (version, parsed) = self.shown_key();
+        let key = (version, parsed, row);
+        if let Some((kept, chain)) = &self.chain {
+            if *kept == key {
+                return chain.clone();
+            }
+        }
+        // Only what can be in the chain goes to `symbol_chain`: the folds
+        // whose tree rows enclose `row` (a fold starts above the row's
+        // first byte and ends at or past it) and the symbols on their
+        // heads or on the row; a pass over all of them per frame was
+        // 13 ms in a long TOML file.
+        let buffer = &self.buffer;
+        let at = buffer.line_to_byte(row.min(buffer.line_count().saturating_sub(1)));
+        let folds: Vec<Fold> = self
+            .folds
+            .iter()
+            .filter(|f| f.ends.start < at && f.ends.end >= at)
+            .cloned()
+            .collect();
+        let mut heads: Vec<usize> = folds
+            .iter()
+            .map(|f| buffer.byte_to_row(f.ends.start))
+            .collect();
+        heads.push(row);
+        let symbols: Vec<Symbol> = self
+            .symbols
+            .iter()
+            .filter(|s| heads.contains(&s.row))
+            .cloned()
+            .collect();
+        let chain = weep_syntax::symbol_chain(&folds, &symbols, row, |b| buffer.byte_to_row(b));
+        self.chain = Some((key, chain.clone()));
+        chain
+    }
+
     /// The foldable regions of the current text, parsed now if the last
     /// parse is older: for a fold made or `collapse-folding`, which must
     /// hide the text the tree says.
@@ -2037,5 +2084,28 @@ mod tests {
         let edits = [e(3, 3, 5)];
         assert_eq!(moved(3, &edits, Bias::After), 5);
         assert_eq!(moved(3, &edits, Bias::Before), 3);
+    }
+
+    /// The crumbs' chain from the folds and symbols that can be in it is
+    /// the chain from all of them, on every row.
+    #[test]
+    fn the_crumbs_chain_reads_only_what_encloses_the_row() {
+        let settings = Settings::parse("{}").unwrap();
+        for (path, text) in [
+            ("a.rs", "mod m {\n    struct S {\n        x: u8,\n    }\n    impl S {\n        fn f(&self) {\n            if true {\n            }\n        }\n    }\n}\nfn g() {}\n"),
+            ("a.toml", "[a]\nx = 1\n[a.b]\ny = [\n  1,\n]\n[[c]]\nz = 2\n"),
+            ("a.md", "# One\ntext\n## Two\n- x\n### Three\ny\n# Four\n"),
+            ("a.json", "{\n  \"a\": {\n    \"b\": [\n      1\n    ]\n  }\n}\n"),
+        ] {
+            let mut doc = Document::new(Some(PathBuf::from(path)), text, &settings);
+            let folds = doc.folds().to_vec();
+            let symbols = doc.symbols().to_vec();
+            for row in 0..doc.buffer.line_count() {
+                let all = weep_syntax::symbol_chain(&folds, &symbols, row, |b| {
+                    doc.buffer.byte_to_row(b)
+                });
+                assert_eq!(doc.symbol_chain(row), all, "{path} row {row}");
+            }
+        }
     }
 }

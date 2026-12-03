@@ -4639,3 +4639,16 @@ each workspace's own file's stamp), and takes it mutably only when one changed. 
 already repainted only on a change. Idle, the window untouched, with the 40,000-line files and
 a 3-line one: 10-11 frames in 10 s and 19-27 % CPU before, no frame and 0 % now (the caret's
 blink, once a key started it, draws its own two frames a second, a change on the screen).
+
+### The occurrences and the crumbs per key
+
+Two more steps grew with the file on every key. The occurrence boxes searched the whole text
+for the word under the caret char by char, through a vector of every char (2-12 ms at 40,000
+lines): the text is now searched by bytes (`str::match_indices`), each match's ends checked for
+word chars and its char offset counted from the last match (tested against the old scan,
+`occurrences_by_bytes_equal_the_char_scan`); 0.5-4 ms. The status bar's crumbs went through
+every fold and every symbol for the caret's row (13 ms a key in the TOML file of 28,572
+symbols, and every frame before the symbols were kept): the chain is now made from the folds
+whose rows enclose the row and the symbols on their heads, and kept for the row, the text and
+the parse (`Document::symbol_chain`, tested against the chain from all of them on every row of
+a file of each grammar).

@@ -881,12 +881,7 @@ impl EditorView {
     /// chain after the path, with or without a server, thirteenth pass).
     pub fn nav_chain(&mut self, cx: &mut App) -> Vec<String> {
         let row = self.cursor_position(cx).row;
-        self.document.update(cx, |doc, _| {
-            // Both as the last parse found them, kept per version.
-            let folds = doc.folds().to_vec();
-            let symbols = doc.symbols().to_vec();
-            weep_syntax::symbol_chain(&folds, &symbols, row, |byte| doc.buffer.byte_to_row(byte))
-        })
+        self.document.update(cx, |doc, _| doc.symbol_chain(row))
     }
 
     // ---- geometry ----------------------------------------------------------------
