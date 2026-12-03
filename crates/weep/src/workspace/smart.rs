@@ -226,6 +226,10 @@ pub(super) struct SmartMode {
     history: Vec<(PathBuf, usize)>,
     history_ix: usize,
     tokens_epoch: HashMap<PathBuf, u64>,
+    /// The buffer version of the tokens last set per file: tokens read off
+    /// the main thread may come back out of order, and an older answer
+    /// never replaces a newer one.
+    tokens_landed: HashMap<PathBuf, u64>,
     /// The same for the code lenses (the code vision rows).
     lens_epoch: HashMap<PathBuf, u64>,
     /// Per file, the number of the last code lens answer asked for and of
@@ -269,6 +273,7 @@ impl SmartMode {
             history: Vec::new(),
             history_ix: 0,
             tokens_epoch: HashMap::new(),
+            tokens_landed: HashMap::new(),
             lens_epoch: HashMap::new(),
             lens_order: HashMap::new(),
             inlay: Default::default(),
@@ -1073,6 +1078,7 @@ impl Workspace {
         }
         self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
+        self.smart.tokens_landed.remove(path);
         self.smart.lens_epoch.remove(path);
         self.smart.lens_order.remove(path);
         self.smart.inlay.forget(path);
@@ -1249,15 +1255,6 @@ impl Workspace {
             },
             move |this, result, cx| {
                 let Ok(value) = result else { return };
-                let Ok(Some(tokens)) =
-                    serde_json::from_value::<Option<lsp::SemanticTokensResult>>(value)
-                else {
-                    return;
-                };
-                let data = match tokens {
-                    lsp::SemanticTokensResult::Tokens(t) => t.data,
-                    lsp::SemanticTokensResult::Partial(p) => p.data,
-                };
                 let Some(ix) = this
                     .smart
                     .servers
@@ -1278,24 +1275,53 @@ impl Workspace {
                     // The text moved on; the next request is already scheduled.
                     return;
                 }
-                let index = LineIndex::new(&synced.text);
-                let spans: Vec<SemanticSpan> = weep_lsp::semantic::decode(&data, &legend)
-                    .into_iter()
-                    .filter_map(|t| {
-                        let attribute = weep_lsp::semantic::fleet_attribute(&t.kind, &t.modifiers)?;
-                        let line = index.line(t.line as usize)?;
-                        let start = index.offset(lsp::Position::new(t.line, t.start), enc);
-                        let end_col = weep_lsp::column_from_lsp(line, t.start + t.len, enc);
-                        let end = index.offset(lsp::Position::new(t.line, 0), enc) + end_col;
-                        (end > start).then_some(SemanticSpan {
-                            range: start..end,
-                            attribute,
+                // Read and mapped onto the text off the main thread: a long
+                // file's tokens took 80 ms there, a frame held up.
+                let text = synced.text.clone();
+                let work = cx.background_spawn(async move {
+                    let Ok(Some(tokens)) =
+                        serde_json::from_value::<Option<lsp::SemanticTokensResult>>(value)
+                    else {
+                        return None;
+                    };
+                    let data = match tokens {
+                        lsp::SemanticTokensResult::Tokens(t) => t.data,
+                        lsp::SemanticTokensResult::Partial(p) => p.data,
+                    };
+                    let index = LineIndex::new(&text);
+                    let spans: Vec<SemanticSpan> = weep_lsp::semantic::decode(&data, &legend)
+                        .into_iter()
+                        .filter_map(|t| {
+                            let attribute =
+                                weep_lsp::semantic::fleet_attribute(&t.kind, &t.modifiers)?;
+                            let line = index.line(t.line as usize)?;
+                            let start = index.offset(lsp::Position::new(t.line, t.start), enc);
+                            let end_col = weep_lsp::column_from_lsp(line, t.start + t.len, enc);
+                            let end = index.offset(lsp::Position::new(t.line, 0), enc) + end_col;
+                            (end > start).then_some(SemanticSpan {
+                                range: start..end,
+                                attribute,
+                            })
                         })
-                    })
-                    .collect();
-                if let Some(doc) = this.document_at(&path, cx) {
-                    doc.update(cx, |d, cx| d.set_semantic_spans(buffer_version, spans, cx));
-                }
+                        .collect();
+                    Some(spans)
+                });
+                cx.spawn(async move |this, cx| {
+                    let Some(spans) = work.await else { return };
+                    let _ = this.update(cx, |this, cx| {
+                        let landed = this.smart.tokens_landed.entry(path.clone()).or_insert(0);
+                        if *landed > buffer_version {
+                            return;
+                        }
+                        *landed = buffer_version;
+                        // The spans are of `buffer_version`'s text; the
+                        // document moves them through the edits since.
+                        if let Some(doc) = this.document_at(&path, cx) {
+                            doc.update(cx, |d, cx| d.set_semantic_spans(buffer_version, spans, cx));
+                        }
+                    });
+                })
+                .detach();
             },
         );
     }
@@ -1465,7 +1491,7 @@ impl Workspace {
                 (!weep_lsp::lens::is_runnable(&command)).then(|| Lens {
                     offset: index.offset(l.range.start, enc),
                     title: command.title.clone(),
-                    command,
+                    command: std::sync::Arc::new(command),
                 })
             })
             .collect();

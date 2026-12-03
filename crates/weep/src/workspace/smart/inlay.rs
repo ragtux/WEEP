@@ -85,6 +85,12 @@ impl InlayRequests {
         }
     }
 
+    /// Whether request `number`'s answer is still the newest one taken
+    /// (none came after it while it was read).
+    fn still_answered(&self, path: &Path, number: u64) -> bool {
+        self.files.get(path).is_some_and(|o| o.answered == number)
+    }
+
     pub(super) fn forget(&mut self, path: &Path) {
         self.files.remove(path);
     }
@@ -189,9 +195,6 @@ impl Workspace {
         answer: Value,
         cx: &mut Context<Self>,
     ) {
-        let Ok(answer) = serde_json::from_value::<Option<Vec<lsp::InlayHint>>>(answer) else {
-            return;
-        };
         let servers = &self.smart.servers;
         let Some(server) = servers.iter().find(|s| s.open.contains_key(path)) else {
             return;
@@ -202,11 +205,28 @@ impl Workspace {
         if synced.buffer_version != buffer_version || !self.smart.inlay.answer(path, number) {
             return;
         }
-        let index = LineIndex::new(&synced.text);
-        let hints = inlay::hints(answer.unwrap_or_default(), &index, server.client.encoding());
-        if let Some(doc) = self.document_at(path, cx) {
-            doc.update(cx, |d, cx| d.set_inlay_hints(buffer_version, hints, cx));
-        }
+        // Read and mapped onto the text off the main thread (12 ms there in
+        // a long file); kept only if no newer answer was taken meanwhile.
+        let text = synced.text.clone();
+        let encoding = server.client.encoding();
+        let work = cx.background_spawn(async move {
+            let answer = serde_json::from_value::<Option<Vec<lsp::InlayHint>>>(answer).ok()?;
+            let index = LineIndex::new(&text);
+            Some(inlay::hints(answer.unwrap_or_default(), &index, encoding))
+        });
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let Some(hints) = work.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if !this.smart.inlay.still_answered(&path, number) {
+                    return;
+                }
+                if let Some(doc) = this.document_at(&path, cx) {
+                    doc.update(cx, |d, cx| d.set_inlay_hints(buffer_version, hints, cx));
+                }
+            });
+        })
+        .detach();
     }
 }
 

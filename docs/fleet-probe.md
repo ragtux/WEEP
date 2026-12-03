@@ -4652,3 +4652,25 @@ symbols, and every frame before the symbols were kept): the chain is now made fr
 whose rows enclose the row and the symbols on their heads, and kept for the row, the text and
 the parse (`Document::symbol_chain`, tested against the chain from all of them on every row of
 a file of each grammar).
+
+### Smart Mode: what rides on each edit
+
+The Rust file in a cargo package, rust-analyzer on (it indexes the file and the standard
+library in about 90 s here; measured after that). Per key before this lane: a frame of 539-579
+ms and the key handler 13-14 ms; with nothing typed, about 50 ms a frame. Once the lane's
+earlier steps were in, what was left of Smart Mode's:
+
+| step | where | before | now |
+|---|---|---|---|
+| `didChange` (the text diffed against the server's copy, sent whole or as a range) | per key | 0.8 ms | the same |
+| code vision rows (`Document::code_vision`: every lens moved through the edits and cloned with its command's JSON arguments, asked 3 times a frame) | per frame | 8.5 ms a call | kept per buffer version and lens answer, the command shared: 1.2 ms once a key |
+| semantic tokens (the answer read from JSON and mapped onto the text) | per answer, after 250 ms of quiet | 68-80 ms on the main thread | off it: 0.2 ms |
+| inlay hints (the same) | per answer | 11-13 ms | off it: 0.1 ms |
+| code lenses | per answer | 5-7 ms | the same |
+| diagnostics | per answer | 1.1-1.6 ms | the same |
+| the inlay hints laid out (`inlay::Hints::new`) | per key | 2-3 ms | the same |
+
+A token or hint answer read off the thread is dropped when a newer one was set meanwhile (the
+tokens by the buffer version they are of, the hints by their request's number). With rust-analyzer
+on, per key: frame 10-12 ms, key to frame 15-21 ms; with nothing typed, no frame (each frame,
+when one is drawn, 3.5 ms).

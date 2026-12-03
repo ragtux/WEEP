@@ -23,8 +23,10 @@ use crate::annotations::{
 use crate::breakpoints::{BreakpointStore, Removed, Tracked};
 use crate::run_icons::{Generated, RunIcons};
 use gpui::{AppContext, Context, EventEmitter, Task};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
@@ -87,8 +89,13 @@ pub struct SemanticSpan {
 pub struct Lens {
     pub offset: usize,
     pub title: String,
-    pub command: weep_lsp::lsp_types::Command,
+    /// Shared: the rows of code vision are made again per edit, and a
+    /// command's arguments are deep JSON.
+    pub command: std::sync::Arc<weep_lsp::lsp_types::Command>,
 }
+
+/// Code vision by row: each buffer row with a lens, and its lenses.
+pub type CodeVisionRows = Vec<(usize, Vec<Lens>)>;
 
 pub struct Document {
     pub path: Option<PathBuf>,
@@ -140,6 +147,11 @@ pub struct Document {
     /// The server's code lenses (M7) for the version they were computed at,
     /// sorted by offset.
     code_vision: Option<(u64, Vec<Lens>)>,
+    /// `code_vision()` for a buffer version and the lenses' generation:
+    /// a view asks several times a frame, and moving every lens (with its
+    /// command's arguments) was 8 ms a call in a long file.
+    code_vision_rows: RefCell<Option<(u64, u64, Rc<CodeVisionRows>)>>,
+    code_vision_generation: u64,
     /// The server's inlay hints (M7) in the current text (`edit` moves
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
@@ -230,6 +242,8 @@ impl Document {
             semantic: None,
             semantic_generation: 0,
             code_vision: None,
+            code_vision_rows: RefCell::new(None),
+            code_vision_generation: 0,
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
@@ -437,6 +451,7 @@ impl Document {
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
+        self.code_vision_generation += 1;
         self.replace_inlay_hints(Vec::new());
     }
 
@@ -954,6 +969,7 @@ impl Document {
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
+        self.code_vision_generation += 1;
         self.replace_inlay_hints(Vec::new());
         self.run_icons = None;
         self.semantic_generation += 1;
@@ -979,6 +995,7 @@ impl Document {
     /// The server's code lenses for buffer `version` (the code vision rows).
     pub fn set_code_vision(&mut self, version: u64, mut lenses: Vec<Lens>, cx: &mut Context<Self>) {
         lenses.sort_by_key(|l| l.offset);
+        self.code_vision_generation += 1;
         if self.code_vision.as_ref().map(|(_, l)| l) == Some(&lenses) {
             self.code_vision = Some((version, lenses));
             return;
@@ -990,7 +1007,19 @@ impl Document {
     /// The code vision rows of the current text: each buffer row with a
     /// lens and its lenses in order, moved through the edits made since the
     /// server's answer (none when the log no longer reaches back to it).
-    pub fn code_vision(&self) -> Vec<(usize, Vec<Lens>)> {
+    pub fn code_vision(&self) -> Rc<CodeVisionRows> {
+        let key = (self.buffer.version(), self.code_vision_generation);
+        if let Some((version, generation, rows)) = &*self.code_vision_rows.borrow() {
+            if (*version, *generation) == key {
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(self.moved_code_vision());
+        *self.code_vision_rows.borrow_mut() = Some((key.0, key.1, rows.clone()));
+        rows
+    }
+
+    fn moved_code_vision(&self) -> CodeVisionRows {
         let Some((at, lenses)) = &self.code_vision else {
             return Vec::new();
         };

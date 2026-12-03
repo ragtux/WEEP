@@ -2054,8 +2054,8 @@ impl EditorView {
             self.document
                 .read(cx)
                 .code_vision()
-                .into_iter()
-                .map(|(row, _)| row)
+                .iter()
+                .map(|(row, _)| *row)
                 .collect()
         } else {
             Vec::new()
@@ -3463,9 +3463,9 @@ impl EditorView {
                     .document
                     .read(cx)
                     .code_vision()
-                    .into_iter()
+                    .iter()
                     .find(|(r, _)| *r == row)
-                    .and_then(|(_, lenses)| lenses.into_iter().nth(ix));
+                    .and_then(|(_, lenses)| lenses.get(ix).cloned());
                 if let Some(lens) = lens {
                     cx.emit(EditorEvent::CodeVision { row, lens });
                 }
