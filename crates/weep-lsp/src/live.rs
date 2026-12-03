@@ -16,9 +16,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-struct Harness {
-    client: Client,
-    events: Vec<Event>,
+pub(crate) struct Harness {
+    pub(crate) client: Client,
+    pub(crate) events: Vec<Event>,
     /// How far `wait` has looked.
     seen: usize,
 }
@@ -26,7 +26,18 @@ struct Harness {
 impl Harness {
     fn start(root: &Path, config: Value) -> Option<Harness> {
         let command = crate::servers::rust_analyzer()?;
-        let client = Client::spawn(&command, root, config, || {}).unwrap();
+        Some(Harness::start_command(&command, root, config, Vec::new()))
+    }
+
+    /// Any server, ready (the web servers' tests, `web.rs`).
+    pub(crate) fn start_command(
+        command: &crate::ServerCommand,
+        root: &Path,
+        config: Value,
+        sections: Vec<(String, Value)>,
+    ) -> Harness {
+        let mut client = Client::spawn(command, root, config, || {}).unwrap();
+        client.set_sections(sections);
         let mut h = Harness {
             client,
             events: Vec::new(),
@@ -37,12 +48,16 @@ impl Harness {
                 .is_some(),
             "the server did not become ready"
         );
-        Some(h)
+        h
     }
 
     /// Polls until `found` picks something out of the events not looked at
     /// yet, within `secs`.
-    fn wait<T>(&mut self, secs: u64, mut found: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+    pub(crate) fn wait<T>(
+        &mut self,
+        secs: u64,
+        mut found: impl FnMut(&Event) -> Option<T>,
+    ) -> Option<T> {
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {
             self.events.extend(self.client.poll());
@@ -62,7 +77,7 @@ impl Harness {
 
     /// Polls for `secs`: the client answers the server's own requests
     /// (`workspace/configuration`) only when polled.
-    fn settle(&mut self, secs: u64) {
+    pub(crate) fn settle(&mut self, secs: u64) {
         let deadline = Instant::now() + Duration::from_secs(secs);
         while Instant::now() < deadline {
             self.events.extend(self.client.poll());
@@ -70,7 +85,7 @@ impl Harness {
         }
     }
 
-    fn response(&mut self, id: RequestId, secs: u64) -> Result<Value, ResponseError> {
+    pub(crate) fn response(&mut self, id: RequestId, secs: u64) -> Result<Value, ResponseError> {
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {
             self.events.extend(self.client.poll());
@@ -92,7 +107,7 @@ impl Harness {
 
     /// Asks until `good` accepts the answer: while the workspace loads the
     /// server answers `null`, `[]` or "content modified".
-    fn ask<R: Request>(
+    pub(crate) fn ask<R: Request>(
         &mut self,
         secs: u64,
         params: impl Fn() -> R::Params,

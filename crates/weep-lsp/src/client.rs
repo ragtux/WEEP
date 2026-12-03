@@ -157,6 +157,9 @@ pub struct Client {
     /// The settings subtree the server's `workspace/configuration` reads
     /// (Fleet's `rust-analyzer.*` keys, nested).
     config: Value,
+    /// M11: the further sections the server asks for, by name (the
+    /// language table's `Server::more_sections`).
+    sections: Vec<(String, Value)>,
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
@@ -221,6 +224,7 @@ impl Client {
             capabilities: None,
             encoding: Encoding::Utf16,
             config,
+            sections: Vec::new(),
             registered: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
@@ -293,6 +297,17 @@ impl Client {
                 .capabilities
                 .as_ref()
                 .is_some_and(|c| advertises(c, method))
+    }
+
+    /// M11: the further sections `workspace/configuration` answers beside
+    /// the server's own, each a settings subtree under its name.
+    pub fn set_sections(&mut self, sections: Vec<(String, Value)>) {
+        self.sections = sections;
+    }
+
+    /// The further sections, as they were set.
+    pub fn sections(&self) -> &[(String, Value)] {
+        &self.sections
     }
 
     /// The semantic tokens legend, when the server provides tokens.
@@ -681,17 +696,25 @@ impl Client {
     }
 
     /// The settings subtree a `workspace/configuration` item asks for: the
-    /// whole config for the server's own section (or none), else the
-    /// dotted path into it.
+    /// whole config for the server's own section (or none, or an empty
+    /// one), a further section's tree or the dotted path into it, else the
+    /// dotted path into the server's own.
     fn configuration(&self, section: Option<&str>) -> Value {
-        let Some(section) = section else {
+        let Some(section) = section.filter(|s| !s.is_empty()) else {
             return self.config.clone();
         };
         if section == self.section {
             return self.config.clone();
         }
-        let mut at = &self.config;
-        for part in section.split('.') {
+        let further = self.sections.iter().find_map(|(name, tree)| {
+            let rest = section.strip_prefix(name.as_str())?;
+            match rest.strip_prefix('.') {
+                Some(path) => Some((tree, path)),
+                None => rest.is_empty().then_some((tree, "")),
+            }
+        });
+        let (mut at, path) = further.unwrap_or((&self.config, section));
+        for part in path.split('.').filter(|p| !p.is_empty()) {
             match at.get(part) {
                 Some(v) => at = v,
                 None => return Value::Null,

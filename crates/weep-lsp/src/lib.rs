@@ -34,6 +34,7 @@
 //!   outline and goto requests.
 //! - `editing`: rust-analyzer's join lines, move item, matching brace,
 //!   on-enter and external documentation.
+//! - `pull`: diagnostics a server gives only when asked (M11: ESLint's).
 //! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
 //!   preview lays it out (M10).
 
@@ -49,6 +50,7 @@ pub mod lens;
 pub mod markup;
 pub mod position;
 pub mod preview;
+pub mod pull;
 pub mod related;
 pub mod runnables;
 pub mod semantic;
@@ -87,6 +89,9 @@ pub fn path(url: &lsp_types::Url) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod live;
+
+#[cfg(test)]
+mod web;
 
 #[cfg(test)]
 mod tests {

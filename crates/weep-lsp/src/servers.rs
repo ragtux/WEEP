@@ -76,8 +76,18 @@ pub fn language_id(path: &Path) -> &'static str {
 /// the chosen toolchain, which lacks it, so the binary of rustup's default
 /// runs, against the chosen cargo and rustc. Any other row is the first of
 /// its programs that is a file on `PATH`.
-pub fn find(server: &'static weep_lang::Server, root: &Path) -> Result<ServerCommand, Missing> {
+///
+/// A row a package manager can install ([`weep_lang::Install::into_folder`])
+/// is looked for where the manager puts programs first: the project's own
+/// `node_modules/.bin` under `root`, then WEEP's folder for the server
+/// under `own` ([`own_folder`], where the user's click installs it).
+pub fn find(
+    server: &'static weep_lang::Server,
+    root: &Path,
+    own: Option<&Path>,
+) -> Result<ServerCommand, Missing> {
     let mut looked = Vec::new();
+    let package = server.install.as_ref().and_then(|i| i.into_folder.as_ref());
     let toolchain = server
         .toolchain
         .and_then(|kind| weep_toolchain::active_of(kind, root));
@@ -89,6 +99,17 @@ pub fn find(server: &'static weep_lang::Server, root: &Path) -> Result<ServerCom
             row: Some(server),
         };
         let Some(kind) = server.toolchain else {
+            if package.is_some() {
+                let own = own.map(|own| own_folder(own, server));
+                let places = [Some(root.to_path_buf()), own];
+                for place in places.into_iter().flatten() {
+                    let bin = place.join("node_modules").join(".bin");
+                    match find_in(&bin, program.name) {
+                        Some(path) => return Ok(found(path)),
+                        None => looked.push(format!("{} in {}", program.name, bin.display())),
+                    }
+                }
+            }
             match find_on_path(program.name) {
                 Some(path) => return Ok(found(path)),
                 None => looked.push(format!("{} on PATH", program.name)),
@@ -121,6 +142,68 @@ pub fn find(server: &'static weep_lang::Server, root: &Path) -> Result<ServerCom
         }
     }
     Err(Missing { server, looked })
+}
+
+/// WEEP's own folder for `server` under `own` (its servers folder): where
+/// an install on the user's click puts it, and where [`find`] looks.
+pub fn own_folder(own: &Path, server: &weep_lang::Server) -> PathBuf {
+    own.join(server.id)
+}
+
+/// The command that installs `server` into its [`own_folder`]: the row's
+/// package manager with the folder as its prefix. `None` for a row WEEP
+/// only shows the install line of, or when the manager is not on `PATH`.
+pub fn install_command(server: &weep_lang::Server, own: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let package = server.install.as_ref()?.into_folder.as_ref()?;
+    let manager = find_on_path(package.manager)?;
+    let folder = own_folder(own, server);
+    let mut args = vec![
+        "install".to_string(),
+        "--prefix".to_string(),
+        folder.display().to_string(),
+        // Nothing of the install touches a project or asks a question.
+        "--no-audit".to_string(),
+        "--no-fund".to_string(),
+    ];
+    args.extend(package.packages.iter().map(|p| p.to_string()));
+    Some((manager, args))
+}
+
+/// The server's settings out of Fleet's flat keys (`settings.json`): its
+/// own section, the row's defaults under the user's `<prefix>.*` keys.
+pub fn config(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut config = serde_json::from_str(server.defaults)
+        .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+    let user = crate::client::config_from_settings(server.settings, settings);
+    merge(&mut config, user);
+    config
+}
+
+/// The further sections the server asks for, each from its own keys.
+pub fn sections(
+    server: &weep_lang::Server,
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(String, serde_json::Value)> {
+    let section = |s: &weep_lang::Section| {
+        let tree = crate::client::config_from_settings(s.settings, settings);
+        (s.section.to_string(), tree)
+    };
+    server.more_sections.iter().map(section).collect()
+}
+
+/// `over` laid on `under`: objects key by key, anything else replaced.
+fn merge(under: &mut serde_json::Value, over: serde_json::Value) {
+    match (under, over) {
+        (serde_json::Value::Object(under), serde_json::Value::Object(over)) => {
+            for (key, value) in over {
+                merge(under.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (under, over) => *under = over,
+    }
 }
 
 fn program_args(program: &weep_lang::Program) -> Vec<String> {
@@ -182,6 +265,11 @@ fn rustup_which(name: &str) -> Option<PathBuf> {
 /// The first `name` (with the platform's executable suffixes) on `PATH`.
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| find_in(&dir, name))
+}
+
+/// `name` (with the platform's executable suffixes) in the folder `dir`.
+fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
         vec![
             format!("{name}.exe"),
@@ -191,15 +279,10 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
     } else {
         vec![name.to_string()]
     };
-    for dir in std::env::split_paths(&path) {
-        for n in &names {
-            let candidate = dir.join(n);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    names
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(windows)]
@@ -242,12 +325,14 @@ mod tests {
             roots: weep_lang::Roots::Workspace,
             settings: "weep.nowhere",
             section: "nowhere",
+            more_sections: &[],
+            defaults: "",
             init_from_settings: false,
             toolchain: None,
             rust_analyzer: false,
             install: None,
         };
-        let missing = find(&NOWHERE, Path::new("/")).unwrap_err();
+        let missing = find(&NOWHERE, Path::new("/"), None).unwrap_err();
         assert_eq!(
             missing.looked,
             [
@@ -282,14 +367,111 @@ mod tests {
             roots: weep_lang::Roots::Workspace,
             settings: "weep.c",
             section: "c",
+            more_sections: &[],
+            defaults: "",
             init_from_settings: false,
             toolchain: None,
             rust_analyzer: false,
             install: None,
         };
-        let found = find(&CARGO, Path::new("/")).unwrap();
+        let found = find(&CARGO, Path::new("/"), None).unwrap();
         assert_eq!(found.name, "Stand-in");
         assert_eq!(found.args, ["lsp", "--stdio"]);
         assert_eq!(Some(found.program), find_on_path("cargo"));
+    }
+
+    fn settings(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
+        let pairs = pairs.iter().cloned();
+        pairs.map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn a_servers_settings_are_its_defaults_under_the_users_keys() {
+        use serde_json::json;
+        let eslint = weep_lang::server("eslint").unwrap();
+        let none = config(eslint, &settings(&[]));
+        assert_eq!(none["validate"], json!("on"));
+        assert_eq!(none["workingDirectory"], json!({"mode": "auto"}));
+        let user = settings(&[
+            ("weep.eslint.run", json!("onSave")),
+            (
+                "weep.eslint.codeAction.showDocumentation.enable",
+                json!(false),
+            ),
+            ("weep.typescript.format.enable", json!(false)),
+        ]);
+        let set = config(eslint, &user);
+        assert_eq!(set["run"], json!("onSave"));
+        // A key set inside an object leaves the object's other defaults.
+        assert_eq!(
+            set["codeAction"],
+            json!({
+                "disableRuleComment": {"enable": true, "location": "separateLine"},
+                "showDocumentation": {"enable": false}
+            })
+        );
+        assert!(set.get("format").is_some_and(|f| f == &json!(false)));
+        // A row without defaults starts from nothing, as rust-analyzer did.
+        let ra = weep_lang::server("rust-analyzer").unwrap();
+        assert_eq!(config(ra, &user), json!({}));
+        let typescript = weep_lang::server("typescript").unwrap();
+        assert_eq!(
+            sections(typescript, &user),
+            [
+                (
+                    "typescript".to_string(),
+                    json!({"format": {"enable": false}})
+                ),
+                ("javascript".to_string(), json!({})),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_installable_server_is_found_in_the_project_then_in_weeps_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, own) = (dir.path().join("project"), dir.path().join("servers"));
+        let eslint = weep_lang::server("eslint").unwrap();
+        let program = "vscode-eslint-language-server";
+        let put = |folder: &Path| {
+            let bin = folder.join("node_modules").join(".bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join(program), "").unwrap();
+            bin.join(program)
+        };
+        std::fs::create_dir_all(&project).unwrap();
+        let in_own = put(&own_folder(&own, eslint));
+        let found = find(eslint, &project, Some(&own)).unwrap();
+        assert_eq!(
+            (found.program, found.args),
+            (in_own, vec!["--stdio".to_string()])
+        );
+        // The project's own copy wins.
+        let in_project = put(&project);
+        assert_eq!(
+            find(eslint, &project, Some(&own)).unwrap().program,
+            in_project
+        );
+    }
+
+    #[test]
+    fn the_install_goes_into_the_servers_own_folder() {
+        let eslint = weep_lang::server("eslint").unwrap();
+        // npm may not be on a machine: then there is no offer.
+        if let Some((_, args)) = install_command(eslint, Path::new("/own")) {
+            assert_eq!(
+                args,
+                [
+                    "install",
+                    "--prefix",
+                    "/own/eslint",
+                    "--no-audit",
+                    "--no-fund",
+                    "vscode-langservers-extracted"
+                ]
+            );
+        }
+        let ra = weep_lang::server("rust-analyzer").unwrap();
+        assert_eq!(install_command(ra, Path::new("/own")), None);
     }
 }

@@ -83,6 +83,14 @@ pub struct Program {
     pub args: &'static [&'static str],
 }
 
+/// A section of `workspace/configuration` and the prefix of the flat
+/// `settings.json` keys that answer it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Section {
+    pub settings: &'static str,
+    pub section: &'static str,
+}
+
 /// How a missing server is installed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Install {
@@ -91,7 +99,9 @@ pub struct Install {
     /// The package manager that can put it into a folder of WEEP's own
     /// (`npm`: `npm install --prefix <folder> <packages>`), when one can:
     /// the offer beside the line (rule 4 of admission). `None`: WEEP only
-    /// shows the line.
+    /// shows the line. A server with one is also looked for where the
+    /// manager puts programs: the project's own `node_modules/.bin`, then
+    /// WEEP's folder, before `PATH`.
     pub into_folder: Option<Package>,
 }
 
@@ -122,8 +132,16 @@ pub struct Server {
     /// prefix where Fleet has keys for the server (`rust-analyzer`), else
     /// one under `weep.`.
     pub settings: &'static str,
-    /// The section of `workspace/configuration` the settings answer to.
+    /// The section of `workspace/configuration` the settings answer to;
+    /// a request that names no section gets them too.
     pub section: &'static str,
+    /// Further sections the server asks for, each with the prefix of the
+    /// settings keys that answer it (a TypeScript server reads
+    /// `typescript` and `javascript` beside its own).
+    pub more_sections: &'static [Section],
+    /// What the server's own section starts as, under the user's keys: a
+    /// JSON object, for a server that does not run on an empty one.
+    pub defaults: &'static str,
     /// Whether the settings are also sent as `initializationOptions`.
     pub init_from_settings: bool,
     /// The toolchain kind that may carry the program and under which it
@@ -266,6 +284,10 @@ mod tests {
         assert_eq!(id("README.markdown"), Some("markdown"));
         assert_eq!(id("x.txt"), None);
         assert_eq!(id("rs"), None);
+        assert_eq!(id("src/app.tsx"), Some("typescriptreact"));
+        assert_eq!(id("src/app.mts"), Some("typescript"));
+        assert_eq!(id("lib/index.cjs"), Some("javascript"));
+        assert_eq!(id("lib/view.jsx"), Some("javascriptreact"));
     }
 
     #[test]
@@ -288,6 +310,40 @@ mod tests {
         assert!(ra.rust_analyzer);
     }
 
+    #[test]
+    fn a_web_file_has_a_type_server_and_a_linter_in_that_order() {
+        for id in [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ] {
+            let servers: Vec<_> = language(id).unwrap().servers().map(|s| s.id).collect();
+            assert_eq!(servers, ["typescript", "eslint"], "{id}");
+        }
+        // Neither is on a machine by default: both can go into WEEP's folder.
+        for id in ["typescript", "eslint"] {
+            let install = server(id).unwrap().install.as_ref().unwrap();
+            assert_eq!(install.into_folder.as_ref().unwrap().manager, "npm");
+            assert!(!server(id).unwrap().rust_analyzer);
+        }
+    }
+
+    #[test]
+    fn a_settings_prefix_is_fleets_or_under_weep() {
+        for s in SERVERS {
+            let prefixes =
+                std::iter::once(s.settings).chain(s.more_sections.iter().map(|m| m.settings));
+            for prefix in prefixes {
+                assert!(
+                    prefix.starts_with("weep.") || prefix == "rust-analyzer",
+                    "{}: {prefix}",
+                    s.id
+                );
+            }
+        }
+    }
+
     const MARKED: Server = Server {
         id: "m",
         name: "m",
@@ -296,6 +352,8 @@ mod tests {
         roots: Roots::Marker,
         settings: "weep.m",
         section: "m",
+        more_sections: &[],
+        defaults: "",
         init_from_settings: false,
         toolchain: None,
         rust_analyzer: false,
