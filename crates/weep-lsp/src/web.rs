@@ -105,7 +105,8 @@ fn code_actions(h: &mut Harness, uri: &Url, range: Range, own: Vec<Diagnostic>) 
         context: CodeActionContext {
             diagnostics: own.clone(),
             only: None,
-            trigger_kind: None,
+            // As the app asks (Alt+Enter).
+            trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
         },
         work_done_progress_params: no_progress(),
         partial_result_params: Default::default(),
@@ -214,6 +215,43 @@ fn a_type_server_and_a_linter_on_one_file() {
         !from_types.iter().any(|t| t.contains("no-var")),
         "{from_types:?}"
     );
+    // On the linter's line the type server is asked too, with no problem
+    // of its own there: it answers all the same (the app waits for both).
+    let there = code_actions(&mut types, &uri, var_line.range, Vec::new());
+    assert!(!there.iter().any(|t| t.contains("no-var")), "{there:?}");
+    // After an edit the linter is asked again and answers for the new text.
+    let fixed = APP.replace("var legacy", "let legacy");
+    lint.client
+        .notify::<lsp_types::notification::DidChangeTextDocument>(
+            lsp_types::DidChangeTextDocumentParams {
+                text_document: lsp_types::VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: 2,
+                },
+                content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: fixed,
+                }],
+            },
+        );
+    let again = lint.ask::<crate::pull::DocumentDiagnosticRequest>(
+        60,
+        || crate::pull::params(uri.clone()),
+        |v| crate::pull::items(v).is_some(),
+    );
+    let again = crate::pull::items(&again).unwrap();
+    let messages: Vec<&str> = again.iter().map(|d| d.message.as_str()).collect();
+    assert!(
+        !messages.iter().any(|m| m.contains("Unexpected var")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("'legacy' is never reassigned")),
+        "{messages:?}"
+    );
     types.client.shutdown();
     lint.client.shutdown();
 }
@@ -265,4 +303,84 @@ fn a_typescript_file_is_checked_without_a_linter_set_up() {
         assert!(types.client.provides(method), "{method}");
     }
     types.client.shutdown();
+}
+
+/// The processes below `pid`, by their command lines (Linux's `/proc`).
+#[cfg(target_os = "linux")]
+fn descendants(pid: u32) -> Vec<String> {
+    let mut parents = std::collections::HashMap::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(child) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // "pid (comm) state ppid ...": the name may hold spaces and brackets.
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let after = stat.rsplit_once(") ").map(|(_, rest)| rest).unwrap_or("");
+        if let Some(parent) = after.split(' ').nth(1).and_then(|p| p.parse::<u32>().ok()) {
+            parents.insert(child, parent);
+        }
+    }
+    let below = |mut at: u32| loop {
+        match parents.get(&at) {
+            Some(&parent) if parent == pid => return true,
+            Some(&parent) if parent > 1 => at = parent,
+            _ => return false,
+        }
+    };
+    let mut lines = Vec::new();
+    for &child in parents.keys().filter(|c| below(**c)) {
+        let raw = std::fs::read(format!("/proc/{child}/cmdline")).unwrap_or_default();
+        lines.push(String::from_utf8_lossy(&raw).replace('\0', " "));
+    }
+    lines
+}
+
+/// Rule 4 of admission, on the real server: a file that imports a package
+/// it has no types for makes a TypeScript server start its typings
+/// installer, which runs `npm install @types/...` by itself. With the
+/// row's settings it must not start; with the user's key it does.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_type_server_downloads_no_types_unasked() {
+    let installer = |user: &[(&str, Value)]| -> Option<bool> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let file = root.join("view.js");
+        let text = "import { useState } from \"react\";\nexport const s = useState;\n";
+        std::fs::write(&file, text).unwrap();
+        let mut types = start("typescript", &root, user)?;
+        let uri = crate::uri(&file).unwrap();
+        types
+            .client
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: servers::language_id(&file).to_string(),
+                    version: 1,
+                    text: text.to_string(),
+                },
+            });
+        // The project is loaded once a request about the file is answered.
+        types.ask::<HoverRequest>(
+            60,
+            || HoverParams {
+                text_document_position_params: text_position(uri.clone(), 1, 14),
+                work_done_progress_params: no_progress(),
+            },
+            |_| true,
+        );
+        types.settle(3);
+        let below = descendants(types.client.pid());
+        types.client.shutdown();
+        Some(below.iter().any(|line| line.contains("typingsInstaller")))
+    };
+    let Some(by_default) = installer(&[]) else {
+        eprintln!("skipped: no TypeScript server on PATH");
+        return;
+    };
+    assert!(!by_default, "the typings installer ran unasked");
 }

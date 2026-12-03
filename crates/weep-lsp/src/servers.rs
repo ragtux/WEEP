@@ -32,29 +32,58 @@ impl ServerCommand {
         self.row.is_none_or(|r| r.init_from_settings)
     }
 
+    /// Else, the row's own `initializationOptions`.
+    pub fn init_options(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(self.row?.init_options).ok()
+    }
+
     /// Whether rust-analyzer's experimental client capabilities are sent.
     pub fn rust_analyzer(&self) -> bool {
         self.row.is_none_or(|r| r.rust_analyzer)
     }
 }
 
-/// A server that is not on this machine: its row and where it was looked
-/// for, in the order looked (rule 4 of admission: WEEP says what is
-/// missing and downloads nothing by itself).
+/// A server that is not on this machine: its row, the programs that
+/// would have been it and the places looked in, in the order looked (rule
+/// 4 of admission: WEEP says what is missing and downloads nothing by
+/// itself).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     pub server: &'static weep_lang::Server,
-    pub looked: Vec<String>,
+    pub programs: Vec<&'static str>,
+    pub places: Vec<&'static str>,
 }
 
+/// The places a server is looked for in, as a message names them.
+pub const IN_TOOLCHAIN: &str = "in the chosen toolchain";
+pub const IN_PROJECT: &str = "in the project's node_modules/.bin";
+pub const IN_OWN_FOLDER: &str = "in WEEP's servers folder";
+pub const ON_PATH: &str = "on PATH";
+pub const THROUGH_RUSTUP: &str = "through rustup";
+
 impl Missing {
-    /// One line for a message: the server's name and where it was not.
+    /// One line for a message: "ESLint was not found: no
+    /// vscode-eslint-language-server in the project's node_modules/.bin, in
+    /// WEEP's servers folder or on PATH".
     pub fn summary(&self) -> String {
+        let places = match self.places.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            _ => self.places.join(""),
+        };
         format!(
-            "{} was not found ({})",
+            "{} was not found: no {} {places}",
             self.server.name,
-            self.looked.join(", ")
+            self.programs.join(" or ")
         )
+    }
+
+    fn looked(&mut self, program: &'static str, place: &'static str) {
+        if !self.programs.contains(&program) {
+            self.programs.push(program);
+        }
+        if !self.places.contains(&place) {
+            self.places.push(place);
+        }
     }
 }
 
@@ -86,7 +115,11 @@ pub fn find(
     root: &Path,
     own: Option<&Path>,
 ) -> Result<ServerCommand, Missing> {
-    let mut looked = Vec::new();
+    let mut missing = Missing {
+        server,
+        programs: Vec::new(),
+        places: Vec::new(),
+    };
     let package = server.install.as_ref().and_then(|i| i.into_folder.as_ref());
     let toolchain = server
         .toolchain
@@ -100,19 +133,19 @@ pub fn find(
         };
         let Some(kind) = server.toolchain else {
             if package.is_some() {
-                let own = own.map(|own| own_folder(own, server));
-                let places = [Some(root.to_path_buf()), own];
-                for place in places.into_iter().flatten() {
-                    let bin = place.join("node_modules").join(".bin");
+                let own = own.map(|own| (own_folder(own, server), IN_OWN_FOLDER));
+                let places = [Some((root.to_path_buf(), IN_PROJECT)), own];
+                for (folder, place) in places.into_iter().flatten() {
+                    let bin = folder.join("node_modules").join(".bin");
                     match find_in(&bin, program.name) {
                         Some(path) => return Ok(found(path)),
-                        None => looked.push(format!("{} in {}", program.name, bin.display())),
+                        None => missing.looked(program.name, place),
                     }
                 }
             }
             match find_on_path(program.name) {
                 Some(path) => return Ok(found(path)),
-                None => looked.push(format!("{} on PATH", program.name)),
+                None => missing.looked(program.name, ON_PATH),
             }
             continue;
         };
@@ -120,7 +153,7 @@ pub fn find(
             .as_ref()
             .and_then(|t| t.tool(program.name).map(Path::to_path_buf));
         if toolchain.is_some() {
-            looked.push(format!("{} in the chosen toolchain", program.name));
+            missing.looked(program.name, IN_TOOLCHAIN);
         }
         let chosen = toolchain.is_some();
         let on_path = find_on_path(program.name).filter(|p| {
@@ -129,10 +162,10 @@ pub fn find(
                     .parent()
                     .is_some_and(|d| d.join("rustup").is_file() || d.join("rustup.exe").is_file())
         });
-        looked.push(format!("{} on PATH", program.name));
+        missing.looked(program.name, ON_PATH);
         let through_rustup = (kind == "rust")
             .then(|| {
-                looked.push(format!("rustup which {}", program.name));
+                missing.looked(program.name, THROUGH_RUSTUP);
                 rustup_which(program.name)
             })
             .flatten();
@@ -141,7 +174,7 @@ pub fn find(
             return Ok(found(path));
         }
     }
-    Err(Missing { server, looked })
+    Err(missing)
 }
 
 /// WEEP's own folder for `server` under `own` (its servers folder): where
@@ -188,7 +221,12 @@ pub fn sections(
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<(String, serde_json::Value)> {
     let section = |s: &weep_lang::Section| {
-        let tree = crate::client::config_from_settings(s.settings, settings);
+        let mut tree = serde_json::from_str(s.defaults)
+            .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+        merge(
+            &mut tree,
+            crate::client::config_from_settings(s.settings, settings),
+        );
         (s.section.to_string(), tree)
     };
     server.more_sections.iter().map(section).collect()
@@ -323,28 +361,40 @@ mod tests {
             ],
             root_markers: &[],
             roots: weep_lang::Roots::Workspace,
+            needs_marker: false,
             settings: "weep.nowhere",
             section: "nowhere",
             more_sections: &[],
             defaults: "",
             init_from_settings: false,
+            init_options: "",
             toolchain: None,
             rust_analyzer: false,
             install: None,
         };
         let missing = find(&NOWHERE, Path::new("/"), None).unwrap_err();
         assert_eq!(
-            missing.looked,
-            [
-                "weep-no-such-server on PATH",
-                "weep-no-such-server-either on PATH"
-            ]
+            missing.programs,
+            ["weep-no-such-server", "weep-no-such-server-either"]
         );
+        assert_eq!(missing.places, [ON_PATH]);
         assert_eq!(
             missing.summary(),
-            "Nowhere was not found (weep-no-such-server on PATH, \
-             weep-no-such-server-either on PATH)"
+            "Nowhere was not found: no weep-no-such-server or \
+             weep-no-such-server-either on PATH"
         );
+        // An installable row: the project's folder, WEEP's, then PATH.
+        let eslint = weep_lang::server("eslint").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // (Where the server is on the tests' PATH it is found there.)
+        if let Err(missing) = find(eslint, dir.path(), Some(dir.path())) {
+            assert_eq!(missing.places, [IN_PROJECT, IN_OWN_FOLDER, ON_PATH]);
+            assert_eq!(
+                missing.summary(),
+                "ESLint was not found: no vscode-eslint-language-server in the project's \
+                 node_modules/.bin, in WEEP's servers folder or on PATH"
+            );
+        }
     }
 
     #[test]
@@ -365,11 +415,13 @@ mod tests {
             ],
             root_markers: &[],
             roots: weep_lang::Roots::Workspace,
+            needs_marker: false,
             settings: "weep.c",
             section: "c",
             more_sections: &[],
             defaults: "",
             init_from_settings: false,
+            init_options: "",
             toolchain: None,
             rust_analyzer: false,
             install: None,
@@ -420,10 +472,19 @@ mod tests {
             [
                 (
                     "typescript".to_string(),
-                    json!({"format": {"enable": false}})
+                    json!({"disableAutomaticTypeAcquisition": true, "format": {"enable": false}})
                 ),
                 ("javascript".to_string(), json!({})),
             ]
+        );
+        // The download of types is the user's to turn on.
+        let on = settings(&[(
+            "weep.typescript.disableAutomaticTypeAcquisition",
+            json!(false),
+        )]);
+        assert_eq!(
+            sections(typescript, &on)[0].1,
+            json!({"disableAutomaticTypeAcquisition": false})
         );
     }
 

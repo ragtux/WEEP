@@ -4,7 +4,9 @@
 //! rewritten on disk.
 
 use crate::position::{column_from_lsp, column_to_lsp, Encoding};
-use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, Url, WorkspaceEdit};
+use lsp_types::{
+    DocumentChangeOperation, DocumentChanges, OneOf, ResourceOp, TextEdit, Url, WorkspaceEdit,
+};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -215,12 +217,29 @@ pub fn rewrite_files(files: &[Rewrite]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a workspace edit also creates, renames or deletes files.
+/// Whether a workspace edit also creates, renames or deletes files. A
+/// `create` that keeps an existing file (`ignoreIfExists`, not
+/// `overwrite`) of a file that is on the disk does nothing and does not
+/// count: a TypeScript server puts one before the text edits of every
+/// refactoring, for the file it edits.
 pub fn has_file_operations(edit: &WorkspaceEdit) -> bool {
+    file_operations(edit, &|uri| crate::path(uri).is_some_and(|p| p.exists()))
+}
+
+fn file_operations(edit: &WorkspaceEdit, exists: &dyn Fn(&Url) -> bool) -> bool {
+    let idle = |op: &ResourceOp| match op {
+        ResourceOp::Create(create) => {
+            let options = create.options.as_ref();
+            let keeps = options
+                .is_some_and(|o| o.ignore_if_exists == Some(true) && o.overwrite != Some(true));
+            keeps && exists(&create.uri)
+        }
+        _ => false,
+    };
     match &edit.document_changes {
         Some(DocumentChanges::Operations(ops)) => ops
             .iter()
-            .any(|op| matches!(op, DocumentChangeOperation::Op(_))),
+            .any(|op| matches!(op, DocumentChangeOperation::Op(op) if !idle(op))),
         _ => false,
     }
 }
@@ -488,6 +507,37 @@ mod tests {
         }
         let edit = serde_json::json!({"changes": {uri: []}});
         assert!(!has_file_operations(&serde_json::from_value(edit).unwrap()));
+    }
+
+    #[test]
+    fn a_create_that_keeps_an_existing_file_is_no_file_operation() {
+        // What vtsls sends for "Inline variable": a create of the file it
+        // then edits.
+        use serde_json::{json, Value};
+        let edit = |options: Value| -> WorkspaceEdit {
+            serde_json::from_value(json!({"documentChanges": [
+                {"kind": "create", "uri": "file:///w/app.js", "options": options},
+                {"textDocument": {"uri": "file:///w/app.js", "version": null},
+                 "edits": [{"range": {"start": {"line": 3, "character": 0},
+                                      "end": {"line": 4, "character": 0}}, "newText": ""}]}
+            ]}))
+            .unwrap()
+        };
+        let there = |_: &Url| true;
+        let missing = |_: &Url| false;
+        let keep = edit(json!({"ignoreIfExists": true}));
+        assert!(!file_operations(&keep, &there));
+        // Its text edits are the file's all the same.
+        assert_eq!(workspace_edit_files(&keep)[0].edits.len(), 1);
+        // The file is not there: it would be created.
+        assert!(file_operations(&keep, &missing));
+        // Anything that may replace the file counts.
+        assert!(file_operations(
+            &edit(json!({"overwrite": true, "ignoreIfExists": true})),
+            &there
+        ));
+        assert!(file_operations(&edit(json!({})), &there));
+        assert!(file_operations(&edit(Value::Null), &there));
     }
 
     #[test]

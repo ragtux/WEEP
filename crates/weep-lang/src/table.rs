@@ -70,7 +70,7 @@ pub static LANGUAGES: &[Language] = &[
     },
     Language {
         id: "typescriptreact",
-        name: "TypeScript JSX",
+        name: "TypeScript React",
         extensions: &["tsx"],
         grammar: Some("tsx"),
         ..WEB
@@ -84,7 +84,7 @@ pub static LANGUAGES: &[Language] = &[
     },
     Language {
         id: "javascriptreact",
-        name: "JavaScript JSX",
+        name: "JavaScript React",
         extensions: &["jsx"],
         grammar: Some("javascript"),
         ..WEB
@@ -101,6 +101,8 @@ pub static LANGUAGES: &[Language] = &[
 
 /// What the four web languages share: the comment marks, a type server
 /// and a linter on every file (M11's proof, the web pack's first step).
+/// Their names are Fleet's, read off its status bar (`docs/fleet-probe.md`,
+/// "M11"): "TypeScript React" for `.tsx`, "JavaScript React" for `.jsx`.
 const WEB: Language = Language {
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
@@ -131,20 +133,30 @@ pub static SERVERS: &[Server] = &[
         root_markers: &["tsconfig.json", "jsconfig.json", "package.json"],
         // One for the workspace: it finds each file's `tsconfig.json`.
         roots: Roots::Workspace,
+        needs_marker: false,
         settings: "weep.vtsls",
         section: "vtsls",
         more_sections: &[
+            // Left to itself the server fetches `@types` packages through
+            // npm for what a file imports (automatic type acquisition).
+            // WEEP downloads nothing unasked (rule 4 of admission), so it is
+            // off until `weep.typescript.disableAutomaticTypeAcquisition`
+            // is set to false; VS Code's key, which covers JavaScript too.
             Section {
                 settings: "weep.typescript",
                 section: "typescript",
+                defaults: r#"{"disableAutomaticTypeAcquisition": true}"#,
             },
             Section {
                 settings: "weep.javascript",
                 section: "javascript",
+                defaults: "",
             },
         ],
         defaults: "",
         init_from_settings: false,
+        // The same for typescript-language-server, which reads it here.
+        init_options: r#"{"disableAutomaticTypingAcquisition": true}"#,
         toolchain: None,
         rust_analyzer: false,
         install: Some(Install {
@@ -170,12 +182,18 @@ pub static SERVERS: &[Server] = &[
             "eslint.config.mjs",
             "eslint.config.cjs",
             "eslint.config.ts",
+            "eslint.config.mts",
+            "eslint.config.cts",
             ".eslintrc.json",
             ".eslintrc.js",
             ".eslintrc.cjs",
-            "package.json",
+            ".eslintrc.yaml",
+            ".eslintrc.yml",
+            ".eslintrc",
         ],
         roots: Roots::Workspace,
+        // Only in a project with an ESLint configuration.
+        needs_marker: true,
         settings: "weep.eslint",
         // It asks for its settings without a section, per file.
         section: "",
@@ -205,6 +223,7 @@ pub static SERVERS: &[Server] = &[
             }
         }"#,
         init_from_settings: false,
+        init_options: "",
         toolchain: None,
         rust_analyzer: false,
         install: Some(Install {
@@ -229,12 +248,14 @@ const RUST_ANALYZER: Server = Server {
     // itself, and the linter, the Cargo tool and the toolchain choice are
     // the workspace's.
     roots: Roots::Workspace,
+    needs_marker: false,
     // Fleet's own keys.
     settings: "rust-analyzer",
     section: "rust-analyzer",
     more_sections: &[],
     defaults: "",
     init_from_settings: true,
+    init_options: "",
     toolchain: Some("rust"),
     rust_analyzer: true,
     install: Some(Install {

@@ -89,6 +89,9 @@ pub struct Program {
 pub struct Section {
     pub settings: &'static str,
     pub section: &'static str,
+    /// What the section starts as, under the user's keys: a JSON object,
+    /// or nothing.
+    pub defaults: &'static str,
 }
 
 /// How a missing server is installed.
@@ -127,6 +130,11 @@ pub struct Server {
     /// Files or folders that mark a project's root.
     pub root_markers: &'static [&'static str],
     pub roots: Roots,
+    /// The server runs only for a file with one of the markers in its
+    /// folder or a folder above it, up to the workspace's root: a linter
+    /// is neither started nor missed in a project that has not set it up
+    /// (rule 4 of admission).
+    pub needs_marker: bool,
     /// The prefix of the flat `settings.json` keys that are this server's:
     /// `<prefix>.a.b` is handed to it as `{"a": {"b": ...}}`. Fleet's own
     /// prefix where Fleet has keys for the server (`rust-analyzer`), else
@@ -144,6 +152,9 @@ pub struct Server {
     pub defaults: &'static str,
     /// Whether the settings are also sent as `initializationOptions`.
     pub init_from_settings: bool,
+    /// Else, what is sent as `initializationOptions`: a JSON object, or
+    /// nothing.
+    pub init_options: &'static str,
     /// The toolchain kind that may carry the program and under which it
     /// starts (rustup's `rust-analyzer` component).
     pub toolchain: Option<&'static str>,
@@ -232,6 +243,35 @@ impl Server {
                 None => return workspace.to_path_buf(),
             }
         }
+    }
+
+    /// Whether the server runs for `file` at all ([`Server::needs_marker`]).
+    /// A file outside the workspace is looked at in its own folder alone.
+    pub fn wanted(
+        &self,
+        workspace: &Path,
+        file: &Path,
+        holds: &dyn Fn(&Path, &str) -> bool,
+    ) -> bool {
+        if !self.needs_marker {
+            return true;
+        }
+        let marked = |folder: &Path| self.root_markers.iter().any(|m| holds(folder, m));
+        let Some(folder) = file.parent() else {
+            return false;
+        };
+        if !folder.starts_with(workspace) {
+            return marked(folder);
+        }
+        folder
+            .ancestors()
+            .take_while(|a| a.starts_with(workspace))
+            .any(marked)
+    }
+
+    /// [`Server::wanted`] against the disk.
+    pub fn wanted_on_disk(&self, workspace: &Path, file: &Path) -> bool {
+        self.wanted(workspace, file, &|folder, name| folder.join(name).exists())
     }
 
     /// [`Server::root`] against the disk.
@@ -329,6 +369,26 @@ mod tests {
         }
     }
 
+    /// Rule 4 of admission: nothing goes to the network unless a `weep.`
+    /// key turns it on. A TypeScript server fetches type packages through
+    /// npm by itself unless told not to, in two spellings: VS Code's
+    /// setting (vtsls) and typescript-language-server's option.
+    #[test]
+    fn the_type_server_is_told_not_to_download_types() {
+        let types = server("typescript").unwrap();
+        let section = types
+            .more_sections
+            .iter()
+            .find(|s| s.section == "typescript");
+        assert!(section
+            .unwrap()
+            .defaults
+            .contains("\"disableAutomaticTypeAcquisition\": true"));
+        assert!(types
+            .init_options
+            .contains("\"disableAutomaticTypingAcquisition\": true"));
+    }
+
     #[test]
     fn a_settings_prefix_is_fleets_or_under_weep() {
         for s in SERVERS {
@@ -350,11 +410,13 @@ mod tests {
         programs: &[],
         root_markers: &["go.work", "go.mod"],
         roots: Roots::Marker,
+        needs_marker: false,
         settings: "weep.m",
         section: "m",
         more_sections: &[],
         defaults: "",
         init_from_settings: false,
+        init_options: "",
         toolchain: None,
         rust_analyzer: false,
         install: None,
@@ -378,6 +440,37 @@ mod tests {
         assert_eq!(root(&["/w/z/go.mod", "/w/a/b/c/d/go.mod"]), w);
         // Above the workspace nothing is looked at.
         assert_eq!(root(&["/go.mod"]), w);
+    }
+
+    #[test]
+    fn a_linter_runs_only_where_a_project_set_it_up() {
+        let eslint = server("eslint").unwrap();
+        assert!(eslint.needs_marker);
+        let w = Path::new("/w");
+        let file = Path::new("/w/app/src/a.ts");
+        let wanted = |marked: &[&str]| eslint.wanted(w, file, &holds(marked));
+        assert!(!wanted(&[]));
+        assert!(wanted(&["/w/eslint.config.js"]));
+        assert!(wanted(&["/w/app/eslint.config.mjs"]));
+        assert!(wanted(&["/w/app/src/.eslintrc.json"]));
+        // Another project's, a folder below, or one above the workspace: no.
+        assert!(!wanted(&[
+            "/w/other/eslint.config.js",
+            "/w/app/src/deep/eslint.config.js"
+        ]));
+        assert!(!wanted(&["/eslint.config.js"]));
+        // A `package.json` alone sets no linter up.
+        assert!(!wanted(&["/w/package.json"]));
+        // Outside the workspace: the file's own folder.
+        let outside = Path::new("/dep/x.js");
+        assert!(eslint.wanted(w, outside, &holds(&["/dep/eslint.config.js"])));
+        assert!(!eslint.wanted(w, outside, &holds(&["/eslint.config.js"])));
+        // A server without the rule always runs.
+        let types = server("typescript").unwrap();
+        assert!(types.wanted(w, file, &holds(&[])));
+        assert!(server("rust-analyzer")
+            .unwrap()
+            .wanted(w, file, &holds(&[])));
     }
 
     #[test]

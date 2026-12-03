@@ -238,7 +238,11 @@ impl Client {
         let params = InitializeParams {
             process_id: Some(std::process::id()),
             root_uri: root_uri.clone(),
-            initialization_options: command.init_from_settings().then(|| client.config.clone()),
+            initialization_options: if command.init_from_settings() {
+                Some(client.config.clone())
+            } else {
+                command.init_options()
+            },
             capabilities: client_capabilities(command.rust_analyzer()),
             workspace_folders: root_uri.map(|uri| {
                 vec![WorkspaceFolder {
@@ -264,6 +268,11 @@ impl Client {
             &params,
         ));
         Ok(client)
+    }
+
+    /// The server's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn name(&self) -> &str {
@@ -695,33 +704,54 @@ impl Client {
         }
     }
 
-    /// The settings subtree a `workspace/configuration` item asks for: the
-    /// whole config for the server's own section (or none, or an empty
-    /// one), a further section's tree or the dotted path into it, else the
-    /// dotted path into the server's own.
     fn configuration(&self, section: Option<&str>) -> Value {
-        let Some(section) = section.filter(|s| !s.is_empty()) else {
-            return self.config.clone();
-        };
-        if section == self.section {
-            return self.config.clone();
-        }
-        let further = self.sections.iter().find_map(|(name, tree)| {
-            let rest = section.strip_prefix(name.as_str())?;
-            match rest.strip_prefix('.') {
-                Some(path) => Some((tree, path)),
-                None => rest.is_empty().then_some((tree, "")),
-            }
-        });
-        let (mut at, path) = further.unwrap_or((&self.config, section));
-        for part in path.split('.').filter(|p| !p.is_empty()) {
-            match at.get(part) {
-                Some(v) => at = v,
-                None => return Value::Null,
-            }
-        }
-        at.clone()
+        configuration(&self.config, &self.section, &self.sections, section)
     }
+}
+
+/// The settings subtree a `workspace/configuration` item asks for, of a
+/// server whose own section `own` holds `config` and which has the further
+/// `sections`: the whole config for its own section; for none or an empty
+/// one the same, or every section by its name where there are further
+/// ones (vtsls asks for all of them at once); a further section's tree or
+/// the dotted path into it; else the dotted path into the server's own.
+fn configuration(
+    config: &Value,
+    own: &str,
+    sections: &[(String, Value)],
+    section: Option<&str>,
+) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        if sections.is_empty() {
+            return config.clone();
+        }
+        let mut all = serde_json::Map::new();
+        if !own.is_empty() {
+            all.insert(own.to_string(), config.clone());
+        }
+        for (name, tree) in sections {
+            all.insert(name.clone(), tree.clone());
+        }
+        return Value::Object(all);
+    };
+    if section == own {
+        return config.clone();
+    }
+    let further = sections.iter().find_map(|(name, tree)| {
+        let rest = section.strip_prefix(name.as_str())?;
+        match rest.strip_prefix('.') {
+            Some(path) => Some((tree, path)),
+            None => rest.is_empty().then_some((tree, "")),
+        }
+    });
+    let (mut at, path) = further.unwrap_or((config, section));
+    for part in path.split('.').filter(|p| !p.is_empty()) {
+        match at.get(part) {
+            Some(v) => at = v,
+            None => return Value::Null,
+        }
+    }
+    at.clone()
 }
 
 impl Drop for Client {
@@ -1082,6 +1112,42 @@ mod tests {
             config,
             json!({"completion": {"limit": 20}, "imports": {"prefix": "crate"}})
         );
+    }
+
+    #[test]
+    fn a_configuration_item_gets_the_section_it_names() {
+        let own = json!({"check": {"command": "clippy"}});
+        // One section (rust-analyzer): itself, named or not, and paths into it.
+        let ask = |section| configuration(&own, "rust-analyzer", &[], section);
+        assert_eq!(ask(None), own);
+        assert_eq!(ask(Some("")), own);
+        assert_eq!(ask(Some("rust-analyzer")), own);
+        assert_eq!(ask(Some("check.command")), json!("clippy"));
+        assert_eq!(ask(Some("files")), Value::Null);
+        // Further sections (a TypeScript server): each by its name, a path
+        // into one, and all of them for a request that names none.
+        let vtsls = json!({"autoUseWorkspaceTsdk": true});
+        let typescript =
+            json!({"disableAutomaticTypeAcquisition": true, "format": {"enable": false}});
+        let sections = [
+            ("typescript".to_string(), typescript.clone()),
+            ("javascript".to_string(), json!({})),
+        ];
+        let ask = |section| configuration(&vtsls, "vtsls", &sections, section);
+        assert_eq!(ask(Some("typescript")), typescript);
+        assert_eq!(ask(Some("typescript.format.enable")), json!(false));
+        assert_eq!(ask(Some("javascript")), json!({}));
+        assert_eq!(ask(Some("vtsls")), vtsls);
+        // "typescriptreact" is no path into "typescript".
+        assert_eq!(ask(Some("typescriptreact")), Value::Null);
+        assert_eq!(
+            ask(Some("")),
+            json!({"vtsls": vtsls, "typescript": typescript, "javascript": {}})
+        );
+        // A server whose own section has no name (ESLint) gets its settings.
+        let eslint = json!({"validate": "on"});
+        assert_eq!(configuration(&eslint, "", &[], Some("")), eslint);
+        assert_eq!(configuration(&eslint, "", &[], None), eslint);
     }
 
     #[test]

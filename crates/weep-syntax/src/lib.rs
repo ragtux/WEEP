@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(of("a.tsx"), Some(Language::Tsx));
         assert_eq!(of("a.js"), Some(Language::JavaScript));
         assert_eq!(of("a.jsx"), Some(Language::JavaScript));
-        assert_eq!(Language::Tsx.display_name(), "TypeScript JSX");
+        assert_eq!(Language::Tsx.display_name(), "TypeScript React");
         assert_eq!(Language::JavaScript.line_comment(), Some("// "));
     }
 
