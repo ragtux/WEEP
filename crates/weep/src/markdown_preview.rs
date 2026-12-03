@@ -10,7 +10,12 @@
 //! and painted, each measured as it comes into view and kept until an edit
 //! changes it ([`weep_markdown::changed_blocks`]), so a document of 40,000
 //! lines costs a frame what a short one does; a scroll to a line goes by
-//! block, laid out or not. It follows the editor by
+//! block, laid out or not. The text is parsed (and its code highlighted)
+//! off the main thread when it changed, one parse at a time: when one lands
+//! and the text has changed meanwhile, the next starts on the newest text,
+//! so the editor never waits for the preview and an older parse never
+//! replaces a newer one. Nothing is drawn again unless the text changed or
+//! the preview moved. It follows the editor by
 //! source line: the caret's line while `markdown.preview.scroll.on.editor.
 //! selection` is on (brought into view when it leaves it), and the editor's
 //! top line as it scrolls. A click on a link scrolls the preview (`#anchor`),
@@ -39,7 +44,7 @@ use gpui::{
     canvas, div, img, list, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent,
     Context, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
     FontWeight, Hsla, InteractiveText, ListAlignment, ListOffset, ListState, ObjectFit, Pixels,
-    SharedString, StrikethroughStyle, StyledImage, StyledText, Subscription, TextRun,
+    SharedString, StrikethroughStyle, StyledImage, StyledText, Subscription, Task, TextRun,
     UnderlineStyle, WeakEntity, Window,
 };
 use std::cell::{Cell as StdCell, RefCell};
@@ -47,6 +52,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use weep_markdown::{Align, Block, Image, Inline, Item, Kind, Markdown, Text};
 use weep_settings::Settings;
 use weep_syntax::{Highlighter, Language, Span};
@@ -63,11 +69,14 @@ pub struct MarkdownPreview {
     /// The workspace's folder: images are read from inside it only.
     root: Option<PathBuf>,
     /// The parse of the buffer at `version`.
-    parsed: Rc<Markdown>,
+    parsed: Arc<Markdown>,
     version: Option<u64>,
-    highlighter: Highlighter,
+    /// The parse running off the main thread, which holds the highlighter
+    /// meanwhile.
+    parsing: Option<Task<()>>,
+    highlighter: Option<Highlighter>,
     /// Code blocks' highlights by (language, text), kept across edits.
-    code_spans: Rc<CodeSpans>,
+    code_spans: Arc<CodeSpans>,
     /// The blocks as a virtual list: their measured heights and the scroll
     /// position (a block and the offset into it).
     list: ListState,
@@ -98,7 +107,7 @@ pub struct MarkdownPreview {
 use gpui::Entity;
 
 /// Code blocks' highlights by (language, tab-expanded text).
-type CodeSpans = HashMap<(Language, String), Rc<Vec<Span>>>;
+type CodeSpans = HashMap<(Language, String), Arc<Vec<Span>>>;
 
 /// Images' pixel sizes by file, `None` for one whose header did not read.
 type ImageSizes = RefCell<HashMap<PathBuf, Option<(f32, f32)>>>;
@@ -295,16 +304,17 @@ impl MarkdownPreview {
         let document = editor.read(cx).document.clone();
         let followed = editor.update(cx, |e, cx| (e.cursor_position(cx).row, e.top_row()));
         let watch = vec![
-            cx.observe(&document, |_, _, cx| cx.notify()),
+            cx.observe(&document, |this, _, cx| this.parse(cx)),
             cx.observe(editor, |this, editor, cx| this.follow(&editor, cx)),
         ];
-        MarkdownPreview {
+        let mut preview = MarkdownPreview {
             document,
             root,
-            parsed: Rc::new(Markdown::default()),
+            parsed: Arc::default(),
             version: None,
-            highlighter: Highlighter::new(),
-            code_spans: Rc::default(),
+            parsing: None,
+            highlighter: None,
+            code_spans: Arc::default(),
             list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             goal: None,
             spacing: (px(0.), px(0.)),
@@ -315,38 +325,51 @@ impl MarkdownPreview {
             image_sizes: Rc::default(),
             anchored: None,
             _watch: watch,
-        }
+        };
+        preview.parse(cx);
+        preview
     }
 
-    /// Parses the buffer again when it changed, and highlights new code.
-    fn refresh(&mut self, cx: &App) {
+    /// Parses the buffer again off the main thread when it changed since the
+    /// last parse, and highlights the code that is new. One parse runs at a
+    /// time; when it lands it asks again, so the newest text is the next.
+    fn parse(&mut self, cx: &mut Context<Self>) {
         let buffer = &self.document.read(cx).buffer;
-        if self.version == Some(buffer.version()) {
+        let version = buffer.version();
+        if self.parsing.is_some() || self.version == Some(version) {
             return;
         }
-        self.version = Some(buffer.version());
-        let parsed = weep_markdown::parse(&buffer.text());
-        let mut code = Vec::new();
-        collect_code(&parsed.blocks, &mut code);
-        let mut spans = HashMap::new();
-        for (lang, text) in code {
-            let key = (lang, text);
-            let s =
-                self.code_spans.get(&key).cloned().unwrap_or_else(|| {
-                    Rc::new(self.highlighter.highlight(key.0, key.1.as_bytes()))
-                });
-            spans.insert(key, s);
-        }
-        // Only the code still in the document stays cached.
-        self.code_spans = Rc::new(spans);
-        let old = std::mem::replace(&mut self.parsed, Rc::new(parsed));
-        self.apply_change(&old);
+        // A rope's clone shares its text: the string is made off the thread.
+        let rope = buffer.rope().clone();
+        let old = self.parsed.clone();
+        let cache = self.code_spans.clone();
+        let mut highlighter = self.highlighter.take().unwrap_or_default();
+        let work = cx.background_spawn(async move {
+            let parsed = weep_markdown::parse(&rope.to_string());
+            let spans = highlight_code(&parsed.blocks, &cache, &mut highlighter);
+            let change = weep_markdown::changed_blocks(&old.blocks, &parsed.blocks);
+            (parsed, spans, change, highlighter)
+        });
+        self.parsing = Some(cx.spawn(async move |this, cx| {
+            let (parsed, spans, change, highlighter) = work.await;
+            this.update(cx, |this, cx| {
+                this.parsing = None;
+                this.highlighter = Some(highlighter);
+                this.version = Some(version);
+                this.code_spans = Arc::new(spans);
+                this.parsed = Arc::new(parsed);
+                this.apply_change(change);
+                cx.notify();
+                this.parse(cx);
+            })
+            .ok();
+        }));
     }
 
-    /// Tells the list which blocks the new parse changed: the heights of the
-    /// others stay measured, and the scroll stays where it was.
-    fn apply_change(&mut self, old: &Markdown) {
-        let (range, count) = weep_markdown::changed_blocks(&old.blocks, &self.parsed.blocks);
+    /// Tells the list which blocks the new parse changed (`changed_blocks`
+    /// of the last parse's and the new): the heights of the others stay
+    /// measured, and the scroll stays where it was.
+    fn apply_change(&mut self, (range, count): (Range<usize>, usize)) {
         if range.is_empty() && count == 0 {
             return;
         }
@@ -398,13 +421,19 @@ impl MarkdownPreview {
         let by_caret = self
             .settings(cx)
             .markdown_preview_scroll_on_editor_selection();
-        if caret != self.followed.0 && by_caret {
-            self.scroll_to_line(caret, true);
+        // The editor notifies on every blink of its caret: the preview is
+        // drawn again only when it moved.
+        let moved = if caret != self.followed.0 && by_caret {
+            self.scroll_to_line(caret, true)
         } else if top != self.followed.1 {
-            self.scroll_to_line(top, false);
-        }
+            self.scroll_to_line(top, false)
+        } else {
+            false
+        };
         self.followed = (caret, top);
-        cx.notify();
+        if moved {
+            cx.notify();
+        }
     }
 
     /// A link's `#anchor` in this file: its heading's `line` at the top,
@@ -503,6 +532,23 @@ impl MarkdownPreview {
     }
 }
 
+/// The highlights of every code block in `blocks` the highlighter has a
+/// grammar for, at any depth: from `cache` when the block was there before,
+/// else highlighted now. Only the code still in the document is kept.
+fn highlight_code(blocks: &[Block], cache: &CodeSpans, highlighter: &mut Highlighter) -> CodeSpans {
+    let mut code = Vec::new();
+    collect_code(blocks, &mut code);
+    code.into_iter()
+        .map(|key| {
+            let spans = cache
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(highlighter.highlight(key.0, key.1.as_bytes())));
+            (key, spans)
+        })
+        .collect()
+}
+
 /// The (language, tab-expanded text) of every code block the highlighter
 /// has a grammar for, at any depth.
 fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
@@ -526,7 +572,6 @@ fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
 
 impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh(cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let (code_size, code_line) = m.editor_text(self.settings(cx));

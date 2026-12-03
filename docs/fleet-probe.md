@@ -4423,3 +4423,59 @@ offset to whole rows.
 
 The rest of the idle 21-23 % is the caret's blink drawn through Mesa's software Vulkan at 2560 x
 1600, as with `short.md`: the same with no preview.
+
+**Fixed: the preview parses off the main thread, and only when the text changed.** It parsed
+in its render (36 ms for 40,000 lines, plus the code blocks' highlighting the first time) and
+asked for a frame on every notification of the editor's, the caret's blink included. Now the
+document's change starts a parse in the background (the rope shared, made a string there), with
+the code highlighted there too and the changed range worked out there; one parse runs at a
+time, and when it lands and the text has changed meanwhile the next starts on the newest text,
+so an older parse never replaces a newer one and the editor never waits. No debounce: a parse
+lasts as long as a debounce would. The preview asks for a frame only when a parse lands or it
+scrolled (following the caret or the editor's top row). Typing shows in the preview on the
+frame after the parse lands (40 ms here). A link's `#anchor` to another file still parses that
+file once on the main thread to find the heading's line (36 ms for 40,000 lines, once per click).
+
+After both fixes, the same driver (frames are the window's, the editor's included):
+
+| | 1,000 lines | 10,000 lines | 40,000 lines | 40,000, preview hidden |
+|---|---|---|---|---|
+| frame, idle (before) | 2.3 ms (92 ms) | 3.8 ms (1.33 s) | 10.0 ms (4.9 s) | 9.8 ms |
+| CPU, idle 10 s (before) | 24 % (30 %) | 22 % (111 %) | 22 % (113 %) | 22 % |
+| tab switch to the file | 22-24 ms | 23-25 ms | 27-31 ms | 30-32 ms |
+| wheel, frames of | 2.7 ms | 5.0 ms | 11.8 ms (preview), 10.8 (editor) | 11.5 ms |
+| a key typed: frame | 30 ms | 300 ms | 1.17 s | 1.17 s |
+
+Goto on the 40,000-line file: the panel's first frame 73 ms, Enter onto another file 14 ms (2 s
+and more before). The find bar: typing `section` gave frames of 31 ms on average, 147 ms at
+most (the search over the whole text per key). The problems widget: the parser's problems are
+computed once per edit, under 2 ms here.
+
+**Left: a key typed into a long Markdown file waits for the editor, not the preview.** The
+1.17 s per key is the same with the preview hidden and grows with the file (30 ms at 1,000
+lines, 300 ms at 10,000); a `.txt` copy of the same file types in 7 ms. Timed in the probe
+build: `Document::syntax` parses the whole text again from scratch (518 ms; weep-syntax's
+incremental `reparse_edited` is there but unused), the folds read the new tree (34 ms),
+`Document::syntax_spans` highlights the whole text again, tree-sitter-highlight parsing it a
+second time with the inline grammar injected (607 ms), and the display map rebuilds every row's
+wrap (48 ms; Markdown always wraps). Older than the preview, and the same for any grammar on a
+long file. What it takes: an incremental reparse (an `InputEdit` from the old and new text's
+common head and tail), highlights of the rows in view from that tree (or the whole text
+highlighted off the main thread, the last spans moved through the edits meanwhile, as the
+semantic tokens already are), and the map rewrapping only the rows an edit touched. Not done
+here: each touches every feature that reads the tree or the spans.
+
+**Idle CPU** stays at 21-24 % with or without a preview, with a 3-line file too, and with
+`editor.caretBlinkingEnabled` false: WEEP draws a frame about once a second with nothing
+happening (10 frames in 10 s in every run), each presented through software Vulkan at 2560 x
+1600. Its cause is not the preview's and was not chased.
+
+Tested: `a_long_document_parses_in_time` (40,000 generated lines within 5 s in a test build;
+about 35 ms in a release build) and `changed_blocks_keep_what_an_edit_left` (nine edits, from a
+letter typed to a fence left open: the old blocks with the range replaced are the new parse's).
+Measured by hand only: everything gpui does (frames, the list, the background parse). Seen on
+the screen (both skins): the preview at the file's top and following the caret to the end and
+to line 20,001 (revealed a third of the way down), `[to part 40](#part-40)` scrolling to a
+heading 29,000 lines down that was never laid out, Alt+P hiding and showing, a typed `ZZZ` in
+the preview's heading, the tui skin's rows on the grid after a jump to line 29,120. The other
+layouts, a split and a second window go through the same code and were not walked again.
