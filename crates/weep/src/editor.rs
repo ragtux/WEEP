@@ -1190,6 +1190,10 @@ pub fn bind_keys(cx: &mut App) {
 impl EditorView {
     pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
         let cursor = Cursor::new(&document.read(cx).buffer);
+        // A shown document parses off the main thread from the start, so
+        // nothing drawn with the first frame (the crumbs, the folds) parses
+        // a long file on it.
+        document.update(cx, |doc, cx| doc.schedule_parse(cx));
         // Any view's edit repaints this one, and tells the workspace.
         cx.subscribe(&document, |_, _doc, event: &DocumentEvent, cx| {
             match event {

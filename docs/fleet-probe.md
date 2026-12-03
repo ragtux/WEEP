@@ -4463,12 +4463,15 @@ long file. What it takes: an incremental reparse (an `InputEdit` from the old an
 common head and tail), highlights of the rows in view from that tree (or the whole text
 highlighted off the main thread, the last spans moved through the edits meanwhile, as the
 semantic tokens already are), and the map rewrapping only the rows an edit touched. Not done
-here: each touches every feature that reads the tree or the spans.
+here: each touches every feature that reads the tree or the spans. *Settled by editor-perf
+(below): an incremental reparse off the main thread, the rows in view highlighted from the
+tree, the rewrap of the rows an edit touched.*
 
 **Idle CPU** stays at 21-24 % with or without a preview, with a 3-line file too, and with
 `editor.caretBlinkingEnabled` false: WEEP draws a frame about once a second with nothing
 happening (10 frames in 10 s in every run), each presented through software Vulkan at 2560 x
-1600. Its cause is not the preview's and was not chased.
+1600. Its cause is not the preview's and was not chased. *Settled by editor-perf (below): the
+settings poll took the settings global mutably every second.*
 
 Tested: `a_long_document_parses_in_time` (40,000 generated lines within 5 s in a test build;
 about 35 ms in a release build) and `changed_blocks_keep_what_an_edit_left` (nine edits, from a
@@ -4692,3 +4695,37 @@ Left: painting those 30,000 marks, a quad each, still takes 30-45 ms a frame thr
 Vulkan while such a query is open. Merging marks into fewer quads changes the pixels where
 their blended edges meet in one pixel row, so it was not done; Fleet's own cap on marks, if it
 has one, was not probed.
+
+### Opening a long file, and where the lane ends
+
+The first frame of a 40,000-line file parsed it on the main thread even after the parse moved
+off it: the crumbs asked for the folds before the editor's first prepaint started the
+background parse. A view now starts its document's parse when it is made. First frame after
+opening (release, probe build): Markdown 555 → 65 ms (41 of them the first wrap of every row),
+Rust 235 → 27 ms, JSON 82 ms and TOML 155 ms before; the colours and folds come with the parse,
+0.1-0.5 s later.
+
+**After every step** (40,000 lines, rust-analyzer hidden, three keys at 1:1; ms):
+
+| | frame a key before | frame a key now | key to frame now | idle CPU before / now |
+|---|---|---|---|---|
+| Markdown | 986-1,007 | 7.6-12 | 8-14 | 21-27 % / 0 % |
+| Rust | 497-516 | 9.0-9.7 | 10.4-11.2 | 19-22 % / 0 % |
+| JSON | 160-168 | 7.4-7.8 | 8.6-8.9 | 19-23 % / 0 % |
+| TOML | 282-292 | 13.6-14.7 | 14.9-16.1 | 22-23 % / 0 % |
+| Rust, rust-analyzer on | 548-579 | 10-12 | 15-21 | 25 % / 0 % |
+
+Targets: a key's frame under 16 ms without Smart Mode in every grammar (TOML's key to frame
+at 16.1 ms once: its 28,572 symbols' crumbs are worked out per key, 2-3 ms); Smart Mode's answers
+no longer hold a frame (each under 2 ms on the main thread); no frame and no CPU while nothing
+changes. **Shots**: a screen of each grammar (a 1,000-line file) in the Fleet skin, the tui
+skin and the light theme, then the caret four rows down, a typed quote (auto-paired, with its
+syntax error) and its undo, 48 shots taken with the build before the lane (`0049460`) and with
+the last: identical to the pixel; the find bar's six shots too.
+
+**Left**, besides the find marks' painting above: Markdown's parse costs 270 ms of a
+background thread per edit (its block scanner), so a structure typed (a fence opened, a heading
+made) recolours and refolds that much later; tree-sitter's changed ranges would let the
+background recompute fewer folds but nothing on the main thread waits for them. The first wrap
+of a long soft-wrapped file is whole (41 ms); several carets far apart rewrap everything between
+them. A long file's Fleet was not timed: the lane's measuring is WEEP's own.
