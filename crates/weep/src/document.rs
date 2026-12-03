@@ -22,12 +22,12 @@ use crate::annotations::{
 };
 use crate::breakpoints::{BreakpointStore, Removed, Tracked};
 use crate::run_icons::{Generated, RunIcons};
-use gpui::{Context, EventEmitter};
+use gpui::{AppContext, Context, EventEmitter, Task};
 use std::ops::Range;
 use std::path::PathBuf;
 use weep_lsp::inlay::{Hint, Side};
 use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
-use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, SyntaxTree};
+use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
 use weep_text::{Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Indent, Piece};
 
 #[derive(Clone, Debug)]
@@ -97,19 +97,37 @@ pub struct Document {
     /// The `.editorconfig` values for the path, read when the file opened.
     pub editorconfig: EditorConfig,
     highlighter: Highlighter,
-    /// The tree-sitter spans for `spans_version`.
     /// The merged spans (syntax under semantic) of the bytes last asked
     /// for (the rows a view painted), for `spans_key`: the buffer version,
-    /// the semantic tokens' generation and the byte ranges.
+    /// the tree's generation, the semantic tokens' and the byte ranges.
     spans: Vec<Span>,
-    spans_key: Option<(u64, u64, Vec<Range<usize>>)>,
+    spans_key: Option<(u64, u64, u64, Vec<Range<usize>>)>,
+    /// The syntax tree, parsed from the text of version `tree_version` and
+    /// told the edits since, up to version `tree_edited`; `tree_generation`
+    /// counts the trees put in its place.
     tree: Option<SyntaxTree>,
     tree_version: Option<u64>,
+    tree_edited: Option<u64>,
+    tree_generation: u64,
+    /// What the newest parse found: folds, syntax errors and symbols, for
+    /// the version it parsed.
+    analysis: Option<Analysis>,
+    /// A parse running off the main thread (`schedule_parse`).
+    parsing: Option<Task<()>>,
+    /// A context has started a parse in the background: what the parse
+    /// finds is then shown as last found, moved through the edits since,
+    /// and never waited for on the main thread.
+    background: bool,
+    /// The analysis's folds moved to the current text, for the buffer
+    /// version and the analysis's version.
     folds: Vec<Fold>,
-    folds_version: Option<u64>,
-    /// The parser's syntax errors (M6), as char ranges with a message, per version.
+    folds_version: Option<(u64, u64)>,
+    /// The parser's syntax errors (M6), as char ranges with a message, the same way.
     syntax_problems: Vec<Problem>,
-    syntax_problems_version: Option<u64>,
+    syntax_problems_version: Option<(u64, u64)>,
+    /// The file's symbols (Goto's, the crumbs'), the same way.
+    symbols: Vec<Symbol>,
+    symbols_version: Option<(u64, u64)>,
     /// The server's diagnostics (M7), for the version they were received
     /// at; `None` while no server has published for this file.
     diagnostics: Option<(u64, Vec<Problem>)>,
@@ -194,10 +212,17 @@ impl Document {
             spans_key: None,
             tree: None,
             tree_version: None,
+            tree_edited: None,
+            tree_generation: 0,
+            analysis: None,
+            parsing: None,
+            background: false,
             folds: Vec::new(),
             folds_version: None,
             syntax_problems: Vec::new(),
             syntax_problems_version: None,
+            symbols: Vec::new(),
+            symbols_version: None,
             diagnostics: None,
             semantic: None,
             semantic_generation: 0,
@@ -395,9 +420,16 @@ impl Document {
         self.spans_key = None;
         self.tree = None;
         self.tree_version = None;
+        self.tree_edited = None;
+        self.tree_generation += 1;
+        self.analysis = None;
+        self.parsing = None;
+        self.folds.clear();
         self.folds_version = None;
         self.syntax_problems.clear();
         self.syntax_problems_version = None;
+        self.symbols.clear();
+        self.symbols_version = None;
         self.diagnostics = None;
         self.semantic = None;
         self.code_vision = None;
@@ -451,6 +483,7 @@ impl Document {
         );
         f(&mut self.buffer);
         if self.buffer.version() != before {
+            self.schedule_parse(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
@@ -530,7 +563,7 @@ impl Document {
     /// when the bytes painted hold it, else the tree's (with the server's
     /// token over it when that is of this text).
     pub fn attribute_at(&self, byte: usize) -> Option<&'static str> {
-        if let Some((_, _, ranges)) = &self.spans_key {
+        if let Some((_, _, _, ranges)) = &self.spans_key {
             if ranges.iter().any(|r| r.contains(&byte)) {
                 return attribute_at(&self.spans, byte);
             }
@@ -548,7 +581,7 @@ impl Document {
         let tree = self
             .tree
             .as_ref()
-            .filter(|_| self.tree_version == Some(version))?;
+            .filter(|_| self.tree_edited == Some(version))?;
         let spans = self
             .highlighter
             .highlight_tree(tree, self.buffer.rope(), byte..byte + 1);
@@ -562,9 +595,10 @@ impl Document {
     /// the text, the tokens or the ranges change.
     pub fn spans_in(&mut self, ranges: &[Range<usize>]) -> &[Span] {
         let fresh = match &self.spans_key {
-            Some((version, generation, kept)) => {
+            Some((version, tree, semantic, kept)) => {
                 *version == self.buffer.version()
-                    && *generation == self.semantic_generation
+                    && *tree == self.tree_generation
+                    && *semantic == self.semantic_generation
                     && kept.as_slice() == ranges
             }
             None => false,
@@ -577,6 +611,7 @@ impl Document {
             self.spans = spans;
             self.spans_key = Some((
                 self.buffer.version(),
+                self.tree_generation,
                 self.semantic_generation,
                 ranges.to_vec(),
             ));
@@ -588,7 +623,7 @@ impl Document {
     /// away from the rows in view).
     pub fn spans_of(&mut self, range: Range<usize>) -> Vec<Span> {
         self.catch_up_semantic();
-        self.syntax();
+        self.edited_tree();
         let syntax = match &self.tree {
             Some(tree) => self
                 .highlighter
@@ -622,41 +657,205 @@ impl Document {
             .collect()
     }
 
-    /// The syntax tree for the current text (none for plain text).
+    /// The syntax tree of the current text (none for plain text), parsed
+    /// now if the last parse was of an older text: for what edits the text
+    /// by the tree or reads it for an action (`complete-statement`, a fold
+    /// made, expand and shrink).
     pub fn syntax(&mut self) -> Option<&SyntaxTree> {
         let version = self.buffer.version();
+        let Some(language) = self.language else {
+            self.tree = None;
+            return None;
+        };
         if self.tree_version != Some(version) {
-            let rope = self.buffer.rope();
-            // The edits since the tree's text, when the log still has them:
-            // the tree is told each and parsed again from itself.
-            let edits = self
-                .tree_version
-                .and_then(|v| self.buffer.byte_edits_since(v));
-            match (&mut self.tree, self.language, edits) {
-                (Some(tree), Some(lang), Some(edits)) if tree.language() == lang => {
-                    for e in &edits {
-                        tree.edit(&input_edit(e));
-                    }
-                    tree.reparse_source(rope);
-                }
-                (slot, Some(lang), _) => *slot = SyntaxTree::parse_source(lang, rope),
-                (slot, None, _) => *slot = None,
+            let reuse = self.tree.as_ref().is_some_and(|t| t.language() == language)
+                && self.tell_tree_edits();
+            match &mut self.tree {
+                Some(tree) if reuse => tree.reparse_source(self.buffer.rope()),
+                slot => *slot = SyntaxTree::parse_source(language, self.buffer.rope()),
             }
             self.tree_version = Some(version);
+            self.tree_edited = Some(version);
+            self.tree_generation += 1;
         }
         self.tree.as_ref()
+    }
+
+    /// The tree for drawing: the last one parsed, told the edits since, so
+    /// its places are the current text's though a parse of it may still be
+    /// running (`schedule_parse`); its colours then lag that parse. Parsed
+    /// now when no parse runs in the background (a document no view drew).
+    pub fn edited_tree(&mut self) -> Option<&SyntaxTree> {
+        if !self.background {
+            return self.syntax();
+        }
+        if self.tree.is_some() && !self.tell_tree_edits() {
+            // The log no longer reaches back to it: the next parse is whole.
+            self.tree = None;
+            self.tree_version = None;
+            self.tree_edited = None;
+            self.tree_generation += 1;
+        }
+        self.tree.as_ref()
+    }
+
+    /// Tells the tree the edits since `tree_edited`; false when the log no
+    /// longer has them (or there is no tree).
+    fn tell_tree_edits(&mut self) -> bool {
+        let version = self.buffer.version();
+        if self.tree_edited == Some(version) {
+            return self.tree.is_some();
+        }
+        let edits = self
+            .tree_edited
+            .and_then(|v| self.buffer.byte_edits_since(v));
+        match (&mut self.tree, edits) {
+            (Some(tree), Some(edits)) => {
+                for e in &edits {
+                    tree.edit(&input_edit(e));
+                }
+                self.tree_edited = Some(version);
+                self.tree_generation += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Parses the current text off the main thread when the last analysis
+    /// is of an older one, from the tree told the edits since. One parse
+    /// runs at a time; when it lands it asks again, so the newest text is
+    /// the next. From the first call on, the folds, the syntax errors and
+    /// the symbols shown are the last parse's, moved through the edits.
+    pub fn schedule_parse(&mut self, cx: &mut Context<Self>) {
+        self.background = true;
+        let Some(language) = self.language else {
+            return;
+        };
+        let version = self.buffer.version();
+        if self.parsing.is_some() || self.analysis.as_ref().is_some_and(|a| a.version == version) {
+            return;
+        }
+        let base = if self.tree.as_ref().is_some_and(|t| t.language() == language)
+            && self.tell_tree_edits()
+        {
+            self.tree.as_ref().and_then(SyntaxTree::fork)
+        } else {
+            None
+        };
+        // A rope's clone shares its text.
+        let rope = self.buffer.rope().clone();
+        let work = cx.background_spawn(async move {
+            let tree = match base {
+                Some(mut tree) => {
+                    tree.reparse_source(&rope);
+                    Some(tree)
+                }
+                None => SyntaxTree::parse_source(language, &rope),
+            }?;
+            let analysis = Analysis::of(&tree, &rope.to_string(), version);
+            Some((tree, analysis))
+        });
+        self.parsing = Some(cx.spawn(async move |this, cx| {
+            let parsed = work.await;
+            this.update(cx, |doc, cx| {
+                doc.parsing = None;
+                if let Some((tree, analysis)) = parsed {
+                    if doc.land(tree, analysis) {
+                        cx.notify();
+                    }
+                }
+                doc.schedule_parse(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// A parse came back: its tree replaces an older one, its findings
+    /// older ones. Whether anything changed.
+    fn land(&mut self, tree: SyntaxTree, analysis: Analysis) -> bool {
+        if self.language != Some(tree.language()) {
+            return false;
+        }
+        let version = analysis.version;
+        let mut changed = false;
+        if self.tree_version.is_none_or(|v| v < version) {
+            self.tree = Some(tree);
+            self.tree_version = Some(version);
+            self.tree_edited = Some(version);
+            self.tree_generation += 1;
+            changed = true;
+        }
+        if self.analysis.as_ref().is_none_or(|a| a.version < version) {
+            self.analysis = Some(analysis);
+            changed = true;
+        }
+        changed
+    }
+
+    /// The analysis of the current text, made now if the last is older.
+    fn analyse_now(&mut self) {
+        let version = self.buffer.version();
+        if self.analysis.as_ref().is_some_and(|a| a.version == version) {
+            return;
+        }
+        self.syntax();
+        if let Some(tree) = &self.tree {
+            self.analysis = Some(Analysis::of(tree, &self.buffer.text(), version));
+        } else {
+            self.analysis = None;
+        }
+    }
+
+    /// The analysis to show and the edits since it, `None` when there is
+    /// none or the log no longer reaches back to it. Made now when no
+    /// parse runs in the background.
+    fn shown_analysis(&mut self) -> Option<(&Analysis, Vec<ByteEdit>)> {
+        if !self.background {
+            self.analyse_now();
+        }
+        let analysis = self.analysis.as_ref()?;
+        let edits = self.buffer.byte_edits_since(analysis.version)?;
+        Some((analysis, edits))
+    }
+
+    /// The key of what is shown now: the buffer's version and the
+    /// analysis's.
+    fn shown_key(&self) -> (u64, u64) {
+        (
+            self.buffer.version(),
+            self.analysis.as_ref().map_or(u64::MAX, |a| a.version),
+        )
     }
 
     /// The parser's syntax errors of the current text
     /// (`editor.markupWithoutSmartMode`): tree-sitter's `ERROR` and `MISSING`
     /// nodes, as char ranges in document order with a message each.
     fn syntax_problems(&mut self) -> &[Problem] {
-        let version = self.buffer.version();
-        if self.syntax_problems_version != Some(version) {
-            let found: Vec<weep_syntax::SyntaxProblem> = self
-                .syntax()
-                .map(|tree| tree.problems())
-                .unwrap_or_default();
+        if !self.background {
+            self.analyse_now();
+        }
+        let key = self.shown_key();
+        if self.syntax_problems_version != Some(key) {
+            let found: Vec<weep_syntax::SyntaxProblem> = match self.shown_analysis() {
+                Some((analysis, edits)) => analysis
+                    .problems
+                    .iter()
+                    .map(|p| weep_syntax::SyntaxProblem {
+                        range: {
+                            let start = moved(p.range.start, &edits, Bias::After);
+                            let end = if p.range.is_empty() {
+                                start
+                            } else {
+                                moved(p.range.end, &edits, Bias::Before)
+                            };
+                            start..end.max(start)
+                        },
+                        message: p.message.clone(),
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             let buffer = &self.buffer;
             self.syntax_problems = found
                 .into_iter()
@@ -669,9 +868,40 @@ impl Document {
                     diagnostic: None,
                 })
                 .collect();
-            self.syntax_problems_version = Some(version);
+            self.syntax_problems_version = Some(key);
         }
         &self.syntax_problems
+    }
+
+    /// The file's symbols, as the last parse found them, moved to the
+    /// current text (for the crumbs and Goto; parsed now when no parse runs
+    /// in the background).
+    pub fn symbols(&mut self) -> &[Symbol] {
+        if !self.background {
+            self.analyse_now();
+        }
+        let key = self.shown_key();
+        if self.symbols_version != Some(key) {
+            let symbols = match self.shown_analysis() {
+                Some((analysis, edits)) => analysis
+                    .symbols
+                    .iter()
+                    .map(|s| Symbol {
+                        range: moved(s.range.start, &edits, Bias::After)
+                            ..moved(s.range.end, &edits, Bias::Before),
+                        start: moved(s.start, &edits, Bias::After),
+                        ..s.clone()
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            self.symbols = symbols;
+            for s in &mut self.symbols {
+                s.row = self.buffer.byte_to_row(s.start);
+            }
+            self.symbols_version = Some(key);
+        }
+        &self.symbols
     }
 
     /// The problems the editor shows: the server's diagnostics once it has
@@ -1006,30 +1236,106 @@ impl Document {
     }
 
     /// The foldable regions of the current text, from the syntax tree, on
-    /// the editor's rows. One starts where its hidden text does, as a
-    /// closed fold moved by an edit does (`DisplayMap::move_folds`), unless
-    /// an LF comes before that text: then where the tree starts it.
+    /// the editor's rows: those the last parse found, moved through the
+    /// edits since (it may lag the text while a parse runs in the
+    /// background). One starts where its hidden text does, as a closed
+    /// fold moved by an edit does (`DisplayMap::move_folds`), unless an LF
+    /// comes before that text: then where the tree starts it.
     pub fn folds(&mut self) -> &[Fold] {
-        let version = self.buffer.version();
-        if self.folds_version != Some(version) {
-            let text = self.buffer.text();
-            self.folds = match self.syntax() {
-                Some(tree) => tree.folds(&text),
+        if !self.background {
+            self.analyse_now();
+        }
+        let key = self.shown_key();
+        if self.folds_version != Some(key) {
+            let mut folds: Vec<Fold> = match self.shown_analysis() {
+                Some((analysis, edits)) => analysis
+                    .folds
+                    .iter()
+                    .map(|f| {
+                        // The node's start and the closer go after text
+                        // typed at them; the opener's end before.
+                        let inner = moved(f.inner.start, &edits, Bias::Before)
+                            ..moved(f.inner.end, &edits, Bias::After);
+                        let ends = moved(f.ends.start, &edits, Bias::After)
+                            ..moved(f.ends.end, &edits, Bias::After);
+                        Fold {
+                            inner,
+                            ends,
+                            ..f.clone()
+                        }
+                    })
+                    .filter(|f| f.ends.start <= f.inner.start && f.inner.start <= f.inner.end)
+                    .collect(),
                 None => Vec::new(),
             };
-            for fold in &mut self.folds {
-                let head = text.get(fold.ends.start..fold.inner.start);
-                let start = match head {
-                    Some(head) if !head.contains('\n') => fold.inner.start,
-                    _ => fold.ends.start,
+            let rope = self.buffer.rope();
+            for fold in &mut folds {
+                let head = rope.byte_slice(fold.ends.start..fold.inner.start);
+                let start = if head.chars().any(|c| c == '\n') {
+                    fold.ends.start
+                } else {
+                    fold.inner.start
                 };
                 fold.start_row = self.buffer.byte_to_row(start);
                 fold.end_row = self.buffer.byte_to_row(fold.ends.end);
             }
-            self.folds_version = Some(version);
+            self.folds = folds;
+            self.folds_version = Some(key);
         }
         &self.folds
     }
+
+    /// The foldable regions of the current text, parsed now if the last
+    /// parse is older: for a fold made or `collapse-folding`, which must
+    /// hide the text the tree says.
+    pub fn exact_folds(&mut self) -> &[Fold] {
+        self.analyse_now();
+        self.folds()
+    }
+}
+
+/// Which side of text put in at a place the place keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bias {
+    Before,
+    After,
+}
+
+/// What a parse found in the text of `version`: in bytes of that text.
+struct Analysis {
+    version: u64,
+    folds: Vec<Fold>,
+    problems: Vec<weep_syntax::SyntaxProblem>,
+    symbols: Vec<Symbol>,
+}
+
+impl Analysis {
+    fn of(tree: &SyntaxTree, text: &str, version: u64) -> Analysis {
+        Analysis {
+            version,
+            folds: tree.folds(text),
+            problems: tree.problems(),
+            symbols: tree.symbols(text),
+        }
+    }
+}
+
+/// Where `byte` of an older text is after `edits`: a place inside a
+/// replaced stretch goes to its end, and text put in at the place goes
+/// before it when it is `After` (where a node or a stretch starts) and
+/// after it when `Before` (where one ends).
+fn moved(byte: usize, edits: &[ByteEdit], side: Bias) -> usize {
+    edits.iter().fold(byte, |b, e| {
+        if b == e.start_byte && e.old_end_byte == b && side == Bias::After {
+            e.new_end_byte
+        } else if b <= e.start_byte {
+            b
+        } else if b >= e.old_end_byte {
+            b - e.old_end_byte + e.new_end_byte
+        } else {
+            e.new_end_byte
+        }
+    })
 }
 
 /// A buffer edit as tree-sitter is told it.
@@ -1623,5 +1929,113 @@ mod tests {
                 assert_eq!(tree.problems(), fresh.problems(), "{path} step {step}");
             }
         }
+    }
+
+    /// A document whose parses run in the background, as a drawn one's do,
+    /// and what such a parse brings back for its text.
+    fn parsed_in_background(doc: &mut Document) -> (SyntaxTree, Analysis) {
+        doc.background = true;
+        let tree = SyntaxTree::parse(doc.language.unwrap(), &doc.buffer.text()).unwrap();
+        let analysis = Analysis::of(&tree, &doc.buffer.text(), doc.buffer.version());
+        (tree, analysis)
+    }
+
+    #[test]
+    fn a_late_parse_is_shown_moved_through_the_edits_since() {
+        let settings = Settings::parse("{}").unwrap();
+        let text = "fn a() {\n    x(\n    );\n}\n";
+        let mut doc = Document::new(Some(PathBuf::from("a.rs")), text, &settings);
+        let (tree, analysis) = parsed_in_background(&mut doc);
+        // Nothing has landed yet: nothing to show, and no parse on this thread.
+        assert!(doc.folds().is_empty());
+        assert!(doc.edited_tree().is_none());
+        // Two rows typed above before the parse lands.
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "// é\n");
+        cursor.insert(&mut doc.buffer, "\n");
+        assert!(doc.land(tree, analysis));
+        let shown: Vec<(usize, usize)> = doc
+            .folds()
+            .iter()
+            .map(|f| (f.start_row, f.end_row))
+            .collect();
+        assert_eq!(shown, [(2, 5), (3, 4)]);
+        // The tree was told the edits: its places are the current text's.
+        let text = doc.buffer.text();
+        let at = text.find("x(").unwrap();
+        let tree = doc.edited_tree().unwrap();
+        assert_eq!(
+            tree.matching_bracket(at + 1),
+            Some((at + 1, text.find(");").unwrap()))
+        );
+        // An edit that changes the structure shows only once parsed; what
+        // acts on the folds parses now.
+        let end = doc.buffer.len_chars();
+        cursor.set_cursor(&doc.buffer, end);
+        cursor.insert(&mut doc.buffer, "fn b() {\n}\n");
+        assert_eq!(doc.folds().len(), 2);
+        assert_eq!(doc.exact_folds().len(), 3);
+        // A parse of an older text, landing late, changes nothing.
+        let (old_tree, mut old) = parsed_in_background(&mut doc);
+        old.version = 1;
+        assert!(!doc.land(old_tree, old));
+        assert_eq!(doc.folds().len(), 3);
+        let fresh = SyntaxTree::parse(Language::Rust, &doc.buffer.text()).unwrap();
+        assert_eq!(
+            doc.syntax().unwrap().tree().root_node().to_sexp(),
+            fresh.tree().root_node().to_sexp()
+        );
+    }
+
+    #[test]
+    fn late_problems_and_symbols_move_with_the_text() {
+        let settings = Settings::parse("{}").unwrap();
+        let mut doc = Document::new(
+            Some(PathBuf::from("a.rs")),
+            "fn a() {\n    let x = 1\n}\nfn b() {}\n",
+            &settings,
+        );
+        let (tree, analysis) = parsed_in_background(&mut doc);
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.insert(&mut doc.buffer, "// 日本\n");
+        doc.land(tree, analysis);
+        let fresh = Document::new(Some(PathBuf::from("a.rs")), &doc.buffer.text(), &settings)
+            .problems(true)
+            .to_vec();
+        assert_eq!(doc.problems(true), fresh.as_slice());
+        let names: Vec<(String, usize)> = doc
+            .symbols()
+            .iter()
+            .map(|s| (s.name.clone(), s.row))
+            .collect();
+        assert_eq!(names, [("a".to_string(), 1), ("b".to_string(), 4)]);
+        let b = doc.symbols()[1].range.clone();
+        assert_eq!(&doc.buffer.text()[b], "b");
+    }
+
+    #[test]
+    fn a_place_moves_through_byte_edits() {
+        let e = |start: usize, old_end: usize, new_end: usize| ByteEdit {
+            version: 1,
+            start_byte: start,
+            old_end_byte: old_end,
+            new_end_byte: new_end,
+            start: BytePoint::default(),
+            old_end: BytePoint::default(),
+            new_end: BytePoint::default(),
+        };
+        // Before, at, inside and after a replacement of 2..5 by 3 bytes.
+        let edits = [e(2, 5, 5)];
+        assert_eq!(
+            [0, 2, 3, 5, 9].map(|b| moved(b, &edits, Bias::After)),
+            [0, 2, 5, 5, 9]
+        );
+        // An insertion then a deletion before the place.
+        let edits = [e(0, 0, 4), e(1, 3, 1)];
+        assert_eq!(moved(6, &edits, Bias::Before), 8);
+        // Text put in at the place: before a start, after an end.
+        let edits = [e(3, 3, 5)];
+        assert_eq!(moved(3, &edits, Bias::After), 5);
+        assert_eq!(moved(3, &edits, Bias::Before), 3);
     }
 }

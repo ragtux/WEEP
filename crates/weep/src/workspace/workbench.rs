@@ -1940,8 +1940,7 @@ impl Workspace {
             .filter_map(|d| {
                 d.update(cx, |d, _| {
                     let path = d.path.clone()?;
-                    let text = d.buffer.text();
-                    let symbols = d.syntax().map(|t| t.symbols(&text)).unwrap_or_default();
+                    let symbols = d.symbols().to_vec();
                     Some((path, symbols))
                 })
             })

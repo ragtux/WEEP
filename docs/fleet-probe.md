@@ -4568,3 +4568,48 @@ in three looks, before and after a typed quote and its undo: identical to the pi
 | highlight, TOML | 154-160 | 0.07 |
 | frame, Rust / JSON / TOML | 497-516 / 160-168 / 282-292 | 48-51 / 19-21 / 38-39 |
 | frame, Markdown | 1,007 | 164-379 (the parse, below) |
+
+### The parse runs off the main thread; what acts on the tree parses now
+
+Markdown's reparse (270 ms) and Rust's (9-20 ms) are still more than a frame. Now an edit (and
+a view's first frame) starts a parse in the background from the tree told the edits since, one
+at a time; when it lands and the text has moved on, the next starts on the newest text, as the
+Markdown preview's parse does. The parse brings back what was computed from the tree at every
+key before: the folds, the syntax errors and the symbols (`Analysis`). Meanwhile:
+
+- **Drawn from the last tree, told the edits**: the colours of the rows in view, the bracket
+  pair's boxes (`Document::edited_tree`). The tree's places are the current text's; only the
+  structure an edit changed waits for the parse (a typed quote recolours the rest of the line
+  when it lands, 2-300 ms later by the file).
+- **Shown as the last parse found them, moved through the edits since** (`moved`: a place
+  inside a replaced stretch goes to its end; text typed where a node starts goes before it, where
+  one ends after it): the folds (the gutter's chevrons, the sticky lines' heads, the
+  crumbs' blocks), the parser's syntax errors (underlines, the problems widget and badge and the
+  problem navigation), the symbols (the status bar's crumbs, Goto's symbols). Each is moved once per
+  buffer version and parse, no longer computed per frame: the crumbs walked the whole tree for
+  the symbols on every frame (13 ms in Rust, 4 ms in Markdown).
+- **Parsed now, on the main thread, when the last parse is older**: what edits the text by the
+  tree or hides text by it: `complete-statement`, expand and shrink selection, go to the
+  matching bracket, a fold made (the chevron, `collapse-folding`, fold all) (`Document::syntax`,
+  `exact_folds`). A wrong tree never makes their edit; at worst they wait one parse.
+- **Unchanged**: the diff view, the merge card's sides, the Markdown preview's code blocks, the
+  macro expansion and the debug console highlight their own text whole, as before; the
+  semantic tokens, the server's diagnostics, inlay hints, code vision, run icons and gutter
+  marks follow the edits as before; the occurrence boxes' keyword test reads the painted spans;
+  quick evaluate's code test reads its row's spans; the indent guides and the problems from the
+  server do not read the tree.
+
+A document no view has drawn (tests, a file read for Goto) parses on the main thread when
+asked, as before. Opening a 40,000-line file no longer parses on the first frame: the text
+shows at once, its colours and folds when the parse lands.
+
+Tested: `a_late_parse_is_shown_moved_through_the_edits_since` (folds moved by two rows typed
+above while the parse ran; the bracket pair from the told tree; a structural edit shown only
+after the parse, `exact_folds` parsing at once; a parse of an older text landing late changes
+nothing), `late_problems_and_symbols_move_with_the_text`, `a_place_moves_through_byte_edits`.
+Shots of every grammar in three looks after the parse lands: identical to the pixel.
+
+| per key, 40,000 lines (ms) | frame before | frame now | key to frame now |
+|---|---|---|---|
+| Markdown | 1,007 | 13-20 | 52-63 (the display map, below) |
+| Rust | 497-516 | 19 | 20 |

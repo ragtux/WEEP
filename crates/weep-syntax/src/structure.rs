@@ -150,6 +150,19 @@ impl SyntaxTree {
         })
     }
 
+    /// A copy of the tree with a parser of its own, to parse again on
+    /// another thread (a tree's copy shares its nodes; either may then be
+    /// edited on its own).
+    pub fn fork(&self) -> Option<SyntaxTree> {
+        let mut parser = Parser::new();
+        parser.set_language(&grammar(self.language)).ok()?;
+        Some(SyntaxTree {
+            language: self.language,
+            parser,
+            tree: self.tree.clone(),
+        })
+    }
+
     /// Tells the tree about one change to its text, without parsing: a
     /// [`SyntaxTree::reparse_source`] follows the edits, in the order they
     /// were made. Each edit's bytes and points are in the text as it was

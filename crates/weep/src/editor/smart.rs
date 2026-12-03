@@ -882,12 +882,9 @@ impl EditorView {
     pub fn nav_chain(&mut self, cx: &mut App) -> Vec<String> {
         let row = self.cursor_position(cx).row;
         self.document.update(cx, |doc, _| {
-            let text = doc.buffer.text();
+            // Both as the last parse found them, kept per version.
             let folds = doc.folds().to_vec();
-            let Some(tree) = doc.syntax() else {
-                return Vec::new();
-            };
-            let symbols = tree.symbols(&text);
+            let symbols = doc.symbols().to_vec();
             weep_syntax::symbol_chain(&folds, &symbols, row, |byte| doc.buffer.byte_to_row(byte))
         })
     }

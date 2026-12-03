@@ -2112,7 +2112,7 @@ impl EditorView {
             return;
         }
         let fold = self.document.update(cx, |doc, _| {
-            doc.folds()
+            doc.exact_folds()
                 .iter()
                 .filter(|f| f.start_row == row)
                 .max_by_key(|f| f.end_row)
@@ -2883,7 +2883,7 @@ impl EditorView {
     fn collapse_folding(&mut self, _: &CollapseFolding, _: &mut Window, cx: &mut Context<Self>) {
         let row = self.cursor_position(cx).row;
         let head = self.document.update(cx, |doc, _| {
-            doc.folds()
+            doc.exact_folds()
                 .iter()
                 .filter(|f| f.start_row <= row && row <= f.end_row)
                 .max_by_key(|f| f.start_row)
@@ -5765,7 +5765,9 @@ impl Element for EditorElement {
                 window,
             )
         });
-        document.update(cx, |doc, _| {
+        document.update(cx, |doc, cx| {
+            // A parse of a changed (or new) text starts off the main thread.
+            doc.schedule_parse(cx);
             let line_count = doc.buffer.line_count();
             let first_display = map.row_at(scroll_y);
             let last_display = (map.row_at(scroll_y + bounds.size.height) + 1).min(total_rows);
@@ -5795,7 +5797,7 @@ impl Element for EditorElement {
             if selections.len() == 1 && selections[0].0.is_empty() {
                 let byte = doc.buffer.char_to_byte(caret);
                 let pair = doc
-                    .syntax()
+                    .edited_tree()
                     .and_then(|t| t.matching_bracket(byte))
                     .map(|(o, c)| (doc.buffer.byte_to_char(o), doc.buffer.byte_to_char(c)))
                     .or_else(|| analysis::matching_bracket(&doc.buffer, caret));
