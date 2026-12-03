@@ -57,7 +57,7 @@ use std::time::Duration;
 use weep_settings::{CaretShape, LineNumbers, Settings};
 use weep_syntax::{enclosing_heads, Fold, Language};
 use weep_text::analysis;
-use weep_text::{Buffer, Cursor, Point as TextPoint, Selection};
+use weep_text::{Buffer, Cursor, Edit, Point as TextPoint, Selection};
 
 /// What the view tells the workspace: the document changed under it (so a
 /// preview tab is promoted), was saved, or text went to the clipboard.
@@ -609,6 +609,10 @@ struct DisplayMap {
     hints: inlay::Hints,
     hints_for: Option<(u64, u64, Option<usize>, [u32; 4])>,
     rows: Vec<RowInfo>,
+    /// What the rows' wraps were made for: the buffer version, the wrap
+    /// width, the tab width and the hints; a rebuild keeps the wraps of
+    /// the rows no edit since touched.
+    wrapped: Option<(u64, Option<usize>, usize, inlay::Hints)>,
     /// The display rows that are code vision rows (sorted).
     lens_rows: Vec<usize>,
     total: usize,
@@ -666,6 +670,52 @@ fn wrap_points(line: &str, tab_width: usize, cols: usize, hints: &[usize]) -> Ve
     starts
 }
 
+/// The rows a run of edits left as they were: those before the first
+/// edited row keep their index, those after the last move by the change
+/// in the number of rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnchangedRows {
+    /// The first row (of the new text) an edit touched.
+    first: usize,
+    /// The last row of the new text an edit touched.
+    last: usize,
+    /// Rows now less rows then.
+    shift: isize,
+}
+
+impl UnchangedRows {
+    /// For `edits` (oldest first) that made `buffer`'s text out of one of
+    /// `old_rows` rows. The text before the earliest place any edit
+    /// touched, and after the latest, is the same in both texts.
+    fn new(edits: &[Edit], buffer: &Buffer, old_rows: usize) -> Option<UnchangedRows> {
+        let len = buffer.len_chars();
+        let mut head = len;
+        let mut tail = len;
+        // The text's length after each edit, last to first.
+        let mut after = len;
+        for e in edits.iter().rev() {
+            head = head.min(e.offset);
+            tail = tail.min(after.checked_sub(e.offset + e.new_len)?);
+            after = after + e.old_len - e.new_len;
+        }
+        let first = buffer.offset_to_point(head.min(len)).row;
+        let last = buffer.offset_to_point(len - tail.min(len)).row;
+        let shift = buffer.line_count() as isize - old_rows as isize;
+        Some(UnchangedRows { first, last, shift })
+    }
+
+    /// The old text's row that new row `row` is, when no edit touched it.
+    fn old_row(&self, row: usize) -> Option<usize> {
+        if row < self.first {
+            Some(row)
+        } else if row > self.last {
+            usize::try_from(row as isize - self.shift).ok()
+        } else {
+            None
+        }
+    }
+}
+
 impl DisplayMap {
     /// Folds move with the text: keeps the ones still spanning rows.
     fn move_folds(&mut self, buffer: &Buffer) {
@@ -696,6 +746,9 @@ impl DisplayMap {
 
     fn rebuild(&mut self, buffer: &Buffer, wrap_cols: Option<usize>) {
         let line_count = buffer.line_count();
+        let unchanged = self.unchanged_rows(buffer, wrap_cols);
+        let mut old_rows = std::mem::take(&mut self.rows);
+        let old_hints = self.wrapped.take().map(|(_, _, _, hints)| hints);
         let mut rows = Vec::with_capacity(line_count);
         let mut next = 0;
         let mut fold_ix = 0;
@@ -722,12 +775,31 @@ impl DisplayMap {
             }
             let segments = match wrap_cols {
                 Some(cols) if hidden_until.is_none() => {
-                    let line = buffer.line(row);
-                    let hints = match self.hints.row(row) {
-                        [] => Vec::new(),
-                        hints => inlay::cells_by_char(hints, line.chars().count()),
-                    };
-                    wrap_points(&line, buffer.indent.width, cols, &hints)
+                    // The old row's wrap when its text and hints are the same.
+                    let kept = unchanged
+                        .as_ref()
+                        .and_then(|u| u.old_row(row))
+                        .and_then(|old| {
+                            let info = old_rows.get_mut(old)?;
+                            if info.segments.is_empty() {
+                                return None;
+                            }
+                            let before = old_hints.as_ref().map_or(&[][..], |h| h.row(old));
+                            let now = self.hints.row(row);
+                            let same = (before.is_empty() && now.is_empty()) || {
+                                let len = buffer.line_len(row);
+                                inlay::cells_by_char(before, len) == inlay::cells_by_char(now, len)
+                            };
+                            same.then(|| std::mem::take(&mut info.segments))
+                        });
+                    kept.unwrap_or_else(|| {
+                        let line = buffer.line(row);
+                        let hints = match self.hints.row(row) {
+                            [] => Vec::new(),
+                            hints => inlay::cells_by_char(hints, line.chars().count()),
+                        };
+                        wrap_points(&line, buffer.indent.width, cols, &hints)
+                    })
                 }
                 _ => vec![0],
             };
@@ -755,6 +827,24 @@ impl DisplayMap {
         self.total = next;
         self.version = Some(buffer.version());
         self.wrap_cols = wrap_cols;
+        self.wrapped = Some((
+            buffer.version(),
+            wrap_cols,
+            buffer.indent.width,
+            self.hints.clone(),
+        ));
+    }
+
+    /// Which rows of the last wrap still hold the same text, when the
+    /// wraps were made at this width and tab width and the edit log
+    /// reaches back to them.
+    fn unchanged_rows(&self, buffer: &Buffer, wrap_cols: Option<usize>) -> Option<UnchangedRows> {
+        let (version, cols, tab, _) = self.wrapped.as_ref()?;
+        if *cols != wrap_cols || *tab != buffer.indent.width || wrap_cols.is_none() {
+            return None;
+        }
+        let edits = buffer.edits_since(*version)?;
+        UnchangedRows::new(&edits, buffer, self.rows.len())
     }
 
     fn is_identity(&self) -> bool {
@@ -8052,6 +8142,100 @@ mod tests {
         assert_eq!((steps, rest), (-2., px(-5.)));
         // A mouse wheel's lines are whole rows already.
         assert_eq!(whole_steps(px(0.), px(-60.), 20.), (-3., px(0.)));
+    }
+
+    /// A rewrap after edits keeps the wraps of the rows they left and
+    /// makes the same map a wrap of every row does: random typing,
+    /// deleting, line breaks, several carets, undo and redo, a replaced
+    /// text, with a fold closed.
+    #[test]
+    fn a_rewrap_after_edits_equals_a_whole_wrap() {
+        let mut seed: u64 = 0x0a11_ce55_7a11_0001;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let words = [
+            "a ",
+            "bb ",
+            "ccc",
+            "\n",
+            "\t",
+            "é ",
+            "longwordwithoutbreak",
+            "  ",
+        ];
+        let mut text = String::new();
+        for i in 0..400 {
+            text.push_str(words[i * 7 % words.len()]);
+        }
+        let mut buffer = Buffer::new(&text);
+        let mut cursor = Cursor::new(&buffer);
+        let mut map = DisplayMap::default();
+        map.folds.push(Folded {
+            start_row: 3,
+            end_row: 5,
+            inner: buffer.line_to_char(3) + 1..buffer.line_to_char(5),
+        });
+        map.rebuild(&buffer, Some(12));
+        let segments = |m: &DisplayMap| -> Vec<(usize, Vec<usize>)> {
+            m.rows
+                .iter()
+                .map(|r| (r.display_start, r.segments.clone()))
+                .collect()
+        };
+        for step in 0..300 {
+            let len = buffer.len_chars();
+            match next(8) {
+                0 => cursor.undo(&mut buffer),
+                1 => cursor.redo(&mut buffer),
+                2 => {
+                    cursor.set_cursor(&buffer, next(len + 1));
+                    cursor.add_caret_at(&buffer, next(len + 1));
+                    cursor.insert(&mut buffer, words[next(words.len())]);
+                }
+                3 => {
+                    cursor.set_cursor(&buffer, next(len + 1));
+                    cursor.backspace(&mut buffer);
+                }
+                4 => {
+                    let mut t = buffer.text();
+                    t.push_str(" tail words here\n");
+                    buffer.set_text(&t);
+                }
+                _ => {
+                    cursor.set_cursor(&buffer, next(len + 1));
+                    cursor.insert(&mut buffer, words[next(words.len())]);
+                }
+            }
+            map.move_folds(&buffer);
+            map.rebuild(&buffer, Some(12));
+            let mut whole = DisplayMap {
+                folds: map.folds.clone(),
+                ..DisplayMap::default()
+            };
+            whole.rebuild(&buffer, Some(12));
+            assert_eq!(segments(&map), segments(&whole), "step {step}");
+            assert_eq!(map.total, whole.total, "step {step}");
+        }
+    }
+
+    #[test]
+    fn unchanged_rows_are_those_no_edit_touched() {
+        let mut buffer = Buffer::new("a\nb\nc\nd\ne\n");
+        let v = buffer.version();
+        let mut cursor = Cursor::new(&buffer);
+        cursor.set_cursor(&buffer, 4);
+        cursor.insert(&mut buffer, "x\ny");
+        let u = UnchangedRows::new(&buffer.edits_since(v).unwrap(), &buffer, 6).unwrap();
+        // Rows 0 and 1 stay, rows 2 and 3 are the edit's, row 4 was row 3.
+        assert_eq!((u.first, u.last, u.shift), (2, 3, 1));
+        assert_eq!(
+            (0..6).map(|r| u.old_row(r)).collect::<Vec<_>>(),
+            [Some(0), Some(1), None, None, Some(3), Some(4)]
+        );
     }
 
     #[test]

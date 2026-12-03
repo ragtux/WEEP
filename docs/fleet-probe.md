@@ -4613,3 +4613,18 @@ Shots of every grammar in three looks after the parse lands: identical to the pi
 |---|---|---|---|
 | Markdown | 1,007 | 13-20 | 52-63 (the display map, below) |
 | Rust | 497-516 | 19 | 20 |
+
+### A rewrap keeps the rows no edit touched
+
+The display map wrapped every row of a soft-wrapped file again on every key (Markdown always
+wraps: 40-48 ms a key at 40,000 lines; any file with `editor.softWrapEnabled` the same). Now a
+rebuild keeps a row's wrap when the edits since the last wrap left its text (the rows before
+the first place any edit touched keep their index, those after the last move by the change in
+rows: `UnchangedRows`, from the edit log) and its inlay hints take the same cells, and the
+width and tab width are the same; the rest are wrapped as before. Several carets far apart
+make one span between them, wrapped again whole. Markdown's rebuild a key: 40-48 ms → 0.3 ms.
+
+Tested: `a_rewrap_after_edits_equals_a_whole_wrap` (300 random edits at one and two carets,
+undo, redo, a replaced text, with a closed fold: every row's display start and segments, and
+the total, equal a wrap of every row; it fails with the last edited row taken as unchanged),
+`unchanged_rows_are_those_no_edit_touched`.
