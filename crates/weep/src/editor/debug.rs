@@ -226,7 +226,9 @@ impl EditorView {
             let base = buffer.line_to_char(at.row);
             let range = base + cols.start..base + cols.end;
             let byte = buffer.char_to_byte(range.start);
-            in_code(doc.spans(), byte).then_some((text, range))
+            let row_start = buffer.line_to_byte(at.row);
+            let row_end = row_start + line.len();
+            in_code(&doc.spans_of(row_start..row_end), byte).then_some((text, range))
         })
     }
 

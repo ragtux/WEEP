@@ -2,6 +2,7 @@
 //! or the editor's rope without making a string of it on every key.
 
 use std::ops::Range;
+use tree_sitter::{Node, TextProvider};
 
 /// A text read in pieces by byte offset.
 pub trait Source {
@@ -67,5 +68,15 @@ impl<'a, S: Source + ?Sized> Iterator for Pieces<'a, S> {
         }
         self.at += n;
         Some(&piece[..n])
+    }
+}
+/// A [`Source`] as tree-sitter's queries read a node's text.
+pub(crate) struct NodeText<'a, S: Source + ?Sized>(pub &'a S);
+
+impl<'a, S: Source + ?Sized> TextProvider<&'a [u8]> for NodeText<'a, S> {
+    type I = Pieces<'a, S>;
+
+    fn text(&mut self, node: Node) -> Self::I {
+        Pieces::new(self.0, node.byte_range())
     }
 }

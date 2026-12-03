@@ -2,8 +2,9 @@
 //! names, mapped onto the keys of Fleet's `textAttributes` table so a theme
 //! colours WEEP's editor the way it colours Fleet's.
 //!
-//! The whole document is highlighted on every call for now; incremental
-//! parsing is the first thing to add once files get large.
+//! `Highlighter::highlight` parses and highlights a whole text (a diff's
+//! side, a preview's code block); an editor's document highlights only
+//! the rows it shows, from the tree it keeps (`Highlighter::highlight_tree`).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -11,6 +12,7 @@ use std::path::Path;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as TsHighlighter};
 
 pub mod complete;
+mod highlight;
 pub mod source;
 pub mod structure;
 pub mod symbols;
@@ -90,7 +92,7 @@ impl Language {
 /// is configured with, paired with the Fleet attribute key each paints as.
 /// `configure` matches a capture to the longest of these that prefixes it,
 /// so `function.method.call` lands on `function.method`.
-const CAPTURES: &[(&str, &str)] = &[
+pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("attribute", "metadata"),
     ("boolean", "boolean"),
     ("comment", "comment"),
@@ -138,7 +140,7 @@ pub struct Span {
 }
 
 pub struct Highlighter {
-    configs: HashMap<Language, HighlightConfiguration>,
+    configs: HashMap<Language, (HighlightConfiguration, highlight::TreeQuery)>,
     inner: TsHighlighter,
 }
 
@@ -155,7 +157,8 @@ impl Highlighter {
         let mut add = |lang: Language, config: Result<HighlightConfiguration, _>| match config {
             Ok(mut c) => {
                 c.configure(&names);
-                configs.insert(lang, c);
+                let query = highlight::TreeQuery::new(&c, injections(lang), &names);
+                configs.insert(lang, (c, query));
             }
             Err(e) => eprintln!("weep-syntax: {lang:?} grammar failed to load: {e}"),
         };
@@ -165,7 +168,7 @@ impl Highlighter {
                 tree_sitter_rust::LANGUAGE.into(),
                 "rust",
                 tree_sitter_rust::HIGHLIGHTS_QUERY,
-                tree_sitter_rust::INJECTIONS_QUERY,
+                injections(Language::Rust),
                 "",
             ),
         );
@@ -201,7 +204,7 @@ impl Highlighter {
                 tree_sitter_md::LANGUAGE.into(),
                 "markdown",
                 tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
-                tree_sitter_md::INJECTION_QUERY_BLOCK,
+                injections(Language::Markdown),
                 "",
             ),
         );
@@ -217,7 +220,7 @@ impl Highlighter {
 
     /// Highlights `source` in full. Nested captures resolve to the innermost.
     pub fn highlight(&mut self, language: Language, source: &[u8]) -> Vec<Span> {
-        let Some(config) = self.configs.get(&language) else {
+        let Some((config, _)) = self.configs.get(&language) else {
             return Vec::new();
         };
         let Ok(events) = self.inner.highlight(config, source, None, |_| None) else {
@@ -242,6 +245,32 @@ impl Highlighter {
             }
         }
         spans
+    }
+
+    /// The spans of `tree` (of `source`) over the bytes `range`, cut to it:
+    /// what [`Highlighter::highlight`] gives for that text, without parsing.
+    pub fn highlight_tree<S: Source + ?Sized>(
+        &self,
+        tree: &SyntaxTree,
+        source: &S,
+        range: Range<usize>,
+    ) -> Vec<Span> {
+        match self.configs.get(&tree.language()) {
+            Some((config, query)) => {
+                highlight::highlight_tree(config, query, tree.tree(), source, range)
+            }
+            None => Vec::new(),
+        }
+    }
+}
+
+/// The injection patterns each grammar's highlighting is made with (ahead
+/// of its highlight patterns in one query).
+fn injections(language: Language) -> &'static str {
+    match language {
+        Language::Rust => tree_sitter_rust::INJECTIONS_QUERY,
+        Language::Markdown => tree_sitter_md::INJECTION_QUERY_BLOCK,
+        Language::Json | Language::Toml => "",
     }
 }
 

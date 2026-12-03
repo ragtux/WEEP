@@ -4539,3 +4539,32 @@ break at the top), JSON 0.02-2.8, and Markdown 270: the block grammar's external
 tree-sitter reuse little, a third less than parsing from scratch. Before and after in the app,
 per key: Rust's parse 160-170 → 11-15, TOML's 91-95 → 10-11.5, JSON's 51 → under 0.05,
 Markdown's 455 → 110-270. Hence the parse leaves the main thread below.
+
+### Only the rows in view are highlighted, from the document's tree
+
+The document highlighted the whole text on every key through tree-sitter-highlight, which
+parses the text a second time to do it. Now a view asks for the spans of the rows it shows
+(runs of whole rows, a folded block's hidden rows left out; a sticky line's row on its own)
+and the document reads them off the tree it keeps (`Highlighter::highlight_tree`, weep-syntax's
+`highlight`): a query cursor limited to those bytes, with tree-sitter-highlight's own query
+(its injection patterns included, so the captures come the same) and its rules for a single
+layer (the innermost open capture colours a byte, a later pattern on the same node wins, an
+injection's match is dropped). The server's semantic tokens are laid over them for the same
+bytes. The spans are kept until the text, the tokens or the rows change, so an idle frame
+reads them again for nothing. `Document::attribute_at` (the occurrence boxes' keyword test)
+answers from the painted spans when the byte is among them, else from the tree.
+
+Tested: `spans_from_the_tree_equal_tree_sitter_highlights` (every grammar, a sample text
+three times over edited at random 150 times, broken texts too; the spans of the whole text and
+of twelve random ranges each round equal tree-sitter-highlight's cut to the range; the test
+fails when the "last pattern wins" rule is left out). Shots (below) of a screen of each grammar
+in three looks, before and after a typed quote and its undo: identical to the pixel.
+
+| per key, 40,000 lines (ms) | before | after |
+|---|---|---|
+| highlight, Markdown | 511 | 0.06 |
+| highlight, Rust | 294-303 | 0.14-0.18 |
+| highlight, JSON | 90-96 | 0.06 |
+| highlight, TOML | 154-160 | 0.07 |
+| frame, Rust / JSON / TOML | 497-516 / 160-168 / 282-292 | 48-51 / 19-21 / 38-39 |
+| frame, Markdown | 1,007 | 164-379 (the parse, below) |

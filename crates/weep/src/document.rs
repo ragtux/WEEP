@@ -98,11 +98,11 @@ pub struct Document {
     pub editorconfig: EditorConfig,
     highlighter: Highlighter,
     /// The tree-sitter spans for `spans_version`.
-    syntax_spans: Vec<Span>,
-    syntax_spans_version: Option<u64>,
-    /// The merged spans (syntax under semantic) for `spans_key`.
+    /// The merged spans (syntax under semantic) of the bytes last asked
+    /// for (the rows a view painted), for `spans_key`: the buffer version,
+    /// the semantic tokens' generation and the byte ranges.
     spans: Vec<Span>,
-    spans_key: Option<(u64, u64)>,
+    spans_key: Option<(u64, u64, Vec<Range<usize>>)>,
     tree: Option<SyntaxTree>,
     tree_version: Option<u64>,
     folds: Vec<Fold>,
@@ -190,8 +190,6 @@ impl Document {
             language,
             editorconfig,
             highlighter: Highlighter::new(),
-            syntax_spans: Vec::new(),
-            syntax_spans_version: None,
             spans: Vec::new(),
             spans_key: None,
             tree: None,
@@ -394,7 +392,6 @@ impl Document {
             .unwrap_or_default();
         self.disk_modified = path.as_deref().and_then(modified_time);
         self.path = path;
-        self.syntax_spans_version = None;
         self.spans_key = None;
         self.tree = None;
         self.tree_version = None;
@@ -529,55 +526,100 @@ impl Document {
         cx.notify();
     }
 
-    /// The highlight key painted at `byte` when the text was last painted
-    /// (`spans`), if a span covers it.
+    /// The highlight key painted at `byte`: as the text was last painted
+    /// when the bytes painted hold it, else the tree's (with the server's
+    /// token over it when that is of this text).
     pub fn attribute_at(&self, byte: usize) -> Option<&'static str> {
-        attribute_at(&self.spans, byte)
-    }
-
-    /// The tree-sitter spans for the current text, computed once per version.
-    fn syntax_spans(&mut self) -> &[Span] {
-        let version = self.buffer.version();
-        if self.syntax_spans_version != Some(version) {
-            self.syntax_spans = match self.language {
-                Some(lang) => self
-                    .highlighter
-                    .highlight(lang, self.buffer.text().as_bytes()),
-                None => Vec::new(),
-            };
-            self.syntax_spans_version = Some(version);
+        if let Some((_, _, ranges)) = &self.spans_key {
+            if ranges.iter().any(|r| r.contains(&byte)) {
+                return attribute_at(&self.spans, byte);
+            }
         }
-        &self.syntax_spans
+        let version = self.buffer.version();
+        if let Some((at, spans)) = &self.semantic {
+            if *at == version {
+                let offset = self.buffer.byte_to_char(byte);
+                let ix = spans.partition_point(|s| s.range.end <= offset);
+                if let Some(s) = spans.get(ix).filter(|s| s.range.start <= offset) {
+                    return Some(s.attribute);
+                }
+            }
+        }
+        let tree = self
+            .tree
+            .as_ref()
+            .filter(|_| self.tree_version == Some(version))?;
+        let spans = self
+            .highlighter
+            .highlight_tree(tree, self.buffer.rope(), byte..byte + 1);
+        attribute_at(&spans, byte)
     }
 
-    /// The highlight spans for the current text: tree-sitter's, with the
-    /// server's semantic tokens painted over them where there are any.
-    pub fn spans(&mut self) -> &[Span] {
-        let version = self.buffer.version();
-        let key = (version, self.semantic_generation);
-        if self.spans_key != Some(key) {
-            self.catch_up_semantic();
-            let semantic: Vec<(Range<usize>, &'static str)> = self
-                .semantic
-                .as_ref()
-                .map(|(_, spans)| {
-                    spans
-                        .iter()
-                        .map(|s| {
-                            (
-                                self.buffer.char_to_byte(s.range.start)
-                                    ..self.buffer.char_to_byte(s.range.end),
-                                s.attribute,
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let syntax = self.syntax_spans().to_vec();
-            self.spans = merge_spans(syntax, semantic);
-            self.spans_key = Some(key);
+    /// The highlight spans of the byte `ranges` (sorted runs of whole
+    /// rows, those a view shows) in the current text: tree-sitter's from
+    /// the document's tree, with the server's semantic tokens painted over
+    /// them where there are any. Sorted, and cut to the ranges. Kept until
+    /// the text, the tokens or the ranges change.
+    pub fn spans_in(&mut self, ranges: &[Range<usize>]) -> &[Span] {
+        let fresh = match &self.spans_key {
+            Some((version, generation, kept)) => {
+                *version == self.buffer.version()
+                    && *generation == self.semantic_generation
+                    && kept.as_slice() == ranges
+            }
+            None => false,
+        };
+        if !fresh {
+            let mut spans = Vec::new();
+            for range in ranges {
+                spans.extend(self.spans_of(range.clone()));
+            }
+            self.spans = spans;
+            self.spans_key = Some((
+                self.buffer.version(),
+                self.semantic_generation,
+                ranges.to_vec(),
+            ));
         }
         &self.spans
+    }
+
+    /// [`Document::spans_in`] without keeping them (a sticky line's row,
+    /// away from the rows in view).
+    pub fn spans_of(&mut self, range: Range<usize>) -> Vec<Span> {
+        self.catch_up_semantic();
+        self.syntax();
+        let syntax = match &self.tree {
+            Some(tree) => self
+                .highlighter
+                .highlight_tree(tree, self.buffer.rope(), range.clone()),
+            None => Vec::new(),
+        };
+        let semantic: Vec<(Range<usize>, &'static str)> = match &self.semantic {
+            Some((_, spans)) => {
+                let buffer = &self.buffer;
+                let chars = buffer.byte_to_char(range.start)..buffer.byte_to_char(range.end);
+                let first = spans.partition_point(|s| s.range.end <= chars.start);
+                spans[first..]
+                    .iter()
+                    .take_while(|s| s.range.start < chars.end)
+                    .map(|s| {
+                        (
+                            buffer.char_to_byte(s.range.start)..buffer.char_to_byte(s.range.end),
+                            s.attribute,
+                        )
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        merge_spans(syntax, semantic)
+            .into_iter()
+            .filter_map(|s| {
+                let r = s.range.start.max(range.start)..s.range.end.min(range.end);
+                (r.start < r.end).then_some(Span { range: r, ..s })
+            })
+            .collect()
     }
 
     /// The syntax tree for the current text (none for plain text).

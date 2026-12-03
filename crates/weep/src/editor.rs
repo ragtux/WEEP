@@ -5243,6 +5243,42 @@ pub struct EditorElement {
 /// The highlight spans overlapping one row, in source bytes from its start.
 type LineSpans = Vec<(Range<usize>, &'static str)>;
 
+/// The bytes of the buffer rows display rows `displayed` show, as sorted
+/// runs of whole rows (line breaks included): consecutive rows join, a
+/// folded block's hidden rows split them.
+fn shown_byte_runs(
+    map: &DisplayMap,
+    buffer: &Buffer,
+    displayed: Range<usize>,
+) -> Vec<Range<usize>> {
+    let lines = buffer.line_count();
+    let row_bytes = |row: usize| {
+        let start = buffer.line_to_byte(row);
+        let end = if row + 1 < lines {
+            buffer.line_to_byte(row + 1)
+        } else {
+            buffer.rope().len_bytes()
+        };
+        start..end
+    };
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    let mut last_row = None;
+    for d in displayed {
+        let (row, _) = map.at(d);
+        if row >= lines || last_row == Some(row) {
+            continue;
+        }
+        last_row = Some(row);
+        let bytes = row_bytes(row);
+        match runs.last_mut() {
+            Some(run) if run.end == bytes.start => run.end = bytes.end,
+            Some(run) if run.end > bytes.start => {}
+            _ => runs.push(bytes),
+        }
+    }
+    runs
+}
+
 /// A highlighted stretch of a row, in display bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoxKind {
@@ -5737,7 +5773,10 @@ impl Element for EditorElement {
             let doc_folds: Vec<Fold> = doc.folds().to_vec();
             // Spans are sorted by start; walk them once for the visible window.
             let first_byte = doc.buffer.line_to_byte(first_row.min(line_count - 1));
-            let spans = doc.spans().to_vec();
+            // Only the rows in view are highlighted: their runs of bytes,
+            // a folded block's hidden rows left out.
+            let shown_bytes = shown_byte_runs(&map, &doc.buffer, first_display..last_display);
+            let spans = doc.spans_in(&shown_bytes).to_vec();
             let mut span_ix = spans.partition_point(|s| s.range.end <= first_byte);
             // The boxes: occurrences, the bracket pair and the find matches, as
             // char ranges in the whole buffer.
@@ -6198,7 +6237,9 @@ impl Element for EditorElement {
                     let line = map.display_line(&doc.buffer, head, &source, &cols);
                     let line_start = doc.buffer.line_to_byte(head);
                     let line_end = line_start + source.len();
-                    let head_spans: Vec<(Range<usize>, &'static str)> = spans
+                    // A head is above the rows in view: its own spans.
+                    let head_spans: Vec<(Range<usize>, &'static str)> = doc
+                        .spans_of(line_start..line_end)
                         .iter()
                         .filter(|s| s.range.start < line_end && s.range.end > line_start)
                         .map(|s| {

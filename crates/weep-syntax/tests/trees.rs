@@ -3,7 +3,8 @@
 //! multi-byte chars and CRLF), one or several before each reparse, for every
 //! grammar WEEP has.
 
-use weep_syntax::{InputEdit, Language, Point, SyntaxTree};
+use std::ops::Range;
+use weep_syntax::{Highlighter, InputEdit, Language, Point, Span, SyntaxTree};
 
 /// A small generator of its own: the same edits every run.
 struct Rng(u64);
@@ -204,5 +205,63 @@ fn a_rope_parses_as_its_string() {
         let a = SyntaxTree::parse_source(language, &rope).unwrap();
         let b = SyntaxTree::parse(language, &text).unwrap();
         assert_eq!(dump(&a), dump(&b));
+    }
+}
+
+/// tree-sitter-highlight's spans of `text`, cut to `range`.
+fn reference(
+    h: &mut Highlighter,
+    language: Language,
+    text: &str,
+    range: Range<usize>,
+) -> Vec<Span> {
+    h.highlight(language, text.as_bytes())
+        .into_iter()
+        .filter_map(|s| {
+            let r = s.range.start.max(range.start)..s.range.end.min(range.end);
+            (r.start < r.end).then_some(Span {
+                range: r,
+                attribute: s.attribute,
+            })
+        })
+        .collect()
+}
+
+/// The tree's spans over the whole text and over random ranges equal
+/// tree-sitter-highlight's, for texts edited at random (broken ones too).
+#[test]
+fn spans_from_the_tree_equal_tree_sitter_highlights() {
+    let mut h = Highlighter::new();
+    for (language, text) in [
+        (Language::Rust, RUST),
+        (Language::Json, JSON),
+        (Language::Toml, TOML),
+        (Language::Markdown, MARKDOWN),
+    ] {
+        let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
+        let mut text = text.repeat(3);
+        for round in 0..150 {
+            let tree = SyntaxTree::parse(language, &text).unwrap();
+            let len = text.len();
+            let mut ranges = Vec::new();
+            ranges.push(0..len);
+            for _ in 0..12 {
+                let a = boundary(&text, rng.below(len + 1));
+                let b = boundary(&text, a + rng.below(200));
+                ranges.push(a..b.max(a));
+            }
+            for range in ranges {
+                let want = reference(&mut h, language, &text, range.clone());
+                let got = h.highlight_tree(&tree, text.as_str(), range.clone());
+                assert_eq!(
+                    got, want,
+                    "{language:?} round {round} range {range:?}: {text:?}"
+                );
+            }
+            // The next text: a random edit, which may break it.
+            let start = boundary(&text, rng.below(len + 1));
+            let end = boundary(&text, start + rng.below(8)).max(start);
+            text.replace_range(start..end, PIECES[rng.below(PIECES.len())]);
+        }
     }
 }
