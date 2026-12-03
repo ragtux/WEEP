@@ -4674,3 +4674,21 @@ A token or hint answer read off the thread is dropped when a newer one was set m
 tokens by the buffer version they are of, the hints by their request's number). With rust-analyzer
 on, per key: frame 10-12 ms, key to frame 15-21 ms; with nothing typed, no frame (each frame,
 when one is drawn, 3.5 ms).
+
+### The find bar
+
+md-perf saw the find bar search the whole text on each key (31 ms on average, 147 at most).
+After the steps above the search itself takes 1-6 ms a key in the 40,000-line Markdown file
+(the regex over the text and its char offsets, measured in the probe build), so it stays on the
+main thread: a search off it would have to make Enter, replace and replace-all wait for it, for
+little. What was felt was the frame: with a one-letter query (`s`, 42,284 matches) every frame
+placed every match's scrollbar mark (16 ms) and boxed every match, in view or not. Now the
+marks' rows are kept per search result and per layout of the rows (`search_mark_rows`, the map's
+rebuilds counted), and only the matches and occurrences in the rows in view are boxed: the
+editor's prepaint with that query open 20 ms → 1.5 ms. Shots of the bar on the long Markdown
+and Rust files with `s`, `section` and after Enter: identical to before.
+
+Left: painting those 30,000 marks, a quad each, still takes 30-45 ms a frame through software
+Vulkan while such a query is open. Merging marks into fewer quads changes the pixels where
+their blended edges meet in one pixel row, so it was not done; Fleet's own cap on marks, if it
+has one, was not probed.

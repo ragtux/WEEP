@@ -52,6 +52,7 @@ use gpui::{
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use weep_settings::{CaretShape, LineNumbers, Settings};
@@ -271,6 +272,9 @@ struct TuiBar {
     rows: usize,
     marks: Vec<(usize, Hsla)>,
 }
+
+/// What the find marks' rows were placed for: the result and the layout.
+type SearchMarksKey = (u64, u64);
 
 /// What a find bar has found in this view's document, for painting: every
 /// match and the one the bar is on.
@@ -609,6 +613,9 @@ struct DisplayMap {
     hints: inlay::Hints,
     hints_for: Option<(u64, u64, Option<usize>, [u32; 4])>,
     rows: Vec<RowInfo>,
+    /// Counts the rebuilds: what is kept per layout of the rows (the find
+    /// matches' scrollbar marks) is kept per generation.
+    generation: u64,
     /// What the rows' wraps were made for: the buffer version, the wrap
     /// width, the tab width and the hints; a rebuild keeps the wraps of
     /// the rows no edit since touched.
@@ -825,6 +832,7 @@ impl DisplayMap {
         self.rows = rows;
         self.lens_rows = lens_rows;
         self.total = next;
+        self.generation += 1;
         self.version = Some(buffer.version());
         self.wrap_cols = wrap_cols;
         self.wrapped = Some((
@@ -1017,6 +1025,12 @@ pub struct EditorView {
     marked: Option<Range<usize>>,
     /// The find bar's matches, when one is open on this view.
     pub search: Option<Search>,
+    /// Counts the find bar's results set here, and the display rows of
+    /// their scrollbar marks for a result and a layout of the rows (a
+    /// one-letter query has tens of thousands of matches in a long file:
+    /// 16 ms a frame to place them).
+    search_generation: u64,
+    search_marks: Option<(SearchMarksKey, Rc<Vec<usize>>)>,
     /// The identifier at the caret and where else it occurs, for the buffer
     /// version and word it was computed for.
     occurrences: Option<(u64, String, Vec<Range<usize>>)>,
@@ -1210,6 +1224,8 @@ impl EditorView {
             dragging: false,
             marked: None,
             search: None,
+            search_generation: 0,
+            search_marks: None,
             occurrences: None,
             map: DisplayMap::default(),
             interline: None,
@@ -3047,8 +3063,36 @@ impl EditorView {
     pub fn set_search(&mut self, search: Option<Search>, cx: &mut Context<Self>) {
         if self.search != search {
             self.search = search;
+            self.search_generation += 1;
             cx.notify();
         }
+    }
+
+    /// The display rows the find matches mark on the scrollbar, sorted.
+    fn search_mark_rows(&mut self, cx: &App) -> Rc<Vec<usize>> {
+        let Some(search) = &self.search else {
+            return Rc::default();
+        };
+        let key = (self.search_generation, self.map.generation);
+        if let Some((kept, rows)) = &self.search_marks {
+            if *kept == key {
+                return rows.clone();
+            }
+        }
+        let buffer = &self.document.read(cx).buffer;
+        let mut rows: Vec<usize> = search
+            .matches
+            .iter()
+            .map(|m| {
+                let p = buffer.offset_to_point(m.start);
+                self.map.display_row(p.row, p.column)
+            })
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let rows = Rc::new(rows);
+        self.search_marks = Some((key, rows.clone()));
+        rows
     }
 
     /// `select_range` for a byte range (a symbol's name from the syntax tree).
@@ -5659,6 +5703,7 @@ impl Element for EditorElement {
             scroll_x,
             occurrences,
             search,
+            search_marks,
             folds,
             caret_visible,
             text_offset,
@@ -5741,6 +5786,7 @@ impl Element for EditorElement {
                 editor.scroll_x,
                 occurrences,
                 editor.search.clone(),
+                editor.search_mark_rows(cx),
                 editor.map.clone(),
                 editor.caret_visible,
                 editor.text_offset(),
@@ -5873,9 +5919,17 @@ impl Element for EditorElement {
             // The boxes: occurrences, the bracket pair and the find matches, as
             // char ranges in the whole buffer.
             let caret = doc.buffer.point_to_offset(cursor);
+            // The chars of the rows in view, for the boxes worth placing.
+            let shown_chars = match (shown_bytes.first(), shown_bytes.last()) {
+                (Some(first), Some(last)) => {
+                    doc.buffer.byte_to_char(first.start)..doc.buffer.byte_to_char(last.end)
+                }
+                _ => 0..0,
+            };
             let (occurrences, occurrence_kind) = &occurrences;
             let mut boxes: Vec<(Range<usize>, BoxKind)> = occurrences
                 .iter()
+                .filter(|r| r.end >= shown_chars.start && r.start <= shown_chars.end)
                 .map(|r| (r.clone(), *occurrence_kind))
                 .collect();
             boxes.extend(
@@ -5896,15 +5950,18 @@ impl Element for EditorElement {
                     boxes.push((close..close + 1, BoxKind::Bracket));
                 }
             }
+            // Only the matches in view are boxed; the marks are kept.
+            let in_view = |ranges: &[Range<usize>]| {
+                let first = ranges.partition_point(|r| r.end < shown_chars.start);
+                let last = ranges.partition_point(|r| r.start <= shown_chars.end);
+                first..last.max(first)
+            };
             if let Some(search) = &search {
-                for m in &search.matches {
+                for m in &search.matches[in_view(&search.matches)] {
                     boxes.push((m.clone(), BoxKind::SearchMatch));
-                    let p = doc.buffer.offset_to_point(m.start);
-                    mark_rows.push(map.display_row(p.row, p.column));
                 }
             }
-            mark_rows.sort_unstable();
-            mark_rows.dedup();
+            mark_rows.extend(search_marks.iter().copied());
             // The problems (M6, M7): a 2 px underline under each, one cell
             // wide when the parser's missing token has no width, and a mark
             // on the scrollbar; the server's diagnostics once it published,
