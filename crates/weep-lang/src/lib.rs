@@ -1,0 +1,355 @@
+//! The language table (`docs/roadmap.md`, M11): what WEEP knows of each
+//! language, as data, so that a second language is a row and not new code
+//! in every crate. Nothing here starts a process, reads a setting or draws.
+//!
+//! - A [`Language`] is one LSP language id: its name, the files that are in
+//!   it, the grammar that parses it (`weep-syntax` holds the grammars, by
+//!   this name), its comment marks, the servers that run on its files in
+//!   the order they are asked, and the names of what climbs the ladder
+//!   above them: the toolchain kind (`weep-toolchain`), the debug adapter
+//!   (`weep-dap`), the test runner (`weep-run::testing`), the build tool
+//!   and its manifests (`weep-cargo`, `weep-crates`) and the `run.json`
+//!   types (`weep-run`). The code behind each name stays in its crate.
+//! - A [`Server`] is one language server: the programs that may be it (the
+//!   first found wins), what marks a project's root and whether it runs
+//!   once a workspace or once a root ([`Server::root`]), the settings keys
+//!   it is handed, and the line that installs it.
+//!
+//! Rule 4 of admission ("quiet until needed") is asked here:
+//! [`Language::owns`] says whether a workspace file makes the language
+//! present.
+
+mod table;
+
+use std::path::{Path, PathBuf};
+
+pub use table::{LANGUAGES, SERVERS};
+
+/// One language, by the id LSP gives it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Language {
+    /// LSP's language id (`rust`, `typescriptreact`), VS Code's spelling,
+    /// which snippet files are named by too.
+    pub id: &'static str,
+    /// The name the status bar shows, Fleet's spelling.
+    pub name: &'static str,
+    /// Extensions without the dot, lower case.
+    pub extensions: &'static [&'static str],
+    /// Whole file names, which win over an extension.
+    pub file_names: &'static [&'static str],
+    /// The grammar that parses it, by `weep-syntax`'s name for it; several
+    /// languages may share one (`json` and `jsonc`).
+    pub grammar: Option<&'static str>,
+    /// The line-comment prefix a comment toggle writes.
+    pub line_comment: Option<&'static str>,
+    /// The block-comment delimiters.
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// Whether typing an opening bracket or quote inserts its closer.
+    pub auto_pairs: bool,
+    /// The servers on a file of it ([`Server::id`]), in the order they are
+    /// asked: a request goes to the first that answers it.
+    pub servers: &'static [&'static str],
+    /// The toolchain kind its tools run under (`weep_toolchain::kind`).
+    pub toolchain: Option<&'static str>,
+    /// The debug adapter (`weep_dap::adapters`).
+    pub adapter: Option<&'static str>,
+    /// The test runner whose output the Tests tool reads.
+    pub test_runner: Option<&'static str>,
+    /// The build tool behind the build tool's tool.
+    pub build_tool: Option<&'static str>,
+    /// The file names of the build tool's manifests.
+    pub manifests: &'static [&'static str],
+    /// The `"type"`s of `.fleet/run.json` rows that are this language's.
+    pub run_types: &'static [&'static str],
+}
+
+/// Where a server's project root is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Roots {
+    /// One server a workspace, at its root: the server finds the projects
+    /// below it itself (rust-analyzer's Cargo workspaces, a TypeScript
+    /// server's `tsconfig.json` per file).
+    Workspace,
+    /// One server per project: the outermost folder between the workspace's
+    /// root and the file that holds one of [`Server::root_markers`], else
+    /// the workspace's root.
+    Marker,
+}
+
+/// A program that may be a server, with the arguments it is started with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Program {
+    pub name: &'static str,
+    pub args: &'static [&'static str],
+}
+
+/// How a missing server is installed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Install {
+    /// The line a user would type, shown as it is.
+    pub line: &'static str,
+    /// The package manager that can put it into a folder of WEEP's own
+    /// (`npm`: `npm install --prefix <folder> <packages>`), when one can:
+    /// the offer beside the line (rule 4 of admission). `None`: WEEP only
+    /// shows the line.
+    pub into_folder: Option<Package>,
+}
+
+/// What a package manager installs into WEEP's own folder.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Package {
+    /// The program that installs (`npm`).
+    pub manager: &'static str,
+    /// The packages, as the manager names them.
+    pub packages: &'static [&'static str],
+}
+
+/// One language server.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Server {
+    /// The row's key, in [`Language::servers`] and wherever a running
+    /// server is told from another.
+    pub id: &'static str,
+    /// What messages and the Smart Mode card call it.
+    pub name: &'static str,
+    /// Candidates, the first found wins.
+    pub programs: &'static [Program],
+    /// Files or folders that mark a project's root.
+    pub root_markers: &'static [&'static str],
+    pub roots: Roots,
+    /// The prefix of the flat `settings.json` keys that are this server's:
+    /// `<prefix>.a.b` is handed to it as `{"a": {"b": ...}}`. Fleet's own
+    /// prefix where Fleet has keys for the server (`rust-analyzer`), else
+    /// one under `weep.`.
+    pub settings: &'static str,
+    /// The section of `workspace/configuration` the settings answer to.
+    pub section: &'static str,
+    /// Whether the settings are also sent as `initializationOptions`.
+    pub init_from_settings: bool,
+    /// The toolchain kind that may carry the program and under which it
+    /// starts (rustup's `rust-analyzer` component).
+    pub toolchain: Option<&'static str>,
+    /// rust-analyzer's own requests and client capabilities
+    /// (`experimental/*`, `rust-analyzer/*`) are sent to this server.
+    pub rust_analyzer: bool,
+    pub install: Option<Install>,
+}
+
+/// The language with this id.
+pub fn language(id: &str) -> Option<&'static Language> {
+    LANGUAGES.iter().find(|l| l.id == id)
+}
+
+/// The language a file is in: by its whole name, else by its extension
+/// (without regard to case).
+pub fn of_path(path: &Path) -> Option<&'static Language> {
+    let name = path.file_name()?.to_str()?;
+    if let Some(by_name) = LANGUAGES.iter().find(|l| l.file_names.contains(&name)) {
+        return Some(by_name);
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    LANGUAGES
+        .iter()
+        .find(|l| l.extensions.contains(&ext.as_str()))
+}
+
+/// The server with this id.
+pub fn server(id: &str) -> Option<&'static Server> {
+    SERVERS.iter().find(|s| s.id == id)
+}
+
+impl Language {
+    /// Whether a workspace file at `path` (relative or not) is in this
+    /// language: what makes the language present (rule 4 of admission).
+    pub fn owns(&self, path: &Path) -> bool {
+        of_path(path).is_some_and(|l| l.id == self.id)
+    }
+
+    /// Its servers' rows, in the order they are asked.
+    pub fn servers(&self) -> impl Iterator<Item = &'static Server> {
+        self.servers.iter().filter_map(|id| server(id))
+    }
+
+    /// Whether a file named `name` is one of its build tool's manifests.
+    pub fn is_manifest(&self, path: &Path) -> bool {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| self.manifests.contains(&n))
+    }
+}
+
+impl Server {
+    /// The languages this server runs on.
+    pub fn languages(&self) -> impl Iterator<Item = &'static Language> + '_ {
+        LANGUAGES.iter().filter(|l| l.servers.contains(&self.id))
+    }
+
+    /// The folder this server is started in for `file` of the workspace at
+    /// `workspace` ([`Roots`]). `holds` says whether a folder has an entry
+    /// of that name (the disk's `exists`, or a test's). A file outside the
+    /// workspace gets the workspace's root: it goes to the server already
+    /// running there.
+    pub fn root(
+        &self,
+        workspace: &Path,
+        file: &Path,
+        holds: &dyn Fn(&Path, &str) -> bool,
+    ) -> PathBuf {
+        if self.roots == Roots::Workspace {
+            return workspace.to_path_buf();
+        }
+        let Ok(inside) = file.strip_prefix(workspace) else {
+            return workspace.to_path_buf();
+        };
+        // From the workspace's root down to the file's folder: the first
+        // folder with a marker is the outermost.
+        let mut folder = workspace.to_path_buf();
+        let mut below = inside.parent().into_iter().flat_map(|p| p.components());
+        loop {
+            if self.root_markers.iter().any(|m| holds(&folder, m)) {
+                return folder;
+            }
+            match below.next() {
+                Some(part) => folder.push(part),
+                None => return workspace.to_path_buf(),
+            }
+        }
+    }
+
+    /// [`Server::root`] against the disk.
+    pub fn root_on_disk(&self, workspace: &Path, file: &Path) -> PathBuf {
+        self.root(workspace, file, &|folder, name| folder.join(name).exists())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_names_rows_that_exist() {
+        for l in LANGUAGES {
+            for id in l.servers {
+                assert!(server(id).is_some(), "{}: no server {id}", l.id);
+            }
+            assert_eq!(language(l.id), Some(l), "{}: the id is used twice", l.id);
+        }
+        for s in SERVERS {
+            assert_eq!(server(s.id), Some(s), "{}: the id is used twice", s.id);
+            assert!(s.languages().next().is_some(), "{}: no language", s.id);
+            assert!(!s.programs.is_empty(), "{}: no program", s.id);
+        }
+    }
+
+    #[test]
+    fn no_file_is_in_two_languages() {
+        let mut seen = std::collections::HashMap::new();
+        for l in LANGUAGES {
+            for e in l.extensions {
+                assert_eq!(e.to_ascii_lowercase(), *e);
+                assert_eq!(seen.insert(format!(".{e}"), l.id), None, "{e}");
+            }
+            for n in l.file_names {
+                assert_eq!(seen.insert(n.to_string(), l.id), None, "{n}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_is_in_the_language_of_its_name_then_its_extension() {
+        let id = |p: &str| of_path(Path::new(p)).map(|l| l.id);
+        assert_eq!(id("a/b.rs"), Some("rust"));
+        assert_eq!(id("A.RS"), Some("rust"));
+        assert_eq!(id("Cargo.toml"), Some("toml"));
+        assert_eq!(id("x.json"), Some("json"));
+        assert_eq!(id("x.jsonc"), Some("jsonc"));
+        assert_eq!(id("README.markdown"), Some("markdown"));
+        assert_eq!(id("x.txt"), None);
+        assert_eq!(id("rs"), None);
+    }
+
+    #[test]
+    fn rust_is_the_first_row_and_stands_on_every_rung() {
+        let rust = &LANGUAGES[0];
+        assert_eq!(rust.id, "rust");
+        assert_eq!(rust.grammar, Some("rust"));
+        let servers: Vec<_> = rust.servers().map(|s| s.id).collect();
+        assert_eq!(servers, ["rust-analyzer"]);
+        assert_eq!(rust.toolchain, Some("rust"));
+        assert_eq!(rust.adapter, Some("lldb-dap"));
+        assert_eq!(rust.test_runner, Some("libtest"));
+        assert_eq!(rust.build_tool, Some("cargo"));
+        assert!(rust.is_manifest(Path::new("/w/a/Cargo.toml")));
+        assert!(!rust.is_manifest(Path::new("/w/a/Cargo.lock")));
+        assert!(rust.owns(Path::new("src/main.rs")));
+        assert!(!rust.owns(Path::new("Cargo.toml")));
+        let ra = server("rust-analyzer").unwrap();
+        assert_eq!(ra.settings, "rust-analyzer");
+        assert!(ra.rust_analyzer);
+    }
+
+    const MARKED: Server = Server {
+        id: "m",
+        name: "m",
+        programs: &[],
+        root_markers: &["go.work", "go.mod"],
+        roots: Roots::Marker,
+        settings: "weep.m",
+        section: "m",
+        init_from_settings: false,
+        toolchain: None,
+        rust_analyzer: false,
+        install: None,
+    };
+
+    fn holds<'a>(marked: &'a [&'a str]) -> impl Fn(&Path, &str) -> bool + 'a {
+        move |folder, name| marked.contains(&folder.join(name).to_str().unwrap())
+    }
+
+    #[test]
+    fn a_project_root_is_the_outermost_marked_folder() {
+        let w = Path::new("/w");
+        let file = Path::new("/w/a/b/c/x.go");
+        let root = |marked: &[&str]| MARKED.root(w, file, &holds(marked));
+        assert_eq!(root(&[]), w);
+        assert_eq!(root(&["/w/a/b/go.mod"]), Path::new("/w/a/b"));
+        // The outermost wins: a module inside a module's folder is its part.
+        assert_eq!(root(&["/w/a/b/go.mod", "/w/a/go.work"]), Path::new("/w/a"));
+        assert_eq!(root(&["/w/go.mod", "/w/a/b/go.mod"]), w);
+        // A marker beside the file's folder, or below it, is not its root.
+        assert_eq!(root(&["/w/z/go.mod", "/w/a/b/c/d/go.mod"]), w);
+        // Above the workspace nothing is looked at.
+        assert_eq!(root(&["/go.mod"]), w);
+    }
+
+    #[test]
+    fn a_file_outside_the_workspace_goes_to_the_workspaces_server() {
+        let w = Path::new("/w");
+        let root = MARKED.root(w, Path::new("/dep/pkg/x.go"), &holds(&["/dep/pkg/go.mod"]));
+        assert_eq!(root, w);
+    }
+
+    #[test]
+    fn a_workspace_server_starts_at_the_workspaces_root() {
+        let ra = server("rust-analyzer").unwrap();
+        let root = ra.root(
+            Path::new("/w"),
+            Path::new("/w/a/src/main.rs"),
+            &holds(&["/w/a/Cargo.toml"]),
+        );
+        assert_eq!(root, Path::new("/w"));
+    }
+
+    #[test]
+    fn the_disk_is_asked_for_the_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = dir.path();
+        std::fs::create_dir_all(w.join("svc/cmd")).unwrap();
+        std::fs::write(w.join("svc/go.mod"), "").unwrap();
+        assert_eq!(
+            MARKED.root_on_disk(w, &w.join("svc/cmd/main.go")),
+            w.join("svc")
+        );
+        assert_eq!(MARKED.root_on_disk(w, &w.join("other/main.go")), w);
+    }
+}

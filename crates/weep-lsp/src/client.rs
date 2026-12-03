@@ -140,6 +140,8 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 
 pub struct Client {
     name: String,
+    /// The section of `workspace/configuration` that is the server's own.
+    section: String,
     child: Child,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
@@ -206,6 +208,7 @@ impl Client {
         transport::spawn_stderr(Box::new(stderr), err_tx, wake);
         let mut client = Client {
             name: command.name.clone(),
+            section: command.section().to_string(),
             child,
             out: out_tx,
             incoming: in_rx,
@@ -231,8 +234,8 @@ impl Client {
         let params = InitializeParams {
             process_id: Some(std::process::id()),
             root_uri: root_uri.clone(),
-            initialization_options: Some(client.config.clone()),
-            capabilities: client_capabilities(),
+            initialization_options: command.init_from_settings().then(|| client.config.clone()),
+            capabilities: client_capabilities(command.rust_analyzer()),
             workspace_folders: root_uri.map(|uri| {
                 vec![WorkspaceFolder {
                     name: root
@@ -684,7 +687,7 @@ impl Client {
         let Some(section) = section else {
             return self.config.clone();
         };
-        if section == self.name {
+        if section == self.section {
             return self.config.clone();
         }
         let mut at = &self.config;
@@ -809,8 +812,10 @@ pub fn config_from_settings(prefix: &str, settings: &serde_json::Map<String, Val
     Value::Object(root)
 }
 
-/// What WEEP can do with a server's answers, as the handshake declares it.
-pub fn client_capabilities() -> ClientCapabilities {
+/// What WEEP can do with a server's answers, as the handshake declares it;
+/// `rust_analyzer` adds the experimental capabilities only that server
+/// reads (the language table's `Server::rust_analyzer`).
+pub fn client_capabilities(rust_analyzer: bool) -> ClientCapabilities {
     let formats = vec![MarkupKind::Markdown, MarkupKind::PlainText];
     ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
@@ -980,10 +985,12 @@ pub fn client_capabilities() -> ClientCapabilities {
         // runnables, not claimed, are the gutter's run icons instead).
         // `localDocs`: external documentation answers with the local
         // rustdoc page as well as the web one (`editing::docs`).
-        experimental: Some(json!({
-            "commands": {"commands": ["rust-analyzer.showReferences"]},
-            "localDocs": true
-        })),
+        experimental: rust_analyzer.then(|| {
+            json!({
+                "commands": {"commands": ["rust-analyzer.showReferences"]},
+                "localDocs": true
+            })
+        }),
     }
 }
 
@@ -1026,6 +1033,7 @@ mod tests {
             name: "banner".into(),
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
+            row: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
@@ -1055,7 +1063,7 @@ mod tests {
 
     #[test]
     fn capabilities_serialize() {
-        let v = serde_json::to_value(client_capabilities()).unwrap();
+        let v = serde_json::to_value(client_capabilities(true)).unwrap();
         assert_eq!(v["general"]["positionEncodings"][0], json!("utf-32"));
         assert_eq!(
             v["textDocument"]["completion"]["completionItem"]["snippetSupport"],
@@ -1612,6 +1620,7 @@ exec sleep 30
                 "sh".into(),
                 log.display().to_string(),
             ],
+            row: None,
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut h = Harness {
@@ -1658,6 +1667,7 @@ exec sleep 30
             name: "gopls".into(),
             program,
             args: Vec::new(),
+            row: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar total int = \"one\"\n\tfmt.Println(total)\n}\n";

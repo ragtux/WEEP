@@ -6452,6 +6452,7 @@ dependencies = [
  "weep-git",
  "weep-history",
  "weep-keymap",
+ "weep-lang",
  "weep-lsp",
  "weep-markdown",
  "weep-run",
@@ -6529,6 +6530,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-lang"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "weep-lsp"
 version = "0.2.0"
 dependencies = [
@@ -6536,6 +6544,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "weep-lang",
  "weep-text",
  "weep-toolchain",
 ]
@@ -6587,6 +6596,7 @@ dependencies = [
  "tree-sitter-md",
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
+ "weep-lang",
 ]
 
 [[package]]

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # The toolchain chosen for the workspace (M10): every process of the language's tools starts through it.
 weep-toolchain.workspace = true
+# The language table (M11): a file's language id, a server's row.
+weep-lang.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 lsp-types.workspace = true

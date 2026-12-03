@@ -1,0 +1,13 @@
+[package]
+name = "weep-lang"
+description = "WEEP's language table, free of gpui: what each language and each of its servers is, as data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true

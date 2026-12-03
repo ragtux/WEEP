@@ -32,50 +32,51 @@ pub enum Language {
 }
 
 impl Language {
+    /// The grammar a file is parsed with: its language's in the language
+    /// table (`weep_lang`), when WEEP ships that grammar.
     pub fn from_path(path: &Path) -> Option<Language> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        Some(match ext.as_str() {
-            "rs" => Language::Rust,
-            "json" | "jsonc" => Language::Json,
-            "toml" => Language::Toml,
-            "md" | "markdown" => Language::Markdown,
-            _ => return None,
-        })
+        Language::from_grammar(weep_lang::of_path(path)?.grammar?)
+    }
+
+    /// The grammar the language table calls `name`.
+    pub fn from_grammar(name: &str) -> Option<Language> {
+        Language::all().into_iter().find(|l| l.grammar() == name)
+    }
+
+    /// The table's name for this grammar, which is also the id of the
+    /// language it is named after.
+    pub fn grammar(self) -> &'static str {
+        match self {
+            Language::Rust => "rust",
+            Language::Json => "json",
+            Language::Toml => "toml",
+            Language::Markdown => "markdown",
+        }
+    }
+
+    /// The table's row of the language this grammar is named after.
+    pub fn row(self) -> &'static weep_lang::Language {
+        weep_lang::language(self.grammar()).expect("a row for every grammar")
     }
 
     /// The name the status bar shows, Fleet's spelling.
     pub fn display_name(self) -> &'static str {
-        match self {
-            Language::Rust => "Rust",
-            Language::Json => "JSON",
-            Language::Toml => "TOML",
-            Language::Markdown => "Markdown",
-        }
+        self.row().name
     }
 
     /// The line-comment prefix `toggle_line_comment` uses.
     pub fn line_comment(self) -> Option<&'static str> {
-        match self {
-            Language::Rust => Some("// "),
-            Language::Toml => Some("# "),
-            Language::Json | Language::Markdown => None,
-        }
+        self.row().line_comment
     }
 
     /// The block-comment delimiters, for a block-comment toggle.
     pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Language::Rust => Some(("/*", "*/")),
-            Language::Markdown => Some(("<!--", "-->")),
-            Language::Json | Language::Toml => None,
-        }
+        self.row().block_comment
     }
 
     /// Whether typing an opening bracket or quote inserts its closer.
     pub fn auto_pairs(self) -> bool {
-        match self {
-            Language::Rust | Language::Json | Language::Toml | Language::Markdown => true,
-        }
+        self.row().auto_pairs
     }
 
     pub fn all() -> [Language; 4] {
@@ -332,5 +333,27 @@ mod tests {
             Some(Language::Toml)
         );
         assert_eq!(Language::from_path(Path::new("x.txt")), None);
+        assert_eq!(
+            Language::from_path(Path::new("x.jsonc")),
+            Some(Language::Json)
+        );
+    }
+
+    #[test]
+    fn every_grammar_has_its_row_and_every_rows_grammar_is_shipped() {
+        for l in Language::all() {
+            assert_eq!(l.row().grammar, Some(l.grammar()));
+            assert_eq!(Language::from_grammar(l.grammar()), Some(l));
+        }
+        for row in weep_lang::LANGUAGES {
+            if let Some(grammar) = row.grammar {
+                assert!(Language::from_grammar(grammar).is_some(), "{grammar}");
+            }
+        }
+        assert_eq!(Language::Rust.line_comment(), Some("// "));
+        assert_eq!(Language::Toml.line_comment(), Some("# "));
+        assert_eq!(Language::Json.line_comment(), None);
+        assert_eq!(Language::Markdown.block_comment(), Some(("<!--", "-->")));
+        assert_eq!(Language::Json.display_name(), "JSON");
     }
 }
