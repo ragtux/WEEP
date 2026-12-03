@@ -34,7 +34,7 @@ typing, Change Signature, full expression evaluation) is out of scope.
    `rust-analyzer.check.command`, `rust-analyzer.cargo.features` do). Otherwise an action id is
    WEEP's own under `weep/` and a settings key under `weep.`, neither of which Fleet uses. This
    extends the ground rule that so far covered `weep.skin` only. Every such id is listed in
-   "Ids of WEEP's own" below.
+   `docs/weep-ids.md`.
 2. **Sizes and colours.** Fleet has none of these surfaces, so nothing can be measured against
    it. Build them from the pieces WEEP already measured (tree rows, list items, the tool frame,
    the Goto frame, interline blocks, `empty_state`) and from existing theme keys. A new constant
@@ -166,49 +166,7 @@ kill $W; sleep 0.5; kill $OB $XV
 
 ## Ids of WEEP's own
 
-Filled in by the skeleton lane and kept current. One row per id: the id, what it does, why
-Fleet has none.
-
-| Id | Kind | Does |
-|---|---|---|
-| `weep/tests/jump-to-tool` | action | Shows the Tests tool. Fleet has no tests tool |
-| `weep/tests/rerun-failed` | action | Runs the last run's failed tests again. Fleet's `run/rerun*` ids rerun a whole configuration |
-| `weep/call-hierarchy` | action | The callers and callees of the function at the caret, in the Call Hierarchy tool. Fleet has none |
-| `weep/call-hierarchy/jump-to-tool` | action | Shows the Call Hierarchy tool |
-| `weep/expand-macro` | action | The expansion of the macro call at the caret, in a popup. Fleet has none |
-| `weep/go-to-implementations` | action | The implementations of the item at the caret, as a gutter mark's click lists them. Fleet's inventory has no implementation id |
-| `weep/linter/run` | action | Runs the linter (rust-analyzer's check) now |
-| `weep/linter/cancel` | action | Stops the check that is running |
-| `weep/linter/use-check` | action | Sets Fleet's `rust-analyzer.check.command` to `check` |
-| `weep/linter/use-clippy` | action | Sets Fleet's `rust-analyzer.check.command` to `clippy` |
-| `weep/debug/memory/jump-to-tool` | action | Shows the Memory tool. Fleet's debugger has no memory view |
-| `weep/debug/disassembly/jump-to-tool` | action | Shows the Disassembly tool |
-| `weep/debug/parallel-stacks/jump-to-tool` | action | Shows the Parallel Stacks tool |
-| `weep/debug/add-data-breakpoint` | action | A data breakpoint on the variable selected in the Debug tool |
-| `weep/debug/show-in-memory` | action | The Memory tool at the selected variable's address |
-| `weep/cargo/jump-to-tool` | action | Shows the Cargo tool. Fleet has none |
-| `weep/cargo/refresh` | action | Reads the workspace's packages again (`cargo metadata`) |
-| `weep/coverage/jump-to-tool` | action | Shows the Coverage tool. Fleet has no coverage |
-| `weep/coverage/run` | action | Runs the tests under coverage |
-| `weep/coverage/clear` | action | Forgets the last coverage run, the gutter's stripes with it |
-| `weep/run/apply-fix` | action | Applies the compiler's suggested fix for the message selected in a run tool's output |
-| `weep.cargo.registryLookups` | setting, bool, default `false` | Lets WEEP ask crates.io for crate names and versions (decision 4) |
-| `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans |
-| `weep.editor.showGutterMarks` | setting, bool, default `true` | The gutter's marks on implemented, implementing and recursive items |
-| `weep.coverage.showInGutter` | setting, bool, default `true` | The last coverage run's stripes in the gutter |
-| `weep.tests.runner` | setting, `"cargo"` or `"nextest"`, default `"cargo"` | What runs a test configuration for the Tests tool |
-| `weep.debugger.skipStdlibInStepping` | setting, bool, default `false` | A step into std, core or alloc carries on out of it. Fleet has no step filter |
-| `weep.debugger.skipDependenciesInStepping` | setting, bool, default `false` | The same for the crates `Cargo.lock` takes from a registry or git |
-| `weep/insert-live-template` | action, no chord (M10) | A list of the file's snippets in the Goto frame, filtered as you type; Enter inserts one at every caret with a session. The IDEs' Insert Live Template; Fleet has no snippet list (its `insert-snippet` expands the prefix at the caret) |
-| `snippets/` in WEEP's config folder | file location (M10) | The user's snippets in Fleet's `snippets.json` format: `<language>.json`, and `*.code-snippets` files with a `scope`. Fleet has no user snippet file at all (the forms probe, `docs/fleet-probe.md` "Snippets") |
-
-Fleet's own ids M9 uses: the action `run/test/show-comparison-failure` (the assert diff), the
-settings `rust-analyzer.check.command` and `rust-analyzer.cargo.features`. `select-toolchain`
-and the `toolchains` key are Fleet's too; M10 built them for Rust (`weep-toolchain`,
-`docs/fleet-probe.md`, "M10: toolchains"), with no chord, as in Fleet's keymaps.
-
-The seven tool names (Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly, Parallel
-Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
+Moved to `docs/weep-ids.md` in M11: one table for every language's ids.
 
 ## Status
 
@@ -230,7 +188,7 @@ tool opens as Fleet's empty tool, every action is answered by a stub in its lane
   keeps, `Workspace::rust_tools`). A tool has one view; a second tab of it shows the same
   view, as the debugger tools do. There is no `new-tool` action for them.
 - **22 actions** (`actions.rs`, the `rust` block) with their ids and titles in `keymap.rs`.
-  None has a chord in the bundled keymap. See "Ids of WEEP's own".
+  None has a chord in the bundled keymap. See `docs/weep-ids.md`.
 - **Settings** (`weep-settings`): `weep_cargo_registry_lookups`,
   `weep_editor_show_inline_problems`, `weep_editor_show_gutter_marks`,
   `weep_coverage_show_in_gutter`, `weep_tests_runner` (`TestRunner`), and for Fleet's own
@@ -1017,7 +975,7 @@ Requests:
   ("Don't step into dependencies"), with accessors
   `Settings::weep_debugger_skip_stdlib_in_stepping()` and
   `weep_debugger_skip_dependencies_in_stepping()`, rows on the Debugger page (or Tools, Run
-  and Debug), and both in "Ids of WEEP's own". Until then `debugger.rs` reads them with
+  and Debug), and both in `docs/weep-ids.md`. Until then `debugger.rs` reads them with
   `Settings::bool` under the same names; once the accessors exist the dap lane switches.
 
 Left: a byte editor in the Memory tool; instruction breakpoints from the disassembly
@@ -1468,7 +1426,7 @@ and the matching "Left" lines above where it says served.
 **Served.**
 - dap: `weep.debugger.skipStdlibInStepping` and `weep.debugger.skipDependenciesInStepping`
   have typed accessors (`weep-settings`), `debugger.rs` reads them through those, both have
-  Settings rows (Tools, Run and Debug) and rows in "Ids of WEEP's own".
+  Settings rows (Tools, Run and Debug) and rows in `docs/weep-ids.md`.
 - crates: the Settings row for `weep.cargo.registryLookups` was there (Tools, Run and Debug);
   its words now say that turning it on sends the crate names to crates.io. The problem
   card keeps its fixes by the problem itself (`FixKey` in `editor/smart.rs`: index, range

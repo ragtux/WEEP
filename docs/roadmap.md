@@ -812,7 +812,7 @@ by file ownership: the gpui-free libraries first, then the app over a skeleton
 of shared types, as M8 was. Every form, word and colour of the new surfaces is
 an estimate (`docs/fleet-probe.md`, the M9 sections), made from pieces already
 measured against Fleet. An id Fleet lacks is WEEP's own: an action under
-`weep/`, a settings key under `weep.` (the table is in `docs/rust-tools.md`).
+`weep/`, a settings key under `weep.` (the table is in `docs/weep-ids.md`).
 
 - Done, in the editor: a line's worst problem at its end
   (`weep.editor.showInlineProblems`) and the related spans of a diagnostic

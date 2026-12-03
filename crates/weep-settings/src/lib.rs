@@ -315,7 +315,7 @@ impl Settings {
         }
     }
 
-    // M9, the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"): Fleet
+    // M9, the Rust tools (`docs/weep-ids.md`): Fleet
     // has none of these surfaces, so their switches are WEEP's own too.
 
     /// `weep.cargo.registryLookups`: whether WEEP may ask crates.io for crate

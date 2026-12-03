@@ -241,7 +241,7 @@ action_table! {
     "debug/console/jump-to-tool" => DebugConsoleJumpToTool, WORKSPACE;
     "debug/console/new-tool" => DebugConsoleNewTool, WORKSPACE;
     "debugger/attach-to-process" => DebuggerAttachToProcess, WORKSPACE;
-    // M9: the Rust tools (`docs/rust-tools.md`, "Ids of WEEP's own"). Fleet's
+    // M9: the Rust tools (`docs/weep-ids.md`). Fleet's
     // id where it has one (`run/test/show-comparison-failure`), else WEEP's
     // own under `weep/`, which no Fleet id uses. None has a chord in the
     // bundled keymap; a user's keymap.json may give one.
