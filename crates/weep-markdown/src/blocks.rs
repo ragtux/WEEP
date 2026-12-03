@@ -188,6 +188,22 @@ impl Markdown {
     }
 }
 
+/// What an edit changed in a document's top-level blocks: `old[range]` was
+/// replaced by `count` blocks of `new`, everything before and after showing
+/// as it did (the same kind and text; their lines may have moved). The
+/// preview keeps the heights it measured for the blocks outside the range.
+pub fn changed_blocks(old: &[Block], new: &[Block]) -> (Range<usize>, usize) {
+    let same = |a: &Block, b: &Block| a.kind == b.kind;
+    let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    (prefix..old.len() - suffix, new.len() - prefix - suffix)
+}
+
 /// `%20` and friends in a link's fragment, as the browser decodes them.
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -937,6 +953,113 @@ mod tests {
         let md = parse("```\na\nb\nc\n```\n");
         assert_eq!(md.block_at_line(2), Some((0, 0.4)));
         assert_eq!(parse("").block_at_line(0), None);
+    }
+
+    /// A document of `lines` lines mixing every block kind, as a long
+    /// README or a changelog has them.
+    fn long_document(lines: usize) -> String {
+        let mut out = Vec::new();
+        let mut n = 0;
+        while out.len() < lines {
+            n += 1;
+            out.push(format!("## Section {n}: the preview and its blocks"));
+            out.push(String::new());
+            out.push(format!(
+                "Text of section {n} with **bold**, *it*, `code` and [a link](#section-{}).",
+                n.max(2) - 1
+            ));
+            out.push("A second line of the same paragraph, soft-wrapped.".into());
+            out.push(String::new());
+            match n % 6 {
+                0 => out.extend(["- one".into(), "- two".into(), "  - [x] three".into()]),
+                1 => out.extend([
+                    "```rust".to_string(),
+                    format!("fn f{n}() -> u32 {{ {n} }}"),
+                    "```".into(),
+                ]),
+                2 => out.extend([
+                    "| a | b |".to_string(),
+                    "|:--|--:|".into(),
+                    format!("| {n} | x |"),
+                ]),
+                3 => out.push(format!("![picture {n}](img/pic.png)")),
+                4 => out.push(format!("> quoted {n}")),
+                _ => out.push("---".into()),
+            }
+            out.push(String::new());
+        }
+        out.truncate(lines);
+        out.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_long_document_parses_in_time() {
+        // 40,000 lines take about 35 ms in a release build and a few times
+        // that in a test build here; the bound only catches a parse gone
+        // quadratic (the preview parses on every edit, off the main thread).
+        let text = long_document(40_000);
+        let start = std::time::Instant::now();
+        let md = parse(&text);
+        let took = start.elapsed();
+        assert_eq!(md.line_count, 40_000);
+        assert!(md.blocks.len() > 10_000, "{}", md.blocks.len());
+        assert!(
+            took.as_secs_f32() < 5.,
+            "parsing 40,000 lines took {took:?}"
+        );
+    }
+
+    #[test]
+    fn changed_blocks_keep_what_an_edit_left() {
+        let base = long_document(400);
+        let edits: Vec<(&str, String)> = vec![
+            (
+                "a letter typed",
+                base.replacen("Text of section 7", "Text of sectionX 7", 1),
+            ),
+            (
+                "a heading added",
+                base.replacen("## Section 9", "# New\n\n## Section 9", 1),
+            ),
+            (
+                "a paragraph split",
+                base.replacen("with **bold**", "with\n\n**bold**", 1),
+            ),
+            ("a block deleted", base.replacen("> quoted 4\n", "", 1)),
+            ("code edited", base.replacen("fn f7()", "fn g7()", 1)),
+            (
+                "a fence left open",
+                base.replacen("```rust\nfn f13", "```rust\n```\nfn f13", 1),
+            ),
+            (
+                "an anchor repeated",
+                base.replacen("## Section 3:", "## Section 2:", 1),
+            ),
+            ("nothing", base.clone()),
+            ("all gone", String::new()),
+        ];
+        let old = parse(&base);
+        for (what, text) in edits {
+            let new = parse(&text);
+            let (range, count) = changed_blocks(&old.blocks, &new.blocks);
+            // The old blocks with the range replaced are the new ones.
+            let mut spliced: Vec<&Kind> =
+                old.blocks[..range.start].iter().map(|b| &b.kind).collect();
+            spliced.extend(
+                new.blocks[range.start..range.start + count]
+                    .iter()
+                    .map(|b| &b.kind),
+            );
+            spliced.extend(old.blocks[range.end..].iter().map(|b| &b.kind));
+            let fresh: Vec<&Kind> = new.blocks.iter().map(|b| &b.kind).collect();
+            assert_eq!(spliced, fresh, "{what}");
+            if what == "a letter typed" || what == "code edited" {
+                assert_eq!((range.len(), count), (1, 1), "{what}");
+            }
+            if what == "nothing" {
+                assert_eq!((range.len(), count), (0, 0));
+            }
+        }
     }
 
     #[test]

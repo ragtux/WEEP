@@ -14,6 +14,7 @@ pub mod blocks;
 pub mod edit;
 
 pub use blocks::{
-    parse, slug, Align, Block, Image, Inline, Item, Kind, Markdown, Run, Style, Text,
+    changed_blocks, parse, slug, Align, Block, Image, Inline, Item, Kind, Markdown, Run, Style,
+    Text,
 };
 pub use edit::{create_code, create_link, for_each, toggle_italic, toggle_wrap, Edit};

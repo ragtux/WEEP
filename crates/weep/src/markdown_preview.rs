@@ -5,7 +5,12 @@
 //! are `metrics::MD_*` (estimates), the colours Fleet's theme keys.
 //!
 //! The preview reads the editor's [`Document`], so it shows unsaved text
-//! and follows every edit; it is read-only. It follows the editor by
+//! and follows every edit; it is read-only. The top-level blocks are the
+//! items of a gpui `list`: only those in view (and a margin) are laid out
+//! and painted, each measured as it comes into view and kept until an edit
+//! changes it ([`weep_markdown::changed_blocks`]), so a document of 40,000
+//! lines costs a frame what a short one does; a scroll to a line goes by
+//! block, laid out or not. It follows the editor by
 //! source line: the caret's line while `markdown.preview.scroll.on.editor.
 //! selection` is on (brought into view when it leaves it), and the editor's
 //! top line as it scrolls. A click on a link scrolls the preview (`#anchor`),
@@ -31,10 +36,11 @@ use crate::settings::AppSettings;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    canvas, div, img, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent, Context,
-    ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight,
-    Hsla, InteractiveText, ObjectFit, Pixels, ScrollHandle, SharedString, StrikethroughStyle,
-    StyledImage, StyledText, Subscription, TextRun, UnderlineStyle, WeakEntity, Window,
+    canvas, div, img, list, point, prelude::*, px, size, AnyElement, App, Bounds, ClickEvent,
+    Context, ElementId, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
+    FontWeight, Hsla, InteractiveText, ListAlignment, ListOffset, ListState, ObjectFit, Pixels,
+    SharedString, StrikethroughStyle, StyledImage, StyledText, Subscription, TextRun,
+    UnderlineStyle, WeakEntity, Window,
 };
 use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
@@ -61,8 +67,18 @@ pub struct MarkdownPreview {
     version: Option<u64>,
     highlighter: Highlighter,
     /// Code blocks' highlights by (language, text), kept across edits.
-    code_spans: HashMap<(Language, String), Rc<Vec<Span>>>,
-    scroll: ScrollHandle,
+    code_spans: Rc<CodeSpans>,
+    /// The blocks as a virtual list: their measured heights and the scroll
+    /// position (a block and the offset into it).
+    list: ListState,
+    /// A scroll to a line waiting for its block's height (the block has not
+    /// been laid out yet): done on the frame after the list reaches it.
+    goal: Option<Goal>,
+    /// The page's spacing as last laid out: (block gap, top padding).
+    spacing: (Pixels, Pixels),
+    /// What the blocks' heights were measured at (zoom, font, skin): a
+    /// change measures them again.
+    measured_at: Option<(f32, f32, bool)>,
     focus_handle: FocusHandle,
     /// The editor's caret row and top row when the preview last followed.
     followed: (usize, usize),
@@ -71,7 +87,7 @@ pub struct MarkdownPreview {
     /// editor's text does.
     start: Option<usize>,
     /// Images' pixel sizes, read from their headers once.
-    image_sizes: RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
+    image_sizes: Rc<ImageSizes>,
     /// The source line a link's `#anchor` brought the preview to: it stays
     /// there while the editor settles round that line, until the caret
     /// leaves it.
@@ -80,6 +96,25 @@ pub struct MarkdownPreview {
 }
 
 use gpui::Entity;
+
+/// Code blocks' highlights by (language, tab-expanded text).
+type CodeSpans = HashMap<(Language, String), Rc<Vec<Span>>>;
+
+/// Images' pixel sizes by file, `None` for one whose header did not read.
+type ImageSizes = RefCell<HashMap<PathBuf, Option<(f32, f32)>>>;
+
+/// Where [`MarkdownPreview::scroll_to_line`] is going: a fraction into a
+/// block, and whether only to bring it into view (a third of the way down).
+#[derive(Clone, Copy, Debug)]
+struct Goal {
+    ix: usize,
+    fraction: f32,
+    reveal: bool,
+}
+
+/// How far past the view's edges blocks are measured, so the wheel finds
+/// them laid out (gpui's list renders those it has not measured yet).
+const OVERDRAW: f32 = 400.;
 
 impl EventEmitter<PreviewEvent> for MarkdownPreview {}
 
@@ -269,12 +304,15 @@ impl MarkdownPreview {
             parsed: Rc::new(Markdown::default()),
             version: None,
             highlighter: Highlighter::new(),
-            code_spans: HashMap::new(),
-            scroll: ScrollHandle::new(),
+            code_spans: Rc::default(),
+            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            goal: None,
+            spacing: (px(0.), px(0.)),
+            measured_at: None,
             focus_handle: cx.focus_handle(),
             followed,
             start: Some(followed.1),
-            image_sizes: RefCell::default(),
+            image_sizes: Rc::default(),
             anchored: None,
             _watch: watch,
         }
@@ -293,15 +331,40 @@ impl MarkdownPreview {
         let mut spans = HashMap::new();
         for (lang, text) in code {
             let key = (lang, text);
-            let s = self
-                .code_spans
-                .remove(&key)
-                .unwrap_or_else(|| Rc::new(self.highlighter.highlight(key.0, key.1.as_bytes())));
+            let s =
+                self.code_spans.get(&key).cloned().unwrap_or_else(|| {
+                    Rc::new(self.highlighter.highlight(key.0, key.1.as_bytes()))
+                });
             spans.insert(key, s);
         }
         // Only the code still in the document stays cached.
-        self.code_spans = spans;
-        self.parsed = Rc::new(parsed);
+        self.code_spans = Rc::new(spans);
+        let old = std::mem::replace(&mut self.parsed, Rc::new(parsed));
+        self.apply_change(&old);
+    }
+
+    /// Tells the list which blocks the new parse changed: the heights of the
+    /// others stay measured, and the scroll stays where it was.
+    fn apply_change(&mut self, old: &Markdown) {
+        let (range, count) = weep_markdown::changed_blocks(&old.blocks, &self.parsed.blocks);
+        if range.is_empty() && count == 0 {
+            return;
+        }
+        if count == range.len() {
+            // Blocks changed in place: measured again where they are.
+            self.list.remeasure_items(range);
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        self.list.splice(range.clone(), count);
+        // A splice over the top block puts the view at the range's start;
+        // a block typed into at the top keeps its place instead.
+        if range.contains(&top.item_ix) && count > 0 {
+            self.list.scroll_to(ListOffset {
+                item_ix: top.item_ix.min(range.start + count - 1),
+                offset_in_item: top.offset_in_item,
+            });
+        }
     }
 
     /// The workspace's settings (its `.fleet/settings.json` over the user's).
@@ -355,40 +418,79 @@ impl MarkdownPreview {
     }
 
     /// Scrolls so source `line`'s block is at the top, or, with `reveal`,
-    /// into view only if it is out of it (a third of the way down).
-    pub fn scroll_to_line(&mut self, line: usize, reveal: bool) {
+    /// into view only if it is out of it (a third of the way down). A block
+    /// never laid out is gone to first and placed once measured. Whether the
+    /// view moved.
+    pub fn scroll_to_line(&mut self, line: usize, reveal: bool) -> bool {
         let Some((ix, fraction)) = self.parsed.block_at_line(line) else {
-            return;
+            return false;
         };
-        let Some(child) = self.scroll.bounds_for_item(ix) else {
-            return;
-        };
-        let view = self.scroll.bounds();
-        // The first block's line shows the page from its top padding.
-        let target = match ix {
-            0 if fraction == 0. => px(0.),
-            _ => child.top() - view.top() + child.size.height * fraction,
-        };
-        let max = self.scroll.max_offset().y;
-        let shown = -self.scroll.offset().y;
-        let y = if reveal {
-            if target >= shown && target < shown + view.size.height * 0.9 {
-                return;
+        if reveal {
+            let view = self.list.viewport_bounds();
+            // Measured, and placed from the top of the view: where it shows.
+            if let Some(b) = self.list.bounds_for_item(ix) {
+                let y = b.top() - view.top() + self.offset_in(ix, fraction, b.size.height);
+                if y >= px(0.) && y < view.size.height * 0.9 {
+                    return false;
+                }
             }
-            target - view.size.height / 3.
-        } else {
-            target
+        }
+        self.goal = Some(Goal {
+            ix,
+            fraction,
+            reveal,
+        });
+        self.reach_goal();
+        true
+    }
+
+    /// How far into block `ix`, `height` tall, its `fraction` is: past the
+    /// gap above it (the page's top padding for the first block, except at
+    /// its very top).
+    fn offset_in(&self, ix: usize, fraction: f32, height: Pixels) -> Pixels {
+        let (gap, pad) = self.spacing;
+        let lead = match ix {
+            0 if fraction == 0. => return px(0.),
+            0 => pad,
+            _ => gap,
         };
-        let y = y.max(px(0.)).min(max.max(px(0.)));
-        self.scroll.set_offset(point(px(0.), -y));
+        lead + (height - lead).max(px(0.)) * fraction
+    }
+
+    /// Scrolls to the goal: at once when its block's height is known, else
+    /// to the block's top until the next frame has measured it. Whether it
+    /// is reached.
+    fn reach_goal(&mut self) -> bool {
+        let Some(goal) = self.goal else {
+            return true;
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix: goal.ix,
+            offset_in_item: px(0.),
+        });
+        let Some(b) = self.list.bounds_for_item(goal.ix) else {
+            return false;
+        };
+        self.goal = None;
+        let offset = self.offset_in(goal.ix, goal.fraction, b.size.height);
+        self.list.scroll_to(ListOffset {
+            item_ix: goal.ix,
+            offset_in_item: offset,
+        });
+        if goal.reveal {
+            self.list
+                .scroll_by(-self.list.viewport_bounds().size.height / 3.);
+        }
+        true
     }
 
     fn open_link(&mut self, dest: &str, cx: &mut Context<Self>) {
         match link_target(dest, self.base_dir(cx).as_deref()) {
             Some(LinkTarget::Anchor(anchor)) => {
                 if let Some(line) = self.parsed.anchor_line(&anchor) {
-                    self.scroll_to_line(line, false);
-                    cx.notify();
+                    if self.scroll_to_line(line, false) {
+                        cx.notify();
+                    }
                 }
             }
             Some(LinkTarget::Url(url)) if openable_url(&url) => cx.open_url(&url),
@@ -425,42 +527,11 @@ fn collect_code(blocks: &[Block], out: &mut Vec<(Language, String)>) {
 impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
-        if let Some(top) = self.start {
-            // The blocks' bounds are the last frame's: wait for one.
-            if self.scroll.bounds_for_item(0).is_some() {
-                self.start = None;
-                self.scroll_to_line(top, false);
-            } else if !self.parsed.blocks.is_empty() {
-                let entity = cx.entity();
-                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
-            }
-        }
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let (code_size, code_line) = m.editor_text(self.settings(cx));
         let tui = (Skin::current(cx) == Skin::Tui).then(|| Cell::current(cx));
-        let painter = Painter {
-            theme: &theme,
-            m,
-            tui,
-            code_size,
-            code_line,
-            stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
-            hair: crate::theme::device_line(window, m.zoom),
-            image_sizes: &self.image_sizes,
-            spans: &self.code_spans,
-            base: self.base_dir(cx),
-            root: self.root.clone(),
-            entity: cx.entity().downgrade(),
-            ids: StdCell::new(0),
-        };
-        let blocks: Vec<AnyElement> = self
-            .parsed
-            .blocks
-            .iter()
-            .map(|b| painter.block(b, 0, theme.text_primary))
-            .collect();
-        let (pad_x, pad_y, size, line) = match tui {
+        let (pad_x, pad_y, font_size, line) = match tui {
             Some(cell) => (px(cell.w), px(0.), px(cell.font_size), px(cell.h)),
             None => (
                 px(m.md_padding_x),
@@ -469,37 +540,112 @@ impl Render for MarkdownPreview {
                 px(m.md_line_height),
             ),
         };
-        // The tui skin scrolls by whole rows (its rule 6).
-        if let Some(cell) = tui {
-            let y = f32::from(self.scroll.offset().y);
-            let snapped = (y / cell.h).round() * cell.h;
-            if snapped != y {
-                self.scroll.set_offset(point(px(0.), px(snapped)));
+        let gap = match tui {
+            Some(cell) => px(cell.h),
+            None => px(m.md_block_gap),
+        };
+        self.spacing = (gap, pad_y);
+        // Heights measured at another zoom, font or skin are measured again.
+        let measure = (m.zoom, f32::from(font_size), tui.is_some());
+        if self.measured_at.is_some_and(|at| at != measure) {
+            self.list.remeasure();
+        }
+        self.measured_at = Some(measure);
+        if !self.parsed.blocks.is_empty() {
+            // A new preview starts at the editor's top row (or the heading
+            // a link named).
+            if let Some(top) = self.start.take() {
+                self.scroll_to_line(top, false);
+            }
+            // A block not laid out yet is measured this frame: placed on
+            // the next.
+            if !self.reach_goal() {
+                let entity = cx.entity();
+                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
             }
         }
+        // The tui skin scrolls by whole rows (its rule 6).
+        if let Some(cell) = tui {
+            let top = self.list.logical_scroll_top();
+            let y = f32::from(top.offset_in_item);
+            let snapped = (y / cell.h).round() * cell.h;
+            if snapped != y {
+                self.list.scroll_to(ListOffset {
+                    offset_in_item: px(snapped),
+                    ..top
+                });
+            }
+        }
+        let frame = Rc::new(Frame {
+            stroke: tui.map_or(1., |_| skin::stroke(window, &m)),
+            hair: crate::theme::device_line(window, m.zoom),
+            theme,
+            m,
+            tui,
+            code_size,
+            code_line,
+            base: self.base_dir(cx),
+            root: self.root.clone(),
+        });
+        let parsed = self.parsed.clone();
+        let spans = self.code_spans.clone();
+        let image_sizes = self.image_sizes.clone();
+        let entity = cx.entity().downgrade();
+        let count = parsed.blocks.len();
+        let text_color = frame.theme.text_primary;
+        let font = match tui {
+            Some(_) => frame.theme.mono_font.clone(),
+            None => frame.theme.ui_font.clone(),
+        };
+        let blocks = list(self.list.clone(), move |ix, _, _| {
+            let painter = Painter {
+                theme: &frame.theme,
+                m: frame.m,
+                tui: frame.tui,
+                code_size: frame.code_size,
+                code_line: frame.code_line,
+                stroke: frame.stroke,
+                hair: frame.hair,
+                image_sizes: &image_sizes,
+                spans: &spans,
+                base: frame.base.clone(),
+                root: frame.root.clone(),
+                entity: entity.clone(),
+                block: ix as u64,
+                ids: StdCell::new(0),
+            };
+            // The page's padding and the gaps between blocks are the items'.
+            div()
+                .px(pad_x)
+                .pt(if ix == 0 { pad_y } else { gap })
+                .when(ix + 1 == count, |d| d.pb(pad_y))
+                .child(painter.block(&parsed.blocks[ix], 0, text_color))
+                .into_any_element()
+        })
+        .size_full();
         div()
             .id("markdown-preview")
             .track_focus(&self.focus_handle)
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(pad_x)
-            .py(pad_y)
-            .flex()
-            .flex_col()
-            .gap(match tui {
-                Some(cell) => px(cell.h),
-                None => px(m.md_block_gap),
-            })
-            .font_family(match tui {
-                Some(_) => theme.mono_font.clone(),
-                None => theme.ui_font.clone(),
-            })
-            .text_size(size)
+            .font_family(font)
+            .text_size(font_size)
             .line_height(line)
-            .text_color(theme.text_primary)
-            .children(blocks)
+            .text_color(text_color)
+            .child(blocks)
     }
+}
+
+/// What a frame's blocks are painted with, shared by the list's items.
+struct Frame {
+    theme: Theme,
+    m: Metrics,
+    tui: Option<Cell>,
+    code_size: f32,
+    code_line: f32,
+    stroke: f32,
+    hair: Pixels,
+    base: Option<PathBuf>,
+    root: Option<PathBuf>,
 }
 
 /// What every block is painted with.
@@ -514,11 +660,14 @@ struct Painter<'a> {
     stroke: f32,
     /// A 1 px line at the zoom, on whole device pixels.
     hair: Pixels,
-    image_sizes: &'a RefCell<HashMap<PathBuf, Option<(f32, f32)>>>,
-    spans: &'a HashMap<(Language, String), Rc<Vec<Span>>>,
+    image_sizes: &'a ImageSizes,
+    spans: &'a CodeSpans,
     base: Option<PathBuf>,
     root: Option<PathBuf>,
     entity: WeakEntity<MarkdownPreview>,
+    /// The block being painted, and a count of the ids given in it: an
+    /// element's id is unique in the page.
+    block: u64,
     ids: StdCell<u64>,
 }
 
@@ -548,7 +697,7 @@ impl Painter<'_> {
     fn id(&self, name: &'static str) -> ElementId {
         let n = self.ids.get();
         self.ids.set(n + 1);
-        ElementId::NamedInteger(name.into(), n)
+        ElementId::NamedInteger(name.into(), self.block << 24 | n)
     }
 
     fn font(&self, mono: bool, weight: FontWeight, italic: bool) -> Font {

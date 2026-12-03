@@ -4055,7 +4055,7 @@ run tabs) and the light theme for a sample.
 
 Not walked: Alt+click (openbox takes it), the middle button, `less --mouse`,
 a chain closed by closing the window, a file renamed or deleted under an open preview, the
-very long Markdown file. In the other lanes' hands (noted only): stop-on-failure (`after fail`
+very long Markdown file (walked since: "Leftover gaps: md-perf"). In the other lanes' hands (noted only): stop-on-failure (`after fail`
 ran after `failing` exited 3, as Fleet), the scoped search's empty form.
 
 ## Leftover gaps: editor-gaps (2026-12-02, Linux, `xprobe.py` displays 122 and 222, scale 2)
@@ -4371,3 +4371,55 @@ Left after this lane: the 3 s hold before a rename is given up (`RENAME_WAIT`) a
 messages' words are estimates; Fleet's preview could not be seen offline, so where a cross-file
 heading lands in it is the brief's form; `$USER_HOME$` without a known home stays as written
 (not seen in Fleet).
+
+## Leftover gaps: md-perf (Linux, `xprobe.py` display 125, scale 2, 2026-12-02)
+
+A walk lane found WEEP unusable with a 40,000-line Markdown file active and its preview shown.
+WEEP only (Fleet's preview does not paint here: "Ported leftovers: markdown-port"). Fixture: a
+generated `docs/long.md` of 40,000 lines and 1.9 MB (2,819 headings, paragraphs with links,
+emphasis and code spans, lists with tasks, `rust` fences, tables, quotes, rules, a local PNG;
+10,583 top-level blocks), and the same generator at 1,000 and 10,000 lines. Release builds,
+timed by a probe build of the lane's own (not committed) that logs, to stderr, the time from
+the window's render to the end of its paint ("frame"), a key's arrival, and the preview's parse;
+CPU from `/proc/<pid>/stat`; a driver sending keys and wheel notches with `xdotool` on the run's
+display. `perf` is not allowed on this machine (`perf_event_paranoid` 2).
+
+**Where the time went** (before):
+
+| file | frame (idle) | preview's own render (elements built) | its parse |
+|---|---|---|---|
+| `short.md` (3 lines) | 1.6 ms | 0.0 ms | 0.0 ms |
+| 1,000 lines | 92 ms | 1.2 ms | 0.7 ms |
+| 10,000 lines | 1.33 s | 12 ms | 7 ms |
+| 40,000 lines | 4.9-6.7 s | 45-80 ms | 36 ms |
+
+The preview was one flex column holding every block, in a scrolling `div`: each frame gpui laid
+out (taffy), shaped and wrapped, and painted all 10,583 blocks, whatever showed. That is 98 % of
+the frame; building the elements and parsing are the rest. The window draws a frame on every
+notification, and the editor's caret blinks every 500 ms, so with the file idle a frame of 5-6 s
+began as soon as the last ended: 113 % CPU with nothing typed, a key taken 1.5-10 s after it was
+sent, a tab switch shown 2.5-6.5 s late, the first frame 9.1 s after launch.
+
+**Fixed: the blocks are a virtual list.** The page is gpui's `list`: each top-level block an
+item, laid out only in view and 400 px past either edge (`OVERDRAW`, an estimate), measured as it
+comes into view, its height kept until an edit changes it. After a parse the blocks are compared
+with the last parse's (`weep_markdown::changed_blocks`, tested: the common head and tail by kind
+and text, the lines aside) and the list measures again only what changed (in place) or splices it
+(a block typed into at the top of the view keeps its place). The page's padding and the gaps are
+the items' own. A scroll to a line goes to its block by index whether or not it was ever laid
+out: at once when its height is known, else to its top, then into it on the next frame. A
+reveal (the caret's line) asks whether the block shows from the list's last layout. Heights are
+measured again when the zoom, the text size or the skin changes. The tui skin still snaps the
+offset to whole rows.
+
+| 40,000 lines, preview shown | before | after the list |
+|---|---|---|
+| frame, idle | 4.9 s | 10.6 ms (10.5 with the preview hidden) |
+| CPU, idle 10 s | 113 % | 23 % (`short.md`: 21 %) |
+| first frame after launch | 9.1 s | 2.7 s |
+| a tab switch, to and from | 2.5-6.5 s | 23-32 ms (`short.md`: 11-20 ms) |
+| 20 wheel notches on the preview | 2 frames of 1.35 s | 25 frames, 12.9 ms each |
+| a key typed into the editor | frame 6.3 s, shown 14-16 s later | frame 1.2 s (below) |
+
+The rest of the idle 21-23 % is the caret's blink drawn through Mesa's software Vulkan at 2560 x
+1600, as with `short.md`: the same with no preview.
