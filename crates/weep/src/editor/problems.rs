@@ -463,11 +463,7 @@ impl EditorView {
 
     /// The fix titles fetched for problem `ix`, primary first.
     pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
-        self.smart
-            .fixes
-            .iter()
-            .find(|(p, _)| *p == ix)
-            .map(|(_, t)| t)
+        self.smart.fix_titles(ix)
     }
 
     // ---- the Fleet skin ----------------------------------------------------------

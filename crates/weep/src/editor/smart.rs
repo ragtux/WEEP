@@ -28,6 +28,10 @@ pub(super) const SNIPPET_DEF: &str = "weep/snippet";
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub item: CompletionItem,
+    /// The server that offered it (the workspace's index; M11: a file may
+    /// have several), which `completionItem/resolve` goes to. None for
+    /// WEEP's own rows (snippets, a tabstop's choices, the crates lane's).
+    pub server: Option<usize>,
     /// The chars the item replaces, at the version it was requested at.
     pub replace: Option<Range<usize>>,
     /// Its additional edits (an import to add), at the same version.
@@ -43,6 +47,9 @@ struct Filtered {
 }
 
 pub struct CompletionPopup {
+    /// Which popup this is (`SmartState::completion_serial`): an item's
+    /// resolved documentation goes only to the popup it was asked for.
+    serial: u64,
     candidates: Vec<Candidate>,
     /// Where the completed word starts, at `version`.
     start: usize,
@@ -81,14 +88,13 @@ pub struct SmartState {
     completion_triggers: Vec<char>,
     signature_triggers: Vec<char>,
     pub(super) completion: Option<CompletionPopup>,
+    /// The count of completion popups opened, the last one's serial.
+    completion_serial: u64,
     signature: Option<SignaturePopup>,
     pub(super) hover: Option<HoverPopup>,
     /// The quick fixes fetched for the expanded problem and (M10) the
-    /// hovered one: each problem's index and titles, the primary first.
-    pub(super) fixes: Vec<(usize, Vec<String>)>,
-    /// The problems the fixes were asked for (M9: the problem itself, not
-    /// its index alone, which names another problem once a fix is applied).
-    fixes_for: Vec<FixKey>,
+    /// hovered one, with the actions behind them.
+    fixes: ProblemFixes,
     /// M10: the quick fixes popup (`editor/problems.rs`).
     pub(super) quick_fixes: Option<super::problems::QuickFixPopup>,
     /// M10: where the expanded card's chevron was last laid out (window
@@ -104,12 +110,19 @@ pub struct SmartState {
     pointer_task: Option<Task<()>>,
 }
 
+impl SmartState {
+    /// The fix titles fetched for problem `ix`, primary first.
+    pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
+        self.fixes.titles(ix)
+    }
+}
+
 /// What says which problem a card's fixes belong to: its place in the list
 /// with its range and words. After the problems change (a fix applied, an
 /// edit, the server's next answer) the same index may hold another problem,
 /// or the same one elsewhere, whose fixes must be asked for again.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct FixKey {
+pub struct FixKey {
     index: usize,
     range: Range<usize>,
     message: String,
@@ -123,6 +136,141 @@ impl FixKey {
             message: p.message.clone(),
         })
     }
+
+    /// The problem's chars, which its fixes are asked for.
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+}
+
+/// A code action, with the server that offered it (M11: a file's servers
+/// each offer their own; the workspace's index) and when it was asked for.
+#[derive(Clone, Debug)]
+pub struct Fix {
+    pub server: usize,
+    pub asked: weep_lsp::stale::Moment,
+    pub action: weep_lsp::lsp_types::CodeActionOrCommand,
+}
+
+/// Which answer a problem's fix was taken from: a resolved action goes back
+/// only into that answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixStamp {
+    key: FixKey,
+    serial: u64,
+}
+
+/// The fixes of the problems whose cards show them. They are kept by the
+/// problem they were asked for, not by its index: once the problems change
+/// (a fix applied, an edit, a server's next answer) the index may name
+/// another problem, and an answer, a preview or an apply for the old one
+/// is dropped.
+#[derive(Default)]
+struct ProblemFixes {
+    /// The problems asked for, answered or not.
+    asked: Vec<FixKey>,
+    answered: Vec<Answered>,
+    /// The count of answers taken, the last one's serial.
+    serial: u64,
+}
+
+struct Answered {
+    key: FixKey,
+    serial: u64,
+    /// The rows' titles, the primary first.
+    titles: Vec<String>,
+    /// The server actions behind the titles, in their order; none when
+    /// another lane keeps its own (the crates lane's).
+    fixes: Vec<Fix>,
+}
+
+impl ProblemFixes {
+    fn clear(&mut self) {
+        self.asked.clear();
+        self.answered.clear();
+    }
+
+    /// Keeps the problems still `wanted` and their answers; the ones to
+    /// ask for, noted as asked.
+    fn want(&mut self, wanted: Vec<FixKey>) -> Vec<FixKey> {
+        self.asked.retain(|k| wanted.contains(k));
+        self.answered.retain(|a| wanted.contains(&a.key));
+        let new: Vec<FixKey> = wanted
+            .into_iter()
+            .filter(|k| !self.asked.contains(k))
+            .collect();
+        self.asked.extend(new.iter().cloned());
+        new
+    }
+
+    /// An answer for `key`: taken when it was asked for and `problems`
+    /// still have that problem at its index.
+    fn answer(
+        &mut self,
+        key: FixKey,
+        titles: Vec<String>,
+        fixes: Vec<Fix>,
+        problems: &[crate::document::Problem],
+    ) -> bool {
+        if !self.asked.contains(&key) || FixKey::of(problems, key.index).as_ref() != Some(&key) {
+            return false;
+        }
+        self.serial += 1;
+        self.answered.retain(|a| a.key.index != key.index);
+        self.answered.push(Answered {
+            key,
+            serial: self.serial,
+            titles,
+            fixes,
+        });
+        true
+    }
+
+    fn titles(&self, index: usize) -> Option<&Vec<String>> {
+        let answered = self.answered.iter().find(|a| a.key.index == index)?;
+        Some(&answered.titles)
+    }
+
+    /// Row `item` of problem `index`'s fixes, when `problems` still have
+    /// the problem they were asked for there.
+    fn fix(
+        &self,
+        index: usize,
+        item: usize,
+        problems: &[crate::document::Problem],
+    ) -> Option<(FixStamp, Fix)> {
+        let answered = self.answered.iter().find(|a| a.key.index == index)?;
+        if FixKey::of(problems, index).as_ref() != Some(&answered.key) {
+            return None;
+        }
+        let stamp = FixStamp {
+            key: answered.key.clone(),
+            serial: answered.serial,
+        };
+        Some((stamp, answered.fixes.get(item)?.clone()))
+    }
+
+    /// A row resolved (`codeAction/resolve`) in place of the one taken
+    /// with `stamp`, when that answer is still held.
+    fn resolved(&mut self, stamp: &FixStamp, item: usize, fix: Fix) -> bool {
+        let answered = self
+            .answered
+            .iter_mut()
+            .find(|a| a.key == stamp.key && a.serial == stamp.serial);
+        match answered.and_then(|a| a.fixes.get_mut(item)) {
+            Some(slot) => {
+                *slot = fix;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Whether resolved documentation for item `ix` of popup `serial` belongs
+/// to the popup open now (`open`: its serial and its selected item).
+fn docs_fit(open: Option<(u64, usize)>, serial: u64, ix: usize) -> bool {
+    open == Some((serial, ix))
 }
 
 fn is_word(c: char) -> bool {
@@ -158,7 +306,6 @@ impl EditorView {
         if !on {
             self.close_smart_popups(cx);
             self.smart.fixes.clear();
-            self.smart.fixes_for.clear();
         }
         cx.notify();
     }
@@ -235,7 +382,9 @@ impl EditorView {
             .as_ref()
             .and_then(|p| p.filtered.get(p.selected))
             .map(|f| p_label(&self.smart.completion.as_ref().expect("checked").candidates[f.ix]));
+        self.smart.completion_serial += 1;
         self.smart.completion = Some(CompletionPopup {
+            serial: self.smart.completion_serial,
             candidates,
             start,
             version,
@@ -290,11 +439,14 @@ impl EditorView {
                     data: Some(serde_json::Value::String(SNIPPET_CHOICE.into())),
                     ..Default::default()
                 },
+                server: None,
                 replace: Some(range.clone()),
                 additional: Vec::new(),
             })
             .collect();
+        self.smart.completion_serial += 1;
         self.smart.completion = Some(CompletionPopup {
+            serial: self.smart.completion_serial,
             candidates,
             start: range.start,
             version,
@@ -311,10 +463,28 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The resolved documentation of a completion item, for the pane.
-    pub fn set_completion_docs(&mut self, ix: usize, lines: Vec<Line>, cx: &mut Context<Self>) {
+    /// Item `ix` of the open completion popup, with the popup's serial
+    /// (what its resolved documentation is handed back with).
+    pub fn completion_item(&self, ix: usize) -> Option<(u64, Candidate)> {
+        let popup = self.smart.completion.as_ref()?;
+        Some((popup.serial, popup.candidates.get(ix)?.clone()))
+    }
+
+    /// The resolved documentation of item `ix` of popup `serial`, for the
+    /// pane: dropped when another popup or item is up since.
+    pub fn set_completion_docs(
+        &mut self,
+        serial: u64,
+        ix: usize,
+        lines: Vec<Line>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(popup) = self.smart.completion.as_mut() {
-            if popup.filtered.get(popup.selected).map(|f| f.ix) == Some(ix) {
+            let open = popup
+                .filtered
+                .get(popup.selected)
+                .map(|f| (popup.serial, f.ix));
+            if docs_fit(open, serial, ix) {
                 popup.docs = Some(lines);
                 popup.docs_for = Some(ix);
                 cx.notify();
@@ -358,12 +528,51 @@ impl EditorView {
         cx.notify();
     }
 
-    /// The quick fixes the server offers for a problem (its index), the
-    /// primary first.
+    /// The problem at index `problem` now, as its fixes are asked for.
+    pub fn fix_key(&self, problem: usize, cx: &mut App) -> Option<FixKey> {
+        FixKey::of(&self.problems(cx), problem)
+    }
+
+    /// The fix titles of a lane that keeps the actions itself (the crates
+    /// lane's), for the problem at index `problem` now, the primary first.
     pub fn set_fixes(&mut self, problem: usize, titles: Vec<String>, cx: &mut Context<Self>) {
-        self.smart.fixes.retain(|(p, _)| *p != problem);
-        self.smart.fixes.push((problem, titles));
-        cx.notify();
+        if let Some(key) = self.fix_key(problem, cx) {
+            self.set_server_fixes(key, titles, Vec::new(), cx);
+        }
+    }
+
+    /// The servers' fixes for the problem `key`, the primary first, with
+    /// their titles: dropped when the problem is no longer asked about or
+    /// no longer at its index.
+    pub fn set_server_fixes(
+        &mut self,
+        key: FixKey,
+        titles: Vec<String>,
+        fixes: Vec<Fix>,
+        cx: &mut Context<Self>,
+    ) {
+        let problems = self.problems(cx);
+        if self.smart.fixes.answer(key, titles, fixes, &problems) {
+            cx.notify();
+        }
+    }
+
+    /// Row `item` of the fixes of the problem at index `problem`, when it
+    /// is still the problem they were asked for.
+    pub fn problem_fix(
+        &self,
+        problem: usize,
+        item: usize,
+        cx: &mut App,
+    ) -> Option<(FixStamp, Fix)> {
+        let problems = self.problems(cx);
+        self.smart.fixes.fix(problem, item, &problems)
+    }
+
+    /// A problem's fix resolved: it replaces row `item` of the answer it
+    /// was taken from (`stamp`); false when that answer is gone.
+    pub fn resolve_problem_fix(&mut self, stamp: &FixStamp, item: usize, fix: Fix) -> bool {
+        self.smart.fixes.resolved(stamp, item, fix)
     }
 
     /// `show-documentation` while the completion popup is open toggles its
@@ -965,16 +1174,8 @@ impl EditorView {
             }
         }
         if self.smart.on {
-            self.smart.fixes_for.retain(|k| wanted.contains(k));
-            let kept = self.smart.fixes_for.clone();
-            self.smart
-                .fixes
-                .retain(|(ix, _)| kept.iter().any(|k| k.index == *ix));
-            for key in wanted {
-                if !self.smart.fixes_for.contains(&key) {
-                    cx.emit(EditorEvent::ProblemFixes(key.index));
-                    self.smart.fixes_for.push(key);
-                }
+            for key in self.smart.fixes.want(wanted) {
+                cx.emit(EditorEvent::ProblemFixes(key.index));
             }
         }
         let theme = cx.global::<Theme>().clone();
@@ -2058,6 +2259,109 @@ mod nav_chain_tests {
         let moved = [problem(12..16, "itoa is outdated")];
         assert_ne!(FixKey::of(&before, 0), FixKey::of(&moved, 0));
         assert_eq!(FixKey::of(&after, 1), None);
+    }
+
+    fn problem(range: std::ops::Range<usize>, message: &str) -> crate::document::Problem {
+        crate::document::Problem {
+            range,
+            message: message.into(),
+            severity: crate::document::Severity::Warning,
+            unused: false,
+            deprecated: false,
+            diagnostic: None,
+        }
+    }
+
+    fn fix(server: usize, title: &str) -> super::Fix {
+        use weep_lsp::lsp_types as lsp;
+        super::Fix {
+            server,
+            asked: weep_lsp::stale::Versions::default().moment(),
+            action: lsp::CodeActionOrCommand::Command(lsp::Command {
+                title: title.into(),
+                command: title.into(),
+                arguments: None,
+            }),
+        }
+    }
+
+    fn title(fix: &super::Fix) -> &str {
+        match &fix.action {
+            weep_lsp::lsp_types::CodeActionOrCommand::Command(c) => &c.title,
+            weep_lsp::lsp_types::CodeActionOrCommand::CodeAction(a) => &a.title,
+        }
+    }
+
+    #[test]
+    fn a_problems_fixes_are_taken_only_for_that_problem() {
+        use super::{FixKey, ProblemFixes};
+        let before = [problem(10..14, "unused"), problem(30..36, "missing")];
+        let a = FixKey::of(&before, 0).unwrap();
+        let b = FixKey::of(&before, 1).unwrap();
+        let mut fixes = ProblemFixes::default();
+        assert_eq!(fixes.want(vec![a.clone()]), vec![a.clone()]);
+        // Asked once: not again while it stays wanted.
+        assert!(fixes.want(vec![a.clone()]).is_empty());
+        // An answer for a problem not asked about is dropped.
+        assert!(!fixes.answer(b.clone(), vec!["B".into()], vec![fix(0, "B")], &before));
+        assert!(fixes.answer(a.clone(), vec!["A".into()], vec![fix(1, "A")], &before));
+        assert_eq!(fixes.titles(0), Some(&vec!["A".to_string()]));
+        let (_, got) = fixes.fix(0, 0, &before).unwrap();
+        assert_eq!((got.server, title(&got)), (1, "A"));
+        assert!(fixes.fix(0, 1, &before).is_none());
+        // The first problem fixed: index 0 now names the second, and the
+        // first's fixes are not applied to it.
+        let after = [problem(31..37, "missing")];
+        assert!(fixes.fix(0, 0, &after).is_none());
+    }
+
+    #[test]
+    fn an_answer_arriving_after_the_problems_changed_is_dropped() {
+        use super::{FixKey, ProblemFixes};
+        let before = [problem(10..14, "unused")];
+        let key = FixKey::of(&before, 0).unwrap();
+        let mut fixes = ProblemFixes::default();
+        fixes.want(vec![key.clone()]);
+        // An edit moved the problem before the server answered.
+        let moved = [problem(12..16, "unused")];
+        assert!(!fixes.answer(key.clone(), vec!["A".into()], vec![fix(0, "A")], &moved));
+        assert_eq!(fixes.titles(0), None);
+        // No longer wanted: its answer goes, and a late one is not taken.
+        assert!(fixes.answer(key.clone(), vec!["A".into()], vec![fix(0, "A")], &before));
+        fixes.want(Vec::new());
+        assert_eq!(fixes.titles(0), None);
+        assert!(!fixes.answer(key, vec!["A".into()], vec![fix(0, "A")], &before));
+    }
+
+    #[test]
+    fn a_resolved_fix_goes_back_only_into_its_answer() {
+        use super::{FixKey, ProblemFixes};
+        let problems = [problem(10..14, "unused")];
+        let key = FixKey::of(&problems, 0).unwrap();
+        let mut fixes = ProblemFixes::default();
+        fixes.want(vec![key.clone()]);
+        fixes.answer(key.clone(), vec!["A".into()], vec![fix(0, "A")], &problems);
+        let (stamp, _) = fixes.fix(0, 0, &problems).unwrap();
+        // Asked again (the card closed and opened) before the resolve came.
+        fixes.want(Vec::new());
+        fixes.want(vec![key.clone()]);
+        fixes.answer(key, vec!["B".into()], vec![fix(0, "B")], &problems);
+        assert!(!fixes.resolved(&stamp, 0, fix(0, "A resolved")));
+        let (stamp, got) = fixes.fix(0, 0, &problems).unwrap();
+        assert_eq!(title(&got), "B");
+        assert!(!fixes.resolved(&stamp, 1, fix(0, "no such row")));
+        assert!(fixes.resolved(&stamp, 0, fix(0, "B resolved")));
+        assert_eq!(title(&fixes.fix(0, 0, &problems).unwrap().1), "B resolved");
+    }
+
+    #[test]
+    fn completion_docs_go_to_the_popup_and_item_asked() {
+        use super::docs_fit;
+        assert!(docs_fit(Some((3, 5)), 3, 5));
+        // Another item selected, another popup opened, or none open.
+        assert!(!docs_fit(Some((3, 6)), 3, 5));
+        assert!(!docs_fit(Some((4, 5)), 3, 5));
+        assert!(!docs_fit(None, 3, 5));
     }
 
     #[test]

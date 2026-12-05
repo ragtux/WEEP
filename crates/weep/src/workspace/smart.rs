@@ -26,7 +26,7 @@ pub(super) mod runnables;
 use super::closing::FormatReply;
 use super::*;
 use crate::document::{DocumentEvent, Lens, Problem, SemanticSpan, Severity};
-use crate::editor::smart::Candidate;
+use crate::editor::smart::{Candidate, Fix};
 use crate::list_popup::{ListPopup, ListPopupEvent, ListRow};
 use crate::menu::MenuEntry;
 use crate::notifications::Level;
@@ -257,15 +257,9 @@ pub(super) struct SmartMode {
     marks: marks::MarkRequests,
     /// The inline rename.
     rename: rename::State,
-    /// The code actions behind the quick-fix menu and the problem card's
-    /// rows, with when they were asked for.
-    fix_actions: Vec<(usize, Fix)>,
     /// M10: the actions behind the open quick fixes popup (Alt+Enter): its
     /// editor and each row's action (resolved once previewed).
     quick_fix: Option<QuickFixActions>,
-    /// The last completion answer's items (`completionItem/resolve` needs them).
-    completion_items: Vec<lsp::CompletionItem>,
-    completion_server: Option<usize>,
     list: Option<Entity<ListPopup>>,
     list_targets: Vec<(PathBuf, Range<usize>)>,
     /// The inline usages: the editor they are laid in and the panel.
@@ -296,10 +290,7 @@ impl SmartMode {
             inlay: Default::default(),
             marks: Default::default(),
             rename: Default::default(),
-            fix_actions: Vec::new(),
             quick_fix: None,
-            completion_items: Vec::new(),
-            completion_server: None,
             list: None,
             list_targets: Vec::new(),
             usages: None,
@@ -1882,9 +1873,10 @@ impl Workspace {
                 }
             }
             EditorEvent::ApplyProblemFix { problem, fix } => {
-                let fixes = self.smart.fix_actions.iter();
-                let fix = fixes.filter(|(p, _)| p == problem).nth(*fix);
-                if let Some(fix) = fix.map(|(_, fix)| fix.clone()) {
+                // The fixes of the problem asked about, while it is still
+                // the one at that index (`editor/smart.rs`, `FixKey`).
+                let fix = editor.update(cx, |e, cx| e.problem_fix(*problem, *fix, cx));
+                if let Some((_, fix)) = fix {
                     // M10: nothing is applied to a text the server lacks.
                     let path = editor.read(cx).path(cx);
                     let ready = self.smart.servers.get(fix.server).is_some_and(|s| s.ready);
@@ -2013,13 +2005,12 @@ impl Workspace {
                             .unwrap_or_default();
                         Candidate {
                             item: item.clone(),
+                            server: Some(server),
                             replace,
                             additional,
                         }
                     })
                     .collect();
-                this.smart.completion_items = items;
-                this.smart.completion_server = Some(server);
                 editor.update(cx, |e, cx| {
                     e.show_completions(candidates, version, is_incomplete, explicit, cx)
                 });
@@ -2033,12 +2024,11 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.smart.completion_items.get(ix).cloned() else {
+        // The item of the popup open now, and the server that offered it.
+        let Some((serial, candidate)) = editor.read(cx).completion_item(ix) else {
             return;
         };
-        let Some(server) = self.smart.completion_server else {
-            return;
-        };
+        let item = candidate.item;
         let editor = editor.clone();
         let finish = move |item: lsp::CompletionItem,
                            editor: &Entity<EditorView>,
@@ -2053,12 +2043,19 @@ impl Workspace {
                 md.push_str(&weep_lsp::markup::documentation_markdown(doc));
             }
             let lines = weep_lsp::markup::lines(&md);
-            editor.update(cx, |e, cx| e.set_completion_docs(ix, lines, cx));
+            editor.update(cx, |e, cx| e.set_completion_docs(serial, ix, lines, cx));
         };
-        if item.documentation.is_some() || item.data.is_none() {
+        let server = candidate.server.filter(|&s| {
+            self.smart
+                .servers
+                .get(s)
+                .is_some_and(|s| s.ready && !s.exited)
+        });
+        let Some(server) = server.filter(|_| item.documentation.is_none() && item.data.is_some())
+        else {
             finish(item, &editor, cx);
             return;
-        }
+        };
         self.request::<ResolveCompletionItem>(server, item.clone(), move |_, result, cx| {
             let resolved = result
                 .ok()
@@ -2691,11 +2688,11 @@ impl Workspace {
         ix: usize,
         cx: &mut Context<Self>,
     ) {
-        let Some(range) =
-            editor.update(cx, |e, cx| e.problems(cx).get(ix).map(|p| p.range.clone()))
-        else {
+        // The problem itself, which the answer is checked against.
+        let Some(key) = editor.update(cx, |e, cx| e.fix_key(ix, cx)) else {
             return;
         };
+        let range = key.range();
         let target = editor.clone();
         // M10: every action at the problem, as Fleet's card and its chevron
         // list them ("Rewrite as raw string", then "Extract into variable"...),
@@ -2704,19 +2701,14 @@ impl Workspace {
             editor,
             range,
             None,
-            move |this, fixes, cx| {
-                let editor = target;
-                this.smart.fix_actions.retain(|(p, _)| *p != ix);
+            move |_, fixes, cx| {
                 let enabled: Vec<Fix> = fixes.into_iter().filter(Fix::enabled).collect();
                 let kinds: Vec<(bool, bool)> =
                     enabled.iter().map(|f| primary_kind(&f.action)).collect();
                 let order = crate::editor::problems::primary_first(&kinds);
                 let ordered: Vec<Fix> = order.into_iter().map(|i| enabled[i].clone()).collect();
                 let titles: Vec<String> = ordered.iter().map(|f| action_title(&f.action)).collect();
-                this.smart
-                    .fix_actions
-                    .extend(ordered.into_iter().map(|fix| (ix, fix)));
-                editor.update(cx, |e, cx| e.set_fixes(ix, titles, cx));
+                target.update(cx, |e, cx| e.set_server_fixes(key, titles, ordered, cx));
             },
             cx,
         );
@@ -2917,24 +2909,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::editor::problems::FixSource;
+        // A problem's fix comes with the answer it was taken from, which
+        // its resolved form goes back into.
         let found = match source {
             FixSource::Caret => self
                 .smart
                 .quick_fix
                 .as_ref()
                 .filter(|(e, _)| e == editor)
-                .and_then(|(_, fixes)| fixes.get(item).cloned()),
-            FixSource::Problem(problem) => {
-                let fixes = self.smart.fix_actions.iter();
-                let fix = fixes.filter(|(p, _)| *p == problem).nth(item);
-                fix.map(|(_, fix)| fix.clone())
-            }
+                .and_then(|(_, fixes)| fixes.get(item).cloned())
+                .map(|fix| (None, fix)),
+            FixSource::Problem(problem) => editor
+                .update(cx, |e, cx| e.problem_fix(problem, item, cx))
+                .map(|(stamp, fix)| (Some(stamp), fix)),
         };
-        let Some(Fix {
-            server,
-            asked,
-            action,
-        }) = found
+        let Some((
+            stamp,
+            Fix {
+                server,
+                asked,
+                action,
+            },
+        )) = found
         else {
             return;
         };
@@ -2962,25 +2958,22 @@ impl Workspace {
                 asked: asked.clone(),
                 action: lsp::CodeActionOrCommand::CodeAction(resolved.clone()),
             };
-            match source {
-                FixSource::Caret => {
-                    if let Some((_, fixes)) = this.smart.quick_fix.as_mut() {
-                        if let Some(slot) = fixes.get_mut(item) {
-                            *slot = stored;
-                        }
-                    }
-                }
-                FixSource::Problem(problem) => {
-                    if let Some(slot) = this
-                        .smart
-                        .fix_actions
-                        .iter_mut()
-                        .filter(|(p, _)| *p == problem)
-                        .nth(item)
-                    {
-                        slot.1 = stored;
-                    }
-                }
+            let kept = match &stamp {
+                // Only into the popup it was asked for: the same editor,
+                // its row still from this server.
+                None => this
+                    .smart
+                    .quick_fix
+                    .as_mut()
+                    .filter(|(e, _)| e == &editor)
+                    .and_then(|(_, fixes)| fixes.get_mut(item))
+                    .filter(|slot| slot.server == server)
+                    .map(|slot| *slot = stored)
+                    .is_some(),
+                Some(stamp) => editor.update(cx, |e, _| e.resolve_problem_fix(stamp, item, stored)),
+            };
+            if !kept {
+                return;
             }
             this.show_fix_preview(&editor, server, source, item, &resolved, cx);
         });
@@ -3837,15 +3830,6 @@ mod request_tests {
 
 /// The open quick fixes popup's editor, server and actions.
 type QuickFixActions = (Entity<EditorView>, Vec<Fix>);
-
-/// A code action, with the server that offered it (M11: a file's servers
-/// each offer their own) and when it was asked for.
-#[derive(Clone)]
-struct Fix {
-    server: usize,
-    asked: Moment,
-    action: lsp::CodeActionOrCommand,
-}
 
 impl Fix {
     fn enabled(&self) -> bool {

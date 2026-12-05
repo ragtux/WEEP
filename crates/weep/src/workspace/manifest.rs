@@ -188,6 +188,7 @@ fn candidates(items: Vec<complete::Item>, typed: &str) -> Vec<Candidate> {
                     }),
                     ..Default::default()
                 },
+                server: None,
                 replace: Some(it.replace),
                 additional: Vec::new(),
             }

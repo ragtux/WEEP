@@ -203,6 +203,7 @@ impl EditorView {
                         data: Some(serde_json::Value::String(smart::SNIPPET_DEF.into())),
                         ..Default::default()
                     },
+                    server: None,
                     replace: None,
                     additional: Vec::new(),
                 })
