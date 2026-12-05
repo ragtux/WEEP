@@ -2669,8 +2669,7 @@ impl Workspace {
                     .border_color(border)
                     .bg(bg)
                     .text_color(text)
-                    // The selected tab's label is semibold (Windows probe: 3 px wider).
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    // The selected tab's label is semibold (`tool_tab::label`).
                     .cursor_pointer()
                     // The dragged tab's slot stays, empty, until the drop (batch 3).
                     .when(hidden, |d| d.opacity(0.))
@@ -2867,11 +2866,9 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        div()
-                            .whitespace_nowrap()
+                        crate::tool_tab::label(title, selected)
                             .when(preview, |d| d.italic())
-                            .when(gone, |d| d.line_through())
-                            .child(title),
+                            .when(gone, |d| d.line_through()),
                     )
                     .when(dirty, |d| {
                         d.child(
@@ -3266,7 +3263,6 @@ impl Workspace {
                 .bg(bg)
                 .text_color(text)
                 .cursor_pointer()
-                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!selected, |d| d.hover(|s| s.bg(theme.tab_bg_hovered)))
                 .when_some(tooltip, |d, (title, detail)| {
                     // The terminal's on one line, as Fleet's (M10 editor forms).
@@ -3349,7 +3345,8 @@ impl Workspace {
                         )
                     },
                 )
-                .child(div().whitespace_nowrap().child(label))
+                // Semibold when selected, at the same width either way.
+                .child(crate::tool_tab::label(label, selected))
                 .when(is_terminal, |d| {
                     d.child(
                         div()

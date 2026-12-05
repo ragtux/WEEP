@@ -67,6 +67,7 @@ mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
+mod tool_tab;
 mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
