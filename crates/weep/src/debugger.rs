@@ -124,6 +124,31 @@ enum Origin {
     Start(AdapterCommand, Start),
 }
 
+/// What the store's enabled exception filters send: the function
+/// breakpoints (`None`: no request) and the adapter's own filters.
+/// [`RUST_PANIC`] is LLDB's alone (the client sets it as an LLDB regex
+/// breakpoint); another adapter gets neither it nor a function breakpoint
+/// list, which would replace its own. With LLDB the list goes at the start
+/// only when the panic is on, on a change always (an empty list clears).
+fn exception_requests(
+    filters: Vec<String>,
+    lldb: bool,
+    starting: bool,
+) -> (Option<Vec<FunctionBreakpoint>>, Vec<String>) {
+    let panic = lldb && filters.iter().any(|f| f == RUST_PANIC);
+    let others: Vec<String> = filters.into_iter().filter(|f| f != RUST_PANIC).collect();
+    let function = (lldb && (panic || !starting)).then(|| {
+        panic
+            .then(|| FunctionBreakpoint {
+                name: RUST_PANIC.to_string(),
+                condition: None,
+            })
+            .into_iter()
+            .collect()
+    });
+    (function, others)
+}
+
 /// The adapter's command line as the run tab prints it.
 fn adapter_line(adapter: &AdapterCommand) -> String {
     std::iter::once(adapter.program.display().to_string())
@@ -1165,16 +1190,9 @@ impl DebugSession {
         let Some(client) = self.client.as_mut() else {
             return;
         };
-        let panic = filters.iter().any(|f| f == RUST_PANIC);
-        let others: Vec<String> = filters.into_iter().filter(|f| f != RUST_PANIC).collect();
-        if panic || !starting {
-            let list: Vec<FunctionBreakpoint> = panic
-                .then(|| FunctionBreakpoint {
-                    name: RUST_PANIC.to_string(),
-                    condition: None,
-                })
-                .into_iter()
-                .collect();
+        let (function, others) = exception_requests(filters, client.is_lldb(), starting);
+        if let Some(list) = function {
+            let panic = !list.is_empty();
             let id = client.set_function_breakpoints(&list);
             self.pending
                 .insert(id, Pending::FunctionBreakpoints { panic });
@@ -2922,6 +2940,35 @@ mod tests {
         // Events count again after the reset.
         running(&mut s);
         assert_eq!(s.state, SessionState::Running);
+    }
+
+    #[test]
+    fn the_panic_breakpoint_is_lldbs_alone() {
+        let filters = || vec![RUST_PANIC.to_string(), "cpp_throw".to_string()];
+        let names = |f: Option<Vec<FunctionBreakpoint>>| {
+            f.map(|l| l.into_iter().map(|b| b.name).collect::<Vec<_>>())
+        };
+        let (function, others) = exception_requests(filters(), true, true);
+        assert_eq!(names(function), Some(vec![RUST_PANIC.to_string()]));
+        assert_eq!(others, vec!["cpp_throw".to_string()]);
+        // Off: nothing at the start, an empty list (clearing it) on a change.
+        let (function, _) = exception_requests(vec![], true, true);
+        assert_eq!(names(function), None);
+        let (function, _) = exception_requests(vec![], true, false);
+        assert_eq!(names(function), Some(vec![]));
+        // Another adapter: no panic breakpoint, no function breakpoints.
+        for starting in [true, false] {
+            let (function, others) = exception_requests(filters(), false, starting);
+            assert_eq!(names(function), None);
+            assert_eq!(others, vec!["cpp_throw".to_string()]);
+        }
+    }
+
+    #[test]
+    fn lldb_is_the_language_tables_adapter() {
+        // The client knows LLDB by the name the table gives its adapter.
+        let rust = weep_lang::of_path(std::path::Path::new("main.rs")).unwrap();
+        assert_eq!(rust.adapter, Some(weep_dap::LLDB_DAP));
     }
 
     #[test]

@@ -9,7 +9,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The name WEEP gives LLDB's adapter, whatever its program is called
+/// (`lldb-vscode` before LLVM 18): the language table's `adapter` for the
+/// languages LLDB debugs (`weep_lang`, Rust's row).
+pub const LLDB_DAP: &str = "lldb-dap";
+
 impl AdapterCommand {
+    /// The adapter is LLDB's: its `repl` runs LLDB commands behind the
+    /// command escape, it evaluates Rust paths through LLDB's evaluator
+    /// and takes the Rust panic breakpoint as an LLDB regex breakpoint.
+    pub fn is_lldb(&self) -> bool {
+        self.name == LLDB_DAP
+    }
+
     /// lldb-dap: on `PATH`, then `xcrun -f lldb-dap` on macOS, then the
     /// versioned LLVM installs on Linux (`lldb-dap-NN` on `PATH`,
     /// `/usr/lib/llvm-NN/bin/lldb-dap`), then `lldb-vscode` (its old name)
@@ -17,7 +29,7 @@ impl AdapterCommand {
     pub fn find_lldb() -> Option<AdapterCommand> {
         let program = lldb_candidates().into_iter().find(|p| p.is_file())?;
         Some(AdapterCommand {
-            name: "lldb-dap".into(),
+            name: LLDB_DAP.into(),
             program,
             args: Vec::new(),
         })
@@ -222,6 +234,18 @@ fn commit_hash(verbose_version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lldb_is_known_by_its_name_not_its_program() {
+        let adapter = |name: &str, program: &str| AdapterCommand {
+            name: name.into(),
+            program: PathBuf::from(program),
+            args: Vec::new(),
+        };
+        assert!(adapter(LLDB_DAP, "/usr/bin/lldb-vscode-14").is_lldb());
+        assert!(!adapter("codelldb", "/opt/codelldb/adapter").is_lldb());
+        assert!(!adapter("debugpy", "/usr/bin/python3").is_lldb());
+    }
 
     #[test]
     fn versions_are_read_off_the_name() {

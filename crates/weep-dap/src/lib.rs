@@ -24,7 +24,7 @@ pub mod protocol;
 pub mod transport;
 
 pub use adapters::{
-    find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in,
+    find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };
 pub use client::Client;
 pub use eval::{clean_error, rust_path};

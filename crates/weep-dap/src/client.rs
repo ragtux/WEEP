@@ -96,6 +96,8 @@ struct Queued {
 /// One debug session: the adapter process and the protocol state.
 pub struct Client {
     name: String,
+    /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]).
+    lldb: bool,
     child: Child,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
@@ -200,6 +202,7 @@ impl Client {
         let entry_pending = matches!(&start, Start::Launch(l) if l.stop_on_entry);
         let mut client = Client {
             name: adapter.name.clone(),
+            lldb: adapter.is_lldb(),
             child,
             out: out_tx,
             incoming: in_rx,
@@ -278,10 +281,10 @@ impl Client {
         self.child.id()
     }
 
-    /// The adapter is LLDB's (lldb-dap, or its old name lldb-vscode): its
-    /// `repl` runs LLDB commands behind [`COMMAND_ESCAPE`].
+    /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]): its `repl`
+    /// runs LLDB commands behind [`COMMAND_ESCAPE`].
     pub fn is_lldb(&self) -> bool {
-        self.name.contains("lldb")
+        self.lldb
     }
 
     /// Whether [`Client::drop_frame`] can work: the adapter's
@@ -1417,7 +1420,10 @@ impl Client {
         frame_id: Option<i64>,
         context: EvalContext,
     ) -> RequestId {
-        if let (Some(path), Some(frame_id)) = (eval::rust_path(expression), frame_id) {
+        // A Rust path through LLDB's evaluator: another adapter evaluates
+        // its own language.
+        let path = self.lldb.then(|| eval::rust_path(expression)).flatten();
+        if let (Some(path), Some(frame_id)) = (path, frame_id) {
             if eval::has_tuple_field(&path) {
                 let walk = Walk::new(expression, context, path);
                 return self.request(
@@ -1450,8 +1456,9 @@ impl Client {
     /// unless set) is always a command, the prefix taken off. So the
     /// command goes behind that prefix: Fleet's "commands" mode, whatever
     /// the adapter's own mode (Xcode's lldb-dap, LLDB 2103).
+    /// Another adapter gets the line as it is, for its own `repl`.
     pub fn command(&mut self, command: &str, frame_id: Option<i64>) -> RequestId {
-        let line = format!("{COMMAND_ESCAPE}{}", command.trim());
+        let line = command_line(command, self.lldb);
         let args = protocol::evaluate_arguments(&line, frame_id, EvalContext::Repl);
         let request = EvalRequest {
             expression: line,
@@ -1481,9 +1488,11 @@ impl Client {
         };
         let cleaned = eval::clean_error(&error);
         if self.phase == Phase::Configured {
-            if let (Some(path), Some(frame_id)) =
-                (eval::rust_path(&request.expression), request.frame_id)
-            {
+            let path = self
+                .lldb
+                .then(|| eval::rust_path(&request.expression))
+                .flatten();
+            if let (Some(path), Some(frame_id)) = (path, request.frame_id) {
                 let mut walk = Walk::new(&request.expression, request.context, path);
                 walk.error = Some(cleaned);
                 self.write(
@@ -1711,6 +1720,18 @@ fn names_panic(arguments: &Value) -> bool {
         })
 }
 
+/// The `repl` line [`Client::command`] sends: LLDB's behind its command
+/// escape, so it is a command whatever lldb-dap's mode; another adapter's
+/// as typed.
+fn command_line(command: &str, lldb: bool) -> String {
+    let command = command.trim();
+    if lldb {
+        format!("{COMMAND_ESCAPE}{command}")
+    } else {
+        command.to_string()
+    }
+}
+
 /// The LLDB command that sets the panic's regex breakpoint.
 fn panic_breakpoint_command(condition: Option<&str>) -> String {
     let mut line = format!(
@@ -1733,4 +1754,15 @@ impl Drop for Client {
 fn _assert_send() {
     fn is_send<T: Send>() {}
     is_send::<Client>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_lldb_gets_the_command_escape() {
+        assert_eq!(command_line(" bt \n", true), "`bt");
+        assert_eq!(command_line(" bt \n", false), "bt");
+    }
 }
