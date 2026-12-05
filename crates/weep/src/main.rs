@@ -7,8 +7,9 @@
 //! over Fleet's own file; `--theme`, `--zoom` and `--skin` override them for the run.
 
 // A release build on Windows is a GUI program, so launching it from Explorer opens
-// no console window; `attach_parent_console` keeps `--help` and the diagnostics on
-// stderr when it is started from a terminal. Debug builds stay console programs.
+// no console window, and closing the terminal it was started from leaves it
+// running: it holds that terminal's console only while it writes to it before a
+// window opens (`ParentConsole`). Debug builds stay console programs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
@@ -115,6 +116,8 @@ fn parse_args() -> Args {
                 })
             }
             "-h" | "--help" => {
+                #[cfg(all(windows, not(debug_assertions)))]
+                let _console = ParentConsole::attach();
                 println!(
                     "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--skin fleet|tui] [--size WxH] [--scratch]"
                 );
@@ -164,6 +167,8 @@ pub fn open_workspace_window(
         },
     );
     if let Err(e) = result {
+        #[cfg(all(windows, not(debug_assertions)))]
+        let _console = ParentConsole::attach();
         eprintln!("weep: cannot open a window: {e:#}");
     }
 }
@@ -305,7 +310,11 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
                         Ok(k) => {
                             let _ = cx.update(|window, cx| window.dispatch_keystroke(k, cx));
                         }
-                        Err(e) => eprintln!("weep: WEEP_KEYS: {stroke}: {e}"),
+                        Err(e) => {
+                            #[cfg(all(windows, not(debug_assertions)))]
+                            let _console = ParentConsole::attach();
+                            eprintln!("weep: WEEP_KEYS: {stroke}: {e}");
+                        }
                     }
                 }
                 pause(300).await;
@@ -347,33 +356,75 @@ fn mac_app_menu(cx: &mut App) {
     ])]);
 }
 
-/// Writes stdout and stderr to the terminal WEEP was started from, if any. A GUI
-/// program gets no console of its own; streams already redirected to a file or a
-/// pipe keep their handles. From Explorer there is no parent console and this
-/// does nothing.
+/// Writes stdout and stderr to the terminal WEEP was started from, if any,
+/// while it lives. A GUI program gets no console of its own, and one attached
+/// for good would end WEEP when that terminal closes (Windows sends its
+/// processes the close event) and take the terminal's Ctrl+C: so WEEP holds it
+/// only to write. Streams already redirected to a file or a pipe keep their
+/// handles. From Explorer there is no parent console and this does nothing.
 #[cfg(all(windows, not(debug_assertions)))]
-fn attach_parent_console() {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn AttachConsole(process_id: u32) -> i32;
+struct ParentConsole {
+    /// The standard handles before attaching, for those the console replaced.
+    before: [(u32, *mut std::ffi::c_void); 3],
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+#[link(name = "kernel32")]
+extern "system" {
+    fn AttachConsole(process_id: u32) -> i32;
+    fn FreeConsole() -> i32;
+    fn GetStdHandle(std_handle: u32) -> *mut std::ffi::c_void;
+    fn SetStdHandle(std_handle: u32, handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+impl ParentConsole {
+    /// `None` when there is no parent console, or one is attached already.
+    fn attach() -> Option<ParentConsole> {
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+        // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE: -10, -11, -12.
+        const STD: [u32; 3] = [-10i32 as u32, -11i32 as u32, -12i32 as u32];
+        // SAFETY: none of these calls takes a pointer; a failed attach (no
+        // parent console, or one held already) changes nothing.
+        unsafe {
+            let before = STD.map(|id| (id, GetStdHandle(id)));
+            (AttachConsole(ATTACH_PARENT_PROCESS) != 0).then_some(ParentConsole { before })
+        }
     }
-    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
-    // SAFETY: AttachConsole takes no pointers; failure (no parent console) is harmless.
-    unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+impl Drop for ParentConsole {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        // SAFETY: as in `attach`; the handles put back are the ones the
+        // process had (null for a GUI program's unredirected streams), so
+        // later writes go nowhere instead of to a freed console.
+        unsafe {
+            FreeConsole();
+            for (id, handle) in self.before {
+                if GetStdHandle(id) != handle {
+                    SetStdHandle(id, handle);
+                }
+            }
+        }
     }
 }
 
 fn main() {
-    #[cfg(all(windows, not(debug_assertions)))]
-    attach_parent_console();
     // M9: WEEP as its own test helper (`weep_run::testing`: cargo runs it
     // around a test binary, or as `RUSTDOC`, where there is no shell script).
     // It answers only to the helper's flag or variable; else WEEP goes on.
+    // The helper keeps the parent console to its end; the editor lets it go.
+    #[cfg(all(windows, not(debug_assertions)))]
+    let console = ParentConsole::attach();
     let helper_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if let Some(code) = weep_run::testing::helper_main(&helper_args) {
         std::process::exit(code);
     }
+    #[cfg(all(windows, not(debug_assertions)))]
+    drop(console);
     // Before anything starts a child process.
     weep_run::restore_sigchld();
     let args = parse_args();
@@ -388,6 +439,8 @@ fn main() {
             .or_else(|| std::env::var("WEEP_SKIN").ok())
             .map(|s| {
                 skin::Skin::parse(&s).unwrap_or_else(|| {
+                    #[cfg(all(windows, not(debug_assertions)))]
+                    let _console = ParentConsole::attach();
                     eprintln!("weep: unknown skin {s:?}; using fleet");
                     skin::Skin::Fleet
                 })
@@ -413,6 +466,8 @@ fn main() {
             // M9: the last coverage run's lines, for the gutter and the table.
             annotations::CoverageStore::init(cx);
             if let Err(e) = cx.text_system().add_fonts(assets::fonts()) {
+                #[cfg(all(windows, not(debug_assertions)))]
+                let _console = ParentConsole::attach();
                 eprintln!("weep: could not register the bundled fonts: {e}");
             }
             editor::bind_keys(cx);
