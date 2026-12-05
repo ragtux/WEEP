@@ -1950,10 +1950,25 @@ impl Workspace {
             .iter()
             .flat_map(|p| p.tools.iter().map(|t| t.tool))
             .collect();
+        // Each open file's caret for its preview: the active tab's, then
+        // the first tab's in `find_tab`'s order.
+        let mut file_carets = HashMap::new();
+        let pane = &self.panes[self.active_pane];
+        let active_tab = pane.active.and_then(|ix| pane.tabs.get(ix));
+        let tabs = active_tab
+            .into_iter()
+            .chain(self.panes.iter().flat_map(|pane| &pane.tabs));
+        for editor in tabs.filter_map(Tab::editor) {
+            let caret = editor.update(cx, |e, cx| Some((e.path(cx)?, e.cursor_position(cx))));
+            if let Some((path, caret)) = caret {
+                file_carets.entry(path).or_insert(caret);
+            }
+        }
         GotoSources {
             root: self.root.clone(),
             files: self.file_index.clone(),
             recent: self.recent.clone(),
+            file_carets,
             symbols,
             tools: Tool::ALL.to_vec(),
             active_tools,

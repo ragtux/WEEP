@@ -34,6 +34,7 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, HighlightStyle, Pixels, ScrollHandle, SharedString,
     StyledText, Task, Window,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -270,6 +271,9 @@ pub struct GotoSources {
     pub files: Arc<FileIndex>,
     /// Files opened before, most recent first.
     pub recent: Vec<PathBuf>,
+    /// The caret of each open file (the active tab's where a file is open
+    /// in several): a file's preview shows it there.
+    pub file_carets: HashMap<PathBuf, weep_text::Point>,
     /// The open documents' symbols, the active file first.
     pub symbols: Vec<(PathBuf, Vec<Symbol>)>,
     pub tools: Vec<Tool>,
@@ -316,6 +320,77 @@ pub enum GotoEvent {
     },
 }
 
+/// Where the preview shows its file: a file at its open editor's caret (at
+/// its start when it is not open), a symbol's name, a text match.
+#[derive(Clone, Debug, PartialEq)]
+enum PreviewLocation {
+    File(Option<weep_text::Point>),
+    Symbol(Range<usize>),
+    TextMatch(usize, Range<usize>),
+}
+
+impl GotoTarget {
+    fn preview_location(
+        &self,
+        carets: &HashMap<PathBuf, weep_text::Point>,
+    ) -> Option<(&Path, PreviewLocation)> {
+        match self {
+            Self::File(path) => Some((path, PreviewLocation::File(carets.get(path).copied()))),
+            Self::Symbol { path, range } => Some((path, PreviewLocation::Symbol(range.clone()))),
+            Self::TextMatch { path, row, range } => {
+                Some((path, PreviewLocation::TextMatch(*row, range.clone())))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What keeps the preview's scroll (WEEP's rule, an estimate): the preview
+/// moves only when the selected row shows another place, and once the wheel
+/// has scrolled it, rows the pointer merely crosses no longer take the
+/// selection, until a key, a click or a new list chooses a row.
+#[derive(Debug, Default)]
+struct PreviewPlace {
+    shown: Option<(PathBuf, PreviewLocation)>,
+    scrolled: bool,
+}
+
+impl PreviewPlace {
+    /// Whether a row the pointer moves over takes the selection.
+    fn hover_selects(&self) -> bool {
+        !self.scrolled
+    }
+
+    /// The wheel scrolled the preview.
+    fn wheel(&mut self) {
+        self.scrolled = true;
+    }
+
+    /// A key, a click or a new list chose the row.
+    fn chosen(&mut self) {
+        self.scrolled = false;
+    }
+
+    /// Whether the preview moves to `at` in `path`: not when it shows that
+    /// place already.
+    fn place(&mut self, path: &Path, at: &PreviewLocation) -> bool {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|(p, a)| p == path && a == at)
+        {
+            return false;
+        }
+        self.shown = Some((path.to_path_buf(), at.clone()));
+        true
+    }
+
+    /// The preview is gone; the next one is placed afresh.
+    fn clear(&mut self) {
+        self.shown = None;
+    }
+}
+
 /// Gives the panel a document to preview: an open one, or one read for the purpose.
 pub type OpenDocument = Rc<dyn Fn(&Path, &mut App) -> Option<Entity<Document>>>;
 
@@ -345,6 +420,7 @@ pub struct GotoPanel {
     focus_handle: FocusHandle,
     /// The selected file shown read-only under the list.
     preview: Option<(PathBuf, Entity<EditorView>)>,
+    preview_place: PreviewPlace,
     open_document: OpenDocument,
     search: TextSearch,
     /// The tui skin's list, scrolled in whole rows.
@@ -433,6 +509,7 @@ impl GotoPanel {
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             preview: None,
+            preview_place: PreviewPlace::default(),
             tui_scroll: RowScroll::default(),
             open_document,
             search: TextSearch {
@@ -603,6 +680,22 @@ impl GotoPanel {
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !matches!(self.rows.get(ix), Some(Row::Item(_))) {
+            return;
+        }
+        self.selected = ix;
+        self.preview_place.chosen();
+        self.scroll.scroll_to_item(ix);
+        self.update_preview(cx);
+        cx.notify();
+    }
+
+    /// The pointer moved over row `ix`: it takes the selection unless the
+    /// wheel has scrolled the preview since a row was chosen.
+    fn hover(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.selected == ix || !self.preview_place.hover_selects() {
+            return;
+        }
         if !matches!(self.rows.get(ix), Some(Row::Item(_))) {
             return;
         }
@@ -948,6 +1041,7 @@ impl GotoPanel {
         }
         self.rows = rows;
         self.selected = self.item_indices().first().copied().unwrap_or(0);
+        self.preview_place.chosen();
         self.scroll.scroll_to_item(0);
         self.tui_scroll.reset();
         self.update_preview(cx);
@@ -1002,7 +1096,7 @@ impl GotoPanel {
                 self.search.error = (!message.is_empty()).then_some(message);
                 self.search.searching = false;
                 self.rows.clear();
-                self.preview = None;
+                self.drop_preview();
                 cx.notify();
                 return;
             }
@@ -1024,6 +1118,7 @@ impl GotoPanel {
                 this.search.searching = false;
                 this.rows = this.match_rows();
                 this.selected = 0;
+                this.preview_place.chosen();
                 this.scroll.scroll_to_item(0);
                 this.tui_scroll.reset();
                 this.update_preview(cx);
@@ -1151,36 +1246,34 @@ impl GotoPanel {
 
     // ---- the preview ---------------------------------------------------------------
 
+    fn drop_preview(&mut self) {
+        self.preview = None;
+        self.preview_place.clear();
+    }
+
+    /// Shows the selected row's file in the preview: its own read-only view
+    /// on the document, so the file's editor keeps its caret and scroll. The
+    /// view stays (and keeps its scroll) while the row shows the same place.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
         if self.sources.preview_hidden || !self.mode.has_preview() {
-            self.preview = None;
+            self.drop_preview();
             return;
         }
         let Some(Row::Item(item)) = self.rows.get(self.selected) else {
-            self.preview = None;
+            self.drop_preview();
             return;
         };
-        enum Where {
-            Start,
-            Bytes(Range<usize>),
-            Line(usize, Range<usize>),
-        }
-        let (path, at) = match &item.target {
-            GotoTarget::File(p) => (p.clone(), Where::Start),
-            GotoTarget::Symbol { path, range } => (path.clone(), Where::Bytes(range.clone())),
-            GotoTarget::TextMatch { path, row, range } => {
-                (path.clone(), Where::Line(*row, range.clone()))
-            }
-            _ => {
-                self.preview = None;
-                return;
-            }
+        let Some((path, at)) = item.target.preview_location(&self.sources.file_carets) else {
+            self.drop_preview();
+            return;
         };
+        let path = path.to_path_buf();
         let editor = match &self.preview {
             Some((p, e)) if *p == path => e.clone(),
             _ => {
+                self.preview_place.clear();
                 let Some(document) = (self.open_document)(&path, cx) else {
-                    self.preview = None;
+                    self.drop_preview();
                     return;
                 };
                 let editor = cx.new(|cx| {
@@ -1192,10 +1285,16 @@ impl GotoPanel {
                 editor
             }
         };
+        if !self.preview_place.place(&path, &at) {
+            return;
+        }
         editor.update(cx, |e, cx| match at {
-            Where::Start => e.goto(0, 0, cx),
-            Where::Bytes(range) => e.select_bytes(range, cx),
-            Where::Line(row, range) => {
+            PreviewLocation::File(caret) => {
+                let caret = caret.unwrap_or_default();
+                e.goto(caret.row, caret.column, cx);
+            }
+            PreviewLocation::Symbol(range) => e.select_bytes(range, cx),
+            PreviewLocation::TextMatch(row, range) => {
                 let text = e.document.read(cx).buffer.text();
                 let chars = match_chars(&text, row, &range);
                 e.select_range(chars, cx);
@@ -1298,9 +1397,7 @@ impl GotoPanel {
                                 let entity = entity.clone();
                                 move |_, _, cx| {
                                     entity.update(cx, |this, cx| {
-                                        if this.selected != ix {
-                                            this.select(ix, cx);
-                                        }
+                                        this.hover(ix, cx);
                                     })
                                 }
                             })
@@ -1964,9 +2061,13 @@ impl Render for GotoPanel {
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
+                                    .on_scroll_wheel(
+                                        cx.listener(|this, _, _, _| this.preview_place.wheel()),
+                                    )
                                     .children(preview.map(|(_, editor)| editor))
-                                    // The field keeps the keyboard: clicks on the preview go nowhere.
-                                    .child(div().absolute().inset_0().occlude()),
+                                    // The field keeps the keyboard: clicks on the preview go
+                                    // nowhere, the wheel scrolls it.
+                                    .child(div().absolute().inset_0().block_mouse_except_scroll()),
                             )
                             .when(!crumbs.is_empty(), |d| {
                                 d.child(
@@ -2451,9 +2552,13 @@ impl GotoPanel {
                                 .h(cell.rows(list_rows))
                                 .flex_shrink_0()
                                 .overflow_hidden()
+                                .on_scroll_wheel(
+                                    cx.listener(|this, _, _, _| this.preview_place.wheel()),
+                                )
                                 .children(preview.map(|(_, editor)| editor))
-                                // The field keeps the keyboard: clicks on the preview go nowhere.
-                                .child(div().absolute().inset_0().occlude()),
+                                // The field keeps the keyboard: clicks on the preview go
+                                // nowhere, the wheel scrolls it.
+                                .child(div().absolute().inset_0().block_mouse_except_scroll()),
                         )
                     }),
                 )
@@ -2622,6 +2727,68 @@ impl GotoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_files_preview_is_at_its_caret_and_a_closed_ones_at_its_start() {
+        let open = PathBuf::from("src/main.rs");
+        let closed = PathBuf::from("src/lib.rs");
+        let caret = weep_text::Point::new(5, 10);
+        let carets = HashMap::from([(open.clone(), caret)]);
+        assert_eq!(
+            GotoTarget::File(open.clone()).preview_location(&carets),
+            Some((open.as_path(), PreviewLocation::File(Some(caret))))
+        );
+        assert_eq!(
+            GotoTarget::File(closed.clone()).preview_location(&carets),
+            Some((closed.as_path(), PreviewLocation::File(None)))
+        );
+        // A symbol or a match shows its own place, whatever the caret.
+        let symbol = GotoTarget::Symbol {
+            path: open.clone(),
+            range: 80..89,
+        };
+        assert_eq!(
+            symbol.preview_location(&carets),
+            Some((open.as_path(), PreviewLocation::Symbol(80..89)))
+        );
+        let hit = GotoTarget::TextMatch {
+            path: open.clone(),
+            row: 18,
+            range: 4..9,
+        };
+        assert_eq!(
+            hit.preview_location(&carets),
+            Some((open.as_path(), PreviewLocation::TextMatch(18, 4..9)))
+        );
+    }
+
+    #[test]
+    fn the_preview_keeps_its_scroll_while_its_row_shows_the_same_place() {
+        let a = PathBuf::from("a.rs");
+        let b = PathBuf::from("b.rs");
+        let start = PreviewLocation::File(None);
+        let mut place = PreviewPlace::default();
+        assert!(place.place(&a, &start));
+        // The same file again (the row reselected): no move, the scroll stays.
+        assert!(!place.place(&a, &start));
+        // Another place in it, or another file, moves it.
+        assert!(place.place(&a, &PreviewLocation::Symbol(3..5)));
+        assert!(place.place(&b, &PreviewLocation::Symbol(3..5)));
+        // A preview gone and back is placed afresh.
+        place.clear();
+        assert!(place.place(&b, &PreviewLocation::Symbol(3..5)));
+    }
+
+    #[test]
+    fn rows_the_pointer_crosses_do_not_take_a_wheel_scrolled_preview() {
+        let mut place = PreviewPlace::default();
+        assert!(place.hover_selects());
+        place.wheel();
+        assert!(!place.hover_selects());
+        // A key, a click or a new list chooses again.
+        place.chosen();
+        assert!(place.hover_selects());
+    }
 
     #[test]
     fn a_chord_closes_its_own_list_and_switches_to_another() {
