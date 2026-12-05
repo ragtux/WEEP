@@ -26,7 +26,8 @@ use std::rc::Rc;
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, Pixels, Point, SharedString, Size, Subscription, TextRun, Window,
+    FontWeight, Hsla, Pixels, Point, ScrollHandle, ScrollWheelEvent, SharedString, Size,
+    Subscription, TextRun, WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -300,10 +301,12 @@ pub struct ContextMenu {
     /// Where the last frame put the menu, for placing a submenu and for
     /// telling a click on the submenu from a click outside.
     laid: Bounds<Pixels>,
-    is_submenu: bool,
-    /// A submenu's parent menu, which gets the keys back when the submenu
-    /// closes from the keyboard.
-    parent_focus: Option<FocusHandle>,
+    /// The rows, which scroll when the menu is cut to the window's height.
+    scroll: ScrollHandle,
+    /// A submenu's parent menu and the row it opened from: the Fleet skin
+    /// places the submenu beside that row each frame, and the parent gets
+    /// the keys back when the submenu closes from the keyboard.
+    parent: Option<(WeakEntity<ContextMenu>, usize)>,
     /// A filter menu's field (`with_filter`).
     filter: Option<MenuFilter>,
     /// The open child is the row's "⋮" menu, not a submenu row's.
@@ -339,8 +342,8 @@ impl ContextMenu {
             return_focus,
             child: None,
             laid: Bounds::default(),
-            is_submenu: false,
-            parent_focus: None,
+            scroll: ScrollHandle::new(),
+            parent: None,
             filter: None,
             child_is_more: false,
         }
@@ -429,6 +432,8 @@ impl ContextMenu {
                 entries.extend(search(&query));
             }
         }
+        self.close_child(cx);
+        self.scroll.set_offset(Point::default());
         self.entries = entries;
         self.selected = if query.trim().is_empty() {
             None
@@ -473,9 +478,12 @@ impl ContextMenu {
                 self.refilter(cx);
                 self.selected = kept
                     .and_then(|label| self.entries.iter().position(|e| e.label() == Some(&label)));
+                if let Some(ix) = self.selected {
+                    self.scroll.scroll_to_item(ix);
+                }
                 return;
             }
-            if self.is_submenu {
+            if self.parent.is_some() {
                 let entity = cx.entity();
                 cx.defer(move |cx| {
                     if let Some(window) = cx.active_window() {
@@ -524,6 +532,7 @@ impl ContextMenu {
             (Some(p), false) => (p + rows.len() - 1) % rows.len(),
         };
         self.selected = Some(rows[next]);
+        self.scroll.scroll_to_item(rows[next]);
         self.close_child(cx);
         cx.notify();
     }
@@ -563,6 +572,9 @@ impl ContextMenu {
                     child.update(cx, |c, cx| {
                         if c.filter.is_none() {
                             c.selected = c.selectable_indices().first().copied();
+                            if let Some(first) = c.selected {
+                                c.scroll.scroll_to_item(first);
+                            }
                         }
                         cx.notify();
                     });
@@ -574,7 +586,7 @@ impl ContextMenu {
     }
     /// Left closes a submenu and goes back to its parent.
     fn left(&mut self, _: &PopupLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_submenu {
+        if self.parent.is_some() {
             self.dismiss(window, cx);
         }
     }
@@ -601,12 +613,13 @@ impl ContextMenu {
 
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_child(cx);
-        if !self.is_submenu {
+        if self.parent.is_none() {
             self.restore_focus(window, cx);
         } else if self.has_focus(window, cx) {
             // Left or Escape: the parent hears the keys again.
-            if let Some(parent) = &self.parent_focus {
-                parent.focus(window, cx);
+            if let Some(parent) = self.parent.as_ref().and_then(|(p, _)| p.upgrade()) {
+                let handle = parent.read(cx).focus_handle.clone();
+                handle.focus(window, cx);
             }
         }
         cx.emit(MenuEvent::Dismissed);
@@ -635,6 +648,15 @@ impl ContextMenu {
         if self.child.take().is_some() {
             self.child_is_more = false;
             cx.notify();
+        }
+    }
+
+    /// The wheel over a scrolling menu closes its submenu, which would
+    /// otherwise hang beside a row that moved.
+    fn scroll_rows(&mut self, _: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.child.is_some() {
+            self.close_child(cx);
+            self.focus_handle(cx).focus(window, cx);
         }
     }
 
@@ -686,31 +708,24 @@ impl ContextMenu {
         filter: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
+        // The tui skin places the submenu once, on cells: its first row
+        // beside this row, its frame on this menu's right frame column. The
+        // Fleet skin places it each frame from this menu (`placement`).
         let position = if Skin::current(cx) == Skin::Tui {
-            // The submenu's first row beside this row, its frame on this
-            // menu's right frame column.
             let cell = Cell::current(cx);
-            point(
+            let position = point(
                 self.laid.origin.x + self.laid.size.width - px(cell.w),
                 self.laid.origin.y + cell.rows(ix),
-            )
-        } else {
-            let row_top = self.laid.origin.y + px(m.popup_pad) + self.offset_of(ix, &m);
-            point(
-                self.laid.origin.x + self.laid.size.width - px(m.popup_pad),
-                row_top - px(m.popup_pad),
-            )
-        };
-        let position = match (&filter, Skin::current(cx) == Skin::Tui) {
-            (Some(_), false) => {
-                position - point(px(0.), px(m.popup_field_height + 2. * m.popup_pad + 1.))
+            );
+            match &filter {
+                Some(_) => position - point(px(0.), cell.rows(2)),
+                None => position,
             }
-            (Some(_), true) => position - point(px(0.), Cell::current(cx).rows(2)),
-            (None, _) => position,
+        } else {
+            Point::default()
         };
         let return_focus = self.return_focus.clone();
-        let parent_focus = self.focus_handle.clone();
+        let parent = cx.weak_entity();
         let child = cx.new(|cx| {
             let mut menu = match filter {
                 Some(placeholder) => ContextMenu::filtered(
@@ -724,8 +739,7 @@ impl ContextMenu {
                 ),
                 None => ContextMenu::new(entries, position, return_focus, cx),
             };
-            menu.is_submenu = true;
-            menu.parent_focus = Some(parent_focus);
+            menu.parent = Some((parent, ix));
             menu
         });
         let subscription = cx.subscribe(&child, |this, _, event: &MenuEvent, cx| match event {
@@ -785,12 +799,53 @@ impl ContextMenu {
         self.filter.as_ref().is_some_and(|f| !f.search_row)
     }
 
-    /// The menu's height at the current metrics, to keep it inside the window.
+    /// The menu's height at the current metrics, its frame included, to
+    /// keep it inside the window.
     fn height(&self, m: &Metrics) -> Pixels {
+        let bottom = match self.filter_pads(m) {
+            // The boxed field's pads are taken from the frame's outer edges.
+            Some((_, bottom)) if self.boxed_filter() => bottom,
+            Some((_, bottom)) => bottom + 1.,
+            None => m.popup_pad + 1.,
+        };
+        self.row_inset(m) + self.offset_of(self.entries.len(), m) + px(bottom)
+    }
+
+    /// The first row's offset from the frame's outer top edge.
+    fn row_inset(&self, m: &Metrics) -> Pixels {
         match self.filter_pads(m) {
-            Some((top, bottom)) => px(top + bottom) + self.offset_of(self.entries.len(), m),
-            None => px(2. * m.popup_pad) + self.offset_of(self.entries.len(), m),
+            Some((top, _)) if self.boxed_filter() => px(top),
+            Some((top, _)) => px(top + 1.),
+            None => px(m.popup_pad + 1.),
         }
+    }
+
+    /// Where the Fleet skin puts the menu (`menu_placement::context_menu`):
+    /// a root menu at its position; a submenu with its first row level with
+    /// its opener row as scrolled now (a filter submenu's field above it),
+    /// overlapping the parent by the frame's pad.
+    fn placement(
+        &self,
+        desired: Size<Pixels>,
+        viewport: Size<Pixels>,
+        m: &Metrics,
+        cx: &App,
+    ) -> Bounds<Pixels> {
+        let parent = self.parent.as_ref().and_then(|(menu, ix)| {
+            let menu = menu.upgrade()?;
+            let menu = menu.read(cx);
+            let offset = menu.row_inset(m) + menu.offset_of(*ix, m) + menu.scroll.offset().y
+                - self.row_inset(m);
+            Some((menu.laid, offset))
+        });
+        crate::menu_placement::context_menu(
+            self.position,
+            desired,
+            viewport,
+            px(m.island_margin),
+            parent,
+            px(m.popup_pad),
+        )
     }
 
     /// Whether `position` falls on this menu or any open submenu.
@@ -932,21 +987,7 @@ impl Render for ContextMenu {
                 }
             })
             .collect();
-        let margin = px(m.island_margin);
-        let left = self
-            .position
-            .x
-            .min(viewport.width - width - margin)
-            .max(margin);
-        let top = self
-            .position
-            .y
-            .min(viewport.height - height - margin)
-            .max(margin);
-        self.laid = Bounds {
-            origin: point(left, top),
-            size: Size { width, height },
-        };
+        self.laid = self.placement(Size { width, height }, viewport, &m, cx);
         let rows = self
             .entries
             .iter()
@@ -1128,6 +1169,9 @@ impl Render for ContextMenu {
                             div()
                                 .id(ElementId::NamedInteger("menu-label".into(), ix as u64))
                                 .flex_1()
+                                // Cut to the window's width, the label ends in "…".
+                                .min_w_0()
+                                .overflow_hidden()
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -1136,6 +1180,7 @@ impl Render for ContextMenu {
                                 .children(dot)
                                 .child(
                                     div()
+                                        .truncate()
                                         .when_some(label_color, |d, c| d.text_color(c))
                                         .child(label),
                                 )
@@ -1270,9 +1315,10 @@ impl Render for ContextMenu {
             })
             .occlude()
             .absolute()
-            .left(left)
-            .top(top)
-            .w(width)
+            .left(self.laid.left())
+            .top(self.laid.top())
+            .w(self.laid.size.width)
+            .h(self.laid.size.height)
             .flex()
             .flex_col()
             .map(|d| match pads {
@@ -1297,7 +1343,20 @@ impl Render for ContextMenu {
                 spread_radius: px(0.),
             }])
             .children(field)
-            .children(rows);
+            .child(
+                // Cut to the window's height, the rows scroll.
+                div()
+                    .id("menu-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .on_scroll_wheel(cx.listener(Self::scroll_rows))
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            );
         // The box in window coordinates, and an open submenu beside it (a
         // child of the box would be placed against the box's origin).
         deferred(

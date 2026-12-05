@@ -46,6 +46,7 @@ mod list_popup;
 mod markdown_preview;
 mod memory_tool; // M9: the Memory tool (the dap lane)
 mod menu;
+mod menu_placement;
 mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod popup;

@@ -270,10 +270,11 @@ impl Panel {
 /// The `+` chooser (or the empty panel's "Open Tool" list).
 struct Chooser {
     side: Side,
+    /// The tui skin's box corner, on the grid under the anchor.
     origin: Point<Pixels>,
-    /// Opened upwards: the box's bottom edge this far above the window's
-    /// bottom (a `+` near the window's foot, as the bottom panel's).
-    bottom: Option<Pixels>,
+    /// The `+` or the "Open Tool" button it opened from; the Fleet skin
+    /// places the box from it each frame (`menu_placement::dropdown`).
+    anchor: Bounds<Pixels>,
     query: String,
     selected: usize,
     focus_handle: FocusHandle,
@@ -2444,16 +2445,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let m = *cx.global::<Metrics>();
-        let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
-        // Fleet opens the list above a `+` that has no room under it for the
-        // whole list (M10 pass, `terminal-linux`: the bottom panel's).
-        let viewport = window.viewport_size().height;
-        let bottom = (!tui
-            && anchor.bottom() + px(m.popup_offset_y + m.popup_max_height)
-                > viewport - px(m.island_margin))
-        .then(|| viewport - anchor.origin.y + px(m.popup_offset_y));
-        let origin = if tui {
+        let origin = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             // On the grid: the box's corner on the cell under the anchor's
             // first one, kept inside the window's columns.
             let cell = crate::skin::Cell::current(cx);
@@ -2463,15 +2455,12 @@ impl Workspace {
             let col = col.min(cols.saturating_sub(TUI_CHOOSER_COLS + 1));
             point(o.x + cell.cols(col), o.y + cell.rows(row))
         } else {
-            point(
-                anchor.origin.x + px(m.popup_offset_x),
-                anchor.origin.y + anchor.size.height + px(m.popup_offset_y),
-            )
+            Point::default()
         };
         let chooser = Chooser {
             side,
             origin,
-            bottom,
+            anchor,
             query: String::new(),
             selected: 0,
             focus_handle: cx.focus_handle(),
@@ -3877,6 +3866,7 @@ impl Workspace {
         &self,
         theme: &Theme,
         m: &Metrics,
+        viewport: gpui::Size<Pixels>,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         let chooser = self.chooser.as_ref()?;
@@ -3911,6 +3901,24 @@ impl Workspace {
         });
         let close = entity.clone();
         let query: SharedString = chooser.query.clone().into();
+        // Under the `+` when the list fits there, else above it, as Fleet
+        // opens the bottom panel's (M10 pass, `terminal-linux`): the frame,
+        // its pads, the field, the rule and the rows, up to the popup's cap.
+        let height = (2.
+            + 4. * m.popup_pad
+            + m.popup_field_height
+            + 1.
+            + matches.len() as f32 * m.popup_row_height)
+            .min(m.popup_max_height);
+        let window_box = crate::menu_placement::inside(viewport, px(m.island_margin));
+        let mut trigger = chooser.anchor;
+        trigger.origin.x += px(m.popup_offset_x);
+        let laid = crate::menu_placement::dropdown(
+            trigger,
+            gpui::size(px(m.popup_width), px(height)),
+            window_box,
+            px(m.popup_offset_y),
+        );
         Some(deferred(
             div()
                 .id("tool-chooser")
@@ -3926,13 +3934,10 @@ impl Workspace {
                     close.update(cx, |this, cx| this.close_chooser(window, cx));
                 })
                 .absolute()
-                .left(chooser.origin.x)
-                .map(|d| match chooser.bottom {
-                    Some(bottom) => d.bottom(bottom),
-                    None => d.top(chooser.origin.y),
-                })
-                .w(px(m.popup_width))
-                .max_h(px(m.popup_max_height))
+                .left(laid.left())
+                .top(laid.top())
+                .w(laid.size.width)
+                .h(laid.size.height)
                 .flex()
                 .flex_col()
                 .p(px(m.popup_pad))
@@ -3978,16 +3983,14 @@ impl Workspace {
                 .child(
                     div()
                         .relative()
+                        .flex_1()
                         .min_h_0()
                         .child(
                             div()
                                 .id("chooser-list")
                                 .w_full()
-                                // As tall as its rows, up to the popup's cap, then scrolling.
-                                .max_h(px(m.popup_max_height
-                                    - 4. * m.popup_pad
-                                    - m.popup_field_height
-                                    - 1.))
+                                // The box's height less the field, then scrolling.
+                                .h_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&chooser.scroll)
                                 .flex()
@@ -4941,7 +4944,7 @@ impl Render for Workspace {
         let chooser: Option<gpui::AnyElement> = if tui {
             self.render_tui_chooser(&theme, &m, cx)
         } else {
-            self.render_chooser(&theme, &m, cx)
+            self.render_chooser(&theme, &m, window.viewport_size(), cx)
                 .map(|c| c.into_any_element())
         };
         let prompt = self.prompt.clone();

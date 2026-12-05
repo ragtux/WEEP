@@ -1058,14 +1058,23 @@ impl SettingsView {
                 })
                 .child(*label)
         });
-        deferred(
+        // The frame, its pads and the rows.
+        let height = 2.
+            + 2. * m.settings_options_pad
+            + 4.
+            + options.len() as f32 * m.settings_option_wash
+            + options.len().saturating_sub(1) as f32 * m.settings_option_gap;
+        let gap = px(m.settings_options_gap);
+        let control_height = px(m.settings_control_height);
+        let margin = px(m.island_margin);
+        let trigger = Rc::new(std::cell::Cell::new(Bounds::default()));
+        let outside = trigger.clone();
+        let list = crate::menu_placement::overlay(
             div()
                 .id("settings-dropdown")
                 .occlude()
-                .absolute()
-                .left(px(-m.settings_options_overhang))
-                .right(px(-m.settings_options_overhang))
-                .top(px(m.settings_control_height + m.settings_options_gap))
+                .size_full()
+                .overflow_y_scroll()
                 .pt(px(m.settings_options_pad))
                 .pb(px(m.settings_options_pad + 4.))
                 .px(px(m.settings_options_pad_x))
@@ -1082,14 +1091,43 @@ impl SettingsView {
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
                 }])
-                .on_mouse_down_out(move |_, _, cx| {
+                .on_mouse_down_out(move |event, _, cx| {
+                    // A press on the control is its own click, which closes it.
+                    if outside.get().contains(&event.position) {
+                        return;
+                    }
                     close.update(cx, |this, cx| {
                         this.dropdown = None;
                         cx.notify();
                     })
                 })
                 .children(rows),
-        )
+            // `slot` is where the list hangs when it opens downwards; the
+            // control is the row above it. With no room under it for the
+            // list, the list opens above the control.
+            move |slot, viewport| {
+                let above = Bounds::new(
+                    point(slot.left(), slot.top() - gap - control_height),
+                    gpui::size(slot.size.width, control_height),
+                );
+                trigger.set(above);
+                crate::menu_placement::dropdown(
+                    above,
+                    gpui::size(slot.size.width, px(height)),
+                    crate::menu_placement::inside(viewport.size, margin),
+                    gap,
+                )
+            },
+        );
+        // The slot the list hangs from: as wide as the control and the
+        // overhang on both sides, under the control and the gap.
+        div()
+            .absolute()
+            .left(px(-m.settings_options_overhang))
+            .right(px(-m.settings_options_overhang))
+            .top(px(m.settings_control_height + m.settings_options_gap))
+            .h(px(0.))
+            .child(list)
     }
 }
 
