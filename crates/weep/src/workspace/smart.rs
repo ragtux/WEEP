@@ -257,6 +257,9 @@ pub(super) struct SmartMode {
     marks: marks::MarkRequests,
     /// The inline rename.
     rename: rename::State,
+    /// M9: the server (its row's id and root) that prepared the call
+    /// hierarchy shown: its items are that server's to expand.
+    hierarchy: Option<(&'static str, PathBuf)>,
     /// M10: the actions behind the open quick fixes popup (Alt+Enter): its
     /// editor and each row's action (resolved once previewed).
     quick_fix: Option<QuickFixActions>,
@@ -290,6 +293,7 @@ impl SmartMode {
             inlay: Default::default(),
             marks: Default::default(),
             rename: Default::default(),
+            hierarchy: None,
             quick_fix: None,
             list: None,
             list_targets: Vec::new(),
@@ -655,6 +659,7 @@ impl Workspace {
     }
 
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
+        self.smart.hierarchy = None;
         let mut pending = Vec::new();
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();

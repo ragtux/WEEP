@@ -48,14 +48,15 @@ impl Workspace {
         .detach();
     }
 
-    /// The server the hierarchy is asked of: the Rust one, ready.
+    /// The server the hierarchy is asked of: the one that prepared it
+    /// (its items' `data` is that server's own), while it runs and is
+    /// ready. A server started again in its place is another process.
     fn hierarchy_server(&self) -> Option<usize> {
-        self.smart.servers.iter().position(|s| {
-            s.row.rust_analyzer
-                && !s.exited
-                && s.ready
-                && s.client.capabilities().is_some_and(h::provided)
-        })
+        let (id, root) = self.smart.hierarchy.as_ref()?;
+        self.smart
+            .servers
+            .iter()
+            .position(|s| s.row.id == *id && s.root == *root && !s.exited && s.ready)
     }
 
     fn load_calls(
@@ -102,8 +103,21 @@ impl Workspace {
             self.jump_to_tool(Tool::CallHierarchy, window, cx);
             return;
         };
+        let server = located.server;
+        let s = &self.smart.servers[server];
+        if !s.client.capabilities().is_some_and(h::provided) {
+            let name = s.client.name().to_string();
+            self.notify(
+                Level::Info,
+                "Call Hierarchy",
+                Some(format!("{name} does not provide a call hierarchy")),
+                cx,
+            );
+            return;
+        }
+        let key = (s.row.id, s.root.clone());
         self.request::<h::CallHierarchyPrepare>(
-            located.server,
+            server,
             h::prepare_params(located.uri, located.position),
             move |this, result, cx| {
                 let items = result.map(|v| h::items(&v)).unwrap_or_default();
@@ -116,6 +130,8 @@ impl Workspace {
                     );
                     return;
                 };
+                // Its callers and callees are asked of the same server.
+                this.smart.hierarchy = Some(key);
                 let tool = this.rust_tools.hierarchy.clone();
                 tool.update(cx, |t, cx| t.show(item, Direction::Callers, cx));
                 this.jump_to_tool_later(Tool::CallHierarchy, cx);
