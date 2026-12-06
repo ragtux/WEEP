@@ -10,7 +10,7 @@
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
   <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
   <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
-  <img alt="Pre-release, v0.2.0" src="https://img.shields.io/badge/status-pre--release%20·%20v0.2.0-EC5D6F?style=flat-square">
+  <img alt="Pre-release, v0.3.0" src="https://img.shields.io/badge/status-pre--release%20·%20v0.3.0-EC5D6F?style=flat-square">
 </p>
 
 <p align="center">
@@ -65,9 +65,10 @@ parallel stacks in the debugger. None of those could be measured against Fleet; 
 built from pieces that were. M11 then put everything WEEP knows about a language into one
 table, so a second language is rows rather than code, and proved it with TypeScript and
 JavaScript: highlighting, a TypeScript server and ESLint on the same file. M10 was measured
-and M11 built on Linux; macOS and Windows have not been looked at again since.
+and M11 built on Linux; on macOS and Windows WEEP builds and passes its tests, with nothing
+measured there again since.
 
-> **Keep your work in version control.** WEEP is v0.2.0, a pre-release. It saves
+> **Keep your work in version control.** WEEP is v0.3.0, a pre-release. It saves
 > files in place and autosaves by default, as Fleet does; many sizes on the newest surfaces
 > are still estimates until their probe scenes run against Fleet.
 
@@ -301,7 +302,7 @@ lldb-dap.
 | M8 Debugger via DAP | Breakpoints, the debug tools | Built; batch 13 run on Fleet |
 | M9 Rust tools | Tests, call hierarchy, Cargo, coverage, `Cargo.toml` help, debugger views | Built; not against Fleet, which has none of it |
 | M10 Close the Fleet base | A Fleet pass over the standing estimates; toolchains, snippets, the three-way diff, local history | Done on Linux; macOS and Windows not looked at again |
-| M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built, on Linux |
+| M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built on Linux; builds and passes its tests on macOS and Windows |
 | M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Next |
 | Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Planned, in that order; databases can run beside M12 |
 

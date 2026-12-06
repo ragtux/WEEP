@@ -25,7 +25,7 @@ until its language is in the workspace. Full plan:
 | M8 Debugger via DAP | Breakpoints, the debug tools, the floating debug panel | Built |
 | M9 Rust tools | Tests, call hierarchy, Cargo, coverage, `Cargo.toml` help, debugger views | Built; not against Fleet, which has none of it |
 | M10 Close the Fleet base | A Fleet pass over the standing estimates; toolchains, snippets, the three-way merge, local history | Done on Linux; macOS and Windows not looked at again |
-| M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built, on Linux |
+| M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built on Linux; builds and passes its tests on macOS and Windows |
 | M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Next |
 | Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Planned, in that order |
 
