@@ -604,7 +604,12 @@ mod tests {
         unsafe {
             cmd.pre_exec(setup);
         }
-        cmd.status().unwrap().success()
+        let status = cmd.status().unwrap();
+        if !status.success() {
+            // A helper a signal ended printed nothing of its own.
+            eprintln!("the helper for {name} ended with {status}");
+        }
+        status.success()
     }
 
     #[cfg(unix)]
