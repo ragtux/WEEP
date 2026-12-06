@@ -1,0 +1,26 @@
+[package]
+name = "weep-db"
+description = "WEEP's database tools without gpui: the connection files and what a connection resolves to, the rules for its password, sessions over the three drivers, the catalog and its cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# SQLite, compiled in (MIT; SQLite itself is public domain), so a SQLite file needs no download.
+# `column_metadata` gives each result column's origin table, which editing a result needs.
+rusqlite = { version = "0.43", features = ["bundled", "column_metadata", "column_decltype"] }
+# DuckDB, compiled in (MIT, as DuckDB is), with its JSON functions (`json_serialize_sql`, its
+# own parse of a statement) and Parquet reader. It brings Apache Arrow (Apache-2.0).
+duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"] }
+# PostgreSQL's wire protocol (MIT or Apache-2.0). Its rows come as a stream, so a session stops
+# reading after a page; tokio (MIT; gpui brings it already) is run on the session's own thread.
+tokio-postgres = "0.7"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+futures.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

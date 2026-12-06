@@ -1462,6 +1462,91 @@ Rust, databases and the web first, then C#, Python, Go and Java.
    errors in every dialect, the 13 inspections that need a type system,
    database debuggers, any database reached only through JDBC. All eight
    IDEs bundle these tools, so every later pack gains from them.
+   **Built so far** (steps 1 and 2 on 2026-12-03, step 3 on 2026-12-06;
+   `crates/weep-db`, no gpui; nothing of it is in the app yet, so nothing
+   shows).
+   - Step 1, the connection file. `.fleet/weep.connections.json` and its
+     per-user twin `.fleet/weep.connections.local.json` (the user name, how
+     the password is kept, the schemas chosen, what the server said it is),
+     and the same pair in WEEP's config folder for connections of no
+     workspace. A hand-written connection needs a name, a driver and a file
+     or a host; WEEP gives the ones it makes an id, so a rename keeps the
+     user's part and the password. Only what differs from the default is
+     written, a file inside the workspace by its relative path, unknown keys
+     are kept, and a file that does not parse is named and never written
+     over. A connection may be a URL instead of fields (libpq's, `sqlite:`,
+     `duckdb:`, each also with DataGrip's `jdbc:` in front). No password in
+     either file: one found in a URL or in `properties` is reported, kept
+     out of what WEEP writes and never handed to a driver. The keyring is
+     gpui's (`cx.write_credentials`: the Secret Service, Keychain Services,
+     the Credential Manager), so it costs no dependency; `weep-db` holds the
+     name a password is kept under and the two decisions round a connect as
+     tested functions (`savePassword`: `forever`, `untilRestart`, `never`;
+     with no keyring, `forever` asks each time and keeps nothing).
+   - Step 2, drivers and connecting. One `Session` over `rusqlite` (SQLite
+     compiled in), `duckdb` (compiled in, with its JSON functions and
+     Parquet) and `tokio-postgres`, and a `Worker` that owns one on its own
+     thread and answers through `poll`: the connect with Test Connection's
+     facts (the database, its version, a small query's time), statements in
+     order with their time, cancel, close, the keep-alive query and the idle
+     disconnect. A statement gives rows (typed values, each column's type
+     name and, for SQLite and PostgreSQL, its origin table), a count of
+     changed rows, or done; an error has the database's code, and
+     PostgreSQL's its place in the statement. A page is `limit` rows and
+     says whether there were more: DuckDB's result is streamed, a
+     PostgreSQL statement that only reads is cancelled once the page is
+     full and one that writes runs to its end. `readOnly`, `isolation`,
+     `timeZone` and `startupScript` are applied at the connect; `~/.pgpass`
+     is read as libpq reads it. DuckDB is told not to install extensions by
+     itself (`autoinstall_known_extensions`), since a statement naming a URL
+     or another database would otherwise download one unasked. Tested with
+     the real engines; PostgreSQL's test makes a scratch cluster and is
+     skipped without `initdb` and `postgres` on `PATH` (seen on 17.12).
+   - Left of step 2: an encrypted connection (`ssl`) and an SSH tunnel
+     (`ssh`) are read from the file and refused at the connect, not built;
+     `transactions: manual` (with PostgreSQL's savepoint a statement) waits
+     for the console, which is its only user; DuckDB's time zones need its
+     ICU extension, which is not compiled in, so a `TIMESTAMPTZ` shows in
+     UTC; a server's notices are dropped; the local file is not put into
+     `.gitignore` by WEEP. What the two compiled-in engines add to
+     the binary is not measured yet (the app does not link the crate);
+     DuckDB's first build takes minutes.
+   - Step 3, introspection and its cache. One `Catalog` for the three
+     databases: schemas (with the database above them where there are two
+     levels, known as `database:schema`, the spelling of the connection's
+     `schemas`), their tables, views, materialized views, virtual and foreign
+     tables with columns (type, not null, default, generated, comment), the
+     primary key and unique constraints, foreign keys with their actions,
+     the indexes no constraint owns, checks, triggers, the source where the
+     database keeps one, and routines and sequences. `Session::introspect`
+     reads it on the connection's own session (a second one would not see an
+     in-memory database or a temporary table), and a `Worker` queues it
+     between statements; cancel stops it. SQLite: `PRAGMA database_list`,
+     `table_list`, `table_xinfo`, `index_list`, `index_xinfo`,
+     `foreign_key_list` and `sqlite_master`, an object that cannot be read
+     (a view that no longer compiles) left without that part; a table with a
+     rowid says which alias no column hides. DuckDB: its `duckdb_*()`
+     functions, attached databases included, macros as the routines.
+     PostgreSQL: eight statements over `pg_catalog` however many schemas, every
+     name spelled with its schema (DataGrip sent about 175). A schema is
+     loaded or only named: with none chosen, every schema of a file database
+     but the system's, and for PostgreSQL the ones on the search path. One
+     schema is refreshed by reading it alone and laying it over what was
+     known (`Catalog::refreshed`). The cache is one JSON file per connection,
+     `db-cache/<root>/<key>.json` in WEEP's config folder, never in the
+     workspace; a file of another version or another connection is no cache.
+     Tested with the real engines (PostgreSQL 17 on the scratch cluster).
+   - Left of step 3: DataGrip's three levels (names only; without sources)
+     are not built, a schema being loaded whole or not at all; one table
+     read again alone; knowing without a full read that nothing changed
+     (SQLite's `PRAGMA schema_version`, PostgreSQL's `xmin`); PostgreSQL's
+     types (enums, domains, composites), extensions and roles, and partitions
+     shown as tables of their own; a SQLite CHECK is only in the table's
+     source; DuckDB gives no row id that stays, and a foreign key's schema
+     only in its text; the system catalogs come from the server when asked
+     for, not from snapshots shipped with WEEP; the columns query names
+     `attgenerated`, which PostgreSQL has from 12 on (no older server was
+     tried); a cancel in the middle of a read is built and not tested.
 3. **Web** (WebStorm, and what seven of eight IDEs bundle; XL). Probed
    2026-12-02 (`../jetbrains-probe/webstorm/reports/00-synthesis.md`; two
    static lanes and a live one). After M11, whose proof is its first step.

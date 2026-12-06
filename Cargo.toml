@@ -19,6 +19,7 @@ members = [
     "crates/weep-toolchain",
     "crates/weep-history",
     "crates/weep-markdown",
+    "crates/weep-db",
     "crates/ztracing",
 ]
 
@@ -47,6 +48,7 @@ weep-cargo = { path = "crates/weep-cargo" }
 weep-toolchain = { path = "crates/weep-toolchain" }
 weep-history = { path = "crates/weep-history" }
 weep-markdown = { path = "crates/weep-markdown" }
+weep-db = { path = "crates/weep-db" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

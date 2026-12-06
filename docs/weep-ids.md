@@ -76,3 +76,19 @@ prefix are the server's, passed through as they are.
 | `weep.eslint.*` | settings, a prefix | ESLint's server's settings over WEEP's defaults for them (the VS Code extension's keys without their `eslint.`: `weep.eslint.run`, `weep.eslint.nodePath`, `weep.eslint.workingDirectory`) |
 | `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP |
 
+## Databases (the pack's steps 1 to 3)
+
+Fleet 1.48 has no data source, connection or SQL execution id, key or file
+(`docs/roadmap.md`, the databases pack), so all of it is WEEP's own. The keys inside the
+files are listed where they are read, `crates/weep-db/src/connections.rs`; a driver's name is
+DataGrip's driver id (`sqlite`, `postgresql`, `duckdb`), so its data sources can be imported
+by name.
+
+| Id | Kind | Does |
+|---|---|---|
+| `.fleet/weep.connections.json` | file location | A workspace's database connections, meant for version control: name, driver, the file or the host, options. Never a password. Named with `weep.` because Fleet has no such file beside its `run.json` |
+| `.fleet/weep.connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control |
+| `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
+| `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id |
+| `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
+
