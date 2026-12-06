@@ -37,7 +37,7 @@ jobs:
             os: ubuntu-22.04
             package: tools/linux/package.sh
           - name: macos-universal
-            os: macos-14
+            os: macos-15
             package: tools/macos/package.sh
           - name: windows-x64
             os: windows-latest
