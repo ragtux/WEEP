@@ -149,11 +149,14 @@ fn build_rust_from(text: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> 
     let source = root.join("main.rs");
     std::fs::write(&source, text).unwrap();
     let program = root.join("main");
-    let status = Command::new("rustc")
-        .args(["-g", "-C", "opt-level=0", "-o"])
-        .arg(&program)
-        .arg(&source)
-        .status();
+    let mut rustc = Command::new("rustc");
+    rustc.args(["-g", "-C", "opt-level=0"]);
+    // macOS: a `cc` earlier on PATH than Apple's (a Nix one) links binaries
+    // whose panics cannot unwind ("failed to initiate panic, error 5").
+    if cfg!(target_os = "macos") && Path::new("/usr/bin/cc").exists() {
+        rustc.args(["-C", "linker=/usr/bin/cc"]);
+    }
+    let status = rustc.arg("-o").arg(&program).arg(&source).status();
     if !status.is_ok_and(|s| s.success()) {
         eprintln!("skipped: rustc could not build the Rust probe");
         return None;
@@ -1270,7 +1273,11 @@ fn disassembly_around_the_frame() {
     assert_eq!(at.line, Some(M9_HELPER_CALL_LINE));
     assert!(at.line_start);
     assert!(instructions.iter().all(|i| !i.text.is_empty()));
-    assert!(instructions.iter().any(|i| i.text.contains("call")));
+    // x86 `call`; arm64 `bl` or `blr`.
+    assert!(instructions.iter().any(|i| {
+        let op = i.text.split_whitespace().next().unwrap_or("");
+        matches!(op, "bl" | "blr") || op.starts_with("call")
+    }));
 
     // An instruction step: same line, next instruction.
     let id = s.client.step_over_instruction(thread);
