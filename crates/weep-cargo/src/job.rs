@@ -115,6 +115,12 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(job.poll(), None);
+        // The worker wakes after it has sent, so the result may be here
+        // before the wake has run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while woken.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
         assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 

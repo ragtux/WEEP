@@ -14,3 +14,7 @@ __pycache__/
 
 # macOS directory metadata
 .DS_Store
+
+# A pasted CI log and a Forgejo API token, kept beside the checkout while debugging CI
+/ci.txt
+/token.txt
