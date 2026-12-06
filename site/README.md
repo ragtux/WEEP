@@ -39,7 +39,7 @@ lib/template.mjs       the page shell: top bar, sidebar, on-this-page, pager, fo
 shared/                copied into /assets — site.css, site.js, Fira fonts
 sites/weep/site.json   host, nav, sidebar order, footer, the CTA button
 sites/weep/content/    the pages; .md is rendered, .html is passed through
-sites/weep/assets/     logo.svg, favicon.svg, weep.css and JetBrains Mono, over shared/
+sites/weep/assets/     logo.svg, favicon.svg, weep.css, weep.js and JetBrains Mono, over shared/
 sites/weep/assets/img/app/  the README's screenshots, re-cut by `just site-media`
 dist/weep/             the output to deploy (gitignored)
 ```
@@ -53,26 +53,28 @@ there to be reachable.
 ## The look
 
 `shared/site.css` is the vendored stylesheet and is not edited here. Everything
-that makes weep.cc look like itself is in `sites/weep/assets/weep.css`, and it is
-meant to look nothing like scoria.cc, which is air and hairlines in a sans face.
-weep.cc is a programmer's page drawn the brutalist way:
+that makes weep.cc look like itself is in `sites/weep/assets/weep.css`: the page
+is drawn as the editor's own window in its Dark Purple theme, and kept plain.
 
-- One face, JetBrains Mono, for everything; headings bold and in capitals.
-  Ligatures are off, so a file name keeps the characters typed.
-- 2 px frames in the ink colour, square corners, hard offset shadows with no
-  blur, a grid-paper page, sections numbered, headings carrying their Markdown
-  marks.
-- Three inks: Fleet Dark's `background.primary` and a near-white, the logo's
-  yellow (`#FDE030`) for fills and links, Fleet's focus blue for what is
-  selected. Hazard stripes carry the pre-release warning. The light theme is
-  paper with black frames; small marks use `--mark` and take the ink there.
-- The parts are an editor's: the top bar a tab row, the sidebar a file tree,
-  the footer a status bar, figures and terminals windows with a title strip
-  (`.win`), the coverage figures the script's own output.
+- Islands. The page is the window's background and every block of content a
+  rounded panel on it, 8 px apart with 8 px corners (the app's `ISLAND_RADIUS`),
+  with no frames and no shadows. The manual is three of them: the sidebar, the
+  page and its outline. The top bar and the footer sit on the window itself.
+- The colours are the theme file's
+  (`crates/weep/assets/themes/dark_purple.json`), each token commented with the
+  key it is read from. The light theme is Fleet Light's greys with the same
+  purples.
+- The resize highlight. In a gap between two islands a 2 px line follows the
+  pointer, brightest beside it and fading out along the gap, in the theme's
+  `highlight.resize` colour. `assets/weep.js` (named in `site.json`'s
+  `scripts`) only writes the pointer's place into `--px` and `--py`; the line
+  is a gradient fixed to the viewport, painted by pseudo-elements of the
+  islands. Without the script or a hovering pointer there is no line.
+- One face, JetBrains Mono, for everything. Ligatures are off, so a file name
+  keeps the characters typed.
 
-The landing page's own blocks (`.ticker`, `.hero-cols`, `.win`, `.pair`,
-`.caret`) are in the same file. The ticker and the carets stop under
-`prefers-reduced-motion`.
+The landing page's own blocks (`.hero-cols`, `.hero-words`, `.win` with its
+`.tab`, `.pair`) are in the same file.
 
 The JetBrains Mono faces in `assets/fonts/` are subsets of the TTFs the app
 bundles (`crates/weep/assets/fonts`), cut with `pyftsubset` to Latin, arrows,

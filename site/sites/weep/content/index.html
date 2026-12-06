@@ -3,13 +3,11 @@ title: WEEP
 layout: page
 description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBrains Fleet — Fleet's islands, its theme and keymap files, its sizes and colors measured off a running copy — growing the tools of the other JetBrains IDEs onto it. MIT, not affiliated with JetBrains.
 ---
-<div class="ticker" aria-hidden="true"><span>Pre-release v0.2.0 /// Keep your work in version control /// No JVM /// No account /// No telemetry /// MIT /// Linux · macOS · Windows /// Fleet 1.48 measured /// Not affiliated with JetBrains /// Pre-release v0.2.0 /// Keep your work in version control /// No JVM /// No account /// No telemetry /// MIT /// Linux · macOS · Windows /// Fleet 1.48 measured /// Not affiliated with JetBrains /// </span></div>
-
 <section class="hero">
-  <span class="badge pre">Pre-release · v0.2.0</span>
-  <h1>Fleet's shape.<br>The IDEs' tools.<br><mark>Native.</mark><span class="caret" aria-hidden="true"></span></h1>
   <div class="hero-cols">
-    <div>
+    <div class="hero-words">
+      <span class="badge pre">Pre-release · v0.2.0</span>
+      <h1>Fleet's shape.<br>The IDEs' tools.<br><mark>Native.</mark></h1>
       <p class="lede">
         A code editor in Rust on <a href="https://gpui.rs">GPUI</a>, shaped like
         <a href="https://www.jetbrains.com/fleet/">JetBrains Fleet</a>: its islands, its tools,
@@ -28,7 +26,7 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       </p>
     </div>
     <div class="win" role="img" aria-label="A terminal session: cloning the repository and running WEEP with cargo, followed by a list of what WEEP is made of: Rust on GPUI, tree-sitter syntax, LSP for Smart Mode, DAP for the debugger, and no JVM, account or telemetry.">
-      <div class="bar">sh <span class="r">~/src</span></div>
+      <div class="bar"><span class="tab">sh</span> <span class="r">~/src</span></div>
 <pre><span class="p">$</span> git clone https://github.com/ragtux/WEEP
 <span class="p">$</span> cd WEEP
 <span class="p">$</span> cargo run --release -p weep -- .
@@ -44,7 +42,7 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     </div>
   </div>
   <figure class="win">
-    <div class="bar">workspace.png <span class="r">Fleet Dark · macOS</span></div>
+    <div class="bar"><span class="tab">workspace.png</span> <span class="r">Fleet Dark · macOS</span></div>
     <img src="/assets/img/app/workspace.png" width="1600" height="1148" loading="lazy" decoding="async"
          alt="The WEEP window on its own repository: the Files tool on the left, a Rust file in the editor with syntax highlighting, the Git tool below it with a commit field and changed files, and Text Search results on the right.">
     <figcaption>WEEP on its own source, in Fleet Dark.</figcaption>
@@ -80,7 +78,7 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     </div>
   </div>
   <div class="win after-grid" role="img" aria-label="The coverage script's output against Fleet 1.48.261: 174 of 203 default-bound action ids, 243 of 684 theme color keys, 54 of 157 text attribute keys, and 112 of 430 settings keys.">
-    <div class="bar">coverage.py <span class="r">against Fleet 1.48.261, its last version</span></div>
+    <div class="bar"><span class="tab">coverage.py</span> <span class="r">against Fleet 1.48.261, its last version</span></div>
 <pre><span class="p">$</span> python3 tools/fleet-probe/coverage.py tools/fleet-probe/out .
 <span class="k">actions  </span> 174/203  <span class="b">█████████████████████</span><span class="t">░░░</span>  86%
 <span class="k">colors   </span> 243/684  <span class="b">█████████</span><span class="t">░░░░░░░░░░░░░░░</span>  36%
@@ -142,13 +140,13 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
   Below, the pointer crosses and drags the gaps between panels in each.</p>
   <div class="pair">
     <figure class="win">
-      <div class="bar">--skin fleet <span class="r">default</span></div>
+      <div class="bar"><span class="tab">--skin fleet</span> <span class="r">default</span></div>
       <img src="/assets/img/app/resize-highlight.gif" width="960" height="600" loading="lazy" decoding="async"
            alt="The pointer moves along the gap between two islands and a thin blue line appears, brightest at the pointer; dragging the gap turns it bright blue and resizes the panel.">
       <figcaption>Fleet's resize highlight, read off Fleet's pixels: a 2 px line, brightest at the pointer.</figcaption>
     </figure>
     <figure class="win">
-      <div class="bar">--skin tui <span class="r">character cells</span></div>
+      <div class="bar"><span class="tab">--skin tui</span> <span class="r">character cells</span></div>
       <img src="/assets/img/app/resize-tui.gif" width="960" height="600" loading="lazy" decoding="async"
            alt="The same window in the tui skin: monospaced text on a grid, panels as thin frames; the pointer hovers and drags the gaps between them.">
       <figcaption>The same pointer path: frames a cell apart, resized by whole cells.</figcaption>

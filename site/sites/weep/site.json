@@ -8,6 +8,7 @@
   "mark": "/assets/logo.svg",
   "cta": { "text": "Download", "url": "https://github.com/ragtux/WEEP/releases/latest" },
   "styles": ["/assets/weep.css"],
+  "scripts": ["/assets/weep.js"],
   "nav": [
     { "text": "Manual", "url": "/docs/" },
     { "text": "Roadmap", "url": "/docs/roadmap/" },
