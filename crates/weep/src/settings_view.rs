@@ -427,12 +427,15 @@ impl SettingsView {
             let titled = (0..section.groups.len())
                 .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
             let open = !self.collapsed.contains(&s);
+            // A section's own count only while its groups do not show theirs.
+            let groups_shown = titled && open;
+            let searching = !self.query.is_empty();
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
                 titled.then_some(open),
                 0,
-                (!self.query.is_empty() && !(titled && open)).then_some(count),
+                (searching && !groups_shown).then_some(count),
                 theme,
                 m,
                 &entity,
@@ -1758,12 +1761,15 @@ impl SettingsView {
             let titled = (0..section.groups.len())
                 .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
             let open = !self.collapsed.contains(&s);
+            // A section's own count only while its groups do not show theirs.
+            let groups_shown = titled && open;
+            let searching = !self.query.is_empty();
             let lead = if titled { "" } else { "   " };
             push(
                 TreeRow::Section(s),
                 titled.then_some(open),
                 format!("{lead}{}", section.title),
-                (!self.query.is_empty() && !(titled && open)).then_some(count),
+                (searching && !groups_shown).then_some(count),
             );
             if titled && open {
                 for (g, group) in section.groups.iter().enumerate() {
