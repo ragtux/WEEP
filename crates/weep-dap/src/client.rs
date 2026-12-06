@@ -324,6 +324,17 @@ impl Client {
     /// went out, queued before, answered with an error after the end.
     fn request(&mut self, command: &'static str, arguments: Value, pending: Pending) -> RequestId {
         let id = self.allocate();
+        if self.terminated_reported && self.phase != Phase::Over {
+            // The adapter said the session ended and is being disconnected:
+            // it may still answer for a moment, and its owner was told
+            // the end already.
+            self.local.push(Event::Response {
+                id,
+                result: Err(format!("{}: the debug session is over", self.name)),
+            });
+            (self.wake)();
+            return id;
+        }
         match self.phase {
             Phase::Configured => self.send_queued(Queued {
                 id,
