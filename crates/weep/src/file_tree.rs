@@ -1147,32 +1147,45 @@ impl FileTree {
                 })
                 .map(|d| match renaming {
                     Some(input) => d.child(div().flex_1().min_w_0().h_full().child(input)),
-                    None => d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            // The root row's label runs to the island's edge and is clipped
-                            // there, without an ellipsis (Windows probe).
-                            .map(|d| {
-                                if is_root {
-                                    d.whitespace_nowrap()
-                                } else {
-                                    d.truncate()
-                                }
-                            })
-                            .text_color(text_color)
-                            .child(first)
-                            .children(rest.into_iter().flat_map(|name| {
-                                [
-                                    div()
-                                        .px(px(5. * m.zoom))
-                                        .text_color(theme.text_tertiary)
-                                        .child("/"),
-                                    div().child(name),
-                                ]
-                            })),
-                    ),
+                    None => {
+                        // The ellipsis belongs to the last name alone, in a box as
+                        // wide as the row has left. A text sized to its own shaped
+                        // width must not truncate: gpui's truncator adds up single
+                        // glyph advances, which a kerned pair or a ligature
+                        // ("y.", "ff") makes wider than the shaped line, and the
+                        // name lost its end with room to spare. The root row's
+                        // label runs to the island's edge and is clipped there,
+                        // without an ellipsis (Windows probe).
+                        let name = |name: SharedString, last: bool| {
+                            if last && !is_root {
+                                div().flex_1().min_w_0().truncate().child(name)
+                            } else {
+                                div().flex_shrink_0().child(name)
+                            }
+                        };
+                        let count = rest.len();
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(text_color)
+                                .child(name(first, count == 0))
+                                .children(rest.into_iter().enumerate().flat_map(|(i, n)| {
+                                    [
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(5. * m.zoom))
+                                            .text_color(theme.text_tertiary)
+                                            .child("/"),
+                                        name(n, i + 1 == count),
+                                    ]
+                                })),
+                        )
+                    }
                 })
                 .children(badge.map(|b| {
                     div()
