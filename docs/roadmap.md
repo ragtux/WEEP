@@ -98,6 +98,11 @@ Kept short on purpose; everything not listed here follows Fleet.
   so an existing Fleet setup carries over.
 - **No JVM, no telemetry, no account.** Nothing phones home; nothing needs a
   login.
+- **Junctions.** Where an upright gap between islands meets a level one (a
+  T or a cross), a press drags every gap meeting there at once, each along
+  its own axis, as tiling window managers do; Fleet takes one gap at a time.
+  No setting or action (`tiling::junctions`, `workspace/junctions.rs`;
+  `docs/fleet-probe.md`, "Junctions").
 
 ## Built so far: the Fleet base (M0 to M8) and M9
 

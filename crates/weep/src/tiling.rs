@@ -396,6 +396,130 @@ pub fn frame_highlight(distance: f32, island: Rect) -> f32 {
     (1. - (distance - core) / (reach - core)).clamp(0., 1.)
 }
 
+// ---- the ghost's row ------------------------------------------------------------
+
+/// Which tab row: an editor split's, or a panel half's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowId {
+    Pane(usize),
+    Half(Side, usize),
+}
+
+/// A tab row the dragged tab's ghost can lie on: the row's area (the
+/// island's width by the row's height) and the line its tabs lie on (their
+/// top and height).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GhostRow {
+    pub id: RowId,
+    pub area: Rect,
+    pub top: f32,
+    pub height: f32,
+}
+
+/// The row the ghost lies on with the pointer at (`x`, `y`): the row the
+/// pointer is in; else the row it lay on (`locked`) while the pointer is
+/// within `slack` of that row's area; else none, and the ghost follows the
+/// pointer freely. Fleet's ghost keeps to its row "until the pointer leaves
+/// it" (`docs/fleet-probe.md`, "Tab dragging and splits").
+pub fn ghost_row(
+    rows: &[GhostRow],
+    locked: Option<RowId>,
+    x: f32,
+    y: f32,
+    slack: f32,
+) -> Option<RowId> {
+    if let Some(row) = rows.iter().find(|r| r.area.contains(x, y)) {
+        return Some(row.id);
+    }
+    let held = rows.iter().find(|r| Some(r.id) == locked)?;
+    held.area.outset(slack).contains(x, y).then_some(held.id)
+}
+
+/// Where the ghost's tab lies (its top-left, the ring outside it) with the
+/// pointer at (`x`, `y`) holding it `grab` from that corner: under the
+/// pointer, or on a row only along it, its height centred on the row's line.
+pub fn ghost_origin(
+    x: f32,
+    y: f32,
+    grab: (f32, f32),
+    height: f32,
+    row: Option<&GhostRow>,
+) -> (f32, f32) {
+    let free = (x - grab.0, y - grab.1);
+    match row {
+        Some(row) => (free.0, row.top + (row.height - height) / 2.),
+        None => free,
+    }
+}
+
+#[cfg(test)]
+mod ghost_tests {
+    use super::*;
+
+    /// The probe's row: main.rs pressed at (430, 56) in a tab from (381.5, 41), 30 tall,
+    /// the split's row 36-76 over 376-1272.
+    fn rows() -> Vec<GhostRow> {
+        vec![
+            GhostRow {
+                id: RowId::Pane(1),
+                area: Rect::new(376., 36., 896., 40.),
+                top: 41.,
+                height: 30.,
+            },
+            GhostRow {
+                id: RowId::Half(Side::Left, 3),
+                area: Rect::new(8., 36., 360., 40.),
+                top: 42.,
+                height: 28.,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_ghost_keeps_to_the_row_the_pointer_is_in() {
+        let rows = rows();
+        let row = ghost_row(&rows, None, 500., 74., 4.);
+        assert_eq!(row, Some(RowId::Pane(1)));
+        let r = rows.iter().find(|r| Some(r.id) == row);
+        // Only along the row: the pointer's height in it does not move the tab.
+        assert_eq!(ghost_origin(500., 74., (48.5, 15.), 30., r), (451.5, 41.));
+        assert_eq!(ghost_origin(500., 38., (48.5, 15.), 30., r), (451.5, 41.));
+        // A row of another height takes the tab centred on its line.
+        let half = &rows[1];
+        assert_eq!(
+            ghost_origin(100., 50., (10., 15.), 30., Some(half)),
+            (90., 41.)
+        );
+    }
+
+    #[test]
+    fn the_ghost_comes_free_past_the_slack() {
+        let rows = rows();
+        let held = Some(RowId::Pane(1));
+        // Below the row but within the slack: still on it.
+        assert_eq!(ghost_row(&rows, held, 500., 79., 4.), held);
+        // Past it: free, under the pointer.
+        assert_eq!(ghost_row(&rows, held, 500., 80., 4.), None);
+        assert_eq!(
+            ghost_origin(500., 80., (48.5, 15.), 30., None),
+            (451.5, 65.)
+        );
+        // The slack holds only a row the ghost lay on already.
+        assert_eq!(ghost_row(&rows, None, 500., 79., 4.), None);
+        // Fleet's: no slack, locked at 74 and free at 76 below the row
+        // 36-76, locked at 36 and free at 32 above it.
+        assert_eq!(ghost_row(&rows, held, 500., 74., 0.), held);
+        assert_eq!(ghost_row(&rows, held, 500., 76., 0.), None);
+        assert_eq!(ghost_row(&rows, held, 500., 36., 0.), held);
+        assert_eq!(ghost_row(&rows, held, 500., 32., 0.), None);
+        // Another row the pointer is in wins over the one held.
+        assert_eq!(
+            ghost_row(&rows, held, 100., 50., 4.),
+            Some(RowId::Half(Side::Left, 3))
+        );
+    }
+}
+
 // ---- the panels' halves -------------------------------------------------------
 
 /// A panel's two halves in `r`, `gap` apart: top and bottom for a side
@@ -763,6 +887,152 @@ impl SplitTree {
             })
             .map(|(i, _)| *i)
     }
+}
+
+// ---- junctions: where gaps of both axes meet (WEEP's own) ---------------------
+
+/// A gap that drags, by the drag it is: the one a press on it alone starts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gap {
+    /// The gap beside a panel, between it and the editor region.
+    Panel(Side),
+    /// The gap between a panel's two halves.
+    Half(Side),
+    /// The gap of the editor split at this path in the tree.
+    Split(Vec<bool>),
+}
+
+/// A gap as laid out. `axis` is how the parts it divides lie: `Row` for a
+/// gap between a left and a right island (it runs top to bottom and moves
+/// along x), `Column` for one between an upper and a lower island.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaidGap {
+    pub gap: Gap,
+    pub axis: Axis,
+    pub rect: Rect,
+}
+
+/// The islands as laid out, for their gaps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Islands {
+    /// By `Side::index`: each open panel's rectangle and, when it shows two
+    /// halves, the first half's share.
+    pub panels: [Option<(Rect, Option<f32>)>; 3],
+    /// The editor region the split tree is laid in.
+    pub editor: Rect,
+}
+
+/// Every gap that drags, `gap` wide: beside each open panel, between a
+/// panel's halves, between the editor's splits. `whole` keeps whole cells.
+pub fn gaps(islands: &Islands, tree: &SplitTree, gap: f32, whole: bool) -> Vec<LaidGap> {
+    let mut out = Vec::new();
+    for side in [Side::Left, Side::Bottom, Side::Right] {
+        let Some((r, halves)) = islands.panels[side.index()] else {
+            continue;
+        };
+        let (axis, rect) = match side {
+            Side::Left => (Axis::Row, Rect::new(r.right(), r.y, gap, r.h)),
+            Side::Right => (Axis::Row, Rect::new(r.x - gap, r.y, gap, r.h)),
+            Side::Bottom => (Axis::Column, Rect::new(r.x, r.y - gap, r.w, gap)),
+        };
+        out.push(LaidGap {
+            gap: Gap::Panel(side),
+            axis,
+            rect,
+        });
+        if let Some(ratio) = halves {
+            let [a, _] = half_rects(side, r, ratio, gap, whole);
+            let (axis, rect) = match side {
+                Side::Bottom => (Axis::Row, Rect::new(a.right(), a.y, gap, a.h)),
+                _ => (Axis::Column, Rect::new(a.x, a.bottom(), a.w, gap)),
+            };
+            out.push(LaidGap {
+                gap: Gap::Half(side),
+                axis,
+                rect,
+            });
+        }
+    }
+    out.extend(
+        tree.splitters(islands.editor, gap, whole)
+            .into_iter()
+            .map(|s| LaidGap {
+                gap: Gap::Split(s.path),
+                axis: s.axis,
+                rect: s.rect,
+            }),
+    );
+    out
+}
+
+/// Where a gap running top to bottom meets one running left to right: a
+/// press there drags them all at once, each along its own axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Junction {
+    /// The crossing: the upright gap's width by the level gap's height.
+    pub rect: Rect,
+    /// Where a press takes the junction: the crossing grown by the reach.
+    pub hit: Rect,
+    /// The gaps it moves along x (upright ones) and along y (level ones).
+    pub x: Vec<Gap>,
+    pub y: Vec<Gap>,
+}
+
+impl Junction {
+    /// Every gap the junction moves, those along x first.
+    pub fn moves(&self) -> impl Iterator<Item = &Gap> {
+        self.x.iter().chain(self.y.iter())
+    }
+
+    pub fn has(&self, gap: &Gap) -> bool {
+        self.moves().any(|g| g == gap)
+    }
+}
+
+/// The junctions among `gaps`: wherever an upright gap and a level one
+/// touch, through each other (a cross) or one ending at the other's side
+/// (a T). Each moves every gap that meets at its crossing: a T the gap
+/// running through and the one ending in it, a cross every gap of both
+/// axes there (two level gaps lined up across an upright one move
+/// together, staying lined up). `reach` grows the crossing into the hit
+/// zone.
+pub fn junctions(gaps: &[LaidGap], reach: f32) -> Vec<Junction> {
+    // Laid-out rectangles come from sums of fractions: a hair of slack.
+    const EPS: f32 = 0.5;
+    let near = |a: Rect, b: Rect| (a.x - b.x).abs() < EPS && (a.y - b.y).abs() < EPS;
+    let mut out: Vec<Junction> = Vec::new();
+    for v in gaps.iter().filter(|g| g.axis == Axis::Row) {
+        for h in gaps.iter().filter(|g| g.axis == Axis::Column) {
+            let (vr, hr) = (v.rect, h.rect);
+            let meets = hr.x <= vr.right() + EPS
+                && hr.right() >= vr.x - EPS
+                && vr.y <= hr.bottom() + EPS
+                && vr.bottom() >= hr.y - EPS;
+            if !meets {
+                continue;
+            }
+            let rect = Rect::new(vr.x, hr.y, vr.w, hr.h);
+            let j = match out.iter_mut().find(|j| near(j.rect, rect)) {
+                Some(j) => j,
+                None => {
+                    out.push(Junction {
+                        rect,
+                        hit: rect.outset(reach),
+                        x: Vec::new(),
+                        y: Vec::new(),
+                    });
+                    out.last_mut().unwrap()
+                }
+            };
+            if !j.x.contains(&v.gap) {
+                j.x.push(v.gap.clone());
+            }
+            if !j.y.contains(&h.gap) {
+                j.y.push(h.gap.clone());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1350,5 +1620,201 @@ mod tests {
         assert_eq!(rects[2].1, Rect::new(77., 16., 43., 14.));
         let [a, b] = half_rects(Side::Left, Rect::new(1., 0., 30., 29.), 0.5, 1., true);
         assert_eq!((a.h, b.y, b.h), (14., 15., 14.));
+    }
+    // ---- junctions ----
+
+    fn junction_at(js: &[Junction], x: f32, y: f32) -> &Junction {
+        js.iter()
+            .find(|j| j.rect.contains(x, y))
+            .unwrap_or_else(|| panic!("no junction at {x}, {y}: {js:?}"))
+    }
+
+    /// The probe's window: the left panel and the bottom panel open, each
+    /// in halves, the editor in a left split and a right one in two rows.
+    fn probe_layout() -> (Islands, SplitTree) {
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Right, 2);
+        tree.split(2, Edge::Bottom, 3);
+        let islands = Islands {
+            panels: [
+                Some((Rect::new(8., 36., 360., 736.), Some(0.5))),
+                Some((Rect::new(376., 472., 896., 300.), Some(0.5))),
+                None,
+            ],
+            editor: Rect::new(376., 36., 896., 428.),
+        };
+        (islands, tree)
+    }
+
+    #[test]
+    fn every_kind_of_gap_meets_at_a_junction() {
+        let (islands, tree) = probe_layout();
+        let gaps = gaps(&islands, &tree, 8., false);
+        assert_eq!(gaps.len(), 6);
+        let js = junctions(&gaps, 4.);
+        assert_eq!(js.len(), 4, "{js:?}");
+        // A panel's half-splitter ends in that panel's own gap (a T).
+        let j = junction_at(&js, 370., 402.);
+        assert_eq!(j.rect, Rect::new(368., 400., 8., 8.));
+        assert_eq!(j.hit, Rect::new(364., 396., 16., 16.));
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Panel(Side::Left)], vec![Gap::Half(Side::Left)])
+        );
+        // The bottom panel's gap ends in the left panel's (panel x panel).
+        let j = junction_at(&js, 370., 466.);
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Panel(Side::Left)], vec![Gap::Panel(Side::Bottom)])
+        );
+        // The editor's upright gap ends in the bottom panel's from above, the
+        // bottom panel's half-splitter from below, lined up: a cross moving
+        // both upright gaps and the panel's.
+        let j = junction_at(&js, 822., 466.);
+        assert_eq!(j.rect, Rect::new(820., 464., 8., 8.));
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (
+                vec![Gap::Half(Side::Bottom), Gap::Split(vec![])],
+                vec![Gap::Panel(Side::Bottom)]
+            )
+        );
+        // Split x split: the right part's level gap ends in the root's.
+        let j = junction_at(&js, 822., 248.);
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Split(vec![])], vec![Gap::Split(vec![true])])
+        );
+        // A level split gap ends in the left panel's gap (panel x split).
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Bottom, 2);
+        let js = junctions(&super::gaps(&islands, &tree, 8., false), 4.);
+        let j = junction_at(&js, 370., 248.);
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Panel(Side::Left)], vec![Gap::Split(vec![])])
+        );
+    }
+
+    #[test]
+    fn split_gaps_meet_in_ts_and_crosses() {
+        let r = Rect::new(0., 0., 808., 408.);
+        // Two level gaps lined up across the upright one: one cross.
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Right, 2);
+        tree.split(1, Edge::Bottom, 3);
+        tree.split(2, Edge::Bottom, 4);
+        let js = junctions(
+            &tree
+                .splitters(r, 8., false)
+                .into_iter()
+                .map(|s| LaidGap {
+                    gap: Gap::Split(s.path),
+                    axis: s.axis,
+                    rect: s.rect,
+                })
+                .collect::<Vec<_>>(),
+            4.,
+        );
+        assert_eq!(js.len(), 1);
+        assert_eq!(js[0].rect, Rect::new(400., 200., 8., 8.));
+        assert_eq!(js[0].x, vec![Gap::Split(vec![])]);
+        assert_eq!(
+            js[0].y,
+            vec![Gap::Split(vec![false]), Gap::Split(vec![true])]
+        );
+        // Nested: each gap's junction with the gap it ends in, two Ts.
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Left, 2);
+        tree.split(2, Edge::Top, 3);
+        tree.split(3, Edge::Left, 4);
+        let laid = |tree: &SplitTree| {
+            tree.splitters(r, 8., false)
+                .into_iter()
+                .map(|s| LaidGap {
+                    gap: Gap::Split(s.path),
+                    axis: s.axis,
+                    rect: s.rect,
+                })
+                .collect::<Vec<_>>()
+        };
+        let js = junctions(&laid(&tree), 0.);
+        assert_eq!(js.len(), 2);
+        let j = junction_at(&js, 401., 201.);
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Split(vec![])], vec![Gap::Split(vec![false])])
+        );
+        let j = junction_at(&js, 197., 201.);
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (
+                vec![Gap::Split(vec![false, false])],
+                vec![Gap::Split(vec![false])]
+            )
+        );
+        // Gaps that do not touch make none.
+        let mut tree = SplitTree::new(1);
+        tree.split(1, Edge::Right, 2);
+        tree.split(2, Edge::Right, 3);
+        assert!(junctions(&laid(&tree), 4.).is_empty());
+    }
+
+    /// A junction's drag feeds the pointer to each gap's own drag: each
+    /// moves along its axis with its own limits, and the junction follows.
+    #[test]
+    fn a_junction_drags_both_gaps_each_on_its_axis() {
+        let (islands, mut tree) = probe_layout();
+        let area = islands.editor;
+        let drag = |tree: &mut SplitTree, at: (f32, f32)| {
+            let js = junctions(&gaps(&islands, tree, 8., false), 4.);
+            let j = junction_at(&js, 822., 248.).clone();
+            for gap in j.moves() {
+                let Gap::Split(path) = gap else {
+                    unreachable!()
+                };
+                tree.drag_splitter(path, area, 8., at, 100., false);
+            }
+        };
+        drag(&mut tree, (700., 150.));
+        let Node::Split { ratio, second, .. } = &tree.root else {
+            panic!()
+        };
+        assert!((ratio - 320. / 888.).abs() < 1e-4);
+        let Node::Split { ratio, .. } = &**second else {
+            panic!()
+        };
+        assert!((ratio - 110. / 420.).abs() < 1e-4);
+        let js = junctions(&gaps(&islands, &tree, 8., false), 4.);
+        let j = junction_at(&js, 700., 150.);
+        assert_eq!(j.rect, Rect::new(696., 146., 8., 8.));
+        assert_eq!(
+            (j.x.clone(), j.y.clone()),
+            (vec![Gap::Split(vec![])], vec![Gap::Split(vec![true])])
+        );
+        // Pulled past both minimums: each gap stops at its own.
+        let mut tree = probe_layout().1;
+        drag(&mut tree, (400., 40.));
+        let js = junctions(&gaps(&islands, &tree, 8., false), 4.);
+        assert_eq!(
+            junction_at(&js, 477., 137.).rect,
+            Rect::new(476., 136., 8., 8.)
+        );
+    }
+
+    #[test]
+    fn junctions_on_whole_cells_are_one_cell() {
+        // The tui skin: islands a cell apart, the crossing a cell, no reach.
+        let islands = Islands {
+            panels: [
+                Some((Rect::new(1., 0., 20., 30.), None)),
+                Some((Rect::new(22., 20., 60., 10.), None)),
+                None,
+            ],
+            editor: Rect::new(22., 0., 60., 19.),
+        };
+        let js = junctions(&gaps(&islands, &SplitTree::new(1), 1., true), 0.);
+        assert_eq!(js.len(), 1);
+        assert_eq!(js[0].hit, Rect::new(21., 19., 1., 1.));
     }
 }

@@ -64,7 +64,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - The window is one grid. Islands (panels, editor splits) are `framed`, separated by one empty
   cell, so their frames sit a cell apart and their rows line up across the window. The gap
   column between two islands is the splitter: hovering it draws a `┃` (two strokes) in
-  `border_focused`, and dragging moves it by whole columns.
+  `border_focused`, and dragging moves it by whole columns. The cell where an upright gap
+  meets a level one is a junction (WEEP's own, `docs/fleet-probe.md`, "Junctions"): hovering it
+  draws both gaps' strokes, and dragging moves both, each by whole cells along its own axis.
 - A panel or split that is focused has its frame in `border_focused`, the rest in `border`.
 - Empty editor area (no tab open): the frame with `WEEP` drawn as a 5-row block-element banner in
   `text_tertiary`, and under it the hints as rows: `⌘P  Goto file`, `⌘N  New file` and so on;
