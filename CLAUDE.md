@@ -60,7 +60,7 @@ tools/icons          make_icons.py (weep.ico, weep.icns and weep.png from the lo
 tools/linux          package.sh (release build, checks, dist/ tar.gz with the .desktop entry)
 tools/macos          package.sh (release build of both arches, WEEP.app, dist/ zip)
 tools/windows        package.ps1 (release build, checks, dist/ zip)
-.github/workflows    release.yml (a v* tag builds all three and attaches them to the release)
+.github/workflows    release.yml (a v* tag builds all three and attaches them to the release), ci.yml (every push to a branch and every pull request: rustfmt, then `cargo test --workspace` on all three)
 ```
 
 ## Commands
