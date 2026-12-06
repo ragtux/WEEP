@@ -1177,7 +1177,7 @@ since in the light and `dark_purple` themes, at zoom 0.8 and 1.5, in a split and
 window, its images, lines and Below layout fixed (`docs/fleet-probe.md`, "Leftover gaps:
 editor-gaps").
 
-#### M11 The language seam (L; built 2026-12-03, the tools' seams 2026-12-05, Linux only)
+#### M11 The language seam (L; built 2026-12-03, the tools' seams 2026-12-05 on Linux; built and tested on macOS and Windows 2026-12-05)
 
 WEEP knows one server, one adapter, one test runner and one build tool, each
 by name. This milestone makes the place a second one goes, with nothing new
