@@ -52,8 +52,9 @@ jobs:
         include:
           - name: linux-x64
             os: ubuntu-22.04
+          # macOS 26 for its Xcode: weep-dap's tests need that lldb-dap, not Xcode 16's.
           - name: macos-arm64
-            os: macos-15
+            os: macos-26
           - name: windows-x64
             os: windows-latest
     steps:
@@ -70,6 +71,18 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libssl-dev libvulkan-dev libgl1-mesa-dev
+
+      # weep-dap's tests are written against lldb-dap 21; the image's LLDB is older.
+      - name: Install LLDB 21
+        if: runner.os == 'Linux'
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lldb-21
+          echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
 
       - name: The toolchain rust-toolchain.toml asks for
         run: rustup show active-toolchain || rustup toolchain install
