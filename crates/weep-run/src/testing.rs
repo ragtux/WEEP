@@ -12,6 +12,9 @@
 //!   counts, times, output; the same node ids through every rerun.
 //! - [`failure`]: a failed test's panic place and, for `assert_eq!` and
 //!   its kin, the two values (`run/test/show-comparison-failure`).
+//! - [`Runner`] ([`command`]): what the Tests tool asks of a test runner,
+//!   found by the name a language's row gives it (`weep_lang`, M11);
+//!   [`LIBTEST`] is Rust's and the only one.
 //!
 //! A run, as the app does it:
 //!
@@ -53,7 +56,8 @@ pub mod tree;
 mod tests;
 
 pub use command::{
-    helper_main, host_triple, install_helper, is_test, to_nextest, Reporting, Setup, TestPlan, Tool,
+    captured, helper_main, host_triple, install_helper, is_test, runner, runners, to_nextest,
+    Reporting, Runner, Setup, TestPlan, Tool, LIBTEST,
 };
 pub use event::{Binary, BinaryKind, Outcome, Parser, Stream, Summary, TestEvent};
 pub use failure::{Assertion, Comparison, Failure, Location, Panic};

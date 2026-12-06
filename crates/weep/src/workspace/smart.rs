@@ -768,8 +768,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         // M10: the toolchain chosen for the workspace's (`workspace/toolchains.rs`).
+        // M11: looked up at the server's own root, as it is started there: a
+        // row with `Roots::Marker` gets its project's `node_modules/.bin` and
+        // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
-        let command = match weep_lsp::servers::find(row, &self.root, own.as_deref()) {
+        let command = match weep_lsp::servers::find(row, &root, own.as_deref()) {
             Ok(command) => command,
             Err(missing) => {
                 self.server_missing(missing, root, cx);
@@ -1317,14 +1320,11 @@ impl Workspace {
             )
             .collect();
         // Several servers on a file: each one's problems beside the others',
-        // the related spans' labels from the first alone.
+        // and each one's related spans' labels beside the others'.
         let source = self.smart.servers[ix].row.id;
-        let first = self.servers_on(&path).first() == Some(&ix);
         doc.update(cx, |d, cx| {
             d.set_diagnostics_from(source, buffer_version, problems, cx);
-            if first {
-                d.set_span_labels(buffer_version, labels, cx);
-            }
+            d.set_span_labels(source, buffer_version, labels, cx);
         });
     }
 
@@ -2627,6 +2627,21 @@ impl Workspace {
         }
         let asked = self.smart.versions.moment();
         let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply)));
+        // Of several, one that does not answer in time is left out (and its
+        // late answer dropped); one server alone is waited for as before.
+        if servers.len() > 1 {
+            let gather = gather.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+                let _ = this.update(cx, |this, cx| {
+                    let arrived = gather.borrow_mut().overdue();
+                    if let Some((all, reply)) = arrived {
+                        reply(this, fixes_together(all), cx);
+                    }
+                });
+            })
+            .detach();
+        }
         for (place, server) in servers.into_iter().enumerate() {
             let enc = self.encoding_of(server);
             let source = self.smart.servers[server].row.id;
@@ -3641,6 +3656,29 @@ mod request_tests {
         assert_eq!(Gather::new(1, ()).answer(4, 7), None);
     }
 
+    #[test]
+    fn a_server_that_does_not_answer_in_time_holds_the_others_back_no_longer() {
+        // The wait ends with two of three answers in: those two, in the
+        // servers' order, and the third's late answer is dropped.
+        let mut gather = Gather::new(3, "reply");
+        assert_eq!(gather.answer(2, "c"), None);
+        assert_eq!(gather.answer(0, "a"), None);
+        assert_eq!(gather.overdue(), Some((vec!["a", "c"], "reply")));
+        assert_eq!(gather.answer(1, "b"), None);
+        assert_eq!(gather.overdue(), None);
+        // With no answer in when the wait ends, the first to come is
+        // handed over at once, alone; the others' are dropped.
+        let mut gather = Gather::new(2, "reply");
+        assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.answer(1, "b"), Some((vec!["b"], "reply")));
+        assert_eq!(gather.answer(0, "a"), None);
+        // All in before the wait ends: the wait ending changes nothing.
+        let mut gather = Gather::new(2, "reply");
+        assert_eq!(gather.answer(0, "a"), None);
+        assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b"], "reply")));
+        assert_eq!(gather.overdue(), None);
+    }
+
     fn pending(method: &str, params: Value) -> Pending {
         Pending::new(method, &params, Box::new(|_, _, _| {}))
     }
@@ -3870,13 +3908,22 @@ fn fixes_together(answers: Vec<Vec<Fix>>) -> Vec<Fix> {
     fixes
 }
 
+/// How long several servers' code actions are waited for before those
+/// that arrived are shown without the rest (M11; WEEP's own estimate,
+/// `docs/fleet-probe.md`, "M11"). A server that never answers (busy, or
+/// gone) then holds the others' back no longer.
+const CODE_ACTIONS_WAIT: Duration = Duration::from_millis(1500);
+
 /// The answers to one question asked of several servers, each landing in
 /// the place of its server, and what waits for them (`then`: the reply).
 /// The last answer to arrive gets them all, in the servers' order, with
-/// what waited; no answer before it takes that.
+/// what waited; no answer before it takes that. Once the wait is over
+/// ([`Gather::overdue`]) what has arrived is handed over without the rest,
+/// and an answer after that is dropped.
 struct Gather<T, W> {
     answers: Vec<Option<T>>,
     then: Option<W>,
+    overdue: bool,
 }
 
 impl<T, W> Gather<T, W> {
@@ -3884,14 +3931,30 @@ impl<T, W> Gather<T, W> {
         Gather {
             answers: (0..asked).map(|_| None).collect(),
             then: Some(then),
+            overdue: false,
         }
     }
 
     fn answer(&mut self, place: usize, answer: T) -> Option<(Vec<T>, W)> {
         *self.answers.get_mut(place)? = Some(answer);
-        if self.answers.iter().any(Option::is_none) {
+        if !self.overdue && self.answers.iter().any(Option::is_none) {
             return None;
         }
+        self.hand_over()
+    }
+
+    /// The wait is over: the answers that arrived, in the servers' order,
+    /// with what waited. With none yet, the first to arrive is handed over
+    /// alone at once.
+    fn overdue(&mut self) -> Option<(Vec<T>, W)> {
+        self.overdue = true;
+        if self.answers.iter().all(Option::is_none) {
+            return None;
+        }
+        self.hand_over()
+    }
+
+    fn hand_over(&mut self) -> Option<(Vec<T>, W)> {
         let then = self.then.take()?;
         Some((self.answers.drain(..).flatten().collect(), then))
     }

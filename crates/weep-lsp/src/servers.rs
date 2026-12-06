@@ -93,11 +93,13 @@ pub fn language_id(path: &Path) -> &'static str {
     weep_lang::of_path(path).map_or("plaintext", |l| l.id)
 }
 
-/// The table's row `server` on this machine, for the workspace at `root`
-/// (M11): each of the row's programs in turn, the first found wins.
+/// The table's row `server` on this machine, for a server started at
+/// `root` (M11: the workspace's root, or the project's of a row with
+/// `Roots::Marker`): each of the row's programs in turn, the first found
+/// wins.
 ///
 /// A row with a toolchain kind is looked for in the toolchain chosen for
-/// the workspace first (M10: rustup's `rust-analyzer` component), then on
+/// `root` (the deepest root holding it a choice was made for) first (M10: rustup's `rust-analyzer` component), then on
 /// `PATH`, then through `rustup which`, and a candidate counts only when it
 /// runs (rustup's proxy on `PATH` is a file also when the component is
 /// missing). With a toolchain chosen the proxy on `PATH` is passed over:
@@ -534,5 +536,106 @@ mod tests {
         }
         let ra = weep_lang::server("rust-analyzer").unwrap();
         assert_eq!(install_command(ra, Path::new("/own")), None);
+    }
+
+    /// A row of one server per project (`Roots::Marker`, M11), as the app
+    /// takes a file's root for it and looks the server up there.
+    fn marker_row(
+        program: &'static str,
+        toolchain: Option<&'static str>,
+        into_folder: bool,
+    ) -> &'static weep_lang::Server {
+        Box::leak(Box::new(weep_lang::Server {
+            id: "marked",
+            name: "Marked",
+            programs: Box::leak(Box::new([weep_lang::Program {
+                name: program,
+                args: &[],
+            }])),
+            root_markers: &["project.marker"],
+            roots: weep_lang::Roots::Marker,
+            needs_marker: false,
+            settings: "weep.marked",
+            section: "marked",
+            more_sections: &[],
+            defaults: "",
+            init_from_settings: false,
+            init_options: "",
+            toolchain,
+            rust_analyzer: false,
+            install: into_folder.then_some(weep_lang::Install {
+                line: "npm install marked",
+                into_folder: Some(weep_lang::Package {
+                    manager: "npm",
+                    packages: &["marked"],
+                }),
+            }),
+        }))
+    }
+
+    /// A workspace with a project below it: `<ws>/sub/project.marker` and
+    /// the file `<ws>/sub/src/a.x`. The workspace, the project, the file.
+    fn nested_project(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (workspace, project) = (dir.join("ws"), dir.join("ws").join("sub"));
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("project.marker"), "").unwrap();
+        let file = project.join("src").join("a.x");
+        (workspace, project, file)
+    }
+
+    #[test]
+    fn a_projects_server_is_found_in_the_projects_node_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, project, file) = nested_project(dir.path());
+        let program = "weep-test-marked-server";
+        let row = marker_row(program, None, true);
+        let bin = project.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(program), "").unwrap();
+        let root = row.root_on_disk(&workspace, &file);
+        assert_eq!(root, project);
+        assert_eq!(find(row, &root, None).unwrap().program, bin.join(program));
+        // At the workspace's root it is not there.
+        let missing = find(row, &workspace, None).unwrap_err();
+        assert_eq!(missing.places, [IN_PROJECT, ON_PATH]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_server_is_its_projects_toolchains() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, project, file) = nested_project(dir.path());
+        let program = "weep-test-toolchain-server";
+        // A toolchain chosen for the workspace and another for the project,
+        // each with its own copy of the server (one that runs `--version`).
+        let chosen = |folder: &Path, key: &str| {
+            let script = folder.join(format!("{key}-{program}"));
+            std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let toolchain = weep_toolchain::Toolchain {
+                kind: "rust",
+                key: key.into(),
+                name: key.into(),
+                short: key.into(),
+                version: None,
+                source: "test".into(),
+                home: None,
+                tools: vec![(program.into(), script.clone())],
+                path: Vec::new(),
+                env: Vec::new(),
+            };
+            weep_toolchain::activate(folder, "rust", Some(toolchain));
+            script
+        };
+        let in_workspace = chosen(&workspace, "outer");
+        let in_project = chosen(&project, "inner");
+        let row = marker_row(program, Some("rust"), false);
+        let root = row.root_on_disk(&workspace, &file);
+        let found = find(row, &root, None).unwrap().program;
+        let at_workspace = find(row, &workspace, None).unwrap().program;
+        weep_toolchain::deactivate(&workspace);
+        weep_toolchain::deactivate(&project);
+        assert_eq!((found, at_workspace), (in_project, in_workspace));
     }
 }

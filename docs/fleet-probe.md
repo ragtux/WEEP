@@ -4749,8 +4749,11 @@ scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
   listed for Node.js and TypeScript only. WEEP shows none yet: Node as a `weep-toolchain`
   kind is the web pack's step 4.
 - File icons in the tree and on the tabs: a yellow "JS" tile, a blue "TS" tile, the React
-  atom for both `.jsx` and `.tsx`. WEEP draws its generic document for all four (its
-  monograms are its own drawings, and none is made for these yet).
+  atom for both `.jsx` and `.tsx`. WEEP draws its own outline monograms "JS" and "TS" and
+  an atom of three orbits for both (`weep/file-javascript`, `file-typescript`,
+  `file-react`; gpui paints an SVG as a one-colour mask, so neither Fleet's tiles nor the
+  expui set's filled `javaScript.svg` and `typeScript.svg` would read), chosen by the
+  file's row in `weep-lang`; the tui skin's glyphs are `▲` yellow, `▲` blue and `⊛` blue.
 - Colours without Smart Mode (`shape.ts`, `view.tsx`; by eye, not by pixel): keywords and
   the builtin types `string` and `number` in the keyword colour, the names of interfaces
   and classes in the type colour, a property and a field in the field colour, a function's
@@ -4768,8 +4771,13 @@ scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
 | The install's notifications | "Installing `<name>`...", "Installed `<name>`", "`<name>` was not installed" with the command's last four lines | |
 | The delay before a server that only answers is asked for diagnostics | 250 ms after the last change | The semantic tokens' delay (M7) |
 | The order of several servers' code actions | Quick fixes of all servers first, then the rest, each in the servers' order | The linter's fix for the problem at the caret came below the type server's refactorings otherwise. One server's order is left as it is |
+| The wait for several servers' code actions | 1500 ms after asking; then what arrived is shown, and with nothing in yet the first answer to come; a later answer is dropped | A server that never answers (busy, or gone) held the others' back. One server alone is waited for as before. Not measured against a slow server |
 | The settings prefixes `weep.vtsls`, `weep.typescript`, `weep.javascript`, `weep.eslint` | `docs/weep-ids.md` | Fleet's `nodejs.eslint` and `nodejs.typescript` are package paths, not the servers' settings |
 | ESLint's default settings | The VS Code extension's defaults, with `workingDirectory` `{"mode": "auto"}` | The server reads each of them without a fallback |
+| `complete-statement` in JavaScript, TypeScript and TSX (2026-12-05) | Rust's form ("Ported leftovers: smart-port" and "`complete-statement` over several lines") with the web languages' words: `;` after a statement (also an interface's member and a class field), `,` after an item of arguments, parameters, an array, an object, a pattern, imports, exports or an enum's body; a body for `if`, `else`, `for` (`for await`), `while` (not a do-while's `} while (x)`), `do`, `switch`, `try`, `catch`, `finally`, `function`, `class`, `interface`, `enum`, `namespace` and a method in a class body, but not after `if (a) b()` nor for what is `declare`d or `abstract`; `'` and `` ` `` strings and `/* */` comments closed and skipped as Rust's are; a line of JSX (an element from another line, or one the tree could not close) opens the line below | Not seen in Fleet: its action did nothing visible in any language tried ("Ported leftovers: smart-port"), and the web languages were not tried. The `;` is always added (IntelliJ's default style); a project without semicolons gets them |
+| The web languages' file icons and tui glyphs | Above, "Seen in Fleet" | WEEP's own drawings in Fleet's shapes; the glyphs' colours follow the tiles' |
+| Which tools wait for a language (2026-12-05, the tools' seams) | Tests and Coverage for a language present with a test runner, Cargo for one with a build tool; present means a file of the language or a manifest of its build tool in the file index or in the root folder. Left out of the `+` chooser and Goto's Tools until then; their actions still answer | Rule 4 of admission; Fleet has none of the three tools |
+| The Coverage tool with no build tool at the root and no language present that has one | "Nothing in this workspace runs tests under coverage." in the tool's failed state | WEEP's own words; before, cargo's own error from a folder without a manifest |
 
 **Seen in WEEP** (release build, both servers from nixpkgs on `PATH`, ESLint 10.3 through
 `weep.eslint.nodePath` in the fixture's `.fleet/settings.json`).
@@ -4827,3 +4835,51 @@ scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
 - With two servers the quick fixes popup never opened: the first answer took the reply the
   last was to call. The gather now holds the reply and hands it over with the last answer
   only (tested).
+
+### M11's end: the quiet test as scenes, and the 2026-12-05 pieces on screen (Linux, `xprobe.py` displays 165, 171 to 176 and 191 to 196, scale 2, 2026-12-05)
+
+The working tree with the three lanes of 2026-12-05 (the servers' fixes, the web icons and
+`complete-statement`, the tools' seams) built in release, and beside it the commit before
+them (`94ec526`) built from `git archive` into a target folder of its own, so a difference
+names the build that made it. Shots in the session's scratch (`m11q/q1/weep-new`,
+`m11q/q1/weep-head`, `m11q/shots`), not in the repo.
+
+**The quiet test** (`tools/fleet-probe/quiet.py`, new): every scene file with WEEP steps (44)
+played on both builds, each on a fixture made anew as M10's pass made it (`make-conflicts.py
+hunks` and `--hide cargo,rust-analyzer,rustup` for `hunks` and `confirm-check`, the error line
+appended for `problems-forms`), WEEP under `strace -f -e trace=execve`, so every program it
+starts is recorded however short-lived; then `compare.py` of each shot against Fleet's shots
+of M10's pass (Fleet 1.48.261 has not changed; the newest of `r1` to `r10` per shot).
+
+| What | Result |
+|---|---|
+| Shots | 311 a build; 41 pass, 132 differ, 138 have no Fleet shot or no scans |
+| Today's tree against `94ec526` | the same verdict on all 311; 283 equal to the pixel, 28 not: the fixture's path in the terminal's prompt and in the empty pane's recent rows (each build's fixture had its own folder), the caret's blink phase, the order Smart Mode's inlay hints arrived in (`splits`), the process list (`debug` `attach`) |
+| Against M10's table | the same verdict on every shot both runs have, but `light`'s four (pass in M10, differ in both builds now): the editor column's scan at x 1000 crosses line 27's text, which Smart Mode's inlay hints (`k:`, `v:`) now lengthen past it. Older than 2026-12-05; a scan to move, not a form |
+| Programs started (both builds, all scenes) | `git`, `cargo` (and nixpkgs' `.cargo-wrapped`), `rustc`, `rust-analyzer`, `rust-analyzer-proc-macro-srv`, `rustup which cargo` (once a run, toolchain discovery), and the terminal scenes' `bash`, `sh`, `ps`, `clear`, `dircolors`, `seq`, `less`. No `node`, no TypeScript server, no ESLint, though `node` is on `PATH`; the same set from both builds |
+
+**Seen in WEEP** (today's tree; vtsls 0.3.0, ESLint 10.3 and `vscode-langservers-extracted`
+1.116 from nixpkgs on `PATH`, lldb-dap 21.1.8; scratch `XDG_CACHE_HOME` and `npm_config_cache`):
+
+| What | Seen |
+|---|---|
+| A checked `.js` with both servers and an ESLint config | the type server's "Type 'string' is not assignable to type 'number'." with its related span's label "The expected type comes from property 'size' which is declared here on t…" on the line of the `@type` comment, and ESLint's "Unexpected var..." and "'fixed' is never reassigned...": three problems, each underlined |
+| The quick fixes popup with both | ESLint's five rows, then the type server's "Inline variable" and "Move to a new file", under the problem's header (as 2026-12-03) |
+| A linter that never answers code actions (a stand-in script as the project's `node_modules/.bin/vscode-eslint-language-server`: it publishes one warning and ignores `textDocument/codeAction`) | no popup in shots 0.6, 1.0 and 1.5 s after the request; the popup with the type server's two rows (and the preview) at 2.0 s |
+| Processes on the web fixture | WEEP's children: `vtsls` (with its two tsserver processes) and ESLint's server; no typings installer |
+| The `+` chooser on the web fixture, both skins | no Tests, Coverage or Cargo (Breakpoints ... Terminal); the click now opens it (on 2026-12-03 the driver's did not) |
+| The `+` chooser on the Rust fixture | Cargo and Coverage listed (Tests open in that panel already) |
+| A workspace whose only Rust package is in `tools/app` (no root `Cargo.toml`) | Tests, Cargo and Coverage in the chooser at the first look, 3.9 s after the process started (the window up and focused); so missing for less than that. The Cargo tool there shows its empty state ("Open a folder with a Cargo.toml...": the build tool is read at the root only) |
+| File icons | tree, tabs and Goto's Files list: "JS" for `.js` and `.mjs`, "TS" for `.ts`, the atom for `.jsx` and `.tsx`; the same in the light theme; the tui skin's `▲` yellow, `▲` blue and `⊛` blue in the tree and on the tabs |
+| Rust with rust-analyzer | code vision, inlay hints, the run icons, the "cargo check" item; a mismatched-types error with "expected due to this" at the line's end; Alt+Enter: "Rewrite as raw string" and the extract fixes with the preview; the `mod tests` run icon's Run: the Tests tool, 2 passed, 1 ignored, the tree; the Cargo tool with the package's four targets; `serde = "1.0.100"` hinted `: 1.0.229`; the `debug fixture` row debugged from the Run & Debug popup (Alt+Enter): the build with its JSON messages, lldb-dap, stopped on the breakpoint at line 6 with threads, frames and variables |
+
+**Found on the way.**
+
+- The problem hover card stays up beside an open quick fixes popup when the pointer was on
+  the problem (both the web and the Rust pass); not looked into against the older build.
+- With a narrow popup (two rows) the quick fix preview is as narrow, cutting each line after a
+  dozen characters.
+- The run icon's menu takes no Enter (nothing is highlighted); a click runs.
+- Adding a dependency to the fixture's `Cargo.toml` let rust-analyzer's `cargo metadata`
+  refresh the crates.io index's `config.json` and `.global-cache` in the real `~/.cargo`
+  (xprobe gives WEEP the network); no crate was downloaded.

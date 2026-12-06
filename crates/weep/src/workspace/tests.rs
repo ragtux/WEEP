@@ -1,6 +1,11 @@
 //! The tests lane's side of the workspace (M9, `docs/rust-tools.md`): a
 //! test configuration or a test's run icon starts a run whose results the
 //! Tests tool (`test_tool.rs`) shows as a tree, through `weep_run::testing`.
+//! Which runner follows a configuration is the language table's to say
+//! (M11, `pack.rs`): the row of the configuration's `"type"` names its
+//! test runner, and that runner says whether the command runs tests, what
+//! is started for it and how its lines are read. Rust's (`cargo` rows:
+//! libtest and nextest) is the only one.
 //!
 //! - [`actions`], from `Workspace::render`: `weep/tests/jump-to-tool`,
 //!   `weep/tests/rerun-failed` and Fleet's
@@ -8,9 +13,10 @@
 //! - `Workspace::init_tests`, from `Workspace::new`: what the tool asks
 //!   (open a test's place, show a comparison, debug a test).
 //! - `Workspace::run_as_tests`, from `launch_config` (`runs.rs`) before a
-//!   configuration's command starts in a run tab: a configuration that is
-//!   `cargo test`, `cargo bench` or `cargo nextest run`
-//!   (`weep_run::testing::is_test`) goes to the Tests tool instead, which
+//!   configuration's command starts in a run tab: a configuration its
+//!   language's runner takes as a test run (`pack::test_runner_for`; for
+//!   Rust `cargo test`, `cargo bench` or `cargo nextest run`,
+//!   `weep_run::testing::is_test`) goes to the Tests tool instead, which
 //!   is shown without taking the focus (estimate: a test started from the
 //!   editor's gutter leaves the caret where it is). Rows of run.json and
 //!   the source files' run icons both come through it; a debug session
@@ -21,28 +27,29 @@
 //!   no Tests tool, ran `prep` then `cargo test` as two blocks of one run
 //!   tab (the run-gaps probe).
 //!
-//! What a run needs from the machine is asked once a window
-//! ([`TestsState`]): WEEP's test helper, written into WEEP's cache folder
-//! ([`cache_dir`]: `$XDG_CACHE_HOME/weep`, `~/Library/Caches/weep` on
-//! macOS), and the host's target triple (`rustc -vV`). Where there is no
-//! shell for the script (Windows), WEEP's own executable is the helper:
-//! `main` calls `testing::helper_main` first thing. Without a helper the
-//! tests report as text.
-//! `weep.tests.runner` = `nextest` turns a `cargo test` into
-//! `cargo nextest run` where nextest can run it.
+//! What a run needs from the machine is asked of the runner once a window
+//! ([`TestsState`], `Runner::setup`). libtest's: WEEP's test helper,
+//! written into WEEP's cache folder ([`cache_dir`]: `$XDG_CACHE_HOME/weep`,
+//! `~/Library/Caches/weep` on macOS), and the host's target triple
+//! (`rustc -vV`). Where there is no shell for the script (Windows), WEEP's
+//! own executable is the helper: `main` calls `testing::helper_main` first
+//! thing. Without a helper the tests report as text.
+//! `weep.tests.runner` is handed to the runner (`Runner::prepare`):
+//! `nextest` turns a `cargo test` into `cargo nextest run` where nextest
+//! can run it.
 
 use super::*;
 use crate::diff_view::{DiffSource, DiffView};
 use crate::test_tool::{comparison_texts, TestTool, TestToolEvent};
-use weep_run::testing::{self, Setup, TestPlan};
+use weep_run::testing::{Runner, Setup};
 use weep_run::RunConfig;
-use weep_settings::TestRunner;
 
 /// The workspace's side of the Tests tool.
 #[derive(Default)]
 pub(super) struct TestsState {
-    /// The helper and the host's triple, once asked for.
-    setup: Option<Setup>,
+    /// What the machine offers each runner's runs (libtest: the helper and
+    /// the host's triple), by the runner's name, once asked for.
+    setups: Vec<(&'static str, Setup)>,
 }
 
 /// WEEP's cache folder from the environment's values: `$XDG_CACHE_HOME/weep`
@@ -73,36 +80,6 @@ pub(super) fn cache_dir() -> Option<PathBuf> {
         std::env::var_os("HOME"),
         cfg!(target_os = "macos"),
     )
-}
-
-/// The command the Tests tool runs for `command` under `runner`: itself,
-/// or its nextest form where the setting asks for nextest and nextest can
-/// run it.
-pub(super) fn with_runner(command: &weep_run::Command, runner: TestRunner) -> weep_run::Command {
-    match runner {
-        TestRunner::Nextest => testing::to_nextest(command).unwrap_or_else(|| command.clone()),
-        TestRunner::Cargo => command.clone(),
-    }
-}
-
-/// `command` with the tests' output captured: without `--nocapture` among
-/// the test binary's arguments. rust-analyzer ends every runnable of a
-/// source file's run icon in it, and with it libtest hands a failed test's
-/// panic to the console instead of the test: the output pane would say "No
-/// output" and the assert would have no comparison. The Tests tool shows
-/// each test's output itself (`--show-output`), so nothing is lost.
-pub(super) fn captured(command: &weep_run::Command) -> weep_run::Command {
-    let mut command = command.clone();
-    if let Some(separator) = command.args.iter().position(|a| a == "--") {
-        let mut tail = command.args.split_off(separator + 1);
-        tail.retain(|a| a != "--nocapture" && a != "--no-capture");
-        if tail.is_empty() {
-            // Nothing left for the test binary: no bare `--`.
-            command.args.pop();
-        }
-        command.args.extend(tail);
-    }
-    command
 }
 
 /// The lane's actions on the workspace's root.
@@ -153,21 +130,14 @@ impl Workspace {
         }
     }
 
-    /// The helper and the triple, asked for at the first test run.
-    fn test_setup(&mut self, command: &weep_run::Command) -> Setup {
-        if let Some(setup) = &self.tests.setup {
+    /// What the machine offers `runner`'s runs, asked for at its first.
+    fn test_setup(&mut self, runner: &'static Runner, command: &weep_run::Command) -> Setup {
+        if let Some((_, setup)) = self.tests.setups.iter().find(|(id, _)| *id == runner.id) {
             return setup.clone();
         }
-        let helper = if cfg!(unix) {
-            cache_dir().and_then(|dir| testing::install_helper(&dir).ok())
-        } else {
-            // No shell script there: WEEP answers as the helper itself.
-            std::env::current_exe().ok()
-        };
-        // The triple is only for the helper's runner.
-        let triple = helper.as_ref().and_then(|_| testing::host_triple(command));
-        let setup = Setup { helper, triple };
-        self.tests.setup = Some(setup.clone());
+        let own = std::env::current_exe().ok();
+        let setup = (runner.setup)(cache_dir().as_deref(), own.as_deref(), command);
+        self.tests.setups.push((runner.id, setup.clone()));
         setup
     }
 
@@ -175,7 +145,7 @@ impl Workspace {
     /// rather than a run tab.
     pub(super) fn is_test_config(&self, config: &RunConfig, cx: &App) -> bool {
         self.config_command(config, cx)
-            .is_ok_and(|origin| testing::is_test(&origin))
+            .is_ok_and(|origin| crate::pack::test_runner_for(&config.kind, &origin).is_some())
     }
 
     /// Whether the Tests tool runs `config` itself (a test configuration),
@@ -186,12 +156,15 @@ impl Workspace {
             // `launch_config` says what is wrong with it.
             return false;
         };
-        if !testing::is_test(&origin) {
+        let Some(runner) = crate::pack::test_runner_for(&config.kind, &origin) else {
             return false;
-        }
-        let command = with_runner(&captured(&origin), Self::settings(cx).weep_tests_runner());
-        let setup = self.test_setup(&command);
-        let Some(plan) = TestPlan::new(&command, &setup) else {
+        };
+        let variant = Self::settings(cx)
+            .str("weep.tests.runner")
+            .map(str::to_string);
+        let command = (runner.prepare)(&origin, variant.as_deref());
+        let setup = self.test_setup(runner, &command);
+        let Some(plan) = (runner.plan)(&command, &setup) else {
             return false;
         };
         let name = config.name.clone();
@@ -282,50 +255,6 @@ mod unit {
     use std::ffi::OsString;
 
     #[test]
-    fn a_run_icons_tests_are_captured() {
-        let command = |args: &[&str]| weep_run::Command {
-            program: "cargo".into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-            cwd: PathBuf::from("/w"),
-            env: Vec::new(),
-            display: String::new(),
-        };
-        // rust-analyzer's runnable of a test module.
-        let ra = command(&[
-            "test",
-            "--package",
-            "good",
-            "--lib",
-            "--",
-            "tests",
-            "--nocapture",
-        ]);
-        assert_eq!(
-            captured(&ra).args,
-            ["test", "--package", "good", "--lib", "--", "tests"]
-        );
-        // Of a whole target: nothing is left after `--`.
-        let all = command(&["test", "--package", "good", "--lib", "--", "--nocapture"]);
-        assert_eq!(captured(&all).args, ["test", "--package", "good", "--lib"]);
-        // Other arguments stay, and a line without the flag as it is.
-        let exact = command(&[
-            "test",
-            "--",
-            "tests::adds",
-            "--exact",
-            "--no-capture",
-            "--skip",
-            "slow",
-        ]);
-        assert_eq!(
-            captured(&exact).args,
-            ["test", "--", "tests::adds", "--exact", "--skip", "slow"]
-        );
-        let plain = command(&["test", "--nocapture-is-not-cargo's"]);
-        assert_eq!(captured(&plain).args, plain.args);
-    }
-
-    #[test]
     fn the_cache_folder_follows_xdg_then_home() {
         let os = |s: &str| Some(OsString::from(s));
         assert_eq!(
@@ -350,25 +279,5 @@ mod unit {
             Some(PathBuf::from("/home/u/.cache/weep"))
         );
         assert_eq!(cache_dir_from(os(""), None, false), None);
-    }
-
-    #[test]
-    fn the_runner_setting_turns_a_cargo_test_into_nextests() {
-        let command = |args: &[&str]| weep_run::Command {
-            program: "cargo".into(),
-            args: args.iter().map(|a| a.to_string()).collect(),
-            cwd: PathBuf::from("/w"),
-            env: Vec::new(),
-            display: String::new(),
-        };
-        let test = command(&["test", "-p", "x"]);
-        assert_eq!(with_runner(&test, TestRunner::Cargo), test);
-        assert_eq!(
-            with_runner(&test, TestRunner::Nextest).args,
-            ["nextest", "run", "-p", "x"]
-        );
-        // nextest runs no doctests: those stay cargo's.
-        let doc = command(&["test", "--doc"]);
-        assert_eq!(with_runner(&doc, TestRunner::Nextest), doc);
     }
 }

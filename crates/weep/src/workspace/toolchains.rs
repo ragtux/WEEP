@@ -1,6 +1,7 @@
 //! Toolchains in the workspace (M10): Fleet's `toolchains` key and its
-//! `select-toolchain` action, for every kind `weep-toolchain` knows (Rust
-//! today; the M11 language table adds rows there, not here). Fleet 1.48
+//! `select-toolchain` action, for every kind the language table's rows
+//! name (M11, `pack::toolchain_kinds`; Rust's today), each present with a
+//! file of a language that names it. Fleet 1.48
 //! shows toolchains for Node.js and TypeScript only; the forms probe gives
 //! their form (`docs/fleet-probe.md`, "M10: toolchains"), and the Rust row
 //! is WEEP's own in that form.
@@ -66,8 +67,9 @@ pub(super) struct ToolchainsState {
 impl Default for ToolchainsState {
     fn default() -> Self {
         ToolchainsState {
-            kinds: weep_toolchain::kinds()
-                .iter()
+            // M11: the kinds the language table's rows name.
+            kinds: crate::pack::toolchain_kinds()
+                .into_iter()
                 .map(|kind| KindState {
                     kind,
                     present: false,
@@ -261,7 +263,10 @@ impl Workspace {
         let smart = self.smart.enabled;
         for ix in 0..self.toolchains.kinds.len() {
             let state = &mut self.toolchains.kinds[ix];
-            let present = index.entries().iter().any(|e| state.kind.owns(e));
+            let present = index
+                .entries()
+                .iter()
+                .any(|e| crate::pack::kind_owns(state.kind, e));
             if present == state.present {
                 continue;
             }
@@ -338,7 +343,7 @@ impl Workspace {
             .and_then(|p| {
                 kinds
                     .iter()
-                    .position(|k| k.present && k.kind.owns(&p.to_string_lossy()))
+                    .position(|k| k.present && crate::pack::kind_owns(k.kind, &p.to_string_lossy()))
             })
             .or_else(|| kinds.iter().position(|k| k.present))
     }

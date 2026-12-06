@@ -14,6 +14,44 @@ use std::sync::Mutex;
 /// languages LLDB debugs (`weep_lang`, Rust's row).
 pub const LLDB_DAP: &str = "lldb-dap";
 
+/// The adapter for a program of no language the table knows (a `command`
+/// row of run.json, a process attached to): LLDB's, which debugs whatever
+/// has native debug information.
+pub const NATIVE: &str = LLDB_DAP;
+
+/// The adapter the language table names (`weep_lang::Language::adapter`),
+/// where it is on this machine. `None` when it is not installed, or the
+/// name is none WEEP knows.
+pub fn find(name: &str) -> Option<AdapterCommand> {
+    match name {
+        LLDB_DAP => AdapterCommand::find_lldb(),
+        _ => None,
+    }
+}
+
+/// Whether `name` is an adapter WEEP knows how to look for.
+pub fn known(name: &str) -> bool {
+    name == LLDB_DAP
+}
+
+/// What to say where [`find`] found nothing: what was looked for and what
+/// brings it (WEEP downloads no adapter).
+pub fn missing(name: &str) -> String {
+    match name {
+        LLDB_DAP => {
+            let how = if cfg!(target_os = "macos") {
+                "It comes with Xcode or its command line tools (xcode-select --install)"
+            } else if cfg!(windows) {
+                "It comes with LLVM for Windows (winget install LLVM.LLVM)"
+            } else {
+                "It comes with LLDB (the lldb package of most distributions)"
+            };
+            format!("Debugging needs lldb-dap (or lldb-vscode) on PATH. {how}.")
+        }
+        other => format!("Debugging needs {other} on PATH."),
+    }
+}
+
 impl AdapterCommand {
     /// The adapter is LLDB's: its `repl` runs LLDB commands behind the
     /// command escape, it evaluates Rust paths through LLDB's evaluator
@@ -234,6 +272,20 @@ fn commit_hash(verbose_version: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adapter_is_found_by_the_tables_name() {
+        // Whether LLDB's is installed is the machine's; the name's lookup is not.
+        assert_eq!(
+            find(LLDB_DAP).map(|a| a.name),
+            AdapterCommand::find_lldb().map(|a| a.name)
+        );
+        assert!(find("debugpy").is_none());
+        assert!(known(LLDB_DAP) && !known("debugpy"));
+        assert!(missing(LLDB_DAP)
+            .starts_with("Debugging needs lldb-dap (or lldb-vscode) on PATH. It comes with "));
+        assert_eq!(NATIVE, LLDB_DAP);
+    }
 
     #[test]
     fn lldb_is_known_by_its_name_not_its_program() {

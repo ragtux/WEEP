@@ -17,6 +17,14 @@
 //!   workspace needs of a tool by its [`Tool`]: the element, the focus
 //!   handle and the tui scroll bars.
 //!
+//! M11: none of the seven is Rust's by name any more. Which runner the
+//! Tests tool follows, which build tool the Cargo tool reads and Coverage
+//! runs with, and which adapter the debugger's three tools sit on come
+//! from the language table through `pack.rs`; Tests, Coverage and the
+//! build tool's tool are offered only where a language present has that
+//! rung (`pack::Present::offers`). The file's and the set's names are
+//! M9's and stay until the M12 tools move in beside them.
+//!
 //! Fleet has none of these tools: their names, icons, words and the panel
 //! each opens in (`workbench::tool_side`) are WEEP's own, estimates all
 //! (`docs/fleet-probe.md`). Their sizes are the measured empty tool's.

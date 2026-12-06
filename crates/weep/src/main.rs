@@ -50,6 +50,7 @@ mod menu;
 mod menu_placement;
 mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
+mod pack; // M11: what a language's row gives the common tools
 mod popup;
 mod run_icons;
 mod run_popup;

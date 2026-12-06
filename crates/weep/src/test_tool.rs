@@ -52,8 +52,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use weep_run::testing::{
-    failure, BinaryKind, Comparison, Counts, FailedTest, NodeId, NodeKind, Parser, Reporting,
-    Rerun, State, Stream, TestEvent, TestPlan, TestTree, Tool as TestRunner,
+    failure, Comparison, Counts, FailedTest, NodeId, NodeKind, Parser, Rerun, State, Stream,
+    TestEvent, TestPlan, TestTree,
 };
 use weep_run::{Command, Event, Run, RunConfig};
 
@@ -321,33 +321,13 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
 }
 
 /// The configuration that debugs one test of the run whose own command
-/// is `origin`: `cargo test` narrowed to the test's package, target and
-/// exact name, which the debugger builds and launches. `None` where no
-/// executable is left to launch (a doctest) or the run is not cargo's
-/// own tests.
+/// is `origin`, as the runner of that command makes it (`pack.rs`; Rust's:
+/// `cargo test` narrowed to the test's package, target and exact name,
+/// which the debugger builds and launches). `None` where no executable is
+/// left to launch (a doctest) or the run is not cargo's own tests.
 pub fn debug_config(origin: &Command, test: &FailedTest) -> Option<RunConfig> {
-    if matches!(test.kind, BinaryKind::Doc | BinaryKind::Unknown) || test.package.is_none() {
-        return None;
-    }
-    let plan = TestPlan::new(origin, &Default::default())?;
-    if plan.tool != TestRunner::Test {
-        return None;
-    }
-    let one = plan.rerun_failed(std::slice::from_ref(test))?.source;
-    Some(RunConfig {
-        name: format!("test {}", test.name),
-        kind: "cargo".into(),
-        program: None,
-        args: Vec::new(),
-        cargo_args: one.args,
-        working_dir: Some(one.cwd.to_string_lossy().into_owned()),
-        environment: one.env.into_iter().collect(),
-        environment_file: None,
-        depends_on: Vec::new(),
-        allow_parallel_run: false,
-        rest: Default::default(),
-        line: None,
-    })
+    let runner = crate::pack::test_runner_of(origin)?;
+    (runner.debug_one)(origin, test)
 }
 
 /// The two sides as a diff shows them: strings as their text, anything
@@ -582,7 +562,7 @@ impl TestTool {
     pub fn can_rerun_failed(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|s| s.base.tool != TestRunner::Bench)
+            .is_some_and(|s| s.base.reruns_failed())
             && !self.running()
             && self.tree.counts().failed > 0
     }
@@ -754,23 +734,19 @@ impl TestTool {
         else {
             return;
         };
-        // The binaries would not speak JSON: the same run as text.
-        if self.tree.json_refused()
-            && !self.fell_back
-            && !self.stopping
-            && plan.reporting == Reporting::Json
-        {
+        // The results could not be read (libtest's binaries would not
+        // speak JSON): the same run in the runner's other form.
+        let fallback = (!self.fell_back && !self.stopping)
+            .then(|| plan.fallback(&self.tree))
+            .flatten();
+        if let Some((other, note)) = fallback {
             self.fell_back = true;
             if let Some(session) = &mut self.session {
-                session.plan = plan.human();
+                session.plan = other;
             }
             let mut console = std::mem::take(&mut self.console);
             self.begin(Rerun::All, cx);
-            console.push((
-                "The test binaries refused libtest's JSON flags; running again in the text format."
-                    .into(),
-                false,
-            ));
+            console.push((note.into(), false));
             console.push((SharedString::default(), false));
             console.append(&mut self.console);
             self.console = console;
@@ -1729,7 +1705,7 @@ impl TestTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weep_run::testing::{Binary, Outcome};
+    use weep_run::testing::{Binary, BinaryKind, Outcome};
 
     fn binary(package: &str, name: &str, kind: BinaryKind) -> TestEvent {
         TestEvent::Binary {

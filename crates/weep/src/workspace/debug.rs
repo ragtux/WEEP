@@ -1,5 +1,8 @@
 //! Debug sessions in the workspace (M8): Fleet debugs a run configuration
-//! (`.fleet/run.json`). A `cargo` row is built first with cargo's JSON
+//! (`.fleet/run.json`). Which adapter debugs a row, and whether it is
+//! built first, the language of the row's `"type"` says (M11, `pack.rs`:
+//! the row's `adapter` and `build_tool`; a `command` row and an attach go
+//! to the adapter for a program of no known language). A `cargo` row is built first with cargo's JSON
 //! messages (`weep-run`'s `cargo` module picks the executable: a
 //! `cargo run` row's binary, a `cargo test` row's test executable from
 //! `cargo test --no-run`), its build output streamed into the session's run
@@ -36,8 +39,7 @@ use crate::debugger::{DebugSession, DebugSessionEvent, Debugger, SessionState};
 use crate::run_icons::Generated;
 use gpui::{EntityId, Subscription};
 use std::collections::{HashMap, HashSet};
-use weep_dap::{AdapterCommand, LaunchRequest, Start};
-use weep_run::cargo::DebugBuild;
+use weep_dap::{LaunchRequest, Start};
 use weep_run::RunConfig;
 
 /// The workspace's side of the debugger.
@@ -51,19 +53,6 @@ pub(super) struct DebugState {
     next_tab: usize,
     /// Sessions whose first stop has focused the Debug tool.
     stopped_once: HashSet<EntityId>,
-}
-
-/// What Fleet's notification says when no adapter is installed (estimate:
-/// Fleet ships its own debugger and never shows one).
-fn missing_adapter_message() -> String {
-    let how = if cfg!(target_os = "macos") {
-        "It comes with Xcode or its command line tools (xcode-select --install)"
-    } else if cfg!(windows) {
-        "It comes with LLVM for Windows (winget install LLVM.LLVM)"
-    } else {
-        "It comes with LLDB (the lldb package of most distributions)"
-    };
-    format!("Debugging needs lldb-dap (or lldb-vscode) on PATH. {how}.")
 }
 
 impl Workspace {
@@ -86,36 +75,25 @@ impl Workspace {
     /// Why `config` cannot be debugged, checked before its dependencies
     /// run: [`Self::launch_debug`]'s refusals, the cargo build's left to it.
     pub(super) fn debug_refusal(&self, config: &RunConfig) -> Option<String> {
-        if !crate::run_popup::debuggable(&config.kind) {
-            return Some(format!(
-                "WEEP debugs 'cargo' and 'command' configurations, not '{}' ('{}')",
-                config.kind, config.name
-            ));
-        }
-        if AdapterCommand::find_lldb().is_none() {
-            return Some(missing_adapter_message());
-        }
-        None
+        // The adapter is the one the language of the row's type names
+        // (`pack.rs`): missing words are an estimate, Fleet ships its own
+        // debugger and never shows any.
+        crate::pack::adapter(&config.kind, &config.name)
+            .err()
+            .map(|refusal| refusal.words().1)
     }
 
     /// Debugs a configuration: builds a `cargo` row first, launches a
     /// `command` row's program directly. Whether a session was made; a
     /// notification says why not.
     pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        if !crate::run_popup::debuggable(&config.kind) {
-            self.notify_error(
-                "Cannot debug",
-                format!(
-                    "WEEP debugs 'cargo' and 'command' configurations, not '{}' ('{}')",
-                    config.kind, config.name
-                ),
-                cx,
-            );
-            return false;
-        }
-        let Some(adapter) = AdapterCommand::find_lldb() else {
-            self.notify_error("No debug adapter found", missing_adapter_message(), cx);
-            return false;
+        let adapter = match crate::pack::adapter(&config.kind, &config.name) {
+            Ok(adapter) => adapter,
+            Err(refusal) => {
+                let (title, text) = refusal.words();
+                self.notify_error(title, text, cx);
+                return false;
+            }
         };
         let command = match self.config_command(config, cx) {
             Ok(c) => c,
@@ -124,16 +102,16 @@ impl Workspace {
                 return false;
             }
         };
-        let build = if config.kind == "cargo" {
-            match DebugBuild::from_cargo(&command) {
+        // A build tool's row is built first, its executable then launched.
+        let build = match crate::pack::debug_build(&config.kind) {
+            Some(build_of) => match build_of(&command) {
                 Ok(b) => Some(b),
                 Err(e) => {
                     self.notify_error("Cannot debug", e, cx);
                     return false;
                 }
-            }
-        } else {
-            None
+            },
+            None => None,
         };
         let session = self.new_debug_session(config.name.clone(), cx);
         self.start_debug_run_tab(
@@ -172,9 +150,13 @@ impl Workspace {
 
     /// `debugger/attach-to-process`'s answer: a session on a running process.
     fn debug_attach(&mut self, pid: u32, name: String, cx: &mut Context<Self>) {
-        let Some(adapter) = AdapterCommand::find_lldb() else {
-            self.notify_error("No debug adapter found", missing_adapter_message(), cx);
-            return;
+        let adapter = match crate::pack::attach_adapter() {
+            Ok(adapter) => adapter,
+            Err(refusal) => {
+                let (title, text) = refusal.words();
+                self.notify_error(title, text, cx);
+                return;
+            }
         };
         let label = if name.is_empty() {
             format!("pid {pid}")

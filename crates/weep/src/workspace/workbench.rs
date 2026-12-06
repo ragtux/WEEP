@@ -167,6 +167,8 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.file_index = Arc::new(index);
+                // M11: the languages present, for the tools that wait for one.
+                this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // M10: a language's toolchain shows once a file of it is here.
                 this.toolchains_indexed(cx);
                 cx.notify();
@@ -1970,7 +1972,7 @@ impl Workspace {
             recent: self.recent.clone(),
             file_carets,
             symbols,
-            tools: Tool::ALL.to_vec(),
+            tools: self.offered_tools(),
             active_tools,
             workspaces: Layout::recent_workspaces(),
             snippets: self.snippet_sources(cx),

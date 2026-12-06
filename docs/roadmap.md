@@ -1023,8 +1023,9 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 
 ### Milestones
 
-Sizes as above. M10 is done and M11 is built but for one item (the Rust
-tools' seams, below); M12 follows. The
+Sizes as above. M10 is done and M11 is built (the Rust tools' seams cut
+2026-12-05, as lookups by the table's names; what each hands back is still
+Rust's shape, below); M12 follows. The
 database tools need neither and can run beside them; the other packs follow
 M12, in the order below.
 
@@ -1166,7 +1167,7 @@ since in the light and `dark_purple` themes, at zoom 0.8 and 1.5, in a split and
 window, its images, lines and Below layout fixed (`docs/fleet-probe.md`, "Leftover gaps:
 editor-gaps").
 
-#### M11 The language seam (L; built 2026-12-03 but for the tools' seams, Linux only)
+#### M11 The language seam (L; built 2026-12-03, the tools' seams 2026-12-05, Linux only)
 
 WEEP knows one server, one adapter, one test runner and one build tool, each
 by name. This milestone makes the place a second one goes, with nothing new
@@ -1206,11 +1207,16 @@ on the screen.
 - Several servers on a file (`workspace/smart.rs`): each of the language's
   rows is started in its root (a row says whether that is the workspace or
   the outermost folder with one of its markers, tested; every row so far
-  says the workspace), all are told the text, a request goes to the first
-  that answers its method, diagnostics are kept per server by the document
-  and shown together in document order, code actions are asked of every
+  says the workspace) and looked up there, its toolchain the one chosen
+  for the deepest root holding it (tested in `weep-lsp`'s `servers.rs`),
+  all are told the text, a request goes to the first
+  that answers its method, diagnostics and their related spans' labels
+  are kept per server by the document and shown together in document
+  order, code actions are asked of every
   server that offers them and applied through the one that offered each
-  (quick fixes before the other kinds when several answer). A server that
+  (quick fixes before the other kinds when several answer; of several,
+  those in after 1.5 s are shown without the rest, and a later answer is
+  dropped, tested). A server that
   exits keeps its place in the list, so a reply's index still names it.
   A server that publishes nothing by itself is asked
   (`textDocument/diagnostic`, `weep_lsp::pull`): ESLint's does.
@@ -1224,6 +1230,48 @@ on the screen.
   elsewhere. A TypeScript server's own download of `@types` packages is
   off unless `weep.typescript.disableAutomaticTypeAcquisition` is false.
 - The ids table is `docs/weep-ids.md`.
+- The tools' seams (2026-12-05; decided to cut now, before the second
+  user). The fields of a row are read: `crates/weep/src/pack.rs` is the one
+  place where `test_runner`, `build_tool`, `manifests`, `adapter`,
+  `run_types` and `toolchain` reach code, each name looked up in the crate
+  that implements it, as a toolchain kind already was in `weep-toolchain`:
+  `weep_run::testing::runner` (a `Runner`: is this command a test run, the
+  command the tool starts for it, what the machine offers, the plan that
+  reads the run, the configuration that debugs one test),
+  `weep_cargo::build_tool` (a `BuildTool`: the packages, a build's
+  machine-read messages, coverage), `weep_crates::help` (manifest help),
+  `weep_run::cargo::debug_build` (the build before a debug session) and
+  `weep_dap::find_adapter`. So the Tests tool follows a configuration with
+  the runner of its type's language (a `command` row is asked of each
+  runner), the build tool's tool reads the build tool whose manifest is at
+  the root, manifest help goes to a file some row calls a manifest, a run
+  tab asks a type's build tool for its messages, the debugger takes the
+  adapter of the type's language (LLDB's for a `command` row and an
+  attach, as the adapter for a program of no known language) and builds
+  first where the type's build tool says so, the Run & Debug popup's
+  Debug button and a configuration's icon come from the type's row, and
+  the toolchain kinds are the ones rows name. No tool names libtest,
+  cargo or lldb-dap to find them. Rule 4: Tests, Coverage and the build
+  tool's tool are in the `+` chooser and Goto's Tools only where the
+  workspace holds a file (or a manifest) of a language that has the rung;
+  the debugger's tools and Call Hierarchy need no language and stay.
+  Deliberately thin: Rust's are the only implementations, and what each
+  hands back keeps its own shape (libtest's plan and events, cargo's
+  packages, targets and features, crates.io's survey), drawn by the same
+  files as before (`test_tool.rs`, `cargo_tool.rs`, `workspace/cargo.rs`,
+  `workspace/manifest.rs`). Making those shapes common is M12's, with the
+  second user in hand. Seen (`xprobe.py`, release build, scratch profile):
+  on a Rust fixture the Cargo tool with the package's four targets, a
+  `cargo test --lib` row run in the Tests tool through the helper (2
+  passed, 1 ignored, the tree), a `cargo` row debugged (the build with its
+  JSON messages, then lldb-dap's line, the Debug tool opened), the
+  toolchain's item, and in a folder with a `Cargo.toml` the version hints
+  and crate names' completion; in a folder with Markdown, TypeScript and a
+  `package.json` and no Rust file, Goto's Tools without Cargo and
+  Coverage, no toolchain item and no child process of WEEP's. The `+`
+  chooser reads the same list, seen on 2026-12-05 in both skins: without
+  the three on a web fixture, with them on a Rust one and, within 4 s of
+  the start, on one whose only Rust package is in a subfolder.
 - The proof: JavaScript (with JSX), TypeScript and TSX at rung 0 (the
   grammars' highlighting on Fleet's keys, folds, the outline's symbols,
   comment marks, fences in the Markdown preview) and rung 1 with vtsls
@@ -1232,28 +1280,61 @@ on the screen.
   checked `.js` file with the type server's error and ESLint's two, one
   popup with both servers' fixes, ESLint's fix applied through its own
   command.
+- The web languages' file icons and `complete-statement` (2026-12-05):
+  WEEP's own outline monograms "JS" and "TS" and an atom for `.jsx` and
+  `.tsx`, as Fleet's tiles and atom are, chosen by the file's row in the
+  table; in the tui skin `▲` yellow and blue and `⊛`. `complete-statement`
+  takes Rust's form with the web languages' words: the `;`, the `,` of a
+  list's item, a block head's body (`if`, `for`, `function`, `class`, a
+  method in a class body, ...), statements over several lines; a line of
+  JSX only opens the line below (`weep-syntax`'s `complete.rs`, tested).
+  Both seen in the app in both skins.
 
 **Left.**
 
-- The third item: `rust_tools.rs`, `weep-cargo`, `weep-crates` and
-  `weep-run::testing` are still asked for by name. The table names what a
-  language has (`test_runner`, `build_tool`, `manifests`, `adapter`,
-  `run_types`, `toolchain`) and nothing reads those fields yet. The seam is
-  better cut when its second user exists, which is the web pack's steps 4
-  and 5 (`package.json`, the test reporters) or M12, whichever comes first.
-- The quiet test was run by hand, not as scenes: on a Rust fixture no
-  `node` process starts and nothing new shows. The Fleet scenes were not
-  run again against `compare.py` after the change.
+- Of the tools' seams. Where the web pack will bend them: a row has one
+  `test_runner`, and JavaScript has three (`jest`, `vitest`, `mocha`, each
+  its own `run.json` type), so the runner must hang on the type, not the
+  language; a `Runner`'s plan, parser and events are libtest's (packages
+  and binaries in the tree's upper levels, `Setup`'s helper and triple),
+  and a second runner makes them an enum or a trait; `BuildTool::load`
+  gives cargo's `Workspace` (target kinds, features), where `package.json`
+  has scripts and no features; one build tool a workspace root, where a
+  repository may hold a `Cargo.toml` and a `package.json`; manifest help's
+  survey and completion are called in `weep-crates` directly, with the
+  crates.io registry in the workspace's state. Still Rust's by name: the
+  run icons of a source file (`run_icons.rs` reads rust-analyzer's
+  `experimental/runnables`, behind the server row's `rust_analyzer` flag),
+  the Cargo tool's own words and its `rust-analyzer.cargo.features` keys,
+  the file and field names `rust_tools`, the Settings page's "Rust"
+  toolchain row, and `weep.tests.runner`'s values. Not gated by presence:
+  the actions of the three tools in Goto's Actions and the keymap
+  (`weep/tests/*`, `weep/cargo/*`, `weep/coverage/*`), which still answer
+  in a workspace with no Rust file.
+- The quiet test, run as scenes on 2026-12-05 (`tools/fleet-probe/quiet.py`;
+  `docs/fleet-probe.md`, "M11's end"): every scene on the tree and on the
+  commit before that day's lanes, 311 shots each, the same `compare.py`
+  verdict on all and the same as M10's table but `light`'s four, whose
+  scan now crosses text that inlay hints lengthen (older than M11's end; the
+  scan is to move). Under an execve trace neither build starts `node`, a
+  TypeScript server or ESLint on the Fleet fixture. Left: Fleet's shots are
+  M10's, not taken again.
+- With the build tool read at the root only, a workspace whose Cargo
+  package sits in a subfolder offers the Cargo tool (the language is
+  present) and the tool shows its empty state.
 - A server's root other than the workspace's (`Roots::Marker`) is tested
-  as a function and used by no row; the toolchain of such a server is
-  still looked up at the workspace's root.
-- The related spans' labels come from a file's first server alone; an
-  answer that never comes from one of several servers holds the others'
-  code actions back; a second server's formatting is never asked for (the
-  on-save pipeline is the web pack's step 2).
-- The web languages have no file icon of their own, no `;` or block body
-  from `complete-statement`, and no `weep-toolchain` kind (Node is the web
-  pack's step 4). TypeScript's version is whatever the server finds.
+  and used by no row (rust-analyzer keeps one server per workspace).
+- A second server's formatting is never asked for (the on-save pipeline
+  is the web pack's step 2). The labels per server and the code actions'
+  wait were seen on 2026-12-05 (the type server's related label beside
+  ESLint's problems; with a stand-in linter that never answers, the popup
+  between 1.5 and 2.0 s with the other server's fixes). Seen then and not
+  settled: the problem hover card stays beside an open quick fixes popup,
+  and a two-row popup's preview is cut to its width.
+- The web languages have no `weep-toolchain` kind (Node is the web pack's
+  step 4). TypeScript's version is whatever the server finds. Their
+  `complete-statement` always ends a statement with `;`, whatever the
+  project's style.
 - macOS and Windows unseen; on Windows npm is `npm.cmd`, which the install
   finds on `PATH` but has not run.
 

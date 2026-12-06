@@ -146,11 +146,67 @@ pub fn moved<T: Follow + Clone>(items: &[T], edits: &[Edit]) -> Vec<T> {
     items
 }
 
+/// One kind of annotation that each of several servers on a file gives
+/// (M11): a [`Layer`] per server, by its row's id, each replaced by that
+/// server's next answer alone and read together in the order the servers
+/// first gave theirs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sourced<T> {
+    layers: Vec<(&'static str, Layer<T>)>,
+}
+
+impl<T> Default for Sourced<T> {
+    fn default() -> Self {
+        Sourced { layers: Vec::new() }
+    }
+}
+
+impl<T: Follow + Clone + PartialEq> Sourced<T> {
+    /// Replaces `source`'s items with ones in the offsets of buffer
+    /// `version`; the other sources' stay. Whether anything a view shows
+    /// may have changed.
+    pub fn set(&mut self, source: &'static str, version: u64, items: Vec<T>) -> bool {
+        match self.layers.iter_mut().find(|(s, _)| *s == source) {
+            Some((_, layer)) => layer.set(version, items),
+            None => {
+                let shows = !items.is_empty();
+                let mut layer = Layer::default();
+                layer.set(version, items);
+                self.layers.push((source, layer));
+                shows
+            }
+        }
+    }
+
+    /// Forgets `source`'s items (its server left). Whether there were any.
+    pub fn drop_source(&mut self, source: &str) -> bool {
+        let Some(ix) = self.layers.iter().position(|(s, _)| *s == source) else {
+            return false;
+        };
+        self.layers.remove(ix).1.clear()
+    }
+
+    /// Forgets everything. Whether there was anything.
+    pub fn clear(&mut self) -> bool {
+        let layers = std::mem::take(&mut self.layers);
+        layers
+            .into_iter()
+            .fold(false, |had, (_, mut l)| l.clear() | had)
+    }
+
+    /// Every source's items in the buffer's current text.
+    pub fn current(&self, buffer: &Buffer) -> Vec<T> {
+        let layers = self.layers.iter();
+        layers.flat_map(|(_, l)| l.current(buffer)).collect()
+    }
+}
+
 /// A document's annotations (`Document::annotations`), each kind set by the
 /// lane that asks for it and cleared with the server's other state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Annotations {
-    pub labels: Layer<SpanLabel>,
+    /// M11: per server, since each labels its own diagnostics' spans.
+    pub labels: Sourced<SpanLabel>,
     pub marks: Layer<GutterMark>,
 }
 
@@ -431,6 +487,7 @@ mod tests {
         assert!(!a.clear());
         a.marks.set(0, vec![mark(1)]);
         a.labels.set(
+            "server",
             0,
             vec![SpanLabel {
                 range: 0..1,
@@ -443,6 +500,45 @@ mod tests {
         assert!(!a.clear());
         let buffer = Buffer::new("ab");
         assert!(a.marks.current(&buffer).is_empty() && a.labels.current(&buffer).is_empty());
+    }
+
+    #[test]
+    fn each_servers_labels_are_its_own() {
+        let label = |range: Range<usize>, text: &str| SpanLabel {
+            range,
+            text: text.into(),
+            severity: Severity::Info,
+            primary: None,
+        };
+        let mut buffer = Buffer::new("let a = b;\nlet c = d;\n");
+        let v1 = buffer.version();
+        let mut labels = Sourced::default();
+        assert!(!labels.set("lint", v1, Vec::new()));
+        assert!(labels.set("types", v1, vec![label(4..5, "declared here")]));
+        assert!(labels.set("lint", v1, vec![label(15..16, "first set here")]));
+        // Each server's labels together, in the order the servers first
+        // answered (an empty answer too).
+        let both = [
+            label(15..16, "first set here"),
+            label(4..5, "declared here"),
+        ];
+        assert_eq!(labels.current(&buffer), both);
+        // A server's next answer replaces its own labels alone, and may be
+        // for a later text: each moves through the edits since its own.
+        buffer.set_text("// x\nlet a = b;\nlet c = d;\n");
+        let v2 = buffer.version();
+        assert!(labels.set("lint", v2, vec![label(5..8, "unused")]));
+        let got = labels.current(&buffer);
+        assert_eq!(got, [label(5..8, "unused"), label(9..10, "declared here")]);
+        // The same answer again changes nothing; an empty one clears its own.
+        assert!(!labels.set("lint", v2, vec![label(5..8, "unused")]));
+        assert!(labels.set("types", v2, Vec::new()));
+        assert_eq!(labels.current(&buffer), [label(5..8, "unused")]);
+        // A server that left takes its labels with it.
+        assert!(labels.drop_source("lint"));
+        assert!(!labels.drop_source("lint"));
+        assert!(labels.current(&buffer).is_empty());
+        assert!(!labels.clear());
     }
 
     #[test]

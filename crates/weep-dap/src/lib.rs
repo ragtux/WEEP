@@ -24,6 +24,10 @@ pub mod protocol;
 pub mod transport;
 
 pub use adapters::{
+    find as find_adapter, known as known_adapter, missing as missing_adapter,
+    NATIVE as NATIVE_ADAPTER,
+};
+pub use adapters::{
     find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };
 pub use client::Client;

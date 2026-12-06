@@ -92,6 +92,11 @@ bundle!(
     "icons/weep/file-toml.svg",
     "icons/weep/file-json.svg",
     "icons/weep/file-markdown.svg",
+    // M11: the web languages' (Fleet's "JS" and "TS" tiles and its React
+    // atom for both `.jsx` and `.tsx`, as outlines).
+    "icons/weep/file-javascript.svg",
+    "icons/weep/file-typescript.svg",
+    "icons/weep/file-react.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -266,15 +271,70 @@ pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {
 /// The icon a file row and a tab show for `name`. gpui paints an SVG as a
 /// single-colour mask, so only outline drawings survive: the expui
 /// file-type icons are filled shapes and would come out as blobs, hence
-/// WEEP's own monograms and one generic document for everything else.
+/// WEEP's own monograms and one generic document for everything else. The
+/// language comes from the language table (`weep_lang`), by the file's
+/// name or extension.
 pub fn file_icon(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    match ext {
-        "rs" => "weep/file-rust",
-        "toml" => "weep/file-toml",
-        "json" | "jsonc" | "json5" => "weep/file-json",
-        "md" | "markdown" => "weep/file-markdown",
+    match file_language(name) {
+        Some("rust") => "weep/file-rust",
+        Some("toml") => "weep/file-toml",
+        Some("json" | "jsonc") => "weep/file-json",
+        Some("markdown") => "weep/file-markdown",
+        Some("javascript") => "weep/file-javascript",
+        Some("typescript") => "weep/file-typescript",
+        // Fleet shows the React atom for both.
+        Some("javascriptreact" | "typescriptreact") => "weep/file-react",
+        _ if extension(name) == "json5" => "weep/file-json",
         _ => "weep/file-text",
+    }
+}
+
+/// The language-table id of the file `name`, if the table has its language.
+pub fn file_language(name: &str) -> Option<&'static str> {
+    weep_lang::of_path(std::path::Path::new(name)).map(|l| l.id)
+}
+
+/// `name`'s extension, lower-cased (empty without one).
+pub fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_icons_follow_the_language_table() {
+        for (name, icon) in [
+            ("main.rs", "weep/file-rust"),
+            ("Cargo.toml", "weep/file-toml"),
+            ("a.json", "weep/file-json"),
+            ("a.JSONC", "weep/file-json"),
+            ("a.json5", "weep/file-json"),
+            ("README.md", "weep/file-markdown"),
+            ("app.js", "weep/file-javascript"),
+            ("app.mjs", "weep/file-javascript"),
+            ("app.cjs", "weep/file-javascript"),
+            ("shape.ts", "weep/file-typescript"),
+            ("shape.mts", "weep/file-typescript"),
+            ("shape.d.ts", "weep/file-typescript"),
+            ("view.jsx", "weep/file-react"),
+            ("view.TSX", "weep/file-react"),
+            ("notes.txt", "weep/file-text"),
+            ("Makefile", "weep/file-text"),
+        ] {
+            assert_eq!(file_icon(name), icon, "{name}");
+        }
+        // Every icon named is bundled.
+        for icon in [
+            "weep/file-javascript",
+            "weep/file-typescript",
+            "weep/file-react",
+        ] {
+            let path = format!("icons/{icon}.svg");
+            assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");
+        }
     }
 }

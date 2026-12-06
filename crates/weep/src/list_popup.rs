@@ -279,6 +279,9 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
         "file-toml" => skin::file_glyph("a.toml", theme),
         "file-json" => skin::file_glyph("a.json", theme),
         "file-markdown" => skin::file_glyph("a.md", theme),
+        "file-javascript" => skin::file_glyph("a.js", theme),
+        "file-typescript" => skin::file_glyph("a.ts", theme),
+        "file-react" => skin::file_glyph("a.tsx", theme),
         _ => ("·", theme.text_tertiary),
     }
 }

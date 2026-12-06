@@ -999,6 +999,7 @@ impl Document {
 
     fn take_diagnostics_of(&mut self, source: &'static str) -> bool {
         self.diagnostic_sources.retain(|s| s.0 != source);
+        self.annotations.labels.drop_source(source);
         if self.diagnostic_sources.is_empty() {
             return false;
         }
@@ -1183,15 +1184,17 @@ impl Document {
     // text, moved through the edits made since; `clear_server_state`
     // forgets them all.
 
-    /// The labels on the spans related to this file's problems (LSP's
-    /// `relatedInformation`), for buffer `version`.
+    /// The labels on the spans related to the problems the server `source`
+    /// published for this file (LSP's `relatedInformation`), for buffer
+    /// `version`. M11: each server's replace its own; the others' stay.
     pub fn set_span_labels(
         &mut self,
+        source: &'static str,
         version: u64,
         labels: Vec<SpanLabel>,
         cx: &mut Context<Self>,
     ) {
-        if self.annotations.labels.set(version, labels) {
+        if self.annotations.labels.set(source, version, labels) {
             cx.notify();
         }
     }
@@ -1723,8 +1726,19 @@ mod tests {
         let version = doc.buffer.version();
         doc.put_diagnostics("types", version, vec![problem(0..1, "t")]);
         doc.put_diagnostics("lint", version, vec![problem(1..2, "l")]);
+        // Each with a label on a related span.
+        let label = |range: Range<usize>| SpanLabel {
+            range,
+            text: "related".into(),
+            severity: Severity::Info,
+            primary: None,
+        };
+        let labels = &mut doc.annotations.labels;
+        labels.set("types", version, vec![label(2..3)]);
+        labels.set("lint", version, vec![label(0..1)]);
         assert!(doc.take_diagnostics_of("types"));
         assert_eq!(shown(&mut doc), ["1..2 l"]);
+        assert_eq!(doc.span_labels(), [label(0..1)]);
         // The last: the caller clears the server state.
         assert!(!doc.take_diagnostics_of("lint"));
     }

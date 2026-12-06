@@ -11,9 +11,14 @@
 //! ending in `{` opens an indented line inside the block (with the `}` when
 //! none follows); a complete line opens a line below at its indentation.
 //! JSON and TOML close strings and brackets, JSON adds the `,` between two
-//! members, else the same line below. JavaScript and TypeScript (M11) close
-//! strings and brackets and open the line inside a `{` or below; no `;` is
-//! added, a project's style deciding that, and a block head gets no body yet.
+//! members, else the same line below. JavaScript, TypeScript and TSX take
+//! Rust's form with their own words: the block heads are `if`, `else`, `for`,
+//! `while`, `do`, `switch`, `try`, `catch`, `finally`, `function`, `class`,
+//! `interface`, `enum` and `namespace` (and a method in a class body), the
+//! lists whose items end `,` are arguments, parameters, arrays, objects,
+//! patterns, imports and exports and an enum's body; anything else ends `;`.
+//! A line inside JSX (an element begun on another line, or one the tree
+//! could not close) only opens the line below.
 //!
 //! A statement over several lines is read from where the tree says it
 //! starts (the item of the nearest block, or of the nearest list that closes
@@ -53,6 +58,16 @@ pub fn complete_statement(
     if let Some(tree) = tree {
         if inside_string_or_comment(language, text, tree, caret) {
             return None;
+        }
+        if is_web(language) && inside_jsx(text, tree, caret) {
+            let (start, line_end, _) = line_bounds(text, caret);
+            let line = &text[start..line_end];
+            let text = format!("\n{}", &line[..line.len() - line.trim_start().len()]);
+            return Some(StatementEdit {
+                range: line_end..line_end,
+                caret: text.len(),
+                text,
+            });
         }
         if let Some(edit) = several_lines(language, text, tree, caret, unit) {
             return Some(edit);
@@ -134,6 +149,46 @@ fn inside_string_or_comment(
     }
 }
 
+fn is_web(language: Language) -> bool {
+    matches!(
+        language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    )
+}
+
+/// Whether the caret's line is JSX's: its last code char is in an element
+/// that starts on an earlier line, ends on a later one, or that the tree
+/// could not close (a line of markup takes no `;`).
+fn inside_jsx(text: &str, tree: &SyntaxTree, caret: usize) -> bool {
+    let (start, line_end, _) = line_bounds(text, caret);
+    let code = text[start..line_end].trim_end();
+    let first = start + (code.len() - code.trim_start().len());
+    let Some(last) = (start + code.len()).checked_sub(1).filter(|&l| l >= first) else {
+        return false;
+    };
+    let Some(mut node) = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(last, last + 1)
+    else {
+        return false;
+    };
+    loop {
+        if node.kind().starts_with("jsx_")
+            && (node.start_byte() < first
+                || node.end_byte() > line_end
+                || node.has_error()
+                || node.parent().is_some_and(|p| p.is_error()))
+        {
+            return true;
+        }
+        match node.parent() {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
+}
+
 /// Rust's lists: their items end `,`.
 const RUST_LISTS: &[&str] = &[
     "match_block",
@@ -150,6 +205,62 @@ const RUST_LISTS: &[&str] = &[
     "token_tree",
     "ordered_field_declaration_list",
 ];
+
+/// Rust's blocks: their items end `;`.
+const RUST_BLOCKS: &[&str] = &["block", "source_file", "declaration_list"];
+
+/// The web languages' lists: their items end `,` (a type's `<…>` too, though
+/// only a bracket's list holds a statement over several lines).
+const WEB_LISTS: &[&str] = &[
+    "arguments",
+    "formal_parameters",
+    "array",
+    "object",
+    "array_pattern",
+    "object_pattern",
+    "named_imports",
+    "export_clause",
+    "enum_body",
+    "tuple_type",
+    "type_arguments",
+    "type_parameters",
+];
+
+/// The web languages' blocks: their items end `;` (an interface's members
+/// and an object type's too). A `case`'s statements have no closer of
+/// their own, so they count as the file's.
+const WEB_BLOCKS: &[&str] = &[
+    "statement_block",
+    "class_body",
+    "switch_body",
+    "interface_body",
+    "object_type",
+];
+const WEB_ROOTS: &[&str] = &["program", "switch_case", "switch_default"];
+
+/// The nearest list or block around the line that starts at byte `first`
+/// (only one around it counts, not one it starts), by its kind.
+fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Option<&'static str> {
+    let kinds: [&[&str]; 3] = match language {
+        Language::Rust => [RUST_LISTS, RUST_BLOCKS, &[]],
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
+        }
+        Language::Json | Language::Toml | Language::Markdown => return None,
+    };
+    let mut node = tree
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(first, first)?;
+    loop {
+        let kind = node.kind();
+        let around = node.start_byte() < first || node.parent().is_none();
+        if around && kinds.iter().any(|k| k.contains(&kind)) {
+            return Some(kind);
+        }
+        node = node.parent()?;
+    }
+}
 
 /// Where the statement the caret's line belongs to starts: the item of the
 /// nearest block, or of the nearest list closing after the line (a list the
@@ -178,10 +289,11 @@ fn statement_start(
                 matches!(kind, "document" | "table" | "table_array_element"),
                 matches!(kind, "array" | "inline_table"),
             ),
-            // M11: the web languages take the line's logic alone so far.
-            Language::Markdown | Language::JavaScript | Language::TypeScript | Language::Tsx => {
-                return None
-            }
+            Language::JavaScript | Language::TypeScript | Language::Tsx => (
+                WEB_ROOTS.contains(&kind),
+                WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
+            ),
+            Language::Markdown => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
             return Some(node.start_byte());
@@ -270,8 +382,7 @@ fn several_lines(
         let finished = !inner.is_empty()
             || last.quote.is_some()
             || ends_with_any(code.trim_end(), &[";", ",", "{", "}"]);
-        if language == Language::Rust
-            && is_rust_head(head)
+        if takes_body(language, Some(tree), item, head)
             && !finished
             && !text[item..line_end].contains('{')
         {
@@ -285,14 +396,15 @@ fn several_lines(
         }
         return None;
     }
-    // A Rust block's brace is no list's: the tree lost the statement.
-    if language == Language::Rust
+    // A block's brace is no list's: the tree lost the statement.
+    if (language == Language::Rust || is_web(language))
         && outer.iter().any(|&&(open, at)| {
             let before = text[line_bounds(text, at).0..at].trim();
             open == '{'
                 && (before.is_empty()
-                    || is_rust_head(before)
-                    || ends_with_any(before, &[")", "=>", "else"]))
+                    || takes_body(language, Some(tree), at, before)
+                    || ends_with_any(before, &[")", "=>", "else"])
+                    || (is_web(language) && matches!(last_word(before), "try" | "finally" | "do")))
         })
     {
         return None;
@@ -326,7 +438,7 @@ fn several_lines(
         }
         insert.push_str(closer(open));
     }
-    let trailing_comma = matches!(language, Language::Rust | Language::Toml);
+    let trailing_comma = matches!(language, Language::Rust | Language::Toml) || is_web(language);
     let mut tail_at = None;
     for &&(open, at) in outer.iter().rev() {
         let (opener_start, opener_end, _) = line_bounds(text, at);
@@ -355,8 +467,8 @@ fn several_lines(
     // The comment after the caret's code stays on its line.
     let tail_len = if tail_at.is_some() { tail.len() } else { 0 };
     match language {
-        Language::Rust => {
-            if is_rust_head(head) {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            if takes_body(language, Some(tree), item, head) {
                 insert.push_str(&format!(" {{\n{item_indent}{unit}"));
                 let caret = insert.len() + tail_len;
                 insert.push_str(&format!("\n{item_indent}}}"));
@@ -364,7 +476,7 @@ fn several_lines(
                 return Some(StatementEdit { range, text, caret });
             }
             // The tree's statement says where it sits (a list or a block).
-            insert.push(if rust_list_item(Some(tree), in_tree) {
+            insert.push(if list_item(language, Some(tree), in_tree) {
                 ','
             } else {
                 ';'
@@ -376,11 +488,7 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::Toml
-        | Language::Markdown
-        | Language::JavaScript
-        | Language::TypeScript
-        | Language::Tsx => {}
+        Language::Toml | Language::Markdown => {}
     }
     let caret = insert.len() + tail_len;
     Some(StatementEdit {
@@ -498,8 +606,11 @@ fn complete_line(
     }
     let finished = format!("{}{insert}", code.trim_start());
     match language {
-        Language::Rust => {
-            if is_rust_head(&finished) && !ends_with_any(&finished, &[";", "}", "{"]) {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            let first = start + indent.len();
+            if takes_body(language, tree, first, &finished)
+                && !ends_with_any(&finished, &[";", "}", "{"])
+            {
                 let text = format!("{insert} {{{tail}\n{indent}{unit}");
                 let caret = text.len();
                 let text = format!("{text}\n{indent}}}");
@@ -510,14 +621,14 @@ fn complete_line(
                 };
             }
             // A line just closed ends with its closer, which ends nothing.
-            let complete = if insert.is_empty() {
-                rust_complete(&finished)
-            } else {
-                finished.starts_with('#')
+            let complete = match (language, insert.is_empty()) {
+                (Language::Rust, true) => rust_complete(&finished),
+                (Language::Rust, false) => finished.starts_with('#'),
+                (_, true) => web_complete(&finished),
+                (_, false) => finished.starts_with('@'),
             };
             if !complete {
-                let first = start + indent.len();
-                insert.push(if rust_list_item(tree, first) {
+                insert.push(if list_item(language, tree, first) {
                     ','
                 } else {
                     ';'
@@ -530,11 +641,7 @@ fn complete_line(
                 insert.push(',');
             }
         }
-        Language::Toml
-        | Language::Markdown
-        | Language::JavaScript
-        | Language::TypeScript
-        | Language::Tsx => {}
+        Language::Toml | Language::Markdown => {}
     }
     if insert.is_empty() {
         return below("");
@@ -621,49 +728,120 @@ fn rust_complete(code: &str) -> bool {
         )
 }
 
-/// Whether the Rust line starting at byte `first` is an item of a list (a
-/// match arm, a field, an argument, an element): the nearest enclosing
-/// list or block decides.
-fn rust_list_item(tree: Option<&SyntaxTree>, first: usize) -> bool {
-    let Some(tree) = tree else {
-        return false;
-    };
-    let Some(mut node) = tree
-        .tree()
-        .root_node()
-        .descendant_for_byte_range(first, first)
-    else {
-        return false;
-    };
+/// Whether the line starting at byte `first` is an item of a list (a match
+/// arm, a field, an argument, an element, an object's member): the nearest
+/// enclosing list or block decides.
+fn list_item(language: Language, tree: Option<&SyntaxTree>, first: usize) -> bool {
+    tree.and_then(|tree| container_around(language, tree, first))
+        .is_some_and(|kind| RUST_LISTS.contains(&kind) || WEB_LISTS.contains(&kind))
+}
+
+/// Whether `code`, a statement's head starting at byte `first`, takes a
+/// block body.
+fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code: &str) -> bool {
+    match language {
+        Language::Rust => is_rust_head(code),
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            let in_class =
+                tree.and_then(|t| container_around(language, t, first)) == Some("class_body");
+            is_web_head(code, in_class)
+        }
+        Language::Json | Language::Toml | Language::Markdown => false,
+    }
+}
+
+/// The web languages' block heads: a line starting with one of these (after
+/// a `}` and the qualifiers) takes a body, unless a statement already
+/// follows its condition (`if (a) b()`); in a class body a method's head (a
+/// `(` before any `=`) does too. Nothing abstract or declared does.
+fn is_web_head(code: &str, in_class: bool) -> bool {
+    let closed = code.starts_with('}');
+    let mut code = code.trim_start_matches('}').trim_start();
+    let mut bodiless = false;
     loop {
-        // Only a list or block around the line counts, not one it starts.
-        let around = node.start_byte() < first || node.kind() == "source_file";
-        match node.kind() {
-            "match_block"
-            | "field_declaration_list"
-            | "field_initializer_list"
-            | "enum_variant_list"
-            | "arguments"
-            | "array_expression"
-            | "tuple_expression"
-            | "parameters"
-            | "tuple_pattern"
-            | "struct_pattern"
-            | "use_list"
-            | "token_tree"
-            | "ordered_field_declaration_list"
-                if around =>
-            {
-                return true
+        let word = first_word(code);
+        match word {
+            "export" | "default" | "async" | "static" | "public" | "private" | "protected"
+            | "override" | "readonly" | "get" | "set" => {}
+            "declare" | "abstract" => bodiless = true,
+            _ => break,
+        }
+        code = code[word.len()..].trim_start();
+    }
+    let word = first_word(code);
+    let rest = code[word.len()..].trim_start();
+    match word {
+        // A do-while's `} while (x)` ends `;`.
+        "while" if closed => false,
+        "if" | "for" | "while" | "switch" | "catch" => {
+            let rest = rest.strip_prefix("await").map_or(rest, str::trim_start);
+            after_parens(rest).is_none_or(|after| after.trim().is_empty())
+        }
+        "else" => rest.is_empty() || is_web_head(rest, false),
+        "do" | "try" | "finally" => rest.is_empty(),
+        "function" | "class" | "interface" | "enum" | "namespace" => !bodiless,
+        _ if !in_class || bodiless => false,
+        _ => match (code.find('('), code.find('=')) {
+            (Some(paren), Some(eq)) => paren < eq,
+            (Some(_), None) => true,
+            _ => false,
+        },
+    }
+}
+
+/// The leading word of `code` (empty when it starts with another char).
+fn first_word(code: &str) -> &str {
+    let end = code
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(code.len());
+    &code[..end]
+}
+
+/// What follows the parenthesised group `code` starts with (`None`: it does
+/// not start with one, or the group is not closed on the line).
+fn after_parens(code: &str) -> Option<&str> {
+    if !code.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, c) in code.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&code[i + 1..]);
+                }
             }
-            "block" | "source_file" | "declaration_list" if around => return false,
             _ => {}
         }
-        match node.parent() {
-            Some(parent) => node = parent,
-            None => return false,
-        }
     }
+    None
+}
+
+/// A web line that needs no terminator: one ending a statement, a block or
+/// a list item, a decorator, or one that goes on below (an operator, an
+/// arrow).
+fn web_complete(code: &str) -> bool {
+    if code.starts_with('@') {
+        return true;
+    }
+    if ends_with_any(code, &["++", "--"]) {
+        return false;
+    }
+    ends_with_any(
+        code,
+        &[
+            ";", ",", "}", "{", "=", "=>", "+", "-", "*", "/", "%", "&", "|", ".", ":", "^", "?",
+        ],
+    )
+}
+
+/// The last word of `code`.
+fn last_word(code: &str) -> &str {
+    code.rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .next()
+        .unwrap_or("")
 }
 
 /// A line's brackets and strings as far as the line shows them.
@@ -711,7 +889,7 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             code_end = i;
             break;
         }
-        if language == Language::Rust && rest.starts_with("/*") {
+        if (language == Language::Rust || is_web(language)) && rest.starts_with("/*") {
             match rest[2..].find("*/") {
                 Some(e) => {
                     i += 2 + e + 2;
@@ -755,6 +933,12 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 }
             }
             (Language::Toml, b'\'') => Some((1, "'", false)),
+            (Language::JavaScript | Language::TypeScript | Language::Tsx, b'\'') => {
+                Some((1, "'", true))
+            }
+            (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {
+                Some((1, "`", true))
+            }
             (_, b'"') => Some((1, "\"", true)),
             _ => None,
         };
@@ -1030,6 +1214,11 @@ mod tests {
     /// (as the editor plans them), applied from the last; `None`'s carets
     /// stay where they were.
     fn run_all(language: Language, text: &str) -> String {
+        run_with(language, text, "    ")
+    }
+
+    /// [`run_all`] with `unit` as one level of indentation.
+    fn run_with(language: Language, text: &str, unit: &str) -> String {
         let mut carets = Vec::new();
         let mut plain = String::new();
         for (i, part) in text.split('|').enumerate() {
@@ -1042,7 +1231,7 @@ mod tests {
         let mut edits: Vec<(Range<usize>, String)> = carets
             .iter()
             .map(
-                |&at| match complete_statement(language, &plain, tree.as_ref(), at, "    ") {
+                |&at| match complete_statement(language, &plain, tree.as_ref(), at, unit) {
                     Some(e) => (
                         e.range,
                         format!("{}|{}", &e.text[..e.caret], &e.text[e.caret..]),
@@ -1183,5 +1372,187 @@ mod tests {
         // code still lets the code be finished.
         assert_eq!(rust("    let s = \"ab|\n"), "    let s = \"ab\";|\n");
         assert_eq!(rust("    let x = 1 // on|e\n"), "    let x = 1;| // one\n");
+    }
+
+    /// The web tests are written with a two-space unit.
+    fn js(text: &str) -> String {
+        run_with(Language::JavaScript, text, "  ")
+    }
+
+    fn ts(text: &str) -> String {
+        run_with(Language::TypeScript, text, "  ")
+    }
+
+    fn tsx(text: &str) -> String {
+        run_with(Language::Tsx, text, "  ")
+    }
+
+    #[test]
+    fn web_statements_take_a_semicolon() {
+        assert_eq!(
+            js("function f() {\n  const x = 1|\n}\n"),
+            "function f() {\n  const x = 1;|\n}\n"
+        );
+        assert_eq!(js("fo|o(1)\n"), "foo(1);|\n");
+        assert_eq!(js("let x = 1 // one|\n"), "let x = 1;| // one\n");
+        assert_eq!(js("i++|\n"), "i++;|\n");
+        assert_eq!(js("return|\n"), "return;|\n");
+        assert_eq!(js("import a from \"a\"|\n"), "import a from \"a\";|\n");
+        for l in [Language::TypeScript, Language::Tsx] {
+            assert_eq!(
+                run_with(l, "let a: Array<string>|\n", "  "),
+                "let a: Array<string>;|\n"
+            );
+        }
+    }
+
+    #[test]
+    fn web_brackets_and_strings_are_closed() {
+        assert_eq!(js("foo(bar(1, 'x|\n"), "foo(bar(1, 'x'));|\n");
+        assert_eq!(js("const s = `a ${b}|\n"), "const s = `a ${b}`;|\n");
+        assert_eq!(js("const v = [1, 2|\n"), "const v = [1, 2];|\n");
+        assert_eq!(js("const o = { a: 1|\n"), "const o = { a: 1 };|\n");
+        assert_eq!(js("f(\")\", ')'|\n"), "f(\")\", ')');|\n");
+        assert_eq!(js("f(/* ( */ 1|\n"), "f(/* ( */ 1);|\n");
+    }
+
+    #[test]
+    fn web_block_heads_get_a_body() {
+        let body = |head: &str| js(&format!("function f() {{\n  {head}|\n}}\n"));
+        for (head, done) in [
+            ("if (x > 1", "if (x > 1)"),
+            ("} else if (y", "} else if (y)"),
+            ("} else", "} else"),
+            ("for (let i = 0; i < n; i++", "for (let i = 0; i < n; i++)"),
+            ("for await (const x of xs", "for await (const x of xs)"),
+            ("while (it.next(", "while (it.next())"),
+            ("switch (x", "switch (x)"),
+            ("try", "try"),
+            ("} catch (e", "} catch (e)"),
+            ("} finally", "} finally"),
+            ("do", "do"),
+        ] {
+            assert_eq!(
+                body(head),
+                format!("function f() {{\n  {done} {{\n    |\n  }}\n}}\n"),
+                "{head}"
+            );
+        }
+        assert_eq!(
+            js("export async function g(a, b|\n"),
+            "export async function g(a, b) {\n  |\n}\n"
+        );
+        assert_eq!(js("class A extends B|\n"), "class A extends B {\n  |\n}\n");
+        assert_eq!(
+            ts("export interface Shape|\n"),
+            "export interface Shape {\n  |\n}\n"
+        );
+        assert_eq!(ts("enum E|\n"), "enum E {\n  |\n}\n");
+        // A method in a class body; a field is a statement.
+        assert_eq!(
+            js("class A {\n  foo(a|\n}\n"),
+            "class A {\n  foo(a) {\n    |\n  }\n}\n"
+        );
+        assert_eq!(
+            ts("class A {\n  private x: number = f(1|\n}\n"),
+            "class A {\n  private x: number = f(1);|\n}\n"
+        );
+        // A body that is there already, a do-while's end, a declaration.
+        assert_eq!(js("if (a) b()|\n"), "if (a) b();|\n");
+        assert_eq!(js("} while (x|\n"), "} while (x);|\n");
+        assert_eq!(
+            ts("declare function g(a: string|\n"),
+            "declare function g(a: string);|\n"
+        );
+        assert_eq!(
+            ts("abstract class A {\n  abstract area(): number|\n}\n"),
+            "abstract class A {\n  abstract area(): number;|\n}\n"
+        );
+    }
+
+    #[test]
+    fn web_lines_open_blocks_and_lines_below() {
+        assert_eq!(js("function f() {|\n"), "function f() {\n  |\n}\n");
+        assert_eq!(js("if (x) {|\n}\n"), "if (x) {\n  |\n}\n");
+        assert_eq!(js("let x = 1;|\n"), "let x = 1;\n|\n");
+        assert_eq!(js("  }|\n"), "  }\n  |\n");
+        assert_eq!(js("const f = (a) =>|\n"), "const f = (a) =>\n|\n");
+        assert_eq!(js("let x = a +|\n"), "let x = a +\n|\n");
+        assert_eq!(js("@decorator()|\n"), "@decorator()\n|\n");
+        assert_eq!(
+            js("switch (x) {\n  case 1:|\n}\n"),
+            "switch (x) {\n  case 1:\n  |\n}\n"
+        );
+    }
+
+    #[test]
+    fn web_list_items_take_a_comma() {
+        assert_eq!(
+            js("const o = {\n  a: 1|\n  b: 2,\n};\n"),
+            "const o = {\n  a: 1,|\n  b: 2,\n};\n"
+        );
+        assert_eq!(js("f(\n  g(1|\n);\n"), "f(\n  g(1),|\n);\n");
+        assert_eq!(
+            ts("enum E {\n  A|\n  B,\n}\n"),
+            "enum E {\n  A,|\n  B,\n}\n"
+        );
+        // An interface's members end `;`.
+        assert_eq!(
+            ts("interface I {\n  a: string|\n}\n"),
+            "interface I {\n  a: string;|\n}\n"
+        );
+        assert_eq!(
+            js("import {\n  a|\n} from \"m\";\n"),
+            "import {\n  a,|\n} from \"m\";\n"
+        );
+    }
+
+    #[test]
+    fn a_web_statement_over_several_lines_is_read_whole() {
+        assert_eq!(js("foo(1,\n  2|\n"), "foo(1,\n  2);|\n");
+        assert_eq!(
+            js("const x = foo(\n  1,\n  2|\nconst y = 3;\n"),
+            "const x = foo(\n  1,\n  2,\n);|\nconst y = 3;\n"
+        );
+        assert_eq!(
+            js("const o = {\n  a: 1,\n  b: 2|\n"),
+            "const o = {\n  a: 1,\n  b: 2,\n};|\n"
+        );
+        assert_eq!(
+            js("const x = a\n  .b()\n  .c()|\n"),
+            "const x = a\n  .b()\n  .c();|\n"
+        );
+        assert_eq!(
+            js("function f() {\n  if (a &&\n    b|\n}\n"),
+            "function f() {\n  if (a &&\n    b) {\n    |\n  }\n}\n"
+        );
+        // A block left open above: the line's.
+        assert_eq!(
+            js("function f() {\n  if (x) {\n    g();\n    h()|\n"),
+            "function f() {\n  if (x) {\n    g();\n    h();|\n"
+        );
+        // A `case`'s statement.
+        assert_eq!(
+            js("switch (x) {\n  case 1:\n    foo(1,\n      2|\n}\n"),
+            "switch (x) {\n  case 1:\n    foo(1,\n      2);|\n}\n"
+        );
+    }
+
+    #[test]
+    fn jsx_lines_and_web_strings_are_left_alone() {
+        let jsx = "function f() {\n  return (\n    <div>\n      <p>Don't|\n    </div>\n  );\n}\n";
+        assert_eq!(js(jsx), jsx.replace("Don't|\n", "Don't\n      |\n"));
+        let t = "function f() {\n  return <div>|\n}\n";
+        assert_eq!(tsx(t), t.replace("<div>|\n", "<div>\n  |\n"));
+        // A complete element on its line is a value like another.
+        assert_eq!(tsx("const a = <div />|\n"), "const a = <div />;|\n");
+        for t in [
+            "const s = 'ab|c';\n",
+            "const s = `one\ntw|o`;\n",
+            "/* a\nfoo(1|\n*/\n",
+            "// foo(1|\n",
+        ] {
+            assert_eq!(js(t), t);
+        }
     }
 }

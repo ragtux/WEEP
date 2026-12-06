@@ -130,15 +130,17 @@ fn config_order(names: &[&str], context: Option<usize>, recent: &[usize]) -> Vec
 }
 
 /// Whether WEEP can debug a configuration type (M8): a `cargo` row through
-/// its build, a `command` row's program directly.
+/// its build, a `command` row's program directly. M11: a type whose
+/// language names an adapter (`pack.rs`), and `command`.
 pub fn debuggable(kind: &str) -> bool {
-    matches!(kind, "cargo" | "command")
+    crate::pack::debuggable(kind)
 }
 
 /// Whether the selected row shows the "Debug" button (estimate: rows Fleet
-/// debugs, `cargo` here; batch 11 saw `command` rows with Run alone).
+/// debugs, a language's own type with an adapter, `cargo` here; batch 11
+/// saw `command` rows with Run alone).
 fn debug_button(kind: &str) -> bool {
-    kind == "cargo"
+    crate::pack::debugs_its_language(kind)
 }
 
 /// What a left click on a gutter run icon does (M8, twenty-fourth pass):
@@ -241,8 +243,11 @@ pub fn gutter_run_rows(debug: bool) -> Vec<GutterRunRow> {
 pub fn kind_icon(kind: &str) -> &'static str {
     match kind {
         "command" | "shell" => "weep/console",
-        "cargo" => "weep/file-rust",
-        _ => "expui/run/run",
+        // A language's own type (`cargo`): its files' icon.
+        _ => match crate::pack::file_of_run_type(kind) {
+            Some(file) => crate::assets::file_icon(&file),
+            None => "expui/run/run",
+        },
     }
 }
 
@@ -769,8 +774,10 @@ impl RunPopup {
     fn tui_glyph(kind: &str, theme: &Theme) -> (&'static str, gpui::Hsla) {
         match kind {
             "command" | "shell" => ("$", theme.text_secondary),
-            "cargo" => skin::file_glyph("a.rs", theme),
-            _ => ("▶", theme.text_positive),
+            _ => match crate::pack::file_of_run_type(kind) {
+                Some(file) => skin::file_glyph(&file, theme),
+                None => ("▶", theme.text_positive),
+            },
         }
     }
 

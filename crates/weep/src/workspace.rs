@@ -279,12 +279,14 @@ struct Chooser {
     selected: usize,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The tools offered in this workspace (`Workspace::offered_tools`).
+    tools: Vec<Tool>,
 }
 
 impl Chooser {
     fn matches(&self) -> Vec<Tool> {
         let q = self.query.to_lowercase();
-        Tool::ALL
+        self.tools
             .iter()
             .copied()
             .filter(|t| q.is_empty() || t.label().to_lowercase().contains(&q))
@@ -815,6 +817,9 @@ pub struct Workspace {
     tests: tests::TestsState,
     cargo: cargo::CargoState,
     manifest: manifest::ManifestState,
+    /// M11: the languages the workspace holds a file of (`pack.rs`), from
+    /// the file index.
+    present: crate::pack::Present,
     /// M10: the toolchains of the languages present, the choice, the list.
     toolchains: toolchains::ToolchainsState,
     /// M10: the Snapshots and Gallery tools' views (`workspace/snapshots.rs`).
@@ -893,6 +898,8 @@ impl Workspace {
         // M9: the Rust tools' views (`rust_tools.rs`); what they ask (a file
         // opened, a menu) lands where the debugger tools' does.
         let rust_tools = crate::rust_tools::RustTools::new(root.clone(), window, cx);
+        // M11: the languages of the root's own files, until the index is built.
+        let present = crate::pack::Present::at(&root, &[]);
         cx.subscribe_in(&rust_tools.tests, window, Self::on_debug_view_event)
             .detach();
         cx.subscribe_in(&rust_tools.hierarchy, window, Self::on_debug_view_event)
@@ -992,6 +999,7 @@ impl Workspace {
             tests: Default::default(),
             cargo: Default::default(),
             manifest: Default::default(),
+            present,
             toolchains: Default::default(),
             history,
             window: window.window_handle(),
@@ -2465,6 +2473,7 @@ impl Workspace {
             selected: 0,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            tools: self.offered_tools(),
         };
         chooser.focus_handle.focus(window, cx);
         self.chooser = Some(chooser);
@@ -2476,6 +2485,19 @@ impl Workspace {
             self.focus_editor_now(window, cx);
             cx.notify();
         }
+    }
+
+    /// The tools the `+` chooser and Goto's Tools list: every one, but for
+    /// a tool that stands on a rung of the language ladder no language in
+    /// the workspace has (M11, rule 4 of admission: no Tests, Coverage or
+    /// build tool's tool before a file of a language with a test runner or
+    /// a build tool is here).
+    pub(in crate::workspace) fn offered_tools(&self) -> Vec<Tool> {
+        Tool::ALL
+            .iter()
+            .copied()
+            .filter(|t| self.present.offers(*t))
+            .collect()
     }
 
     fn choose_tool(&mut self, side: Side, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {

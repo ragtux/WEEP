@@ -187,6 +187,42 @@ pub fn server(id: &str) -> Option<&'static Server> {
     SERVERS.iter().find(|s| s.id == id)
 }
 
+/// The language a `.fleet/run.json` row of this `"type"` is of
+/// ([`Language::run_types`]). `None` for a type that is no language's
+/// (`command`).
+pub fn of_run_type(kind: &str) -> Option<&'static Language> {
+    LANGUAGES.iter().find(|l| l.run_types.contains(&kind))
+}
+
+/// The language whose build tool reads the file at `path` as its manifest
+/// ([`Language::manifests`]).
+pub fn of_manifest(path: &Path) -> Option<&'static Language> {
+    LANGUAGES
+        .iter()
+        .find(|l| l.build_tool.is_some() && l.is_manifest(path))
+}
+
+/// The languages present in a workspace that holds the files at `paths`
+/// (relative or not), in the table's order: those with a file of theirs
+/// or a manifest of their build tool among them. Rule 4 of admission:
+/// nothing of a language shows before.
+pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Language> {
+    let mut seen = vec![false; LANGUAGES.len()];
+    for path in paths {
+        let path = Path::new(path);
+        for (ix, l) in LANGUAGES.iter().enumerate() {
+            if !seen[ix] && (l.owns(path) || l.is_manifest(path)) {
+                seen[ix] = true;
+            }
+        }
+    }
+    LANGUAGES
+        .iter()
+        .zip(seen)
+        .filter_map(|(l, seen)| seen.then_some(l))
+        .collect()
+}
+
 impl Language {
     /// Whether a workspace file at `path` (relative or not) is in this
     /// language: what makes the language present (rule 4 of admission).
@@ -348,6 +384,46 @@ mod tests {
         let ra = server("rust-analyzer").unwrap();
         assert_eq!(ra.settings, "rust-analyzer");
         assert!(ra.rust_analyzer);
+    }
+
+    #[test]
+    fn a_run_type_and_a_manifest_name_their_language() {
+        assert_eq!(of_run_type("cargo").map(|l| l.id), Some("rust"));
+        // Fleet's `command` rows are no language's, nor is an unknown type.
+        assert_eq!(of_run_type("command"), None);
+        assert_eq!(of_run_type("gradle"), None);
+        let manifest = |p: &str| of_manifest(Path::new(p)).map(|l| l.id);
+        assert_eq!(manifest("/w/Cargo.toml"), Some("rust"));
+        assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));
+        assert_eq!(manifest("/w/Cargo.lock"), None);
+        assert_eq!(manifest("/w/package.json"), None);
+        // No run type is two languages'.
+        let mut seen = std::collections::HashSet::new();
+        for l in LANGUAGES {
+            for t in l.run_types {
+                assert!(seen.insert(*t), "{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_language_is_present_with_a_file_or_a_manifest_of_it() {
+        let ids = |paths: &[&str]| -> Vec<&str> {
+            present(paths.iter().copied())
+                .iter()
+                .map(|l| l.id)
+                .collect()
+        };
+        assert_eq!(ids(&[]), [] as [&str; 0]);
+        assert_eq!(ids(&["README.md", "notes.txt"]), ["markdown"]);
+        // The table's order, each once.
+        assert_eq!(
+            ids(&["web/app.ts", "src/main.rs", "src/lib.rs", "Cargo.toml"]),
+            ["rust", "toml", "typescript"]
+        );
+        // A manifest alone makes its build tool's language present.
+        assert_eq!(ids(&["Cargo.toml"]), ["rust", "toml"]);
+        assert_eq!(ids(&["package.json"]), ["json"]);
     }
 
     #[test]

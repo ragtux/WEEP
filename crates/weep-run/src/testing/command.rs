@@ -33,7 +33,7 @@
 
 use super::event::{BinaryKind, Parser, BINARY_MARKER, DOC_MARKER};
 use super::tree::{doc_file, FailedTest};
-use crate::config::Command;
+use crate::config::{Command, RunConfig};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -420,6 +420,25 @@ impl TestPlan {
         )
     }
 
+    /// Whether a run of this plan can be followed by one of its failed
+    /// tests alone ([`TestPlan::rerun_failed`]): not a bench's.
+    pub fn reruns_failed(&self) -> bool {
+        self.tool != Tool::Bench
+    }
+
+    /// The same run in another form, with what to tell, when this one's
+    /// results could not be read as `tree` has them: libtest's text where
+    /// the test binaries refused the JSON flags
+    /// ([`super::TestTree::json_refused`]).
+    pub fn fallback(&self, tree: &super::TestTree) -> Option<(TestPlan, &'static str)> {
+        (tree.json_refused() && self.reporting == Reporting::Json).then(|| {
+            (
+                self.human(),
+                "The test binaries refused libtest's JSON flags; running again in the text format.",
+            )
+        })
+    }
+
     /// The run that names this plan's tests without running them
     /// (`--list`), each with its place in the source. Only cargo's tests
     /// with a helper have one.
@@ -689,6 +708,130 @@ impl TestPlan {
     }
 }
 
+/// A test runner, by the name the language table gives it
+/// (`weep_lang::Language::test_runner`): what the Tests tool asks of one,
+/// whatever the language. The plan it makes ([`TestPlan`]) says what to
+/// start, reads the run's lines as [`super::TestEvent`]s for the
+/// [`super::TestTree`], and makes the rerun of the failed tests.
+#[derive(Clone, Copy, Debug)]
+pub struct Runner {
+    /// The table's name for it.
+    pub id: &'static str,
+    /// Whether a configuration's resolved command runs tests in a way the
+    /// Tests tool follows.
+    pub is_test: fn(&Command) -> bool,
+    /// The command the tool runs for a configuration's own: the tests'
+    /// output left to the tool, and the variant `weep.tests.runner` names
+    /// (the setting's value, if any) where the runner has it and it can
+    /// run the command.
+    pub prepare: fn(&Command, Option<&str>) -> Command,
+    /// What the machine offers a run, asked once a window at the first
+    /// one: WEEP's cache folder, the program WEEP itself is, and the
+    /// command about to run. May start a process.
+    pub setup: fn(Option<&Path>, Option<&Path>, &Command) -> Setup,
+    /// The plan for a prepared command; `None` when it runs no tests.
+    pub plan: fn(&Command, &Setup) -> Option<TestPlan>,
+    /// The configuration that debugs one test of the run whose own
+    /// command is the given one; `None` where nothing is left to launch.
+    pub debug_one: fn(&Command, &FailedTest) -> Option<RunConfig>,
+}
+
+/// Every test runner WEEP knows.
+pub fn runners() -> &'static [Runner] {
+    static RUNNERS: [Runner; 1] = [LIBTEST];
+    &RUNNERS
+}
+
+/// The runner with this name.
+pub fn runner(id: &str) -> Option<&'static Runner> {
+    runners().iter().find(|r| r.id == id)
+}
+
+/// Rust's: `cargo test`, `cargo bench` and `cargo nextest run`, read as
+/// libtest's JSON or text, or nextest's JSON.
+pub const LIBTEST: Runner = Runner {
+    id: "libtest",
+    is_test,
+    prepare,
+    setup,
+    plan: TestPlan::new,
+    debug_one,
+};
+
+/// `command` with the tests' output captured: without `--nocapture` among
+/// the test binary's arguments. rust-analyzer ends every runnable of a
+/// source file's run icon in it, and with it libtest hands a failed test's
+/// panic to the console instead of the test: the output pane would say "No
+/// output" and the assert would have no comparison. The Tests tool shows
+/// each test's output itself (`--show-output`), so nothing is lost.
+pub fn captured(command: &Command) -> Command {
+    let mut command = command.clone();
+    if let Some(separator) = command.args.iter().position(|a| a == "--") {
+        let mut tail = command.args.split_off(separator + 1);
+        tail.retain(|a| a != "--nocapture" && a != "--no-capture");
+        if tail.is_empty() {
+            // Nothing left for the test binary: no bare `--`.
+            command.args.pop();
+        }
+        command.args.extend(tail);
+    }
+    command
+}
+
+/// [`Runner::prepare`]: [`captured`], and under `weep.tests.runner` =
+/// `nextest` its nextest form where nextest can run it ([`to_nextest`]).
+fn prepare(command: &Command, variant: Option<&str>) -> Command {
+    let command = captured(command);
+    match variant {
+        Some("nextest") => to_nextest(&command).unwrap_or(command),
+        _ => command,
+    }
+}
+
+/// [`Runner::setup`]: the helper, written into the cache folder where a
+/// shell runs the script, else WEEP itself ([`helper_main`]), and the
+/// host's triple for its runner.
+fn setup(cache: Option<&Path>, own: Option<&Path>, command: &Command) -> Setup {
+    let helper = if cfg!(unix) {
+        cache.and_then(|dir| install_helper(dir).ok())
+    } else {
+        // No shell script there: WEEP answers as the helper itself.
+        own.map(Path::to_path_buf)
+    };
+    // The triple is only for the helper's runner.
+    let triple = helper.as_ref().and_then(|_| host_triple(command));
+    Setup { helper, triple }
+}
+
+/// [`Runner::debug_one`]: `cargo test` narrowed to the test's package,
+/// target and exact name, which the debugger builds and launches. `None`
+/// where no executable is left to launch (a doctest) or the run is not
+/// cargo's own tests.
+fn debug_one(origin: &Command, test: &FailedTest) -> Option<RunConfig> {
+    if matches!(test.kind, BinaryKind::Doc | BinaryKind::Unknown) || test.package.is_none() {
+        return None;
+    }
+    let plan = TestPlan::new(origin, &Default::default())?;
+    if plan.tool != Tool::Test {
+        return None;
+    }
+    let one = plan.rerun_failed(std::slice::from_ref(test))?.source;
+    Some(RunConfig {
+        name: format!("test {}", test.name),
+        kind: "cargo".into(),
+        program: None,
+        args: Vec::new(),
+        cargo_args: one.args,
+        working_dir: Some(one.cwd.to_string_lossy().into_owned()),
+        environment: one.env.into_iter().collect(),
+        environment_file: None,
+        depends_on: Vec::new(),
+        allow_parallel_run: false,
+        rest: Default::default(),
+        line: None,
+    })
+}
+
 /// The host's target triple, from `rustc -vV` run as `command` would run
 /// cargo (its directory and environment). Starts a process: ask once.
 pub fn host_triple(command: &Command) -> Option<String> {
@@ -922,6 +1065,94 @@ mod tests {
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn a_runner_is_found_by_the_tables_name() {
+        assert_eq!(runner("libtest").map(|r| r.id), Some("libtest"));
+        assert!(runner("jest").is_none());
+        let libtest = runner("libtest").unwrap();
+        assert!((libtest.is_test)(&cargo(&["test", "-p", "x"])));
+        assert!(!(libtest.is_test)(&cargo(&["build"])));
+        let plan = (libtest.plan)(&cargo(&["test"]), &Setup::default()).unwrap();
+        assert_eq!(plan.tool, Tool::Test);
+        assert!((libtest.plan)(&cargo(&["run"]), &Setup::default()).is_none());
+        // Every name is one runner's.
+        for r in runners() {
+            assert_eq!(runner(r.id).map(|x| x.id), Some(r.id));
+        }
+    }
+
+    #[test]
+    fn a_run_icons_tests_are_captured() {
+        // rust-analyzer's runnable of a test module.
+        let ra = cargo(&[
+            "test",
+            "--package",
+            "good",
+            "--lib",
+            "--",
+            "tests",
+            "--nocapture",
+        ]);
+        assert_eq!(
+            captured(&ra).args,
+            ["test", "--package", "good", "--lib", "--", "tests"]
+        );
+        // Of a whole target: nothing is left after `--`.
+        let all = cargo(&["test", "--package", "good", "--lib", "--", "--nocapture"]);
+        assert_eq!(captured(&all).args, ["test", "--package", "good", "--lib"]);
+        // Other arguments stay, and a line without the flag as it is.
+        let exact = cargo(&[
+            "test",
+            "--",
+            "tests::adds",
+            "--exact",
+            "--no-capture",
+            "--skip",
+            "slow",
+        ]);
+        assert_eq!(
+            captured(&exact).args,
+            ["test", "--", "tests::adds", "--exact", "--skip", "slow"]
+        );
+        let plain = cargo(&["test", "--nocapture-is-not-cargo's"]);
+        assert_eq!(captured(&plain).args, plain.args);
+    }
+
+    #[test]
+    fn the_runner_setting_turns_a_cargo_test_into_nextests() {
+        let test = cargo(&["test", "-p", "x"]);
+        assert_eq!(prepare(&test, None), test);
+        assert_eq!(prepare(&test, Some("cargo")), test);
+        assert_eq!(
+            prepare(&test, Some("nextest")).args,
+            ["nextest", "run", "-p", "x"]
+        );
+        // nextest runs no doctests: those stay cargo's.
+        let doc = cargo(&["test", "--doc"]);
+        assert_eq!(prepare(&doc, Some("nextest")), doc);
+        // Either way the output is the tool's.
+        let loud = cargo(&["test", "--", "--nocapture"]);
+        assert_eq!(prepare(&loud, None).args, ["test"]);
+    }
+
+    #[test]
+    fn the_text_form_is_the_fallback_of_refused_json() {
+        let setup = Setup {
+            helper: Some(PathBuf::from("/h/weep-test-helper")),
+            triple: Some("x86_64-unknown-linux-gnu".into()),
+        };
+        let plan = TestPlan::new(&cargo(&["test"]), &setup).unwrap();
+        assert_eq!(plan.reporting, Reporting::Json);
+        let mut tree = crate::testing::TestTree::new();
+        assert!(plan.fallback(&tree).is_none());
+        tree.begin_run(crate::testing::Rerun::All);
+        tree.apply(&crate::testing::TestEvent::JsonRefused);
+        let (text, _) = plan.fallback(&tree).unwrap();
+        assert_eq!(text, plan.human());
+        // The text form has none.
+        assert!(text.fallback(&tree).is_none());
     }
 
     fn cargo(args: &[&str]) -> Command {

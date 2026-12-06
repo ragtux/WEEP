@@ -101,6 +101,18 @@ pub fn debugs_its_target(args: &[String]) -> bool {
     DebugBuild::from_cargo(&command).is_ok_and(|b| b.selector.names_one(b.target))
 }
 
+/// From a row's resolved command, the build a debug session starts with.
+pub type BuildOf = fn(&Command) -> Result<DebugBuild, String>;
+
+/// The build a debug session starts with, for the rows of a build tool by
+/// the name the language table gives it (`weep_lang::Language::build_tool`):
+/// from a row's resolved command, the build whose executable is launched.
+/// `None` for a build tool whose rows are launched as they are. cargo's is
+/// the only one.
+pub fn debug_build(build_tool: &str) -> Option<BuildOf> {
+    (build_tool == "cargo").then_some(DebugBuild::from_cargo)
+}
+
 impl DebugBuild {
     /// The build for a row whose resolved command is `cargo <cargo_args>`
     /// (`command` carries the row's directory and environment).

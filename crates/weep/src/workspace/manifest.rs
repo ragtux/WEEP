@@ -28,6 +28,11 @@
 //! findings its problems (`Document::set_inlay_hints`, `set_diagnostics`,
 //! with the parser's errors kept beside them), so both skins show them as
 //! they show a server's; completion is the editor's popup.
+//!
+//! M11: which files are manifests with help is the language table's to
+//! say (`pack::manifest_help`: a row's `manifests` and `build_tool`, the
+//! help found by the build tool's name in `weep_crates::help`). What the
+//! help works out is asked of `weep-crates` as before, the only one.
 
 use super::*;
 use crate::document::{DocumentEvent, Problem, Severity};
@@ -79,9 +84,11 @@ struct Watched {
     hints: usize,
 }
 
-/// Whether `path` names a cargo manifest.
+/// Whether `path` names a manifest this lane helps in: one of a build
+/// tool the language table names (`manifests`, `build_tool`) that has
+/// manifest help (`pack::manifest_help`; cargo's `Cargo.toml`).
 pub(super) fn is_manifest(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n == "Cargo.toml")
+    crate::pack::manifest_help(path).is_some()
 }
 
 /// The network a lookup may use: on only while the user turned
@@ -116,11 +123,13 @@ fn cache_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf
     Some(base.join("weep").join("crates-io"))
 }
 
-/// The `Cargo.lock` that covers a manifest: beside it, or in the nearest
-/// folder above (a workspace's).
+/// The lock file that covers a manifest (`Cargo.lock`, as its build
+/// tool's help names it): beside it, or in the nearest folder above (a
+/// workspace's).
 fn lock_for(manifest: &Path) -> Option<Lockfile> {
+    let name = crate::pack::manifest_help(manifest)?.lock_file;
     manifest.ancestors().skip(1).find_map(|dir| {
-        let text = std::fs::read_to_string(dir.join("Cargo.lock")).ok()?;
+        let text = std::fs::read_to_string(dir.join(name)).ok()?;
         Some(Lockfile::parse(&text))
     })
 }

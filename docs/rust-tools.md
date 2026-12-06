@@ -186,7 +186,10 @@ tool opens as Fleet's empty tool, every action is answered by a stub in its lane
   empty tool in it), `ToolEvent` (the debugger tools' `DebugViewEvent`: open a file at a
   line, show a menu; the workspace already answers it) and `RustTools` (the set a workspace
   keeps, `Workspace::rust_tools`). A tool has one view; a second tab of it shows the same
-  view, as the debugger tools do. There is no `new-tool` action for them.
+  view, as the debugger tools do. There is no `new-tool` action for them. Since M11 the
+  tools find their test runner, build tool, manifest help and adapter through `pack.rs`
+  (a language row's names looked up in `weep-run`, `weep-cargo`, `weep-crates` and
+  `weep-dap`), which also says where Tests, Coverage and Cargo are offered (rule 4).
 - **22 actions** (`actions.rs`, the `rust` block) with their ids and titles in `keymap.rs`.
   None has a chord in the bundled keymap. See `docs/weep-ids.md`.
 - **Settings** (`weep-settings`): `weep_cargo_registry_lookups`,

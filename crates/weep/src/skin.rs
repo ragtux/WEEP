@@ -588,15 +588,21 @@ pub fn guides(
 /// A file's mark in the tui skin: one glyph, coloured by kind, in place of
 /// the icon.
 pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
-    let lower = name.to_ascii_lowercase();
-    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    match ext {
-        "rs" => ("◆", theme.icon_yellow),
-        "toml" => ("≡", theme.icon_blue),
-        "json" | "jsonc" | "json5" => ("{", theme.icon_green),
-        "md" | "markdown" => ("¶", theme.text_secondary),
-        "lock" => ("■", theme.text_tertiary),
-        _ => ("·", theme.text_tertiary),
+    match crate::assets::file_language(name) {
+        Some("rust") => ("◆", theme.icon_yellow),
+        Some("toml") => ("≡", theme.icon_blue),
+        Some("json" | "jsonc") => ("{", theme.icon_green),
+        Some("markdown") => ("¶", theme.text_secondary),
+        // Fleet's yellow "JS" and blue "TS" tiles, its React atom for both
+        // JSX and TSX.
+        Some("javascript") => ("▲", theme.icon_yellow),
+        Some("typescript") => ("▲", theme.icon_blue),
+        Some("javascriptreact" | "typescriptreact") => ("⊛", theme.icon_blue),
+        _ => match crate::assets::extension(name).as_str() {
+            "json5" => ("{", theme.icon_green),
+            "lock" => ("■", theme.text_tertiary),
+            _ => ("·", theme.text_tertiary),
+        },
     }
 }
 

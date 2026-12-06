@@ -37,6 +37,13 @@
 //!   changed since the build is refused, with a notification.
 //!
 //! Nothing here starts cargo for a build unasked (decision 5).
+//!
+//! M11: which build tool the workspace has is the language table's to say
+//! (`pack.rs`): the language with one of its manifests at the root names
+//! it, and its packages are read, its manifests' saves watched and its
+//! coverage run through what `weep_cargo::build_tool` gives for that name.
+//! What comes back is cargo's own shape (`weep_cargo::metadata::Workspace`,
+//! the features), which this file and `cargo_tool.rs` draw as before.
 
 use super::*;
 use crate::annotations::{CoverageStore, Covered, FileCoverage, LineCoverage};
@@ -78,6 +85,10 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::coverage_clear))
         .on_action(cx.listener(Workspace::run_apply_fix))
 }
+
+/// What the Coverage tool says where no language in the workspace has a
+/// build tool that runs tests under coverage (WEEP's own words, estimate).
+const NO_BUILD_TOOL: &str = "Nothing in this workspace runs tests under coverage.";
 
 const FEATURES_KEY: &str = "rust-analyzer.cargo.features";
 const NO_DEFAULT_KEY: &str = "rust-analyzer.cargo.noDefaultFeatures";
@@ -134,13 +145,7 @@ pub(super) fn workspace_writes(
 /// (`type: cargo`), read through serde so fields `weep-run` adds keep
 /// their defaults.
 pub(super) fn run_config(run: &TargetRun) -> RunConfig {
-    let value = serde_json::json!({
-        "name": run.name,
-        "type": "cargo",
-        "cargoArgs": run.cargo_args,
-        "workingDir": run.working_dir.display().to_string(),
-    });
-    serde_json::from_value(value).expect("a cargo run configuration")
+    serde_json::from_value(run.row()).expect("a target's run configuration")
 }
 
 /// A coverage report as the store keeps it: absolute paths, 0-based
@@ -172,17 +177,24 @@ pub(super) fn store_files(report: &cov::Report) -> BTreeMap<PathBuf, FileCoverag
         .collect()
 }
 
-/// What a coverage run of a configuration's `cargoArgs` passes after
-/// `cargo test`, or of the whole workspace.
-pub(super) fn coverage_args(candidates: &[RunConfig]) -> (String, Vec<String>) {
+/// What a coverage run by `tool` passes on from the first of `candidates`
+/// that is a test configuration of the tool's (a row of its language's
+/// type; cargo: what follows `cargo test`), else what covers the whole
+/// workspace. With what the run is called.
+pub(super) fn coverage_args(
+    tool: &weep_cargo::BuildTool,
+    candidates: &[RunConfig],
+) -> (String, Vec<String>) {
     for c in candidates {
-        if c.kind == "cargo" {
-            if let Some(args) = cov::test_args(&c.cargo_args) {
+        let its = crate::pack::build_tool_of_run_type(&c.kind).is_some_and(|t| t.id == tool.id);
+        if its {
+            if let Some(args) = (tool.coverage_args)(&c.cargo_args) {
                 return (format!("'{}'", c.name), args);
             }
         }
     }
-    ("cargo test --workspace".into(), vec!["--workspace".into()])
+    let (what, args) = tool.coverage_all;
+    (what.into(), args.iter().map(|a| a.to_string()).collect())
 }
 
 /// An error's text for a view that keeps `&'static str` (the empty tool's
@@ -204,17 +216,19 @@ impl Workspace {
         self.load_cargo_metadata(cx);
     }
 
-    /// Subscribes to the saves of each open `Cargo.toml` not watched yet.
+    /// Subscribes to the saves of each open manifest (`Cargo.toml`) not
+    /// watched yet.
     fn watch_manifests(&mut self, cx: &mut Context<Self>) {
         let new: Vec<Entity<Document>> = self
             .documents
             .iter()
             .filter(|d| !self.cargo.manifests.contains(&d.entity_id()))
             .filter(|d| {
+                // A build tool's manifest, whichever language's.
                 d.read(cx)
                     .path
                     .as_ref()
-                    .is_some_and(|p| p.file_name().is_some_and(|n| n == "Cargo.toml"))
+                    .is_some_and(|p| weep_lang::of_manifest(p).is_some())
             })
             .cloned()
             .collect();
@@ -229,24 +243,22 @@ impl Workspace {
         }
     }
 
-    /// Reads the workspace's packages again (a workspace without a
-    /// `Cargo.toml` at its root has none).
+    /// Reads the workspace's packages again (a workspace without a build
+    /// tool's manifest at its root, a `Cargo.toml`, has none).
     fn load_cargo_metadata(&mut self, cx: &mut Context<Self>) {
-        if !self.root.join("Cargo.toml").is_file() {
+        let Some((_, tool)) = crate::pack::build_tool_at(&self.root) else {
             self.cargo.model.status = CargoStatus::NoManifest;
             self.cargo.model.workspace = None;
             self.push_cargo_model(cx);
             return;
-        }
+        };
         self.cargo.loading += 1;
         let number = self.cargo.loading;
         self.cargo.model.status = CargoStatus::Loading;
         self.push_cargo_model(cx);
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { metadata::load_blocking(&root) })
-                .await;
+            let result = cx.background_spawn(async move { (tool.load)(&root) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.cargo.loading == number {
                     this.cargo_metadata_loaded(result, cx);
@@ -467,7 +479,13 @@ impl Workspace {
             .into_iter()
             .chain(self.run_icons.last_run.clone())
             .collect();
-        let (what, args) = coverage_args(&candidates);
+        // The build tool with its manifest at the root, else of a language
+        // the workspace holds a file of (M11).
+        let Some(tool) = self.present.build_tool(&self.root) else {
+            self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
+            return;
+        };
+        let (what, args) = coverage_args(tool, &candidates);
         let (root, target_dir) = match &self.cargo.model.workspace {
             Some(ws) => (ws.root.clone(), ws.target_directory.clone()),
             None => (self.root.clone(), self.root.join("target")),
@@ -476,11 +494,8 @@ impl Workspace {
         self.set_coverage_status(CoverageStatus::Running(what.clone()), cx);
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    // M10: the toolchain chosen for the workspace's rustc and PATH.
-                    let tools = cov::detect(&cov::Lookup::for_dir(&root));
-                    cov::run_blocking(&tools, &root, &target_dir, &args)
-                })
+                // M10: with the toolchain chosen for the workspace.
+                .background_spawn(async move { (tool.coverage)(&root, &target_dir, &args) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.cargo.coverage_running = false;
@@ -731,14 +746,14 @@ mod tests {
         let test = config("test adds", "cargo", &["test", "--lib", "--", "adds"]);
         let shell = config("x", "command", &["test"]);
         assert_eq!(
-            coverage_args(&[run.clone(), shell, test]),
+            coverage_args(&weep_cargo::CARGO, &[run.clone(), shell, test]),
             (
                 "'test adds'".to_string(),
                 vec!["--lib".into(), "--".into(), "adds".into()]
             )
         );
         assert_eq!(
-            coverage_args(&[run]),
+            coverage_args(&weep_cargo::CARGO, &[run]),
             (
                 "cargo test --workspace".to_string(),
                 vec!["--workspace".to_string()]

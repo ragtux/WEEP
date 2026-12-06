@@ -772,12 +772,13 @@ impl RunView {
         let wake = move || {
             let _ = tx.unbounded_send(());
         };
-        // M9: a cargo build prints its JSON messages, for the fixes.
+        // M9: a cargo build prints its JSON messages, for the fixes. M11:
+        // whose rows the step's type is, the language table says.
         let step = &self.steps[self.at];
         let mut command = step.command.clone();
         self.json = false;
-        if step.kind == "cargo" {
-            if let Some(args) = cargo_messages::with_json_messages(&command.args) {
+        if let Some(tool) = crate::pack::build_tool_of_run_type(&step.kind) {
+            if let Some(args) = (tool.with_messages)(&command.args) {
                 command.args = args;
                 self.json = true;
             }

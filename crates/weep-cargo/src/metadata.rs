@@ -409,6 +409,20 @@ pub struct TargetRun {
     pub debug: bool,
 }
 
+impl TargetRun {
+    /// The `.fleet/run.json` row that runs it, as the in-memory
+    /// configuration of a source file's run icons is: `type` cargo,
+    /// `cargoArgs`, `workingDir`.
+    pub fn row(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "type": "cargo",
+            "cargoArgs": self.cargo_args,
+            "workingDir": self.working_dir.display().to_string(),
+        })
+    }
+}
+
 impl Workspace {
     /// What double-clicking a target row runs: a bin or an example runs, a
     /// lib or proc-macro builds, a test target and a bench run theirs; a
