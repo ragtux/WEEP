@@ -361,8 +361,96 @@ fn relative_display(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// One error row of the card under the lightning: the source in bold
+/// ("LSP (rust-analyzer)"), a colon and what it said, as Fleet's rows read.
+#[derive(Clone, Debug, PartialEq)]
+struct CardError {
+    lead: String,
+    text: String,
+    /// The server that did not start (its row's id and root), which "Try
+    /// again" starts once more. A running server's own complaint has none,
+    /// as Fleet's rust-analyzer row has none.
+    retry: Option<(&'static str, PathBuf)>,
+}
+
+impl CardError {
+    /// The row as one line of text, and how many bytes of it are the lead.
+    fn line(&self) -> (String, usize) {
+        let lead = format!("{}:", self.lead);
+        let len = lead.len();
+        (format!("{lead} {}", self.text), len)
+    }
+}
+
+/// How many lines an error row of the card shows before it is cut with an
+/// ellipsis (Fleet cut "Please check your int..." on its second line).
+const CARD_ERROR_LINES: usize = 2;
+
+const SMART_DESCRIPTION: &str =
+    "Analyzes code to provide completion, error detection, fixes, and refactorings";
+const SMART_TROUBLE: &str = "Some of Smart Mode functionality didn't start properly";
+
+/// The card's title and text. With an error the text says so, and the title
+/// stays "Enabling Smart Mode..." while something is still starting (seen
+/// in Fleet 1.48 with a part that failed and rust-analyzer's complaint).
+fn card_words(enabled: bool, starting: bool, errors: bool) -> (&'static str, &'static str) {
+    match (enabled, errors, starting) {
+        (false, _, _) => ("Smart Mode is off", SMART_DESCRIPTION),
+        (true, true, true) => ("Enabling Smart Mode...", SMART_TROUBLE),
+        (true, true, false) => ("Smart Mode is partially on", SMART_TROUBLE),
+        (true, false, true) => ("Enabling Smart Mode...", SMART_DESCRIPTION),
+        (true, false, false) => ("Smart Mode is on", SMART_DESCRIPTION),
+    }
+}
+
 impl Workspace {
     // ---- the lightning -----------------------------------------------------------
+
+    /// Every error the card lists: the running servers' own, then the
+    /// servers that did not start, by name.
+    fn smart_card_errors(&self) -> Vec<CardError> {
+        if !self.smart.enabled {
+            return Vec::new();
+        }
+        let running = self.smart.servers.iter().filter(|s| !s.exited);
+        let mut errors: Vec<CardError> = running
+            .filter_map(|s| {
+                Some(CardError {
+                    lead: format!("LSP ({})", s.client.name()),
+                    text: s.error.clone()?,
+                    retry: None,
+                })
+            })
+            .collect();
+        let mut failed: Vec<_> = self.smart.failed.iter().collect();
+        failed.sort_by(|a, b| a.0.cmp(b.0));
+        errors.extend(failed.into_iter().map(|((id, root), e)| CardError {
+            lead: format!("LSP ({id})"),
+            text: e.clone(),
+            retry: Some((*id, root.clone())),
+        }));
+        errors
+    }
+
+    /// A server is still coming up or reports progress.
+    fn smart_starting(&self) -> bool {
+        let mut running = self.smart.servers.iter().filter(|s| !s.exited);
+        self.smart.enabled && running.any(|s| !s.ready || !s.progress.is_empty())
+    }
+
+    /// "Try again" on a server that did not start: it is forgotten as
+    /// failed and the open documents ask for it once more.
+    fn retry_server(&mut self, id: &'static str, root: &Path, cx: &mut Context<Self>) {
+        self.smart
+            .failed
+            .retain(|(i, r), _| !(*i == id && r == root));
+        let docs = self.documents.clone();
+        for doc in docs {
+            self.smart_document_opened(&doc, cx);
+        }
+        self.smart_refresh_editors(cx);
+        cx.notify();
+    }
 
     /// The button's state and the tooltip's second line.
     pub(super) fn smart_indicator(&self) -> (SmartIndicator, SharedString) {
@@ -445,27 +533,12 @@ impl Workspace {
         if !self.smart.card_open {
             return None;
         }
-        const DESCRIPTION: &str =
-            "Analyzes code to provide completion, error detection, fixes, and refactorings";
-        let (state, detail) = self.smart_indicator();
-        let (title, text) = match state {
-            SmartIndicator::Off => ("Smart Mode is off", DESCRIPTION),
-            SmartIndicator::Starting => ("Enabling Smart Mode...", DESCRIPTION),
-            SmartIndicator::On => ("Smart Mode is on", DESCRIPTION),
-            SmartIndicator::Error => (
-                "Smart Mode is partially on",
-                "Some of Smart Mode functionality didn't start properly",
-            ),
-        };
-        let errors: Vec<SharedString> = if state == SmartIndicator::Error {
-            detail
-                .split('\n')
-                .filter(|l| !l.is_empty())
-                .map(|l| SharedString::from(l.to_string()))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let errors = self.smart_card_errors();
+        let (title, text) = card_words(
+            self.smart.enabled,
+            self.smart_starting(),
+            !errors.is_empty(),
+        );
         let label: SharedString = if self.smart.enabled {
             "Disable".into()
         } else {
@@ -473,6 +546,7 @@ impl Workspace {
         };
         let close = ws.clone();
         let escape = ws.clone();
+        let retry = ws.clone();
         let focus = self.smart.card_focus.clone()?;
         let tui = TuiCard {
             title,
@@ -559,53 +633,91 @@ impl Workspace {
                             .child(div().mt(px(m.smart_card_button_gap)).flex().child(button)),
                     )
                     .when(!errors.is_empty(), |d| {
-                        d.child(div().h(px(1.)).flex_shrink_0().bg(theme.popup_separator))
-                            .child(
-                                div()
-                                    .px(px(m.smart_card_pad_x))
-                                    .py(px(m.smart_card_pad_top))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(m.smart_card_button_gap))
-                                    .children(errors.into_iter().map(|e| {
-                                        div()
-                                            .flex()
-                                            .items_start()
-                                            .gap(px(m.notifications_icon_gap))
-                                            .child(
-                                                div()
-                                                    .size(px(m.icon_size))
-                                                    .flex_shrink_0()
-                                                    .relative()
-                                                    .child(
-                                                        icon(
-                                                            "weep/circle",
-                                                            m.icon_size,
-                                                            theme.icon_red,
-                                                        )
-                                                        .absolute()
-                                                        .left_0()
-                                                        .top_0(),
+                        // The rule keeps the card's padding at both ends, as
+                        // in Fleet's card.
+                        d.child(
+                            div()
+                                .mx(px(m.smart_card_pad_x))
+                                .h(px(1.))
+                                .flex_shrink_0()
+                                .bg(theme.popup_separator),
+                        )
+                        .child(
+                            div()
+                                .px(px(m.smart_card_pad_x))
+                                .py(px(m.smart_card_pad_top))
+                                .flex()
+                                .flex_col()
+                                .gap(px(m.smart_card_button_gap))
+                                .children(errors.into_iter().enumerate().map(|(ix, e)| {
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(m.notifications_icon_gap))
+                                        .child(
+                                            div()
+                                                .size(px(m.icon_size))
+                                                .flex_shrink_0()
+                                                .relative()
+                                                .child(
+                                                    icon(
+                                                        "weep/circle",
+                                                        m.icon_size,
+                                                        theme.icon_red,
                                                     )
-                                                    .child(
-                                                        icon(
-                                                            "weep/exclamation",
-                                                            m.icon_size,
-                                                            theme.problems_error_tag_text,
-                                                        )
-                                                        .absolute()
-                                                        .left_0()
-                                                        .top_0(),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .line_height(px(m.smart_popup_line))
-                                                    .child(e),
-                                            )
-                                    })),
-                            )
+                                                    .absolute()
+                                                    .left_0()
+                                                    .top_0(),
+                                                )
+                                                .child(
+                                                    icon(
+                                                        "weep/exclamation",
+                                                        m.icon_size,
+                                                        theme.problems_error_tag_text,
+                                                    )
+                                                    .absolute()
+                                                    .left_0()
+                                                    .top_0(),
+                                                ),
+                                        )
+                                        .child({
+                                            // The source in bold, two
+                                            // lines at most.
+                                            let (line, lead) = e.line();
+                                            let bold = gpui::HighlightStyle {
+                                                font_weight: Some(FontWeight::SEMIBOLD),
+                                                ..Default::default()
+                                            };
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .line_height(px(m.smart_popup_line))
+                                                .line_clamp(CARD_ERROR_LINES)
+                                                .text_ellipsis()
+                                                .child(
+                                                    gpui::StyledText::new(SharedString::from(line))
+                                                        .with_highlights([(0..lead, bold)]),
+                                                )
+                                        })
+                                        .children(e.retry.clone().map(|(id, root)| {
+                                            let ws = retry.clone();
+                                            div()
+                                                .id(ElementId::Name(
+                                                    format!("smart-card-retry-{ix}").into(),
+                                                ))
+                                                .flex_shrink_0()
+                                                .line_height(px(m.smart_popup_line))
+                                                .text_color(theme.link)
+                                                .cursor_pointer()
+                                                .child("Try again")
+                                                .on_click(move |_, _, cx| {
+                                                    ws.update(cx, |this, cx| {
+                                                        this.retry_server(id, &root, cx)
+                                                    })
+                                                })
+                                        }))
+                                })),
+                        )
                     }),
             )
             .into_any_element(),
@@ -3258,7 +3370,7 @@ impl Workspace {
 struct TuiCard {
     title: &'static str,
     text: &'static str,
-    errors: Vec<SharedString>,
+    errors: Vec<CardError>,
     label: SharedString,
     ws: Entity<Workspace>,
     focus: FocusHandle,
@@ -3273,16 +3385,27 @@ impl TuiCard {
             .clamp(24, all_cols.saturating_sub(2).max(24));
         let inner = cols - 4;
         let text = skin::wrap(self.text, inner);
-        let errors: Vec<String> = self
-            .errors
-            .iter()
-            .flat_map(|e| {
-                skin::wrap(e, inner.saturating_sub(2))
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, l)| format!("{}{l}", if i == 0 { "✗ " } else { "  " }))
-            })
-            .collect();
+        // Each error: its lines under a cross, the source's letters bold,
+        // then "Try again" on a line of its own where it can be.
+        enum Row {
+            Text(bool, String, usize),
+            Retry(&'static str, PathBuf),
+        }
+        let mut errors = Vec::new();
+        for e in &self.errors {
+            let (line, lead) = e.line();
+            let mut bold = line[..lead].chars().count();
+            let lines = skin::wrap(&line, inner.saturating_sub(2));
+            for (i, l) in lines.into_iter().take(CARD_ERROR_LINES).enumerate() {
+                let n = l.chars().count();
+                errors.push(Row::Text(i == 0, l, bold.min(n)));
+                // The space a wrap ate counts as one of the lead's letters.
+                bold = bold.saturating_sub(n + 1);
+            }
+            if let Some((id, root)) = e.retry.clone() {
+                errors.push(Row::Retry(id, root));
+            }
+        }
         let rule = 1 + text.len() + 2;
         let rows = rule
             + 1
@@ -3325,23 +3448,49 @@ impl TuiCard {
                     ),
             )
             .when(!errors.is_empty(), |d| {
-                d.child(div().h(px(cell.h)).flex_shrink_0())
-                    .children(errors.into_iter().map(|e| {
-                        let (mark, rest) =
-                            e.split_at(e.char_indices().nth(2).map_or(e.len(), |(b, _)| b));
-                        div()
+                d.child(div().h(px(cell.h)).flex_shrink_0()).children(
+                    errors.into_iter().enumerate().map(|(ix, row)| {
+                        let line = div()
+                            .id(ElementId::NamedInteger("smart-card-row".into(), ix as u64))
                             .h(px(cell.h))
                             .flex_shrink_0()
                             .flex()
                             .pl(cell.cols(1))
-                            .whitespace_nowrap()
-                            .child(
-                                div()
-                                    .text_color(theme.text_dangerous)
-                                    .child(SharedString::from(mark.to_string())),
-                            )
-                            .child(SharedString::from(rest.to_string()))
-                    }))
+                            .whitespace_nowrap();
+                        match row {
+                            Row::Text(first, text, bold) => {
+                                let at = text.char_indices().nth(bold).map_or(text.len(), |c| c.0);
+                                let (lead, rest) = text.split_at(at);
+                                line.child(div().text_color(theme.text_dangerous).child(if first {
+                                    "✗ "
+                                } else {
+                                    "  "
+                                }))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(SharedString::from(lead.to_string())),
+                                )
+                                .child(SharedString::from(rest.to_string()))
+                            }
+                            Row::Retry(id, root) => {
+                                let ws = self.ws.clone();
+                                line.child("  ").child(
+                                    div()
+                                        .id("smart-card-retry")
+                                        .text_color(theme.link)
+                                        .cursor_pointer()
+                                        .child("Try again")
+                                        .on_click(move |_, _, cx| {
+                                            ws.update(cx, |this, cx| {
+                                                this.retry_server(id, &root, cx)
+                                            })
+                                        }),
+                                )
+                            }
+                        }
+                    }),
+                )
             })
             .into_any_element();
         let close = self.ws.clone();
@@ -3592,6 +3741,43 @@ mod target_tests {
 #[cfg(test)]
 mod request_tests {
     use super::*;
+
+    #[test]
+    fn the_card_keeps_enabling_while_something_starts_beside_an_error() {
+        assert_eq!(card_words(false, true, true).0, "Smart Mode is off");
+        assert_eq!(
+            card_words(true, true, false),
+            ("Enabling Smart Mode...", SMART_DESCRIPTION)
+        );
+        assert_eq!(
+            card_words(true, false, false),
+            ("Smart Mode is on", SMART_DESCRIPTION)
+        );
+        // Fleet's card with a part that failed while the rest came up.
+        assert_eq!(
+            card_words(true, true, true),
+            ("Enabling Smart Mode...", SMART_TROUBLE)
+        );
+        assert_eq!(
+            card_words(true, false, true),
+            ("Smart Mode is partially on", SMART_TROUBLE)
+        );
+    }
+
+    #[test]
+    fn an_error_row_leads_with_its_source() {
+        let row = CardError {
+            lead: "LSP (rust-analyzer)".into(),
+            text: "Failed to run build scripts of some packages.".into(),
+            retry: None,
+        };
+        let (line, lead) = row.line();
+        assert_eq!(&line[..lead], "LSP (rust-analyzer):");
+        assert_eq!(
+            &line[lead..],
+            " Failed to run build scripts of some packages."
+        );
+    }
 
     const A: &str = "file:///w/a.rs";
 
