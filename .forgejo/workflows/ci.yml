@@ -5,7 +5,9 @@
 #
 # The runners: `ubuntu-latest` is a bare Debian container, so the Linux jobs install
 # what they need, rustup included; `windows-latest` is a Windows machine with rustup
-# and Git's bash on it. There is no macOS runner yet.
+# and Git's bash on it; `macos-latest` is a Mac, with rustup or without. The two
+# machines are somebody's own, so their tests get scratch folders for WEEP's
+# configuration, the XDG folders and npm's cache.
 #
 # The command is GitHub's: `cargo test --workspace --locked`, with every crate's tests
 # run even after one fails. Tests that need a tool the runner lacks (a language server,
@@ -109,4 +111,47 @@ jobs:
 
       - name: Test
         shell: bash
+        env:
+          WEEP_CONFIG_DIR: ${{ runner.temp }}/weep-ci/config
+          XDG_CONFIG_HOME: ${{ runner.temp }}/weep-ci/xdg-config
+          XDG_CACHE_HOME: ${{ runner.temp }}/weep-ci/xdg-cache
+          XDG_DATA_HOME: ${{ runner.temp }}/weep-ci/xdg-data
+          npm_config_cache: ${{ runner.temp }}/weep-ci/npm
+        run: cargo test --workspace --locked --no-fail-fast
+
+  macos:
+    name: test, macos-arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The toolchain rust-toolchain.toml asks for
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ci-macos-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-macos-arm64-
+
+      - name: Test
+        shell: bash
+        env:
+          WEEP_CONFIG_DIR: ${{ runner.temp }}/weep-ci/config
+          XDG_CONFIG_HOME: ${{ runner.temp }}/weep-ci/xdg-config
+          XDG_CACHE_HOME: ${{ runner.temp }}/weep-ci/xdg-cache
+          XDG_DATA_HOME: ${{ runner.temp }}/weep-ci/xdg-data
+          npm_config_cache: ${{ runner.temp }}/weep-ci/npm
         run: cargo test --workspace --locked --no-fail-fast

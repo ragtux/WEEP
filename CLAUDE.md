@@ -61,7 +61,7 @@ tools/linux          package.sh (release build, checks, dist/ tar.gz with the .d
 tools/macos          package.sh (release build of both arches, WEEP.app, dist/ zip)
 tools/windows        package.ps1 (release build, checks, dist/ zip)
 .github/workflows    release.yml (a v* tag builds all three and attaches them to the release), ci.yml (every push to a branch and every pull request: rustfmt, then `cargo test --workspace` on all three)
-.forgejo/workflows   ci.yml (the same on Forgejo's own runners, a Debian container and a Windows machine; with this folder there Forgejo leaves .github/workflows alone, so a tag builds no release on it)
+.forgejo/workflows   ci.yml (the same on Forgejo's own runners, a Debian container, a Windows machine and a Mac; with this folder there Forgejo leaves .github/workflows alone, so a tag builds no release on it)
 ```
 
 ## Commands
