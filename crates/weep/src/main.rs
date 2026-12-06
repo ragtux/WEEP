@@ -53,6 +53,7 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod popup;
+mod resize_line; // Fleet's resize highlight in a hovered or dragged gap
 mod run_icons;
 mod run_popup;
 mod run_tool;

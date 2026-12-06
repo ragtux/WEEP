@@ -102,6 +102,9 @@ pub mod metrics {
     /// The margin between the window edge and an island, and between two islands;
     /// the gap is also the splitter's hit zone (batch 2).
     pub const ISLAND_MARGIN: f32 = 8.;
+    /// The resize highlight's line down the middle of a hovered gap: 371-373 in the
+    /// 368-376 gap (Linux, 2026-12-05, "The resize highlight").
+    pub const RESIZE_LINE: f32 = 2.;
     /// The window's right margin: 6 on Windows, where the islands and the
     /// scrollbar end at 1274 in a 1280 window (batches 1 and 3); 8 on macOS,
     /// where Fleet's end at 1272 like its left margin (fifteenth pass), and on
@@ -1710,6 +1713,7 @@ scaled_metrics!(
     title_branch_gap = TITLE_BRANCH_GAP,
     title_branch_icon_gap = TITLE_BRANCH_ICON_GAP,
     island_margin = ISLAND_MARGIN,
+    resize_line = RESIZE_LINE,
     island_margin_right = ISLAND_MARGIN_RIGHT,
     island_radius = ISLAND_RADIUS,
     left_panel_width = LEFT_PANEL_WIDTH,
@@ -2866,6 +2870,12 @@ pub struct Theme {
     pub drag_bg: Hsla,
     pub drag_border: Hsla,
     pub drag_border_highlight: Hsla,
+    // highlight.resize.border.*: the line in a hovered or dragged gap between islands
+    // (`resize_line.rs`). `edge.pressed` is not read: Fleet's pressed line ends in the
+    // hovered edge (`docs/fleet-probe.md`, "The resize highlight").
+    pub resize_center_hovered: Hsla,
+    pub resize_center_pressed: Hsla,
+    pub resize_edge_hovered: Hsla,
     // button.dangerous.*
     pub button_dangerous_bg: Hsla,
     pub button_dangerous_bg_hovered: Hsla,
@@ -3535,6 +3545,15 @@ impl Theme {
             ),
             drag_border: c("dragAndDrop.border.default", Color::rgb(0x2A, 0x7D, 0xEB)),
             drag_border_highlight: c("dragAndDrop.border.highlight", Color::rgb(0x2A, 0x7D, 0xEB)),
+            resize_center_hovered: c(
+                "highlight.resize.border.center.hovered",
+                Color::rgb(0x08, 0x70, 0xE4).with_alpha(0x4D),
+            ),
+            resize_center_pressed: c(
+                "highlight.resize.border.center.pressed",
+                Color::rgb(0x08, 0x70, 0xE4),
+            ),
+            resize_edge_hovered: c("highlight.resize.border.edge.hovered", transparent),
             button_dangerous_bg: c(
                 "button.dangerous.background.default",
                 Color::rgb(0xD7, 0x32, 0x51),

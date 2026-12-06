@@ -5024,3 +5024,23 @@ Not a Fleet measurement: two faults of WEEP's own found on the headless display.
   are those rounded up. The width now counts both, so a plain menu is 2 px wider than before.
   An estimate: Fleet's widest row was not measured, and the row's gap (40) and pads may be what
   should give instead.
+
+## The resize highlight (Linux, 2026-12-05)
+
+Fleet 1.48 on the headless display (`xprobe.py`, scale 2, dark theme, software rendering), the
+pointer warped through XTEST and the gap read straight off the X server at 100 Hz. Batch 2's
+"no hover highlight within 800 ms" was one warp into the gap: Fleet shows nothing until the
+pointer moves again inside it.
+
+| What | Fleet | WEEP |
+| --- | --- | --- |
+| The line | 2 px wide down the middle of the 8 px gap (371-373 in 368-376; 467-469 in the bottom panel's 464-472), for the whole gap's length | `RESIZE_LINE` 2, measured |
+| Its colours | `highlight.resize.border.center.hovered` at the pointer ((8, 40, 75): `AccentTint_30` on the `#090909` window), falling in a straight line of sRGB values to the window's colour at both ends, whatever the pointer's place along it; the pointer moved, the peak moves | the same keys; each side painted in 12 pieces, gpui's two-stop gradient being curved |
+| Pressed | `highlight.resize.border.center.pressed` at the pointer ((8, 112, 228), `Accent_90`), from the button's press on, through the drag (the line goes with the gap) until the release; the ends still reach (9, 9, 9), so `edge.pressed` (`AccentTint_5`, which would be (9, 14, 20)) is not what the line ends in | both states end in `edge.hovered`; `edge.pressed` is not read |
+| The line's ends | the left panel's: 36 (the island's top) to 780, 8 px under the island's bottom (772); the bottom panel's: the editor island's 376 to about 1270 | the splitter's own box (the islands' extent): the 8 px under the island are not drawn |
+| Timing | hidden to hovered about 95 ms, hovered to pressed and back about 130 ms, out about 60 ms, each after about 110 ms in which nothing changed (the renderer's lag, by the press's equal one) | `FADE_MS` 130 for every change, easing out: an estimate |
+
+Not looked at in Fleet: the gap between two editor splits and between a panel's two halves
+(WEEP draws the same line there), and the light themes (their keys differ only in values:
+`edge.hovered` is `Transparent`, where WEEP fades the centre's colour out along the line).
+The tui skin has its own splitter (`docs/tui-skin.md`) and draws none of this.

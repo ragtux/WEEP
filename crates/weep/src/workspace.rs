@@ -4205,10 +4205,17 @@ impl Workspace {
                             side.index() as u64,
                         ))
                         .flex_shrink_0()
+                        .relative()
                         .map(|d| match side {
                             Side::Bottom => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
                             _ => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
                         })
+                        .child(crate::resize_line::resize_line(
+                            ElementId::NamedInteger("half-line".into(), side.index() as u64),
+                            side == Side::Bottom,
+                            theme,
+                            m,
+                        ))
                         .on_drag(drag::HalfDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
                         .into_any_element(),
                 );
@@ -4534,17 +4541,24 @@ impl Workspace {
     }
 
     /// The 8 px gap beside a panel: the splitter (batch 2).
-    fn render_splitter(&self, side: Side, m: &Metrics) -> impl IntoElement {
+    fn render_splitter(&self, side: Side, theme: &Theme, m: &Metrics) -> impl IntoElement {
         div()
             .id(ElementId::NamedInteger(
                 "splitter".into(),
                 side.index() as u64,
             ))
             .flex_shrink_0()
+            .relative()
             .map(|d| match side {
                 Side::Bottom => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
                 _ => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
             })
+            .child(crate::resize_line::resize_line(
+                ElementId::NamedInteger("splitter-line".into(), side.index() as u64),
+                side != Side::Bottom,
+                theme,
+                m,
+            ))
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
 
@@ -5586,10 +5600,17 @@ impl Workspace {
         let gap = div()
             .id(ElementId::NamedInteger("split-gap".into(), key))
             .flex_shrink_0()
+            .relative()
             .map(|d| match axis {
                 Axis::Row => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
                 Axis::Column => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
             })
+            .child(crate::resize_line::resize_line(
+                ElementId::NamedInteger("split-line".into(), key),
+                axis == Axis::Row,
+                theme,
+                m,
+            ))
             .on_drag(drag::SplitDrag { path: path.clone() }, |_, _, _, cx| {
                 cx.new(|_| EmptyView)
             });
@@ -5641,7 +5662,7 @@ impl Workspace {
                     .child(panes),
             )
             .when(bottom, |d| {
-                d.child(self.render_splitter(Side::Bottom, &m))
+                d.child(self.render_splitter(Side::Bottom, &theme, &m))
                     .child(self.render_panel(Side::Bottom, &theme, &m, window, cx))
             });
         let middle = div()
@@ -5650,11 +5671,11 @@ impl Workspace {
             .flex()
             .when(left, |d| {
                 d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
-                    .child(self.render_splitter(Side::Left, &m))
+                    .child(self.render_splitter(Side::Left, &theme, &m))
             })
             .child(centre)
             .when(right, |d| {
-                d.child(self.render_splitter(Side::Right, &m))
+                d.child(self.render_splitter(Side::Right, &theme, &m))
                     .child(self.render_panel(Side::Right, &theme, &m, window, cx))
             });
         div()
