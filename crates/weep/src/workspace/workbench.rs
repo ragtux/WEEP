@@ -65,6 +65,8 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         // on the right, by the Debug tool.
         Tool::Tests | Tool::Memory | Tool::Disassembly => Side::Bottom,
         Tool::CallHierarchy | Tool::Cargo | Tool::Coverage | Tool::ParallelStacks => Side::Right,
+        // Not a tool (an editor tab dropped on a panel); never asked for.
+        Tool::Docked => Side::Bottom,
     }
 }
 
@@ -698,6 +700,16 @@ impl Workspace {
         .detach();
     }
 
+    /// The Changed Files tab when it was dropped on a panel.
+    fn docked_changed_files(&self, cx: &App) -> Option<(EntityId, Entity<DiffView>)> {
+        self.docked.iter().find_map(|(_, tab)| match &tab.view {
+            TabView::Diff(view) if view.read(cx).is_changed_files() => {
+                Some((tab.id(), view.clone()))
+            }
+            _ => None,
+        })
+    }
+
     /// The open Changed Files tab, if any (custom diffs are separate tabs).
     fn changed_files_tab(&self, cx: &App) -> Option<(usize, usize, Entity<DiffView>)> {
         for (p, pane) in self.panes.iter().enumerate() {
@@ -716,6 +728,17 @@ impl Workspace {
     /// `file`'s card open: the Git tool's row, the line-status popup's Diff,
     /// `git/interline-toolbar/show-diff` and `new-diff-tab-tool` all land here.
     pub(super) fn open_changed_files(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        // The tab dropped on a panel is shown there: there is one.
+        if let Some((id, view)) = self.docked_changed_files(cx) {
+            view.update(cx, |v, cx| {
+                v.refresh(cx);
+                if let Some(file) = file {
+                    v.expand(file, cx);
+                }
+            });
+            self.reveal_docked(id, cx);
+            return;
+        }
         if let Some((p, ix, view)) = self.changed_files_tab(cx) {
             self.active_pane = p;
             self.panes[p].active = Some(ix);
@@ -779,7 +802,7 @@ impl Workspace {
     }
 
     /// What a diff tab's view asks of the workspace.
-    fn wire_diff_view(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
+    pub(super) fn wire_diff_view(&mut self, view: &Entity<DiffView>, cx: &mut Context<Self>) {
         let view = view.clone();
         // A conflicted card asks whether the work tree's file has unsaved
         // edits in an editor before it writes over the file.
@@ -883,8 +906,12 @@ impl Workspace {
             if !matches!(event, DocumentEvent::Changed) {
                 return;
             }
-            let Some((_, _, view)) = this.changed_files_tab(cx) else {
-                return;
+            let view = match this.changed_files_tab(cx) {
+                Some((_, _, view)) => view,
+                None => match this.docked_changed_files(cx) {
+                    Some((_, view)) => view,
+                    None => return,
+                },
             };
             let Some(path) = doc.read(cx).path.clone() else {
                 return;
@@ -1950,16 +1977,14 @@ impl Workspace {
         let active_tools: Vec<Tool> = self
             .panels
             .iter()
-            .flat_map(|p| p.tools.iter().map(|t| t.tool))
+            .flat_map(|p| p.all_tools().map(|t| t.tool))
             .collect();
         // Each open file's caret for its preview: the active tab's, then
         // the first tab's in `find_tab`'s order.
         let mut file_carets = HashMap::new();
         let pane = &self.panes[self.active_pane];
         let active_tab = pane.active.and_then(|ix| pane.tabs.get(ix));
-        let tabs = active_tab
-            .into_iter()
-            .chain(self.panes.iter().flat_map(|pane| &pane.tabs));
+        let tabs = active_tab.into_iter().chain(self.every_tab());
         for editor in tabs.filter_map(Tab::editor) {
             let caret = editor.update(cx, |e, cx| Some((e.path(cx)?, e.cursor_position(cx))));
             if let Some((path, caret)) = caret {
@@ -2499,6 +2524,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The Settings tab dropped on a panel is shown there: there is one.
+        let docked = self
+            .docked
+            .iter()
+            .find_map(|(_, tab)| matches!(tab.view, TabView::Settings(_)).then(|| tab.id()));
+        if let Some(id) = docked {
+            if self.reveal_docked(id, cx) {
+                return;
+            }
+        }
         for p in 0..self.panes.len() {
             if let Some(ix) = self.panes[p]
                 .tabs

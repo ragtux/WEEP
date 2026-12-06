@@ -319,8 +319,13 @@ keystroke spelling.
 On Linux `xprobe.py` plays the same scene files on a virtual display ("Linux, headless"
 above): `xdotool` for keys, text and the pointer (XTEST, on the run's own display), `import`
 for shots, the same steps (`key`, `type`, `move`, `click`, `drag`, `hover`, `wheel`,
-`mousedown`, `mouseup`, `wait`, `shot`, `pixel`, `maximize`, `restore`, `weep-settings`), `run`
+`mousedown`, `mouseup`, `keyheld`, `wait`, `shot`, `pixel`, `maximize`, `restore`, `weep-settings`), `run`
 for a scene and `open` / one step / `close` from a shell. The KDE route below was never built.
+A key pressed while `mousedown` holds a button is `keyheld`, never `key`: `key` goes through
+`xdotool key --clearmodifiers`, which counts a held button as a modifier, so it releases the
+button, sends the key and presses the button again. Escape in a drag sent with `key` is a drop
+followed by Escape (found on 2026-12-05: Fleet's "Escape in a tool tab's drag commits the drop"
+was this, not Fleet).
 
 On Windows one script does the window placement and the input, with the
 same step vocabulary the scene files use (`key`, `type`, `move`, `click`,

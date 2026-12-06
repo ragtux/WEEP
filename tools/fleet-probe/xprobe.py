@@ -649,7 +649,8 @@ def xkey(chord):
     return "+".join(out)
 
 
-INPUT_STEPS = ("key", "type", "move", "click", "drag", "hover", "mousedown", "mouseup", "wheel")
+INPUT_STEPS = ("key", "keyheld", "type", "move", "click", "drag", "hover", "mousedown", "mouseup",
+               "wheel")
 
 
 def do(run, step, out_dir=".", prefix="shot"):
@@ -661,6 +662,14 @@ def do(run, step, out_dir=".", prefix="shot"):
         for chord in a:
             for stroke in chord.split():        # `ctrl+k ctrl+s` is two strokes
                 x("xdotool", "key", "--clearmodifiers", xkey(stroke))
+                time.sleep(0.05)
+    elif op == "keyheld":
+        # A key while a `mousedown` holds a button (Escape in a drag). `key` cannot: xdotool's
+        # --clearmodifiers counts held buttons as modifiers, so it releases the button, sends
+        # the key and presses the button again, and the editor sees a drop before the key.
+        for chord in a:
+            for stroke in chord.split():
+                x("xdotool", "key", xkey(stroke))
                 time.sleep(0.05)
     elif op == "type":
         x("xdotool", "type", "--delay", "25", a[0])
@@ -728,7 +737,7 @@ def do(run, step, out_dir=".", prefix="shot"):
         focus(run)
     else:
         die(f"unknown step {step!r}")
-    if op in ("key", "type", "click", "drag", "wheel", "mousedown", "mouseup"):
+    if op in ("key", "keyheld", "type", "click", "drag", "wheel", "mousedown", "mouseup"):
         time.sleep(0.05)
 
 

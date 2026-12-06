@@ -1031,9 +1031,8 @@ impl Workspace {
                 return Some(e.clone());
             }
         }
-        self.panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor()))
+        self.every_tab()
+            .filter_map(|t| t.editor())
             .find(|e| e.read(cx).path(cx).as_deref() == Some(path))
             .cloned()
     }
@@ -1268,9 +1267,8 @@ impl Workspace {
 
     pub(super) fn smart_refresh_editors(&mut self, cx: &mut Context<Self>) {
         let editors: Vec<Entity<EditorView>> = self
-            .panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
+            .every_tab()
+            .filter_map(|t| t.editor().cloned())
             .collect();
         for editor in editors {
             self.smart_editor_created(&editor, cx);

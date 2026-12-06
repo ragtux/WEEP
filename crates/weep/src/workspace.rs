@@ -19,6 +19,7 @@ mod cargo; // M9: the cargo lane
 pub mod closing;
 mod debug;
 mod debug_tools; // M9: the dap lane
+mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod manifest; // M9: the crates lane
@@ -76,7 +77,7 @@ pub enum Side {
 impl Side {
     const ALL: [Side; 3] = [Side::Left, Side::Bottom, Side::Right];
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Side::Left => 0,
             Side::Bottom => 1,
@@ -130,6 +131,10 @@ pub enum Tool {
     Snapshots,
     Terminal,
     Tests,
+    /// Not a tool: an editor tab dropped on a panel, shown there as a
+    /// panel tab (`Workspace::docked`, by the tab's `instance`). Never
+    /// offered by the chooser (it is not in `ALL`).
+    Docked,
 }
 
 impl Tool {
@@ -183,6 +188,8 @@ impl Tool {
             Tool::Snapshots => "Snapshots",
             Tool::Terminal => "Terminal",
             Tool::Tests => "Tests",
+            // Its tab shows the file's name (`tool_tab_label`).
+            Tool::Docked => "Tab",
         }
     }
 
@@ -210,6 +217,7 @@ impl Tool {
             Tool::Snapshots => "weep/snapshot",
             Tool::Terminal => "weep/terminal",
             Tool::Tests => "weep/tests",
+            Tool::Docked => "expui/fileTypes/text",
         }
     }
 }
@@ -228,10 +236,21 @@ impl ToolTab {
     }
 }
 
-struct Panel {
-    open: bool,
-    /// Width (left, right) or height (bottom), logical px at zoom 1.0.
-    size: f32,
+/// A tab row's tabs as last laid out, in the order shown: each tab's index
+/// in the row less the dragged tab (none for the live gap) and its bounds.
+type Slots = Rc<std::cell::RefCell<Vec<(Option<usize>, Bounds<Pixels>)>>>;
+
+/// The ids of splits and of panel halves: one counter, never reused.
+fn next_island_id() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One island of a panel: the whole panel, or one of its two halves
+/// (Fleet's `LeftPanelTop`, `RightPanelBottom`, ...), with its own tab row
+/// and `+`.
+struct Half {
+    id: usize,
     tools: Vec<ToolTab>,
     active: usize,
     focus_handle: FocusHandle,
@@ -242,6 +261,56 @@ struct Panel {
     button_anchor: Rc<Cell<Bounds<Pixels>>>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<Cell<(usize, usize)>>,
+    /// The island and its tab row as last laid out, for a dragged tab.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    slots: Slots,
+}
+
+impl Half {
+    fn new(tools: Vec<ToolTab>, cx: &mut App) -> Half {
+        Half {
+            id: next_island_id(),
+            tools,
+            active: 0,
+            focus_handle: cx.focus_handle(),
+            button_focus: cx.focus_handle(),
+            plus_anchor: Rc::new(Cell::new(Bounds::default())),
+            button_anchor: Rc::new(Cell::new(Bounds::default())),
+            tui_grid: Rc::new(Cell::new((0, 0))),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            slots: Slots::default(),
+        }
+    }
+}
+
+/// A panel: one island, or two halves (top and bottom for the left and
+/// right panels, left and right for the bottom one; never more). What is
+/// asked of the panel without naming a half goes to the current one, the
+/// half last used (`Deref`).
+struct Panel {
+    open: bool,
+    /// Width (left, right) or height (bottom), logical px at zoom 1.0.
+    size: f32,
+    halves: Vec<Half>,
+    current: usize,
+    /// The first half's share when there are two.
+    ratio: f32,
+    /// The panel as last laid out, for the splitter between its halves.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl std::ops::Deref for Panel {
+    type Target = Half;
+    fn deref(&self) -> &Half {
+        &self.halves[self.current.min(self.halves.len() - 1)]
+    }
+}
+
+impl std::ops::DerefMut for Panel {
+    fn deref_mut(&mut self) -> &mut Half {
+        let current = self.current.min(self.halves.len() - 1);
+        &mut self.halves[current]
+    }
 }
 
 impl Panel {
@@ -249,13 +318,49 @@ impl Panel {
         Panel {
             open: layout.open,
             size: layout.size,
-            tools: tools.into_iter().map(ToolTab::single).collect(),
-            active: 0,
-            focus_handle: cx.focus_handle(),
-            button_focus: cx.focus_handle(),
-            plus_anchor: Rc::new(Cell::new(Bounds::default())),
-            button_anchor: Rc::new(Cell::new(Bounds::default())),
-            tui_grid: Rc::new(Cell::new((0, 0))),
+            halves: vec![Half::new(
+                tools.into_iter().map(ToolTab::single).collect(),
+                cx,
+            )],
+            current: 0,
+            ratio: 0.5,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+        }
+    }
+
+    /// The keyboard focus is in one of the panel's islands.
+    fn contains_focused(&self, window: &Window, cx: &App) -> bool {
+        self.halves
+            .iter()
+            .any(|h| h.focus_handle.contains_focused(window, cx))
+    }
+
+    fn all_tools(&self) -> impl Iterator<Item = &ToolTab> {
+        self.halves.iter().flat_map(|h| h.tools.iter())
+    }
+
+    /// Makes the half holding a tab that `matches` the current one, and
+    /// says where in it the tab is.
+    fn seek(&mut self, matches: impl Fn(&ToolTab) -> bool) -> Option<usize> {
+        let (half, ix) = self
+            .halves
+            .iter()
+            .enumerate()
+            .find_map(|(h, half)| Some((h, half.tools.iter().position(&matches)?)))?;
+        self.current = half;
+        Some(ix)
+    }
+
+    fn half_index(&self, id: usize) -> Option<usize> {
+        self.halves.iter().position(|h| h.id == id)
+    }
+
+    /// Drops the half at `ix` of two: the panel is whole again.
+    fn close_half(&mut self, ix: usize) {
+        if self.halves.len() == 2 && ix < 2 {
+            self.halves.remove(ix);
+            self.current = 0;
+            self.ratio = 0.5;
         }
     }
 
@@ -281,6 +386,29 @@ struct Chooser {
     scroll: ScrollHandle,
     /// The tools offered in this workspace (`Workspace::offered_tools`).
     tools: Vec<Tool>,
+}
+
+impl CellRect {
+    fn rect(self) -> crate::tiling::Rect {
+        crate::tiling::Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h as f32)
+    }
+
+    fn of(r: crate::tiling::Rect) -> CellRect {
+        CellRect {
+            x: r.x.round() as usize,
+            y: r.y.round() as usize,
+            w: r.w.round() as usize,
+            h: r.h.round() as usize,
+        }
+    }
+
+    /// The cells' pixels on the grid from `origin`.
+    fn bounds(self, origin: Point<Pixels>, cell: crate::skin::Cell) -> Bounds<Pixels> {
+        Bounds::new(
+            point(origin.x + cell.cols(self.x), origin.y + cell.rows(self.y)),
+            gpui::size(cell.cols(self.w), cell.rows(self.h)),
+        )
+    }
 }
 
 impl Chooser {
@@ -318,7 +446,8 @@ struct TuiGeometry {
     left: Option<CellRect>,
     bottom: Option<CellRect>,
     right: Option<CellRect>,
-    panes: Vec<CellRect>,
+    /// The editor region; the split tree lays the splits in it.
+    centre: CellRect,
     splitters: Vec<(Side, CellRect)>,
     status: Option<CellRect>,
 }
@@ -331,13 +460,7 @@ const TUI_CHOOSER_COLS: usize = 24;
 
 /// Lays the islands on a `cols` x `rows` grid. `panels` are the left,
 /// bottom and right panels' wanted extents in cells, `None` when closed.
-fn tui_geometry(
-    cols: usize,
-    rows: usize,
-    panels: [Option<usize>; 3],
-    panes: usize,
-    status: bool,
-) -> TuiGeometry {
+fn tui_geometry(cols: usize, rows: usize, panels: [Option<usize>; 3], status: bool) -> TuiGeometry {
     let status_rows = usize::from(status && rows > 1);
     let island_rows = rows - status_rows;
     let [left, bottom, right] = panels;
@@ -415,23 +538,12 @@ fn tui_geometry(
             },
         ));
     }
-    let n = panes.max(1);
-    let each = centre_w.saturating_sub(n - 1) / n;
-    let mut x = centre_x;
-    for p in 0..n {
-        let w = if p + 1 == n {
-            (centre_x + centre_w).saturating_sub(x)
-        } else {
-            each
-        };
-        g.panes.push(CellRect {
-            x,
-            y: 0,
-            w,
-            h: pane_rows,
-        });
-        x += w + 1;
-    }
+    g.centre = CellRect {
+        x: centre_x,
+        y: 0,
+        w: centre_w,
+        h: pane_rows,
+    };
     if status_rows > 0 {
         g.status = Some(CellRect {
             x: 0,
@@ -445,12 +557,29 @@ fn tui_geometry(
 
 // ---- editor splits --------------------------------------------------------------
 
-/// What a tab shows: a file in an editor, the Settings tool, or a diff
-/// (the Changed Files tab, `diff/two-files`, `diff/with-clipboard`).
+/// What a tab shows: a file in an editor, the Settings tool, a diff
+/// (the Changed Files tab, `diff/two-files`, `diff/with-clipboard`), or a
+/// panel's tool dropped among the editor's tabs.
 enum TabView {
     Editor(Entity<EditorView>),
     Settings(Entity<SettingsView>),
     Diff(Entity<DiffView>),
+    Tool(HostedTool),
+}
+
+/// A tool as an editor tab: Fleet lets a tool tab be dropped in a split
+/// (History beside main.rs). The tool's view stays the workspace's one;
+/// the tab only names it.
+struct HostedTool {
+    tab: ToolTab,
+    /// The tab's identity among the tabs.
+    key: Entity<EmptyView>,
+    /// The tool's own focus, or this tab's for a tool that takes no keys
+    /// (`own_focus`: the tab's body tracks it then).
+    focus: FocusHandle,
+    own_focus: bool,
+    /// The tool's label, kept current by the workspace's render.
+    title: SharedString,
 }
 
 struct Tab {
@@ -464,7 +593,7 @@ impl Tab {
     fn editor(&self) -> Option<&Entity<EditorView>> {
         match &self.view {
             TabView::Editor(e) => Some(e),
-            TabView::Settings(_) | TabView::Diff(_) => None,
+            TabView::Settings(_) | TabView::Diff(_) | TabView::Tool(_) => None,
         }
     }
 
@@ -473,6 +602,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).focus_handle(cx),
             TabView::Settings(s) => s.read(cx).focus_handle(cx),
             TabView::Diff(d) => d.read(cx).focus_handle(cx),
+            TabView::Tool(t) => t.focus.clone(),
         }
     }
 
@@ -481,6 +611,7 @@ impl Tab {
             TabView::Editor(e) => e.read(cx).title(cx),
             TabView::Settings(_) => "Settings".into(),
             TabView::Diff(d) => d.read(cx).title(),
+            TabView::Tool(t) => t.title.to_string(),
         }
     }
 
@@ -489,7 +620,8 @@ impl Tab {
         match &self.view {
             TabView::Editor(e) => Some(file_icon(&e.read(cx).title(cx))),
             TabView::Settings(_) => Some("expui/general/settings"),
-            TabView::Diff(_) => None,
+            // A tool's tab is its name alone, as in its panel.
+            TabView::Diff(_) | TabView::Tool(_) => None,
         }
     }
 
@@ -499,6 +631,7 @@ impl Tab {
             TabView::Editor(e) => e.entity_id(),
             TabView::Settings(s) => s.entity_id(),
             TabView::Diff(d) => d.entity_id(),
+            TabView::Tool(t) => t.key.entity_id(),
         }
     }
 
@@ -518,6 +651,8 @@ impl Tab {
 }
 
 struct Pane {
+    /// The split's name in the split tree (`Workspace::splits`).
+    id: usize,
     tabs: Vec<Tab>,
     active: Option<usize>,
     scroll: ScrollHandle,
@@ -528,6 +663,9 @@ struct Pane {
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// M10: the selected row of the empty pane's recent files.
     recent_selected: usize,
+    /// The island and its tab row as last laid out, for a dragged tab.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    slots: Slots,
 }
 
 impl Pane {
@@ -541,6 +679,7 @@ impl Pane {
         })
         .detach();
         Pane {
+            id: next_island_id(),
             tabs: Vec::new(),
             active: None,
             scroll: ScrollHandle::new(),
@@ -548,6 +687,8 @@ impl Pane {
             find,
             tui_grid: Rc::new(Cell::new((0, 0))),
             recent_selected: 0,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            slots: Slots::default(),
         }
     }
 
@@ -556,47 +697,99 @@ impl Pane {
     }
 }
 
-/// The value carried while a tab is dragged.
-struct DraggedTab {
-    pane: usize,
-    index: usize,
-}
-
-/// What the pointer drags: the tab inside Fleet's 2 px ring.
+/// What the pointer drags: the tab inside Fleet's 2 px ring; a tool's tab
+/// is its name in the ring. Fleet's ghost is the tab over a blur of what
+/// lies under it (config.json's icon under main.rs's ghost is an orange
+/// smudge); gpui has no backdrop blur, so WEEP's is opaque in the island's
+/// colour: nothing under it shows either. Nothing shows until the press
+/// has become a drag (`shown`).
 struct TabGhost {
     title: SharedString,
     icon: Option<&'static str>,
     dirty: bool,
+    /// A panel's tool tab: the name alone.
+    tool: bool,
+    shown: bool,
+    /// The tab is its row's active one (it is in its own row).
+    selected: bool,
+    /// The pointer is over a filled drop zone, which tints the ghost too.
+    tinted: bool,
+    /// From where gpui puts the view (the pointer less its offset in the
+    /// tab when gpui began the drag) to where Fleet's ghost lies.
+    shift: Point<Pixels>,
 }
 
 impl Render for TabGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        if !self.shown {
+            return div().into_any_element();
+        }
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
-            let (glyph, color) = crate::skin::file_glyph(&self.title, &theme);
+            let (glyph, color) = if self.tool {
+                (TUI_TOOL_GLYPH, theme.text_secondary)
+            } else {
+                crate::skin::file_glyph(&self.title, &theme)
+            };
             return tui_ghost(glyph, color, &self.title, self.dirty, &theme, &m, cx);
         }
-        div()
-            .p(px(0.))
-            .rounded(px(m.editor_tab_radius + m.editor_tab_drag_ring))
-            .border(px(m.editor_tab_drag_ring))
-            .border_color(theme.tab_drag_outline)
-            .font_family(theme.ui_font.clone())
-            .text_size(px(m.ui_font_size))
-            .child(tab_body(
+        // In its own row the tab is the selected one (semibold, white);
+        // out of it another tab is, and the ghost is a plain tab.
+        let text = if self.selected {
+            theme.tab_text_selected
+        } else {
+            theme.tab_text
+        };
+        let fill = if self.tinted {
+            theme.drag_bg
+        } else {
+            gpui::transparent_black()
+        };
+        let body = if self.tool {
+            div()
+                .h(px(m.panel_tab_height))
+                .px(px(m.panel_tab_pad_x))
+                .flex()
+                .items_center()
+                .rounded(px(m.panel_tab_radius))
+                .bg(fill)
+                .text_color(text)
+                .child(crate::tool_tab::label(self.title.clone(), self.selected))
+        } else {
+            tab_body(
                 self.title.clone(),
                 self.icon,
                 self.dirty,
                 false,
-                theme.tab_bg_hovered,
-                theme.tab_text,
+                fill,
+                text,
                 &theme,
                 &m,
-            ))
+            )
+            .when(self.selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+        };
+        div()
+            .child(
+                div()
+                    .absolute()
+                    .left(self.shift.x)
+                    .top(self.shift.y)
+                    .rounded(px(m.editor_tab_radius + m.editor_tab_drag_ring))
+                    .border(px(m.editor_tab_drag_ring))
+                    .border_color(theme.tab_drag_outline)
+                    // Opaque: the row's text does not show through.
+                    .bg(theme.island_background)
+                    .font_family(theme.ui_font.clone())
+                    .text_size(px(m.ui_font_size))
+                    .child(body),
+            )
             .into_any_element()
     }
 }
+
+/// A tool's glyph in the tui skin's editor tabs and ghosts.
+const TUI_TOOL_GLYPH: &str = "▪";
 
 /// What the pointer drags in the tui skin (a tab, the tree's rows): a
 /// one-row box, ` ◆ name ● ` in a frame of `drag_border_highlight`.
@@ -740,8 +933,13 @@ pub struct Workspace {
     git_refreshing: bool,
     git_refresh_again: bool,
     file_tree: Entity<FileTree>,
+    /// The editor splits in reading order (the split tree's leaves in
+    /// order: `sync_panes` keeps it so), and where each lies.
     panes: Vec<Pane>,
     active_pane: usize,
+    splits: crate::tiling::SplitTree,
+    /// The editor region as last laid out, for the splitters and the band.
+    editor_area: Rc<Cell<Bounds<Pixels>>>,
     panels: [Panel; 3],
     /// Paths of closed tabs, most recent last, for `tabs/reopen-closed-tab`.
     closed: Vec<PathBuf>,
@@ -759,8 +957,15 @@ pub struct Workspace {
     clipboard_history: Vec<String>,
     /// Bumped on every edit; an `autoSave` timer saves only when it still matches.
     autosave_generation: u64,
-    /// The tab being dragged, whose slot stays empty until the drop.
-    dragging_tab: Option<(usize, usize)>,
+    /// The tab being dragged, an editor's or a tool's (`workspace/drag.rs`),
+    /// and where the last press on a tab was.
+    drag: Option<drag::DragState>,
+    tab_press: Option<Point<Pixels>>,
+    /// Editor tabs dropped on a panel, by the id their panel tab carries.
+    docked: Vec<(usize, Tab)>,
+    next_docked: usize,
+    /// The docked tab holding the keyboard focus: the active tab then.
+    docked_active: Option<usize>,
     /// M3: the Search tool, the notifications, the popups and their state.
     search_tool: Entity<SearchTool>,
     git_tool: Entity<GitTool>,
@@ -939,6 +1144,7 @@ impl Workspace {
         let history = snapshots::HistoryState::new(cx);
         // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
+        let first_pane = Pane::new(cx);
         let mut this = Workspace {
             branch: git_branch(&root).map(Into::into),
             repo,
@@ -949,8 +1155,10 @@ impl Workspace {
             git_refresh_again: false,
             root,
             file_tree,
-            panes: vec![Pane::new(cx)],
+            splits: crate::tiling::SplitTree::new(first_pane.id),
+            panes: vec![first_pane],
             active_pane: 0,
+            editor_area: Rc::new(Cell::new(Bounds::default())),
             panels,
             closed: Vec::new(),
             documents: Vec::new(),
@@ -960,7 +1168,11 @@ impl Workspace {
             jump_to: None,
             clipboard_history: Vec::new(),
             autosave_generation: 0,
-            dragging_tab: None,
+            drag: None,
+            tab_press: None,
+            docked: Vec::new(),
+            next_docked: 0,
+            docked_active: None,
             search_tool,
             git_tool,
             history_tool,
@@ -1028,6 +1240,7 @@ impl Workspace {
         this.refresh_git(cx);
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
+        this.watch_drag_escape(cx);
         this.watch_inlay_hints(cx);
         // `autoSave: "OnFocus"`: every dirty document is written when the
         // window loses the focus.
@@ -1147,9 +1360,8 @@ impl Workspace {
     /// Drops the documents no tab shows any more (their server hears `didClose`).
     fn prune_documents(&mut self, cx: &App) {
         let shown: Vec<Entity<Document>> = self
-            .panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor()))
+            .every_tab()
+            .filter_map(|t| t.editor())
             .map(|e| e.read(cx).document.clone())
             .collect();
         // A document no tab shows stays while it holds edits: a change
@@ -1280,6 +1492,24 @@ impl Workspace {
     /// current preview) when `preview`, else in a tab of its own. An already
     /// open file is activated instead, and promoted when `preview` is false.
     pub fn open_path(&mut self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
+        // A file whose tab was dropped on a panel is shown there.
+        let docked = self
+            .docked
+            .iter()
+            .find(|(_, tab)| tab.path(cx).as_deref() == Some(path.as_path()))
+            .and_then(|(_, tab)| self.docked_place(tab.id()));
+        if let Some((side, h, ix)) = docked {
+            let panel = self.panel_mut(side);
+            panel.open = true;
+            panel.current = h;
+            panel.active = ix;
+            if let Some(tab) = self.docked_tab(self.panel(side).tools[ix].instance) {
+                let handle = tab.focus_handle(cx);
+                self.focus_later(handle, cx);
+            }
+            cx.notify();
+            return;
+        }
         if let Some((p, ix)) = self.find_tab(&path, cx) {
             self.active_pane = p;
             self.panes[p].active = Some(ix);
@@ -1350,6 +1580,12 @@ impl Workspace {
     }
 
     fn active_editor(&self) -> Option<&Entity<EditorView>> {
+        // An editor tab dropped on a panel is the active one while it has
+        // the keyboard focus.
+        let docked = self.docked_active.and_then(|id| self.docked_tab(id));
+        if let Some(editor) = docked.and_then(Tab::editor) {
+            return Some(editor);
+        }
         self.panes
             .get(self.active_pane)
             .and_then(Pane::active_tab)
@@ -1426,6 +1662,10 @@ impl Workspace {
         if let Some(path) = tab.path(cx) {
             self.closed.push(path);
         }
+        // A tool among the editor's tabs: its shell or run ends with its tab.
+        if let TabView::Tool(hosted) = &tab.view {
+            self.tool_tab_gone(hosted.tab, cx);
+        }
         drop(tab);
         self.prune_documents(cx);
         let pane = &mut self.panes[p];
@@ -1450,11 +1690,35 @@ impl Workspace {
     }
 
     fn remove_pane(&mut self, p: usize) {
-        self.panes.remove(p);
-        self.active_pane = self.active_pane.min(self.panes.len() - 1);
-        if self.active_pane > p || (self.active_pane == p && p == self.panes.len()) {
-            self.active_pane = self.active_pane.saturating_sub(1).min(self.panes.len() - 1);
-        }
+        let pane = self.panes.remove(p);
+        self.splits.remove(pane.id);
+        self.active_pane = active_after_removal(self.active_pane, p, self.panes.len());
+    }
+
+    fn pane_index(&self, id: usize) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
+    }
+
+    /// A new, empty split on `edge`'s side of split `p`, the two taking
+    /// halves of what `p` had. Says where the new one is; the active split
+    /// stays the active one.
+    fn insert_pane(
+        &mut self,
+        p: usize,
+        edge: crate::tiling::Edge,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let pane = Pane::new(cx);
+        let id = pane.id;
+        let active = self.panes[self.active_pane].id;
+        self.splits.split(self.panes[p].id, edge, id);
+        self.panes.push(pane);
+        // The splits lie in the tree's reading order.
+        let order = self.splits.leaves();
+        self.panes
+            .sort_by_key(|pane| order.iter().position(|i| *i == pane.id));
+        self.active_pane = self.pane_index(active).unwrap_or(0);
+        self.pane_index(id).unwrap_or(0)
     }
 
     fn move_tab(
@@ -1513,7 +1777,7 @@ impl Workspace {
     }
 
     fn save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
-        let tabs = self.panes.iter().flat_map(|p| &p.tabs);
+        let tabs = self.every_tab();
         // The active editor first: its carets' rows are not trimmed.
         let editors = self
             .active_editor()
@@ -1621,7 +1885,7 @@ impl Workspace {
         if panel.open && panel.tools.is_empty() {
             // Fleet gives the empty panel's button the keyboard focus (batch 2).
             panel.button_focus.focus(window, cx);
-        } else if !panel.open && panel.focus_handle.contains_focused(window, cx) {
+        } else if !panel.open && panel.contains_focused(window, cx) {
             self.focus_editor_now(window, cx);
         }
         self.save_layout();
@@ -1652,9 +1916,9 @@ impl Workspace {
     }
     /// `hide-active-panel`: the panel holding the keyboard focus closes.
     fn hide_active(&mut self, _: &HideActivePanel, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = Side::ALL.into_iter().find(|s| {
-            self.panel(*s).open && self.panel(*s).focus_handle.contains_focused(window, cx)
-        });
+        let focused = Side::ALL
+            .into_iter()
+            .find(|s| self.panel(*s).open && self.panel(*s).contains_focused(window, cx));
         if let Some(side) = focused {
             self.panel_mut(side).open = false;
             self.focus_editor_now(window, cx);
@@ -2062,6 +2326,19 @@ impl Workspace {
                 }
             }
         }
+        // Its tabs dropped on panels go too.
+        let docked: Vec<EntityId> = self
+            .docked
+            .iter()
+            .filter(|(_, tab)| {
+                tab.path(cx)
+                    .is_some_and(|f| f == path || f.starts_with(path))
+            })
+            .map(|(_, tab)| tab.id())
+            .collect();
+        for id in docked {
+            self.remove_docked(id, cx);
+        }
         self.closed.retain(|c| c != path);
         self.prune_documents(cx);
         self.files_changed(cx);
@@ -2168,17 +2445,17 @@ impl Workspace {
             .active_tab()
             .and_then(Tab::editor)
             .map(|e| e.read(cx).document.clone());
-        let mut pane = Pane::new(cx);
+        let new = self.insert_pane(p, crate::tiling::Edge::Right, cx);
         if let Some(document) = source {
             let editor = self.new_editor(document, cx);
+            let pane = &mut self.panes[new];
             pane.tabs.push(Tab {
                 view: TabView::Editor(editor),
                 preview: false,
             });
             pane.active = Some(0);
         }
-        self.panes.insert(p + 1, pane);
-        self.active_pane = p + 1;
+        self.active_pane = new;
         self.focus_editor_now(window, cx);
         cx.notify();
     }
@@ -2191,6 +2468,7 @@ impl Workspace {
         let p = self.active_pane;
         let target = if p > 0 { p - 1 } else { 1 };
         let pane = self.panes.remove(p);
+        self.splits.remove(pane.id);
         let target = if target > p { target - 1 } else { target };
         let dest = &mut self.panes[target];
         let first = dest.tabs.len();
@@ -2247,6 +2525,100 @@ impl Workspace {
         self.focus_pane(self.panes.len() - 1, window, cx);
     }
 
+    /// `focus-{left,right,top,bottom}-split`: the split beside the active
+    /// one on that side, when there is one.
+    fn focus_split_beside(
+        &mut self,
+        edge: crate::tiling::Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.panes[self.active_pane].id;
+        let beside = self.splits.neighbour(id, edge);
+        if let Some(p) = beside.and_then(|id| self.pane_index(id)) {
+            self.focus_pane(p, window, cx);
+        }
+    }
+
+    /// `move-tab-to-{left,right,top,bottom}-split`: the active tab joins the
+    /// split beside its own on that side; with none there a new one opens
+    /// (estimate, as `move-tab-to-next-split` past the last: Fleet's not
+    /// probed), unless the tab is alone in its split.
+    fn move_tab_beside(
+        &mut self,
+        edge: crate::tiling::Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.active_pane;
+        let Some(ix) = self.panes[p].active else {
+            return;
+        };
+        let beside = self.splits.neighbour(self.panes[p].id, edge);
+        let to = match beside.and_then(|id| self.pane_index(id)) {
+            Some(to) => to,
+            None if self.panes[p].tabs.len() < 2 => return,
+            None => self.insert_pane(p, edge, cx),
+        };
+        let p = self.active_pane;
+        self.move_tab((p, ix), to, None, cx);
+        self.focus_editor_now(window, cx);
+    }
+    fn focus_left_split(
+        &mut self,
+        _: &FocusLeftSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_split_beside(crate::tiling::Edge::Left, window, cx);
+    }
+    fn move_tab_left(
+        &mut self,
+        _: &MoveTabToLeftSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_tab_beside(crate::tiling::Edge::Left, window, cx);
+    }
+    fn focus_right_split(
+        &mut self,
+        _: &FocusRightSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_split_beside(crate::tiling::Edge::Right, window, cx);
+    }
+    fn move_tab_right(
+        &mut self,
+        _: &MoveTabToRightSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_tab_beside(crate::tiling::Edge::Right, window, cx);
+    }
+    fn focus_top_split(&mut self, _: &FocusTopSplit, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_split_beside(crate::tiling::Edge::Top, window, cx);
+    }
+    fn move_tab_top(&mut self, _: &MoveTabToTopSplit, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_tab_beside(crate::tiling::Edge::Top, window, cx);
+    }
+    fn focus_bottom_split(
+        &mut self,
+        _: &FocusBottomSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_split_beside(crate::tiling::Edge::Bottom, window, cx);
+    }
+    fn move_tab_bottom(
+        &mut self,
+        _: &MoveTabToBottomSplit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_tab_beside(crate::tiling::Edge::Bottom, window, cx);
+    }
+
     /// Moves the active tab to another split; past the last split a new one opens.
     fn move_active_tab(&mut self, to: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.active_pane;
@@ -2255,11 +2627,10 @@ impl Workspace {
         };
         let to = match to {
             Some(to) => to,
-            None => {
-                self.panes.insert(p + 1, Pane::new(cx));
-                p + 1
-            }
+            None => self.insert_pane(p, crate::tiling::Edge::Right, cx),
         };
+        // The new split may lie before this one.
+        let p = self.active_pane;
         if to == p {
             return;
         }
@@ -2406,7 +2777,6 @@ impl Workspace {
                 extent(Side::Bottom),
                 extent(Side::Right),
             ],
-            self.panes.len(),
             Self::settings(cx).editor_show_status_bar(),
         )
     }
@@ -2506,16 +2876,17 @@ impl Workspace {
             self.terminal_jump_to_tool(&TerminalJumpToTool, window, cx);
             return;
         }
-        // M8: a debugger tool already open stays in the panel the user put
-        // it in; M9's tools too.
-        let side = match tool {
-            Tool::Debug | Tool::Breakpoints | Tool::DebuggerConsole => self.side_showing(tool),
-            tool if crate::rust_tools::RustTools::has(tool) => self.side_showing(tool),
-            _ => None,
+        // A tool dragged among the editor's tabs is shown there.
+        if let Some((p, ix)) = self.hosted_tool(|t| t.tool == tool) {
+            self.chooser = None;
+            self.activate_tab(p, ix, window, cx);
+            return;
         }
-        .unwrap_or(side);
+        // A tool already open stays in the panel (and the half) the user
+        // put it in: there is one view of each.
+        let side = self.side_showing(tool).unwrap_or(side);
         let panel = self.panel_mut(side);
-        let ix = match panel.tools.iter().position(|t| t.tool == tool) {
+        let ix = match panel.seek(|t| t.tool == tool) {
             Some(ix) => ix,
             None => {
                 panel.tools.push(ToolTab::single(tool));
@@ -2534,7 +2905,7 @@ impl Workspace {
     fn side_showing(&self, tool: Tool) -> Option<Side> {
         self.panels
             .iter()
-            .position(|p| p.tools.iter().any(|t| t.tool == tool))
+            .position(|p| p.all_tools().any(|t| t.tool == tool))
             .map(|ix| Side::ALL[ix])
     }
 
@@ -2612,6 +2983,7 @@ impl Workspace {
         &self,
         p: usize,
         ix: usize,
+        slot: usize,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
@@ -2620,6 +2992,9 @@ impl Workspace {
     ) -> Stateful<Div> {
         let pane = &self.panes[p];
         let tab = &pane.tabs[ix];
+        let tab_id = tab.id();
+        let is_tool = matches!(tab.view, TabView::Tool(_));
+        let slots = pane.slots.clone();
         let selected = pane.active == Some(ix);
         let focused = selected && tab.focus_handle(cx).is_focused(window);
         let title: SharedString = tab.title(cx).into();
@@ -2655,12 +3030,10 @@ impl Workspace {
                 theme.tab_text,
             )
         };
-        let hidden = self.dragging_tab == Some((p, ix));
-        let hovered_bg = theme.tab_bg_hovered;
         let close_hovered = theme.tab_close_icon_hovered;
         let activate = entity.clone();
         let close = entity.clone();
-        let drop = entity.clone();
+        let press = entity.clone();
         let middle = entity.clone();
         let right = entity.clone();
         div()
@@ -2677,8 +3050,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .when(hidden, |d| d.opacity(0.)),
+                    .cursor_pointer(),
                 None => d
                     .h(px(m.editor_tab_height))
                     .pl(px(m.editor_tab_pad_left))
@@ -2693,8 +3065,6 @@ impl Workspace {
                     .text_color(text)
                     // The selected tab's label is semibold (`tool_tab::label`).
                     .cursor_pointer()
-                    // The dragged tab's slot stays, empty, until the drop (batch 3).
-                    .when(hidden, |d| d.opacity(0.))
                     .when(!selected, |d| {
                         d.hover(|s| {
                             s.bg(theme.tab_bg_hovered)
@@ -2702,30 +3072,32 @@ impl Workspace {
                         })
                     }),
             })
-            .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(hovered_bg))
-            .on_drop(move |dragged: &DraggedTab, _, cx| {
-                let (fp, fi) = (dragged.pane, dragged.index);
-                drop.update(cx, |this, cx| {
-                    this.dragging_tab = None;
-                    this.move_tab((fp, fi), p, Some(ix), cx);
-                });
+            .relative()
+            .child(drag::slot_canvas(&slots, slot))
+            // Where the press was: the drag starts 6 px from it.
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                let at = event.position;
+                press.update(cx, |this, _| this.tab_press = Some(at));
             })
-            .on_drag(
-                DraggedTab { pane: p, index: ix },
-                move |dragged, at, _, cx| {
-                    let (dp, di) = (dragged.pane, dragged.index);
-                    entity.update(cx, |this, cx| {
-                        this.dragging_tab = Some((dp, di));
-                        cx.notify();
-                    });
-                    let ghost = cx.new(|_| TabGhost {
-                        title: ghost_title.clone(),
-                        icon: icon_path,
-                        dirty,
-                    });
-                    crate::drag_ghost::snapped(at, ghost, cx)
-                },
-            )
+            .on_drag(drag::TabDrag, move |_, offset, window, cx| {
+                let ghost = cx.new(|_| TabGhost {
+                    title: ghost_title.clone(),
+                    icon: icon_path,
+                    dirty,
+                    tool: is_tool,
+                    shown: false,
+                    selected: true,
+                    tinted: false,
+                    shift: Point::default(),
+                });
+                let at = window.mouse_position();
+                let width = slots.borrow().get(slot).map(|s| s.1.size.width);
+                entity.update(cx, |this, cx| {
+                    let what = drag::Dragged::Tab(tab_id);
+                    this.drag_pressed(what, width, at, ghost.clone(), cx)
+                });
+                crate::drag_ghost::snapped(offset, ghost, cx)
+            })
             .on_click(move |event, window, cx| {
                 activate.update(cx, |this, cx| {
                     if event.click_count() >= 2 {
@@ -2750,6 +3122,7 @@ impl Workspace {
                         TabView::Editor(_) => crate::skin::file_glyph(&title, theme),
                         TabView::Settings(_) => ("≡", theme.text_secondary),
                         TabView::Diff(_) => ("±", theme.text_secondary),
+                        TabView::Tool(_) => (TUI_TOOL_GLYPH, theme.text_secondary),
                     };
                     let cells = |n: usize| px(n as f32 * cell.w);
                     let gap = || div().w(cells(1)).flex_shrink_0();
@@ -2946,12 +3319,23 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let pane = &self.panes[p];
-        let tabs: Vec<_> = (0..pane.tabs.len())
-            .map(|ix| self.render_tab(p, ix, theme, m, window, cx, None))
+        // During a drag the dragged tab has left the row and the gap
+        // lies where it would land.
+        let tabs: Vec<gpui::AnyElement> = self
+            .pane_row(p)
+            .into_iter()
+            .enumerate()
+            .map(|(slot, shown)| match shown {
+                crate::tiling::Slot::Tab { index, .. } => self
+                    .render_tab(p, index, slot, theme, m, window, cx, None)
+                    .into_any_element(),
+                crate::tiling::Slot::Gap => {
+                    self.render_gap(&pane.slots, slot, px(m.editor_tab_height))
+                }
+            })
             .collect();
         let overflow = pane.scroll.max_offset().x > px(0.);
         let offset = pane.scroll.offset().x;
-        let entity = cx.entity();
         let arrow = |which: &'static str, path: &'static str, delta: f32| {
             let scroll = pane.scroll.clone();
             div()
@@ -2969,7 +3353,6 @@ impl Workspace {
                 })
                 .child(icon(path, m.icon_size, theme.text_tertiary))
         };
-        let drop_end = entity.clone();
         div()
             .h(px(m.editor_tab_bar_height))
             .flex_shrink_0()
@@ -2995,22 +3378,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(m.editor_tab_gap))
                     .when(overflow, |d| d.pl(px(m.editor_tab_gap)))
-                    .children(tabs)
-                    .child(
-                        // The empty end of the row: a drop here appends.
-                        div()
-                            .id("tabs-end")
-                            .flex_1()
-                            .min_w(px(m.editor_tab_gap))
-                            .h_full()
-                            .on_drop(move |dragged: &DraggedTab, _, cx| {
-                                let (fp, fi) = (dragged.pane, dragged.index);
-                                drop_end.update(cx, |this, cx| {
-                                    this.dragging_tab = None;
-                                    this.move_tab((fp, fi), p, None, cx);
-                                });
-                            }),
-                    ),
+                    .children(tabs),
             )
             .when(overflow && offset < px(0.), |d| d)
             .when(overflow, |d| {
@@ -3020,6 +3388,57 @@ impl Workspace {
                     -120. * m.zoom,
                 ))
             })
+    }
+
+    /// What a tab shows, in its split or (an editor tab dropped on a
+    /// panel) in a panel, where it has no find bar.
+    fn render_tab_view(
+        &self,
+        tab: &Tab,
+        find: Option<&Entity<FindBar>>,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        match &tab.view {
+            TabView::Editor(editor) => {
+                // The tui skin's find bar is a command line under the
+                // text (its rows end the body); Fleet's lies over the text, which
+                // gains the bar's band above its first line (`Editor::top_inset`).
+                let under = match find {
+                    Some(find) if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
+                        let cell = crate::skin::Cell::current(cx);
+                        cell.rows(find.read(cx).tui_rows())
+                    }
+                    _ => px(0.),
+                };
+                let bar = match find {
+                    Some(find) => find.clone().into_any_element(),
+                    None => div().into_any_element(),
+                };
+                let conflict = editor.read(cx).document.read(cx).conflict;
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.editor_with_preview(editor, bar, under, theme, m, window, cx))
+                    .when(conflict, |d| {
+                        d.child(self.render_banner(editor.clone(), theme, m))
+                    })
+            }
+            TabView::Settings(settings) => {
+                div().flex_1().min_h_0().relative().child(settings.clone())
+            }
+            TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
+            // A tool among the editor's tabs: its own view, as in a panel.
+            TabView::Tool(tool) => div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .when(tool.own_focus, |d| d.track_focus(&tool.focus))
+                .child(self.tool_body(tool.tab, theme, m, window, cx)),
+        }
     }
 
     fn render_pane(
@@ -3032,41 +3451,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let pane = &self.panes[p];
         let body = match pane.active_tab() {
-            Some(tab) => match &tab.view {
-                TabView::Editor(editor) => {
-                    let find = pane.find.read(cx);
-                    // The tui skin's find bar is a command line under the
-                    // text (its rows end the body); Fleet's lies over the text, which
-                    // gains the bar's band above its first line (`Editor::top_inset`).
-                    let under = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
-                        let cell = crate::skin::Cell::current(cx);
-                        cell.rows(find.tui_rows())
-                    } else {
-                        px(0.)
-                    };
-                    let conflict = editor.read(cx).document.read(cx).conflict;
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .child(self.editor_with_preview(
-                            editor,
-                            pane.find.clone().into_any_element(),
-                            under,
-                            theme,
-                            m,
-                            window,
-                            cx,
-                        ))
-                        .when(conflict, |d| {
-                            d.child(self.render_banner(editor.clone(), theme, m))
-                        })
-                }
-                TabView::Settings(settings) => {
-                    div().flex_1().min_h_0().relative().child(settings.clone())
-                }
-                TabView::Diff(diff) => div().flex_1().min_h_0().relative().child(diff.clone()),
-            },
+            Some(tab) => self.render_tab_view(tab, Some(&pane.find), theme, m, window, cx),
             None if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
                 self.render_tui_welcome(p, theme, cx)
             }
@@ -3079,29 +3464,24 @@ impl Workspace {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             let cell = crate::skin::Cell::current(cx);
             let strip: Vec<gpui::AnyElement> = if show_tabs {
-                let drop_end = cx.entity();
                 vec![div()
                     .id(ElementId::NamedInteger("tui-tabs".into(), p as u64))
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&pane.scroll)
                     // Each tab ends in its cell of line, so tabs sit one cell apart.
+                    // The dragged tab has left the strip; the gap is its cells.
                     .children(
-                        (0..pane.tabs.len())
-                            .map(|ix| self.render_tab(p, ix, theme, m, window, cx, Some(cell))),
-                    )
-                    .child(
-                        div()
-                            .id("tabs-end")
-                            .w(px(2. * cell.w))
-                            .h(px(cell.h))
-                            .flex_shrink_0()
-                            .on_drop(move |dragged: &DraggedTab, _, cx| {
-                                let (fp, fi) = (dragged.pane, dragged.index);
-                                drop_end.update(cx, |this, cx| {
-                                    this.dragging_tab = None;
-                                    this.move_tab((fp, fi), p, None, cx);
-                                });
+                        self.pane_row(p)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(slot, shown)| match shown {
+                                crate::tiling::Slot::Tab { index, .. } => self
+                                    .render_tab(p, index, slot, theme, m, window, cx, Some(cell))
+                                    .into_any_element(),
+                                crate::tiling::Slot::Gap => {
+                                    self.render_gap(&pane.slots, slot, px(cell.h))
+                                }
                             }),
                     )
                     .into_any_element()]
@@ -3142,6 +3522,9 @@ impl Workspace {
                             )),
                             ..Default::default()
                         },
+                        Some(TabView::Tool(tool)) => {
+                            self.tool_tui_edges(Some(tool.tab), cell, theme, m, cx)
+                        }
                         None => crate::skin::Edges::default(),
                     },
                     body.size_full().into_any_element(),
@@ -3157,6 +3540,8 @@ impl Workspace {
             .min_w_0()
             .flex()
             .flex_col()
+            .relative()
+            .child(drag::bounds_canvas(&pane.bounds))
             .when(show_tabs, |d| {
                 d.child(self.render_tab_row(p, theme, m, window, cx))
             })
@@ -3164,9 +3549,7 @@ impl Workspace {
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
-                Self::recent_keys(p, d, cx)
-                    .relative()
-                    .child(self.render_empty_pane(p, theme, m, cx))
+                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, cx))
             })
             .into_any_element()
     }
@@ -3179,15 +3562,33 @@ impl Workspace {
     fn render_panel_tabs(
         &self,
         side: Side,
+        h: usize,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let panel = self.panel(side);
+        let panel = &self.panel(side).halves[h];
         let entity = cx.entity();
         let panel_focused = panel.focus_handle.contains_focused(window, cx);
-        let tabs = panel.tools.iter().enumerate().map(|(ix, tab)| {
+        // During a drag the dragged tab has left the row and the gap lies
+        // where it would land, as in the editor's rows.
+        let rows = self.half_row(side, h);
+        let tabs = rows.into_iter().enumerate().map(|(slot, shown)| {
+            let ix = match shown {
+                crate::tiling::Slot::Tab { index, .. } => index,
+                crate::tiling::Slot::Gap => {
+                    return div()
+                        .mr(px(m.panel_tab_margin_right))
+                        .child(self.render_gap(&panel.slots, slot, px(m.panel_tab_height)))
+                        .into_any_element();
+                }
+            };
+            let tab = &panel.tools[ix];
+            let slots = panel.slots.clone();
+            let press = cx.entity();
+            let drag_entity = cx.entity();
+            let dragged = *tab;
             let selected = ix == panel.active;
             // `contains_focused` reads the last rendered frame; a terminal
             // focused as its panel opens is asked directly.
@@ -3201,7 +3602,14 @@ impl Workspace {
             let close_entity = cx.entity();
             let label = self.tool_tab_label(*tab, cx);
             let is_run = tab.tool == Tool::Run;
-            let is_terminal = tab.tool == Tool::Terminal || is_run;
+            // An editor tab dropped here keeps its icon and its close cross.
+            let docked = (tab.tool == Tool::Docked).then(|| self.docked_tab(tab.instance));
+            let docked_icon = docked
+                .flatten()
+                .map(|t| t.icon(cx).unwrap_or(Tool::Docked.icon()));
+            let docked_dirty = docked.flatten().is_some_and(|t| t.is_dirty(cx));
+            let is_terminal = tab.tool == Tool::Terminal || is_run || docked.is_some();
+            let ghost_label = label.clone();
             // The icon, whether it failed, whether it runs (M8, batch 13).
             let run_icon = is_run.then(|| {
                 self.run_view(tab.instance)
@@ -3264,9 +3672,34 @@ impl Workspace {
             let close_hovered = theme.tab_close_icon_hovered;
             div()
                 .id(ElementId::NamedInteger(
-                    format!("panel-tab-{}", side.index()).into(),
+                    format!("panel-tab-{}-{}", side.index(), panel.id).into(),
                     ix as u64,
                 ))
+                .relative()
+                .child(drag::slot_canvas(&slots, slot))
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    let at = event.position;
+                    press.update(cx, |this, _| this.tab_press = Some(at));
+                })
+                .on_drag(drag::TabDrag, move |_, offset, window, cx| {
+                    let ghost = cx.new(|_| TabGhost {
+                        title: ghost_label.clone(),
+                        icon: None,
+                        dirty: docked_dirty,
+                        tool: true,
+                        shown: false,
+                        selected: true,
+                        tinted: false,
+                        shift: Point::default(),
+                    });
+                    let at = window.mouse_position();
+                    let width = slots.borrow().get(slot).map(|s| s.1.size.width);
+                    drag_entity.update(cx, |this, cx| {
+                        let what = drag::Dragged::Tool(dragged);
+                        this.drag_pressed(what, width, at, ghost.clone(), cx)
+                    });
+                    crate::drag_ghost::snapped(offset, ghost, cx)
+                })
                 .h(px(m.panel_tab_height))
                 .pl(px(pad_left))
                 .pr(px(pad_right))
@@ -3295,19 +3728,21 @@ impl Workspace {
                     }
                 })
                 .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.panel_mut(side).active = ix;
-                        this.focus_tool_tab(side, ix, window, cx);
-                        cx.notify();
-                    })
+                    entity.update(cx, |this, cx| this.select_tool_tab(side, h, ix, window, cx))
                 })
                 .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                     let position = event.position;
-                    menu_entity.update(cx, |this, cx| this.panel_tab_menu(side, ix, position, cx));
+                    menu_entity.update(cx, |this, cx| {
+                        this.panel_mut(side).current = h;
+                        this.panel_tab_menu(side, ix, position, cx)
+                    });
                 })
                 .when(is_terminal, |d| {
-                    let (path, failed, running) =
-                        run_icon.unwrap_or((Tool::Terminal.icon(), false, false));
+                    let (path, failed, running) = run_icon.unwrap_or((
+                        docked_icon.unwrap_or(Tool::Terminal.icon()),
+                        false,
+                        false,
+                    ));
                     d.child(
                         div()
                             .size(px(m.icon_size))
@@ -3369,6 +3804,21 @@ impl Workspace {
                 )
                 // Semibold when selected, at the same width either way.
                 .child(crate::tool_tab::label(label, selected))
+                // A docked editor tab with unsaved edits keeps its dot, as
+                // in the editor's row (`tab_body`).
+                .when(docked_dirty, |d| {
+                    d.child(
+                        div()
+                            .w(px(m.editor_tab_dot_box))
+                            .h(px(m.icon_size))
+                            .ml(px(m.editor_tab_close_gap))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(m.editor_tab_dot)).rounded_full().bg(text)),
+                    )
+                })
                 .when(is_terminal, |d| {
                     d.child(
                         div()
@@ -3391,6 +3841,7 @@ impl Workspace {
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 close_entity.update(cx, |this, cx| {
+                                    this.panel_mut(side).current = h;
                                     this.close_tool_tab(side, ix, window, cx)
                                 });
                             })
@@ -3406,6 +3857,7 @@ impl Workspace {
                             ),
                     )
                 })
+                .into_any_element()
         });
         let anchor = panel.plus_anchor.clone();
         let anchor_read = panel.plus_anchor.clone();
@@ -3429,7 +3881,7 @@ impl Workspace {
                 div()
                     .id(ElementId::NamedInteger(
                         "panel-plus".into(),
-                        side.index() as u64,
+                        panel.id as u64,
                     ))
                     .ml(px(m.panel_tab_plus_gap - m.panel_tab_gap))
                     .size(px(m.panel_tab_height))
@@ -3443,7 +3895,10 @@ impl Workspace {
                     .hover(|s| s.bg(theme.ghost_hovered))
                     .on_click(move |_, window, cx| {
                         let bounds = anchor_read.get();
-                        open.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                        open.update(cx, |this, cx| {
+                            this.panel_mut(side).current = h;
+                            this.open_chooser(side, bounds, window, cx)
+                        });
                     })
                     .child(
                         canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
@@ -3458,12 +3913,15 @@ impl Workspace {
     fn render_empty_panel(
         &self,
         side: Side,
+        h: usize,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let panel = self.panel(side);
+        let panel = &self.panel(side).halves[h];
+        let in_halves = self.panel(side).halves.len() == 2;
+        let close_half = cx.entity();
         let button_focused = panel.button_focus.is_focused(window);
         let entity = cx.entity();
         let anchor = panel.button_anchor.clone();
@@ -3471,107 +3929,199 @@ impl Workspace {
         let ring = theme.focus_outline;
         let border_focused = theme.border_focused;
         let outline_width = m.focus_outline;
-        div().size_full().flex().items_center().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .items_start()
-                // The content box is inset 15 % of the island's width on each side.
-                .mx(gpui::relative(EMPTY_PANEL_INSET))
-                .child(icon(side.icon(), m.empty_panel_icon, theme.icon_primary))
-                .child(
-                    div()
-                        .mt(px(m.empty_panel_gap_icon))
-                        .text_size(px(m.empty_panel_title_size))
-                        .line_height(px(m.empty_panel_title_line))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_primary)
-                        .child(side.title()),
-                )
-                .child(
-                    div()
-                        .mt(px(m.empty_panel_gap_title))
-                        .line_height(px(m.empty_panel_text_line))
-                        .text_color(theme.text_secondary)
-                        .child("Open new tool or drag-n-drop tool from other panels"),
-                )
-                .child(
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .relative()
+            // An empty half has a cross at its top-left that closes the
+            // half (Fleet's; its place is an estimate: the row's padding in).
+            .when(in_halves, |d| {
+                d.child(
                     div()
                         .id(ElementId::NamedInteger(
-                            "open-tool".into(),
-                            side.index() as u64,
+                            "close-half".into(),
+                            panel.id as u64,
                         ))
-                        .track_focus(&panel.button_focus)
-                        .mt(px(m.empty_panel_gap_text))
-                        .h(px(m.button_height))
-                        .px(px(m.button_pad_x))
-                        .relative()
+                        .absolute()
+                        .top(px(m.panel_header_pad_top))
+                        .left(px(m.panel_pad_x))
+                        .size(px(m.panel_tab_height))
                         .flex()
                         .items_center()
-                        .gap(px(m.button_icon_gap))
-                        .rounded(px(m.button_radius))
-                        .border_1()
-                        .border_color(theme.button_secondary_border)
-                        .bg(theme.button_secondary_bg)
-                        .text_color(theme.button_secondary_text)
+                        .justify_center()
+                        .rounded(px(m.panel_tab_radius))
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme.button_secondary_bg_hovered))
-                        .active(|s| s.bg(theme.button_secondary_bg_pressed))
-                        .when(button_focused, |d| {
-                            d.border_color(border_focused)
-                                .child(crate::dialog::focus_ring(
-                                    px(1.),
-                                    outline_width,
-                                    m.button_radius,
-                                    ring,
-                                ))
-                        })
+                        .hover(|s| s.bg(theme.ghost_hovered))
                         .on_click(move |_, window, cx| {
-                            let bounds = anchor_read.get();
-                            entity
-                                .update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                            close_half.update(cx, |this, cx| this.close_half(side, h, window, cx));
                         })
-                        .child(
-                            canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
-                                .absolute()
-                                .size_full(),
-                        )
-                        .child("Open Tool")
-                        .child(
-                            div()
-                                .w(px(m.button_chevron_box))
-                                .h(px(m.icon_size))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .overflow_hidden()
-                                .child(icon(
-                                    "expui/general/chevronDown",
-                                    m.icon_size,
-                                    theme.icon_primary,
-                                )),
-                        ),
-                ),
-        )
+                        .child(icon(
+                            "expui/general/closeSmall",
+                            m.icon_size,
+                            theme.icon_secondary,
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    // The content box is inset 15 % of the island's width on each side.
+                    .mx(gpui::relative(EMPTY_PANEL_INSET))
+                    .child(icon(side.icon(), m.empty_panel_icon, theme.icon_primary))
+                    .child(
+                        div()
+                            .mt(px(m.empty_panel_gap_icon))
+                            .text_size(px(m.empty_panel_title_size))
+                            .line_height(px(m.empty_panel_title_line))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .child(side.title()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(m.empty_panel_gap_title))
+                            .line_height(px(m.empty_panel_text_line))
+                            .text_color(theme.text_secondary)
+                            .child("Open new tool or drag-n-drop tool from other panels"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("open-tool".into(), panel.id as u64))
+                            .track_focus(&panel.button_focus)
+                            .mt(px(m.empty_panel_gap_text))
+                            .h(px(m.button_height))
+                            .px(px(m.button_pad_x))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(px(m.button_icon_gap))
+                            .rounded(px(m.button_radius))
+                            .border_1()
+                            .border_color(theme.button_secondary_border)
+                            .bg(theme.button_secondary_bg)
+                            .text_color(theme.button_secondary_text)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+                            .active(|s| s.bg(theme.button_secondary_bg_pressed))
+                            .when(button_focused, |d| {
+                                d.border_color(border_focused)
+                                    .child(crate::dialog::focus_ring(
+                                        px(1.),
+                                        outline_width,
+                                        m.button_radius,
+                                        ring,
+                                    ))
+                            })
+                            .on_click(move |_, window, cx| {
+                                let bounds = anchor_read.get();
+                                entity.update(cx, |this, cx| {
+                                    this.panel_mut(side).current = h;
+                                    this.open_chooser(side, bounds, window, cx)
+                                });
+                            })
+                            .child(
+                                canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
+                                    .absolute()
+                                    .size_full(),
+                            )
+                            .child("Open Tool")
+                            .child(
+                                div()
+                                    .w(px(m.button_chevron_box))
+                                    .h(px(m.icon_size))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .child(icon(
+                                        "expui/general/chevronDown",
+                                        m.icon_size,
+                                        theme.icon_primary,
+                                    )),
+                            ),
+                    ),
+            )
     }
 
-    fn render_panel(
+    /// A tool's view, wherever its tab is: in a panel, or among the
+    /// editor's tabs.
+    fn tool_body(
         &self,
-        side: Side,
+        tab: ToolTab,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let panel = self.panel(side);
+    ) -> gpui::AnyElement {
+        match tab.tool {
+            Tool::Files => self.file_tree.clone().into_any_element(),
+            Tool::Search => self.search_tool.clone().into_any_element(),
+            Tool::Git => self.git_tool.clone().into_any_element(),
+            Tool::History => self.history_tool.clone().into_any_element(),
+            // M10: the history lane.
+            Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
+            Tool::Gallery => self.history.gallery.clone().into_any_element(),
+            Tool::Notifications => self.notifications_view().into_any_element(),
+            Tool::Terminal => match self.terminal_view(tab.instance) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
+            Tool::Run => match self.run_view(tab.instance) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
+            // M8: the debugger tools.
+            Tool::Debug => self.debug_views.debug.clone().into_any_element(),
+            Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
+            Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
+            // An editor tab dropped on a panel: what it showed in its split.
+            Tool::Docked => match self.docked_tab(tab.instance) {
+                Some(tab) => self
+                    .render_tab_view(tab, None, theme, m, window, cx)
+                    .size_full()
+                    .into_any_element(),
+                None => div().size_full().into_any_element(),
+            },
+            // M9's tools (`rust_tools.rs`); the rest show their name.
+            other => self.rust_tools.element(other).unwrap_or_else(|| {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.text_secondary)
+                    .child(other.label())
+                    .into_any_element()
+            }),
+        }
+    }
+
+    /// One island of a panel, the whole panel or a half: its tab row and
+    /// the active tool, or the empty state. `share` is its part of the
+    /// panel in the Fleet skin; the tui skin places it on the window grid.
+    #[allow(clippy::too_many_arguments)]
+    fn render_half(
+        &self,
+        side: Side,
+        h: usize,
+        share: f32,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let panel = &self.panel(side).halves[h];
         let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
         let content: gpui::AnyElement = if panel.tools.is_empty() {
             if tui {
-                self.render_tui_empty_panel(side, theme, m, window, cx)
+                self.render_tui_empty_panel(side, h, theme, m, window, cx)
             } else {
-                self.render_empty_panel(side, theme, m, window, cx)
+                self.render_empty_panel(side, h, theme, m, window, cx)
                     .into_any_element()
             }
         } else {
@@ -3580,47 +4130,15 @@ impl Workspace {
                 .get(panel.active)
                 .copied()
                 .unwrap_or(ToolTab::single(Tool::Files));
-            let body: gpui::AnyElement = match tab.tool {
-                Tool::Files => self.file_tree.clone().into_any_element(),
-                Tool::Search => self.search_tool.clone().into_any_element(),
-                Tool::Git => self.git_tool.clone().into_any_element(),
-                Tool::History => self.history_tool.clone().into_any_element(),
-                // M10: the history lane.
-                Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
-                Tool::Gallery => self.history.gallery.clone().into_any_element(),
-                Tool::Notifications => self.notifications_view().into_any_element(),
-                Tool::Terminal => match self.terminal_view(tab.instance) {
-                    Some(view) => view.clone().into_any_element(),
-                    None => div().size_full().into_any_element(),
-                },
-                Tool::Run => match self.run_view(tab.instance) {
-                    Some(view) => view.clone().into_any_element(),
-                    None => div().size_full().into_any_element(),
-                },
-                // M8: the debugger tools.
-                Tool::Debug => self.debug_views.debug.clone().into_any_element(),
-                Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
-                Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
-                // M9's tools (`rust_tools.rs`); the rest show their name.
-                other => self.rust_tools.element(other).unwrap_or_else(|| {
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme.text_secondary)
-                        .child(other.label())
-                        .into_any_element()
-                }),
-            };
+            let body = self.tool_body(tab, theme, m, window, cx);
             if tui {
-                self.render_tui_panel(side, body, theme, m, window, cx)
+                self.render_tui_panel(side, h, body, theme, m, window, cx)
             } else {
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_panel_tabs(side, theme, m, window, cx))
+                    .child(self.render_panel_tabs(side, h, theme, m, window, cx))
                     .child(div().flex_1().min_h_0().child(body))
                     .into_any_element()
             }
@@ -3630,21 +4148,77 @@ impl Workspace {
             // A press on the frame (its edges, the tab row's line) leaves
             // the focus where it was, as the Fleet skin's tab row does; the
             // tools inside take it themselves.
-            return div().size_full().track_focus(&panel.focus_handle).child(
-                div()
-                    .size_full()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .child(content),
-            );
+            return div()
+                .size_full()
+                .track_focus(&panel.focus_handle)
+                .child(
+                    div()
+                        .size_full()
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .child(content),
+                )
+                .into_any_element();
         }
-        self.island(theme, m)
+        let mut island = self
+            .island(theme, m)
             .track_focus(&panel.focus_handle)
+            .relative()
+            .min_w_0()
+            .min_h_0()
+            .flex_basis(px(0.))
+            .child(drag::bounds_canvas(&panel.bounds))
+            .child(content);
+        island.style().flex_grow = Some(share);
+        island.into_any_element()
+    }
+
+    /// A panel in the Fleet skin: its island, or its two halves with the
+    /// 8 px gap between them, which drags.
+    fn render_panel(
+        &self,
+        side: Side,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let panel = self.panel(side);
+        let shown = self.halves_shown(side);
+        let mut children: Vec<gpui::AnyElement> = Vec::new();
+        for (n, h) in shown.iter().copied().enumerate() {
+            let share = match (shown.len(), n) {
+                (2, 0) => panel.ratio,
+                (2, _) => 1. - panel.ratio,
+                _ => 1.,
+            };
+            if n == 1 {
+                children.push(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "half-splitter".into(),
+                            side.index() as u64,
+                        ))
+                        .flex_shrink_0()
+                        .map(|d| match side {
+                            Side::Bottom => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
+                            _ => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
+                        })
+                        .on_drag(drag::HalfDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
+                        .into_any_element(),
+                );
+            }
+            children.push(self.render_half(side, h, share, theme, m, window, cx));
+        }
+        div()
             .flex_shrink_0()
+            .relative()
+            .flex()
             .map(|d| match side {
                 Side::Bottom => d.h(px(panel.size * m.zoom)).w_full(),
-                _ => d.w(px(panel.size * m.zoom)).h_full(),
+                _ => d.w(px(panel.size * m.zoom)).h_full().flex_col(),
             })
-            .child(content)
+            .child(drag::bounds_canvas(&panel.bounds))
+            .children(children)
     }
 
     /// A panel in the tui skin: a frame round the island's whole cells, the
@@ -3652,9 +4226,11 @@ impl Workspace {
     /// between them), and the tool inside, one cell in from every side and
     /// sized in whole cells. The grid is read back while painting, so a
     /// resize settles one frame later.
+    #[allow(clippy::too_many_arguments)]
     fn render_tui_panel(
         &self,
         side: Side,
+        h: usize,
         body: gpui::AnyElement,
         theme: &Theme,
         m: &Metrics,
@@ -3662,7 +4238,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         use crate::skin::Cell as Grid;
-        let panel = self.panel(side);
+        let panel = &self.panel(side).halves[h];
         let cell = Grid::current(cx);
         let cols = panel.tui_grid.get().0;
         let panel_focused = panel.focus_handle.contains_focused(window, cx);
@@ -3710,13 +4286,32 @@ impl Workspace {
             cols.saturating_sub(5).saturating_sub(2),
         );
         let mut strip: Vec<gpui::AnyElement> = Vec::new();
-        for (ix, tab) in panel.tools.iter().enumerate() {
+        for (slot, row) in self.half_row(side, h).into_iter().enumerate() {
+            let ix = match row {
+                crate::tiling::Slot::Tab { index, .. } => index,
+                // The dragged tab's cells, where it would land.
+                crate::tiling::Slot::Gap => {
+                    strip.push(self.render_gap(&panel.slots, slot, px(cell.h)));
+                    continue;
+                }
+            };
+            let tab = &panel.tools[ix];
             if !shown.contains(&ix) {
                 continue; // no room: it stays behind `+`, as Fleet clips them
             }
+            let slots = panel.slots.clone();
+            let press = cx.entity();
+            let drag_entity = cx.entity();
+            let dragged = *tab;
             let active = ix == panel.active;
             let focused = active && panel_focused;
-            let closable = matches!(tab.tool, Tool::Terminal | Tool::Run);
+            let closable = matches!(tab.tool, Tool::Terminal | Tool::Run | Tool::Docked);
+            // A docked editor tab with unsaved edits shows `●` in its close
+            // cell until hovered, as in the editor's strip.
+            let dirty = tab.tool == Tool::Docked
+                && self
+                    .docked_tab(tab.instance)
+                    .is_some_and(|t| t.is_dirty(cx));
             // A run's tab: ` ▶ name ` while it runs, ` ■ name ` once done
             // (in the danger colour when it failed).
             let run = (tab.tool == Tool::Run)
@@ -3736,26 +4331,52 @@ impl Workspace {
             let select = cx.entity();
             let menu = cx.entity();
             let close = cx.entity();
-            let group: SharedString = format!("tui-panel-tab-{}-{ix}", side.index()).into();
+            let group: SharedString =
+                format!("tui-panel-tab-{}-{}-{ix}", side.index(), panel.id).into();
+            let ghost_name: SharedString = name.clone().into();
             strip.push(
                 div()
                     .id(ElementId::NamedInteger(
-                        format!("tui-panel-tab-{}", side.index()).into(),
+                        format!("tui-panel-tab-{}-{}", side.index(), panel.id).into(),
                         ix as u64,
                     ))
                     .group(group.clone())
                     .flex()
                     .flex_shrink_0()
+                    .relative()
+                    .child(drag::slot_canvas(&slots, slot))
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        let at = event.position;
+                        press.update(cx, |this, _| this.tab_press = Some(at));
+                    })
+                    .on_drag(drag::TabDrag, move |_, offset, window, cx| {
+                        let ghost = cx.new(|_| TabGhost {
+                            title: ghost_name.clone(),
+                            icon: None,
+                            dirty: false,
+                            tool: true,
+                            shown: false,
+                            selected: true,
+                            tinted: false,
+                            shift: Point::default(),
+                        });
+                        let at = window.mouse_position();
+                        let width = slots.borrow().get(slot).map(|s| s.1.size.width);
+                        drag_entity.update(cx, |this, cx| {
+                            let what = drag::Dragged::Tool(dragged);
+                            this.drag_pressed(what, width, at, ghost.clone(), cx)
+                        });
+                        crate::drag_ghost::snapped(offset, ghost, cx)
+                    })
                     .on_click(move |_, window, cx| {
-                        select.update(cx, |this, cx| {
-                            this.panel_mut(side).active = ix;
-                            this.focus_tool_tab(side, ix, window, cx);
-                            cx.notify();
-                        })
+                        select.update(cx, |this, cx| this.select_tool_tab(side, h, ix, window, cx))
                     })
                     .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                         let position = event.position;
-                        menu.update(cx, |this, cx| this.panel_tab_menu(side, ix, position, cx));
+                        menu.update(cx, |this, cx| {
+                            this.panel_mut(side).current = h;
+                            this.panel_tab_menu(side, ix, position, cx)
+                        });
                     })
                     .map(|d| match run {
                         Some((glyph, color)) => d
@@ -3773,6 +4394,19 @@ impl Workspace {
                             .w(px(cell.w))
                             .h(px(cell.h))
                             .flex_shrink_0()
+                            .relative()
+                            .when(dirty, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full()
+                                        .text_color(theme.text_secondary)
+                                        .group_hover(group.clone(), |s| s.invisible())
+                                        .child("●"),
+                                )
+                            })
                             .when(closable, |d| {
                                 d.child(
                                     div()
@@ -3787,6 +4421,7 @@ impl Workspace {
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     close.update(cx, |this, cx| {
+                                        this.panel_mut(side).current = h;
                                         this.close_tool_tab(side, ix, window, cx)
                                     });
                                 })
@@ -3802,12 +4437,15 @@ impl Workspace {
             div()
                 .id(ElementId::NamedInteger(
                     "tui-panel-plus".into(),
-                    side.index() as u64,
+                    panel.id as u64,
                 ))
                 .relative()
                 .on_click(move |_, window, cx| {
                     let bounds = anchor_read.get();
-                    open.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+                    open.update(cx, |this, cx| {
+                        this.panel_mut(side).current = h;
+                        this.open_chooser(side, bounds, window, cx)
+                    });
                 })
                 .child(
                     canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
@@ -3817,9 +4455,32 @@ impl Workspace {
                 .child(label(" + ".into(), false, false))
                 .into_any_element(),
         );
+        let tab = panel.tools.get(panel.active).copied();
+        let edges = self.tool_tui_edges(tab, cell, theme, m, cx);
+        crate::skin::framed_edges(
+            cell,
+            &panel.tui_grid,
+            strip,
+            edges,
+            body,
+            theme,
+            *m,
+            panel_focused,
+        )
+    }
+
+    /// What a tool sets on its island's frame in the tui skin: its lists'
+    /// scroll bar, a terminal's find rule.
+    fn tool_tui_edges(
+        &self,
+        tab: Option<ToolTab>,
+        cell: crate::skin::Cell,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &App,
+    ) -> crate::skin::Edges {
         // A tool's lists set their scroll bars on the frame's right edge,
         // beside their rows, the thumb in whole rows.
-        let tab = panel.tools.get(panel.active).copied();
         let bars = match tab.map(|t| t.tool) {
             Some(Tool::Files) => Some(self.file_tree.read(cx).tui_bars()),
             Some(Tool::Search) => Some(self.search_tool.read(cx).tui_bars()),
@@ -3835,6 +4496,16 @@ impl Workspace {
             Some(Tool::Breakpoints) => Some(self.debug_views.breakpoints.read(cx).tui_bars()),
             Some(Tool::DebuggerConsole) => Some(self.debug_views.console.read(cx).tui_bars()),
             // M9's tools.
+            Some(Tool::Docked) => {
+                // An editor's badge and scroll bar sit on the frame.
+                return match tab
+                    .and_then(|t| self.docked_tab(t.instance))
+                    .and_then(Tab::editor)
+                {
+                    Some(editor) => crate::editor::EditorView::tui_edges(editor, cell, cx),
+                    None => crate::skin::Edges::default(),
+                };
+            }
             Some(other) => self.rust_tools.tui_bars(other, cx),
             None => None,
         };
@@ -3849,21 +4520,11 @@ impl Workspace {
                 .map_or(0, |v| v.read(cx).find_tui_rows(cx)),
             _ => 0,
         };
-        let edges = crate::skin::Edges {
+        crate::skin::Edges {
             right: bars.map(|b| b.edge(cell, theme.scrollbar_thumb, *m)),
             rules_from_bottom: (find_rows > 0).then_some(find_rows).into_iter().collect(),
             ..Default::default()
-        };
-        crate::skin::framed_edges(
-            cell,
-            &panel.tui_grid,
-            strip,
-            edges,
-            body,
-            theme,
-            *m,
-            panel_focused,
-        )
+        }
     }
 
     /// The 8 px gap beside a panel: the splitter (batch 2).
@@ -4081,69 +4742,87 @@ impl Workspace {
             )
         };
         let mut children: Vec<gpui::AnyElement> = vec![measure.into_any_element()];
+        let origin = self.tui_area.get().origin;
         for (side, rect) in [
             (Side::Left, g.left),
             (Side::Bottom, g.bottom),
             (Side::Right, g.right),
         ] {
-            if let Some(r) = rect {
-                let panel = self
-                    .render_panel(side, theme, m, window, cx)
-                    .into_any_element();
-                children.push(island(r, panel).into_any_element());
+            let Some(r) = rect else { continue };
+            // The panel's island, or its two halves a cell apart.
+            let panel = self.panel(side);
+            panel.bounds.set(r.bounds(origin, cell));
+            let shown = self.halves_shown(side);
+            let rects = match shown.len() {
+                2 => crate::tiling::half_rects(side, r.rect(), panel.ratio, 1., true).to_vec(),
+                _ => vec![r.rect()],
+            };
+            for (h, hr) in shown.iter().copied().zip(rects.iter().copied()) {
+                let hr = CellRect::of(hr);
+                self.panel(side).halves[h]
+                    .bounds
+                    .set(hr.bounds(origin, cell));
+                let half = self.render_half(side, h, 1., theme, m, window, cx);
+                children.push(island(hr, half).into_any_element());
+            }
+            if let [a, b] = rects[..] {
+                let gap = match side {
+                    Side::Bottom => crate::tiling::Rect::new(a.right(), a.y, 1., a.h),
+                    _ => crate::tiling::Rect::new(a.x, a.bottom(), a.w, 1.),
+                };
+                let _ = b;
+                children.push(self.render_tui_splitter(
+                    ("tui-half-splitter", side.index() as u64),
+                    side == Side::Bottom,
+                    CellRect::of(gap),
+                    cell,
+                    theme,
+                    m,
+                    move |d| {
+                        d.on_drag(drag::HalfDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
+                    },
+                ));
             }
         }
-        for (p, r) in g.panes.iter().copied().enumerate().take(self.panes.len()) {
+        // The splits as the tree lays them in the centre, a cell apart.
+        let tree = self.splits_shown(cx);
+        self.editor_area.set(g.centre.bounds(origin, cell));
+        for (id, r) in tree.layout(g.centre.rect(), 1., true) {
+            let Some(p) = self.pane_index(id) else {
+                continue;
+            };
+            let r = CellRect::of(r);
+            self.panes[p].bounds.set(r.bounds(origin, cell));
             let pane = self.render_pane(p, theme, m, window, cx).into_any_element();
-            let group: SharedString = format!("tui-pane-{p}").into();
-            let highlight = theme.drag_border_highlight;
-            let mm = *m;
-            let drop = cx.entity();
-            children.push(
-                island(r, pane)
-                    .id(ElementId::NamedInteger("tui-pane".into(), p as u64))
-                    .group(group.clone())
-                    // A tab dropped anywhere on a split joins its tabs.
-                    .on_drop(move |dragged: &DraggedTab, _, cx| {
-                        let (fp, fi) = (dragged.pane, dragged.index);
-                        drop.update(cx, |this, cx| {
-                            this.dragging_tab = None;
-                            this.move_tab((fp, fi), p, None, cx);
-                        });
+            children.push(island(r, pane).into_any_element());
+        }
+        for gap in tree.splitters(g.centre.rect(), 1., true) {
+            let key = gap.path.iter().fold(1u64, |k, t| k * 2 + u64::from(*t));
+            let path = gap.path.clone();
+            children.push(self.render_tui_splitter(
+                ("tui-split-gap", key),
+                gap.axis == crate::tiling::Axis::Row,
+                CellRect::of(gap.rect),
+                cell,
+                theme,
+                m,
+                move |d| {
+                    d.on_drag(drag::SplitDrag { path }, |_, _, _, cx| {
+                        cx.new(|_| EmptyView)
                     })
-                    // The drop target's frame turns `drag_border_highlight`.
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .invisible()
-                            .group_drag_over::<DraggedTab>(group, |s| s.visible())
-                            .child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        crate::skin::paint_frame(
-                                            window,
-                                            bounds.origin,
-                                            cell,
-                                            r.w,
-                                            r.h,
-                                            &[],
-                                            highlight,
-                                            &mm,
-                                        );
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                    )
-                    .into_any_element(),
-            );
+                },
+            ));
         }
         for (side, r) in g.splitters.iter().copied() {
-            children.push(self.render_tui_splitter(side, r, cell, theme, m));
+            children.push(self.render_tui_splitter(
+                ("tui-splitter", side.index() as u64),
+                side != Side::Bottom,
+                r,
+                cell,
+                theme,
+                m,
+                move |d| d.on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView)),
+            ));
         }
         if let Some(r) = g.status {
             let bar = self.render_status_bar(theme, m, Some((cell, r.w)), cx);
@@ -4163,23 +4842,22 @@ impl Workspace {
     /// The gap beside a panel in the tui skin, a column (a row under the
     /// editor) one cell wide: hovered, a double stroke through its centre
     /// in `border_focused`, from the islands' first row to their last.
+    #[allow(clippy::too_many_arguments)]
     fn render_tui_splitter(
         &self,
-        side: Side,
+        key: (&'static str, u64),
+        vertical: bool,
         r: CellRect,
         cell: crate::skin::Cell,
         theme: &Theme,
         m: &Metrics,
+        drag: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     ) -> gpui::AnyElement {
-        let group: SharedString = format!("tui-splitter-{}", side.index()).into();
+        let group: SharedString = format!("{}-{}", key.0, key.1).into();
         let color = theme.border_focused;
         let m = *m;
-        let vertical = side != Side::Bottom;
         div()
-            .id(ElementId::NamedInteger(
-                "tui-splitter".into(),
-                side.index() as u64,
-            ))
+            .id(ElementId::NamedInteger(key.0.into(), key.1))
             .group(group.clone())
             .absolute()
             .left(cell.cols(r.x))
@@ -4193,7 +4871,7 @@ impl Workspace {
                     d.cursor_row_resize()
                 }
             })
-            .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
+            .map(drag)
             .child(
                 div()
                     .size_full()
@@ -4375,12 +5053,14 @@ impl Workspace {
     fn render_tui_empty_panel(
         &self,
         side: Side,
+        h: usize,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let panel = self.panel(side);
+        let panel = &self.panel(side).halves[h];
+        let in_halves = self.panel(side).halves.len() == 2;
         let cell = crate::skin::Cell::current(cx);
         let (cols, rows) = panel.tui_grid.get();
         let inner = cols.saturating_sub(4);
@@ -4402,7 +5082,7 @@ impl Workspace {
         let anchor = panel.button_anchor.clone();
         let anchor_read = panel.button_anchor.clone();
         let button = crate::skin::button(
-            ElementId::NamedInteger("open-tool".into(), side.index() as u64),
+            ElementId::NamedInteger("open-tool".into(), panel.id as u64),
             "Open Tool ▾",
             false,
             theme,
@@ -4416,7 +5096,10 @@ impl Workspace {
         })
         .on_click(move |_, window, cx| {
             let bounds = anchor_read.get();
-            entity.update(cx, |this, cx| this.open_chooser(side, bounds, window, cx));
+            entity.update(cx, |this, cx| {
+                this.panel_mut(side).current = h;
+                this.open_chooser(side, bounds, window, cx)
+            });
         })
         .child(
             canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {})
@@ -4425,6 +5108,32 @@ impl Workspace {
                 .left_0()
                 .size_full(),
         );
+        // An empty half's `×`, set into the frame before the title, closes
+        // the half.
+        let mut strip = Vec::new();
+        if in_halves {
+            let close = cx.entity();
+            strip.push(
+                div()
+                    .id(ElementId::NamedInteger(
+                        "close-half".into(),
+                        panel.id as u64,
+                    ))
+                    .h(px(cell.h))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .bg(theme.island_background)
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.text_color(theme.tab_close_icon_hovered))
+                    .on_click(move |_, window, cx| {
+                        close.update(cx, |this, cx| this.close_half(side, h, window, cx));
+                    })
+                    .child(" × ")
+                    .into_any_element(),
+            );
+        }
+        strip.push(crate::skin::title(side.title(), theme.text_secondary));
         let body = div()
             .size_full()
             .pl(cell.cols(1))
@@ -4443,7 +5152,7 @@ impl Workspace {
         crate::skin::framed(
             cell,
             &panel.tui_grid,
-            vec![crate::skin::title(side.title(), theme.text_secondary)],
+            strip,
             body.into_any_element(),
             theme,
             *m,
@@ -4831,6 +5540,71 @@ impl Workspace {
     }
     /// The content area in the Fleet skin: the left panel, the editor splits
     /// with the bottom panel under them, the right panel (batch 2).
+    /// The editor region's splits as the tree nests them: a split's two
+    /// parts share its room by its ratio, the 8 px gap between them drags.
+    fn render_split_node(
+        &self,
+        node: &crate::tiling::Node,
+        path: &mut Vec<bool>,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::tiling::{Axis, Node};
+        let (axis, ratio, first, second) = match node {
+            Node::Leaf(id) => {
+                return match self.pane_index(*id) {
+                    Some(p) => self.render_pane(p, theme, m, window, cx).into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
+            Node::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => (*axis, *ratio, first, second),
+        };
+        let part = |element: gpui::AnyElement, share: f32| {
+            let mut part = div()
+                .flex()
+                .min_w_0()
+                .min_h_0()
+                .flex_basis(px(0.))
+                .child(element);
+            part.style().flex_grow = Some(share);
+            part
+        };
+        let key = path.iter().fold(1u64, |k, t| k * 2 + u64::from(*t));
+        let gap = div()
+            .id(ElementId::NamedInteger("split-gap".into(), key))
+            .flex_shrink_0()
+            .map(|d| match axis {
+                Axis::Row => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
+                Axis::Column => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
+            })
+            .on_drag(drag::SplitDrag { path: path.clone() }, |_, _, _, cx| {
+                cx.new(|_| EmptyView)
+            });
+        path.push(false);
+        let a = self.render_split_node(first, path, theme, m, window, cx);
+        path.pop();
+        path.push(true);
+        let b = self.render_split_node(second, path, theme, m, window, cx);
+        path.pop();
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(axis == Axis::Column, |d| d.flex_col())
+            .child(part(a, ratio))
+            .child(gap)
+            .child(part(b, 1. - ratio))
+            .into_any_element()
+    }
+
     fn render_fleet_area(
         &self,
         theme: &Theme,
@@ -4842,9 +5616,8 @@ impl Workspace {
         let left = self.panels[0].open;
         let bottom = self.panels[1].open;
         let right = self.panels[2].open;
-        let panes: Vec<_> = (0..self.panes.len())
-            .map(|p| self.render_pane(p, &theme, &m, window, cx))
-            .collect();
+        let tree = self.splits_shown(cx);
+        let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
         // panel under them, then the right panel (batch 2).
         let centre = div()
@@ -4857,8 +5630,9 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .gap(px(m.island_margin))
-                    .children(panes),
+                    .relative()
+                    .child(drag::bounds_canvas(&self.editor_area))
+                    .child(panes),
             )
             .when(bottom, |d| {
                 d.child(self.render_splitter(Side::Bottom, &m))
@@ -4893,6 +5667,15 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
+        // A drag that ended outside the window (gpui dropped it, nothing
+        // was hit) changes nothing: the tab is back in its place.
+        if self.drag.is_some() && !cx.has_active_drag() {
+            self.drag_cancel(false, cx);
+        }
+        // A panel's half holding the focus is its current one; a docked
+        // editor tab holding it is the active tab; tools among the editor's
+        // tabs show their current names.
+        self.sync_islands(window, cx);
         // The split holding the focus is the active one.
         if let Some(p) = self
             .panes
@@ -4968,7 +5751,7 @@ impl Render for Workspace {
         };
         let prompt = self.prompt.clone();
         let jump_to = self.jump_to.clone();
-        let drop_tab = cx.entity();
+        let drop_overlay = self.render_drop_overlay(&theme, &m, cx);
         div()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
@@ -5047,6 +5830,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::move_tab_previous))
             .on_action(cx.listener(Self::move_tab_first))
             .on_action(cx.listener(Self::move_tab_last))
+            .on_action(cx.listener(Self::focus_left_split))
+            .on_action(cx.listener(Self::move_tab_left))
+            .on_action(cx.listener(Self::focus_right_split))
+            .on_action(cx.listener(Self::move_tab_right))
+            .on_action(cx.listener(Self::focus_top_split))
+            .on_action(cx.listener(Self::move_tab_top))
+            .on_action(cx.listener(Self::focus_bottom_split))
+            .on_action(cx.listener(Self::move_tab_bottom))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .map(|d| Self::markdown_actions(d, cx))
@@ -5127,13 +5918,29 @@ impl Render for Workspace {
                 }),
             )
             .on_drop(cx.listener(|this, _: &SplitterDrag, _, _| this.save_layout()))
-            .on_drop(move |_: &DraggedTab, _, cx| {
-                // Dropped on nothing in particular: the tab stays where it was.
-                drop_tab.update(cx, |this, cx| {
-                    this.dragging_tab = None;
-                    cx.notify();
-                });
-            })
+            // A dragged tab, an editor's or a tool's: every motion and the
+            // release come here (`workspace/drag.rs`).
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<drag::TabDrag>, window, cx| {
+                    this.drag_moved(e.event.position, window, cx);
+                }),
+            )
+            .on_drop(
+                cx.listener(|this, _: &drag::TabDrag, window, cx| this.drag_dropped(window, cx)),
+            )
+            // The gap between two splits, or between a panel's halves.
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<drag::SplitDrag>, _, cx| {
+                    let path = e.drag(cx).path.clone();
+                    this.split_gap_moved(&path, e.event.position, cx);
+                }),
+            )
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<drag::HalfDrag>, _, cx| {
+                    let side = e.drag(cx).side;
+                    this.half_gap_moved(side, e.event.position, cx);
+                }),
+            )
             .size_full()
             .relative()
             .flex()
@@ -5144,6 +5951,7 @@ impl Render for Workspace {
             .text_color(theme.text_primary)
             .child(toolbar)
             .child(content)
+            .children(drop_overlay)
             // M8 (agent E): the floating debug panel and its popups, over the window.
             .child(crate::debug_panel::DebugPanel::over(
                 &self.debug_panel,
@@ -5218,6 +6026,19 @@ fn tab_insert_index(same_pane: bool, from: usize, to: Option<usize>, len: usize)
     .min(len)
 }
 
+/// The active split once split `removed` is gone and `len` are left: the
+/// same split when it stays (one place further left when the removed one
+/// lay before it), the next one (or the one before, at the end) when it was
+/// the removed one.
+fn active_after_removal(active: usize, removed: usize, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    if active > removed {
+        (active - 1).min(last)
+    } else {
+        active.min(last)
+    }
+}
+
 /// The first of the views of each document.
 fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>) -> Vec<View> {
     let mut seen = Vec::new();
@@ -5241,6 +6062,29 @@ mod save_all_tests {
         let views = [("b2", 2), ("a1", 1), ("b1", 2), ("c1", 3), ("b2", 2)];
         assert_eq!(one_per_document(views.into_iter()), ["b2", "a1", "c1"]);
         assert!(one_per_document::<(), u8>(std::iter::empty()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pane_removal_tests {
+    use super::active_after_removal;
+
+    #[test]
+    fn the_active_split_stays_active_when_another_goes() {
+        // [A, B, C] with C active, A removed: C is now at 1 (was 0).
+        assert_eq!(active_after_removal(2, 0, 2), 1);
+        assert_eq!(active_after_removal(2, 1, 2), 1);
+        assert_eq!(active_after_removal(1, 0, 2), 0);
+        assert_eq!(active_after_removal(0, 2, 2), 0);
+        assert_eq!(active_after_removal(3, 1, 3), 2);
+    }
+
+    #[test]
+    fn the_removed_active_split_hands_over_to_its_neighbour() {
+        // The next one takes it, or the one before at the end.
+        assert_eq!(active_after_removal(1, 1, 2), 1);
+        assert_eq!(active_after_removal(2, 2, 2), 1);
+        assert_eq!(active_after_removal(0, 0, 1), 0);
     }
 }
 
@@ -5271,27 +6115,34 @@ mod tui_grid_tests {
 
     #[test]
     fn islands_sit_one_cell_apart() {
-        let g = tui_geometry(120, 40, [Some(30), Some(10), None], 2, true);
+        let g = tui_geometry(120, 40, [Some(30), Some(10), None], true);
         let left = g.left.unwrap();
         assert_eq!((left.x, left.w, left.h), (1, 30, 39));
         let bottom = g.bottom.unwrap();
         // Two panes over the bottom panel, a gap row between.
-        assert_eq!(g.panes[0].x, 32);
-        assert_eq!(g.panes[0].h + 1, bottom.y);
+        let mut tree = crate::tiling::SplitTree::new(1);
+        tree.split(1, crate::tiling::Edge::Right, 2);
+        let panes: Vec<CellRect> = tree
+            .layout(g.centre.rect(), 1., true)
+            .into_iter()
+            .map(|(_, r)| CellRect::of(r))
+            .collect();
+        assert_eq!(panes[0].x, 32);
+        assert_eq!(panes[0].h + 1, bottom.y);
         assert_eq!(bottom.y + bottom.h, 39);
-        assert_eq!(g.panes[1].x, g.panes[0].x + g.panes[0].w + 1);
-        assert_eq!(g.panes[1].x + g.panes[1].w, 119);
+        assert_eq!(panes[1].x, panes[0].x + panes[0].w + 1);
+        assert_eq!(panes[1].x + panes[1].w, 119);
         assert_eq!(g.status.unwrap().y, 39);
     }
 
     #[test]
     fn side_panels_shrink_for_the_editor() {
-        let g = tui_geometry(60, 20, [Some(40), None, Some(40)], 1, false);
+        let g = tui_geometry(60, 20, [Some(40), None, Some(40)], false);
         let (l, r) = (g.left.unwrap(), g.right.unwrap());
-        assert!(g.panes[0].w >= TUI_MIN_CENTRE);
+        assert!(g.centre.w >= TUI_MIN_CENTRE);
         assert_eq!(r.x + r.w, 59);
-        assert_eq!(l.x + l.w + 1, g.panes[0].x);
-        assert_eq!(g.panes[0].x + g.panes[0].w + 1, r.x);
+        assert_eq!(l.x + l.w + 1, g.centre.x);
+        assert_eq!(g.centre.x + g.centre.w + 1, r.x);
     }
 }
 

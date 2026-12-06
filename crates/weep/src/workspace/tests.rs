@@ -179,11 +179,17 @@ impl Workspace {
     /// Shows the Tests tool without taking the focus: in the panel holding
     /// it, else in its own (`workbench::tool_side`).
     fn reveal_tests_tool(&mut self, cx: &mut Context<Self>) {
+        // Dragged among the editor's tabs: shown there.
+        if let Some((p, ix)) = self.hosted_tool(|t| t.tool == Tool::Tests) {
+            self.panes[p].active = Some(ix);
+            cx.notify();
+            return;
+        }
         let side = self
             .side_showing(Tool::Tests)
             .unwrap_or_else(|| workbench::tool_side(Tool::Tests));
         let panel = self.panel_mut(side);
-        let ix = match panel.tools.iter().position(|t| t.tool == Tool::Tests) {
+        let ix = match panel.seek(|t| t.tool == Tool::Tests) {
             Some(ix) => ix,
             None => {
                 panel.tools.push(ToolTab::single(Tool::Tests));

@@ -1,0 +1,89 @@
+{
+  "name": "tab-drag",
+  "about": "Tab dragging and splits (docs/fleet-probe.md, 'Tab dragging and splits'). Five files open (main.rs, config.json, Cargo.toml, notes.txt, settings.toml; Fleet through Goto, WEEP from the command line), so both tab rows read main.rs, config.json, Cargo.toml, notes.txt, settings.toml from 382 (settings.toml from 822 in Fleet, 827 in WEEP). Every drag is a press, a pause, motion in steps and shots before the release. Both editors: the drag threshold (Fleet's Trust dialog answered with Preview; 5 px does nothing, 6 px starts it), a reorder within the row (the live gap), the drop indicators over the editor body (centre, the left 20 %, the top 25 %, the bottom 25 %, the outer 10 % next to a closed panel, which opens it), a cancel by Escape, a drop on the left zone (a new split), a tool tab dropped on the bottom 25 % of the left panel (the panel's half) and a tool tab dropped into the editor's tab row. Escape in a drag is `keyheld`, not `key`: xdotool's --clearmodifiers releases the held button first, so `key escape` is a drop followed by Escape (Fleet's shots of 2026-12-05 were played with `key`; the run `esc` of the same day with `keyheld` is the one docs/fleet-probe.md reads). WEEP's steps go on: a release outside the window, the keyboard focus after the drop (a typed Q), a nested split (the top zone of the left split), an editor tab dropped on the bottom panel through its band, the gap between a panel's halves dragged, Escape in a tool tab's drag. Add `--skin tui` or `--theme light` to weep_args for the other looks (the tui skin's rows and tabs lie elsewhere: its steps are in docs/tui-skin.md's terms, not these). Run with --display of your own; Fleet needs no --trust.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 6000,
+  "steps": {
+    "fleet": [
+      ["wait", 2000],
+      ["move", 705, 252], ["click"],
+      ["wait", 800],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "main.rs"], ["wait", 1800], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "config.json"], ["wait", 1800], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "Cargo.toml"], ["wait", 1800], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "notes.txt"], ["wait", 1800], ["key", "enter"], ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 800], ["type", "settings.toml"], ["wait", 1800], ["key", "enter"], ["wait", 1500],
+      ["move", 800, 790], ["wait", 300],
+      ["shot", "row"],
+
+      ["move", 430, 56], ["wait", 300], ["mousedown"], ["wait", 200],
+      ["move", 435, 56], ["wait", 500], ["shot", "threshold-5"],
+      ["move", 436, 56], ["wait", 500], ["move", 440, 56], ["wait", 500], ["shot", "threshold-6"],
+      ["move", 520, 56], ["wait", 450], ["shot", "reorder-520"],
+      ["move", 560, 56], ["wait", 450], ["shot", "reorder-560"],
+      ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300],
+      ["shot", "reorder-dropped"],
+
+      ["move", 880, 56], ["wait", 200], ["mousedown"], ["wait", 200],
+      ["move", 872, 60], ["wait", 100], ["move", 850, 200], ["wait", 200],
+      ["move", 700, 420], ["wait", 600], ["shot", "zone-centre"],
+      ["move", 420, 420], ["wait", 600], ["shot", "zone-left"],
+      ["move", 700, 110], ["wait", 600], ["shot", "zone-top"],
+      ["move", 700, 640], ["wait", 600], ["shot", "zone-bottom"],
+      ["move", 700, 740], ["wait", 600], ["shot", "zone-bottom-panel"],
+      ["move", 700, 420], ["wait", 600],
+      ["move", 1230, 420], ["wait", 600], ["shot", "zone-right-panel"],
+      ["keyheld", "escape"], ["wait", 600], ["mouseup"], ["wait", 500],
+      ["move", 800, 790], ["wait", 300],
+      ["shot", "escape"],
+
+      ["move", 880, 56], ["wait", 200], ["mousedown"], ["wait", 200],
+      ["move", 872, 60], ["wait", 100], ["move", 800, 400], ["wait", 200],
+      ["move", 420, 400], ["wait", 600],
+      ["mouseup"], ["wait", 1000], ["move", 800, 790], ["wait", 300],
+      ["shot", "split-left"],
+
+      ["move", 138, 56], ["wait", 200], ["mousedown"], ["wait", 200],
+      ["move", 146, 58], ["wait", 100], ["move", 200, 400], ["wait", 300],
+      ["shot", "tool-centre"],
+      ["move", 200, 700], ["wait", 600], ["shot", "tool-bottom-half"],
+      ["mouseup"], ["wait", 1000], ["move", 800, 790], ["wait", 300],
+      ["shot", "panel-split"],
+
+      ["move", 158, 56], ["wait", 200], ["mousedown"], ["wait", 200],
+      ["move", 166, 58], ["wait", 100], ["move", 500, 200], ["wait", 200],
+      ["move", 600, 56], ["wait", 700], ["shot", "tool-in-editor-row"],
+      ["mouseup"], ["wait", 1000], ["move", 800, 790], ["wait", 300],
+      ["shot", "tool-as-editor-tab"]
+    ],
+    "weep": [
+      ["wait", 1500], ["move", 800, 790], ["wait", 300], ["shot", "row"],
+
+      ["move", 430, 56], ["wait", 300], ["mousedown"], ["wait", 200], ["move", 435, 56], ["wait", 500], ["shot", "threshold-5"], ["move", 436, 56], ["wait", 500], ["move", 440, 56], ["wait", 500], ["shot", "threshold-6"], ["move", 520, 56], ["wait", 450], ["shot", "reorder-520"], ["move", 560, 56], ["wait", 450], ["shot", "reorder-560"], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "reorder-dropped"],
+
+      ["move", 880, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 884, 59], ["wait", 80], ["move", 889, 61], ["wait", 150], ["move", 850, 200], ["wait", 500], ["move", 700, 420], ["wait", 500], ["shot", "zone-centre"], ["move", 420, 420], ["wait", 500], ["shot", "zone-left"], ["move", 700, 110], ["wait", 500], ["shot", "zone-top"], ["move", 700, 640], ["wait", 500], ["shot", "zone-bottom"], ["move", 700, 740], ["wait", 500], ["shot", "zone-bottom-panel"], ["move", 700, 420], ["wait", 500], ["move", 1230, 420], ["wait", 500], ["shot", "zone-right-panel"], ["keyheld", "escape"], ["wait", 600], ["shot", "escape-held"], ["mouseup"], ["wait", 500], ["move", 800, 790], ["wait", 300], ["shot", "escape"], ["key", "alt+3"], ["wait", 400],
+
+      ["move", 430, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 434, 59], ["wait", 80], ["move", 439, 61], ["wait", 150], ["move", 300, 30], ["wait", 100], ["move", 100, 10], ["wait", 100], ["move", -40, -40], ["wait", 400], ["mouseup"], ["wait", 500], ["move", 800, 790], ["wait", 600], ["shot", "released-outside"],
+
+      ["move", 880, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 884, 59], ["wait", 80], ["move", 889, 61], ["wait", 150], ["move", 800, 400], ["wait", 500], ["move", 420, 400], ["wait", 500], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "split-left"], ["key", "right"], ["type", "Q"], ["wait", 500], ["shot", "focus-after-move"],
+
+      ["move", 880, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 884, 59], ["wait", 80], ["move", 889, 61], ["wait", 150], ["move", 700, 300], ["wait", 500], ["move", 500, 110], ["wait", 500], ["shot", "nested-zone-top"], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "nested"],
+
+      ["move", 140, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 144, 59], ["wait", 80], ["move", 149, 61], ["wait", 150], ["move", 200, 400], ["wait", 500], ["shot", "tool-centre"], ["move", 200, 700], ["wait", 500], ["shot", "tool-bottom-half"], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "panel-split"],
+
+      ["move", 150, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 154, 59], ["wait", 80], ["move", 159, 61], ["wait", 150], ["move", 600, 300], ["wait", 500], ["move", 1000, 56], ["wait", 500], ["shot", "tool-in-editor-row"], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "tool-as-editor-tab"],
+
+      ["move", 1160, 56], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 1094, 59], ["wait", 80], ["move", 1099, 61], ["wait", 150], ["move", 1000, 500], ["wait", 500], ["move", 1000, 740], ["wait", 500], ["shot", "band-bottom"], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "editor-in-panel"],
+
+      ["move", 200, 404], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 204, 407], ["wait", 80], ["move", 209, 409], ["wait", 150], ["move", 200, 300], ["wait", 500], ["mouseup"], ["wait", 800], ["move", 800, 790], ["wait", 300], ["shot", "half-dragged"],
+
+      ["move", 35, 324], ["wait", 250], ["mousedown"], ["wait", 200], ["move", 39, 327], ["wait", 80], ["move", 44, 329], ["wait", 150], ["move", 200, 200], ["wait", 500], ["move", 200, 600], ["wait", 500], ["keyheld", "escape"], ["wait", 600], ["mouseup"], ["wait", 500], ["move", 800, 790], ["wait", 300], ["shot", "escape-tool"]
+    ]
+  },
+  "weep_args": ["{workspace}/src/main.rs", "{workspace}/data/config.json", "{workspace}/Cargo.toml", "{workspace}/notes.txt", "{workspace}/data/settings.toml"],
+  "scans": [],
+  "samples": [
+    {"name": "drop target fill (left zone)", "at": [500, 600], "key": "dragAndDrop.background"}
+  ]
+}

@@ -148,13 +148,11 @@ impl Workspace {
             if !(p.shown && p.layout == PreviewLayout::Only) {
                 continue;
             }
-            let editor = self.panes.iter().find_map(|pane| {
-                pane.tabs
-                    .iter()
-                    .filter_map(|t| t.editor())
-                    .find(|e| e.entity_id() == *id)
-                    .cloned()
-            });
+            let editor = self
+                .every_tab()
+                .filter_map(|t| t.editor())
+                .find(|e| e.entity_id() == *id)
+                .cloned();
             let Some(editor) = editor else { continue };
             if !self.text_hidden(&editor, cx) {
                 continue;

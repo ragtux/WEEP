@@ -321,6 +321,38 @@ pub mod metrics {
     pub const EDITOR_TAB_SCROLL_BOX: f32 = 16.;
     /// A dragged tab's ghost: the tab inside a 2 px ring (batch 3).
     pub const EDITOR_TAB_DRAG_RING: f32 = 2.;
+    /// Tab dragging and splits (`docs/fleet-probe.md`, "Tab dragging and
+    /// splits", Linux, 2026-12-05). A press becomes a drag at 6 px of motion
+    /// (5 does nothing; measured). The ghost is the tab where the pointer
+    /// holds it, the 2 px ring outside it (`EDITOR_TAB_DRAG_RING`).
+    pub const DRAG_THRESHOLD: f32 = 6.;
+    /// The drop zones on a split: the outer 20 % of its width, the outer 25 %
+    /// of its height (measured on two sizes). A panel's top and bottom zones
+    /// are 25 % too (measured); the bottom panel's left and right zones were
+    /// seen, their width not measured (estimate: 25 %).
+    pub const DROP_ZONE_X: f32 = 0.20;
+    pub const DROP_ZONE_Y: f32 = 0.25;
+    pub const PANEL_DROP_ZONE: f32 = 0.25;
+    /// The outer 10 % of the editor area beside a closed panel opens it for
+    /// the drag (measured: 88 of 896, 72 of 736).
+    pub const PANEL_BAND: f32 = 0.10;
+    /// The drop target's frame: 2 px thick, 2 px outside the island, in the
+    /// middle of the 8 px gap (measured: 4 device px at 744-747 beside an
+    /// island from 752, scale 2).
+    pub const DROP_FRAME: f32 = 2.;
+    pub const DROP_FRAME_GAP: f32 = 2.;
+    /// The frame is `dragAndDrop.border.highlight` near the pointer and
+    /// fades to `dragAndDrop.border.default`: full within a tenth of the
+    /// reach, then straight down to nothing at the reach, which is 0.6 of
+    /// the target's shorter side (a fit to three shots: 442 of 736 on a
+    /// split, 216 of 360 on the left panel; the blue channel read every
+    /// 30 px along the frame).
+    pub const DROP_FRAME_REACH: f32 = 0.6;
+    pub const DROP_FRAME_CORE: f32 = 0.1;
+    /// A panel's half keeps at least 73 px (measured); an editor split's
+    /// least was not measured and takes the same (estimate).
+    pub const PANEL_HALF_MIN: f32 = 73.;
+    pub const SPLIT_MIN: f32 = 73.;
     /// The gutter: line numbers right-aligned at `GUTTER_NUMBER_RIGHT`, text from `GUTTER_WIDTH`.
     /// Both are the least: the numbers' column starts `GUTTER_NUMBER_LEFT` in and holds the
     /// line count's digits, at least three, so a larger `editor.fontSize` or a file of 1000
@@ -1742,6 +1774,11 @@ scaled_metrics!(
     editor_tab_dot_box = EDITOR_TAB_DOT_BOX,
     editor_tab_scroll_box = EDITOR_TAB_SCROLL_BOX,
     editor_tab_drag_ring = EDITOR_TAB_DRAG_RING,
+    drag_threshold = DRAG_THRESHOLD,
+    drop_frame = DROP_FRAME,
+    drop_frame_gap = DROP_FRAME_GAP,
+    panel_half_min = PANEL_HALF_MIN,
+    split_min = SPLIT_MIN,
     gutter_number_right = GUTTER_NUMBER_RIGHT,
     gutter_width = GUTTER_WIDTH,
     gutter_number_left = GUTTER_NUMBER_LEFT,

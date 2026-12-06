@@ -517,12 +517,24 @@ impl Workspace {
     /// Shows run tab `id` in the bottom panel and gives it the focus (batch
     /// 11: the tab turns blue as the run starts).
     fn show_run_tab(&mut self, id: usize, cx: &mut Context<Self>) {
-        let panel = self.panel_mut(Side::Bottom);
-        if let Some(ix) = panel
-            .tools
-            .iter()
-            .position(|t| t.tool == Tool::Run && t.instance == id)
-        {
+        // The run's tab may have been dragged: among the editor's tabs it
+        // is shown there, in another panel or half there.
+        let this = |t: &ToolTab| t.tool == Tool::Run && t.instance == id;
+        if let Some((p, ix)) = self.hosted_tool(this) {
+            self.panes[p].active = Some(ix);
+            // Its split takes the focus, as its panel would.
+            self.active_pane = p;
+            if let Some(view) = self.run_view(id) {
+                let handle = view.read(cx).focus_handle(cx);
+                self.focus_later(handle, cx);
+            }
+        }
+        let side = Side::ALL
+            .into_iter()
+            .find(|s| self.panel(*s).all_tools().any(this))
+            .unwrap_or(Side::Bottom);
+        let panel = self.panel_mut(side);
+        if let Some(ix) = panel.seek(this) {
             panel.active = ix;
             panel.open = true;
             self.chooser = None;
@@ -913,10 +925,10 @@ impl Workspace {
             .read(cx)
             .focus_handle(cx)
             .contains_focused(window, cx);
-        let shown = self
-            .panels
-            .iter()
-            .any(|p| p.open && p.tools.get(p.active).map(|t| t.tool) == Some(Tool::Tests));
+        let shown = self.panels.iter().any(|p| {
+            let shows = |h: &Half| h.tools.get(h.active).map(|t| t.tool) == Some(Tool::Tests);
+            p.open && p.halves.iter().any(shows)
+        });
         (focused, shown)
     }
 

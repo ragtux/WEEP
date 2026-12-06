@@ -56,8 +56,36 @@ impl Workspace {
                 .read(cx)
                 .tab_title(cx)
                 .unwrap_or_else(|| Tool::Search.label().into()),
+            // An editor tab dropped on a panel: the file's name.
+            Tool::Docked => self
+                .docked_tab(tab.instance)
+                .map(|t| t.title(cx).into())
+                .unwrap_or_else(|| Tool::Docked.label().into()),
             other => other.label().into(),
         }
+    }
+
+    /// The focus a tool's tab gives: the tree's, the terminal's, the
+    /// tool's own; none for a tool without a view.
+    pub(super) fn tool_focus(&self, tab: ToolTab, cx: &App) -> Option<FocusHandle> {
+        Some(match tab.tool {
+            Tool::Files => self.file_tree.read(cx).focus_handle(cx),
+            // M10: the Search tool's field, as Fleet's on opening.
+            Tool::Search => self.search_tool.read(cx).query.read(cx).focus_handle(cx),
+            Tool::Terminal => self.terminal_view(tab.instance)?.read(cx).focus_handle(cx),
+            Tool::Run => self.run_view(tab.instance)?.read(cx).focus_handle(cx),
+            // M8: the debugger tools take the keys themselves.
+            Tool::Debug => self.debug_views.debug.read(cx).focus_handle(cx),
+            Tool::Breakpoints => self.debug_views.breakpoints.read(cx).focus_handle(cx),
+            Tool::DebuggerConsole => self.debug_views.console.read(cx).focus_handle(cx),
+            // M10: the Snapshots and Gallery tools.
+            Tool::Snapshots => self.history.snapshots.read(cx).focus_handle(cx),
+            Tool::Gallery => self.history.gallery.read(cx).focus_handle(cx),
+            // An editor tab dropped on a panel: what it shows.
+            Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),
+            // M9's tools take the keys themselves too; the rest have no view.
+            other => self.rust_tools.focus_handle(other, cx)?,
+        })
     }
 
     /// Gives a panel tab the focus: the tree, the terminal, or the island.
@@ -71,53 +99,24 @@ impl Workspace {
         let Some(tab) = self.panel(side).tools.get(ix).copied() else {
             return;
         };
-        match tab.tool {
-            Tool::Files => self.file_tree.read(cx).focus_handle(cx).focus(window, cx),
-            // M10: the Search tool's field, as Fleet's on opening.
-            Tool::Search => {
-                let handle = self.search_tool.read(cx).query.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            Tool::Terminal => {
-                if let Some(view) = self.terminal_view(tab.instance) {
-                    let handle = view.read(cx).focus_handle(cx);
-                    handle.focus(window, cx);
-                }
-            }
-            Tool::Run => {
-                if let Some(view) = self.run_view(tab.instance) {
-                    let handle = view.read(cx).focus_handle(cx);
-                    handle.focus(window, cx);
-                }
-            }
-            // M8: the debugger tools take the keys themselves.
-            Tool::Debug => {
-                let handle = self.debug_views.debug.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            Tool::Breakpoints => {
-                let handle = self.debug_views.breakpoints.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            Tool::DebuggerConsole => {
-                let handle = self.debug_views.console.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            // M10: the Snapshots and Gallery tools.
-            Tool::Snapshots => {
-                let handle = self.history.snapshots.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            Tool::Gallery => {
-                let handle = self.history.gallery.read(cx).focus_handle(cx);
-                handle.focus(window, cx);
-            }
-            // M9's tools take the keys themselves too; the rest have no
-            // view, so the island does.
-            other => match self.rust_tools.focus_handle(other, cx) {
-                Some(handle) => handle.focus(window, cx),
-                None => self.panel(side).focus_handle.focus(window, cx),
-            },
+        match self.tool_focus(tab, cx) {
+            Some(handle) => handle.focus(window, cx),
+            None => self.panel(side).focus_handle.focus(window, cx),
+        }
+    }
+
+    /// A tool's tab is gone (closed in its panel, or among the editor's
+    /// tabs): a terminal's shell and a run go with it.
+    pub(super) fn tool_tab_gone(&mut self, tab: ToolTab, cx: &mut Context<Self>) {
+        if tab.tool == Tool::Terminal {
+            self.terminals.retain(|(id, _)| *id != tab.instance);
+        }
+        if tab.tool == Tool::Run {
+            self.drop_run(tab.instance, cx);
+        }
+        // M8: the last Debug tab takes the ended debug sessions with it.
+        if tab.tool == Tool::Debug {
+            self.debug_tab_closed(cx);
         }
     }
 
@@ -348,13 +347,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let this = |t: &ToolTab| t.tool == Tool::Terminal && t.instance == id;
+        // Among the editor's tabs: the tab closes there.
+        if let Some((p, ix)) = self.hosted_tool(this) {
+            self.remove_tab(p, ix, cx);
+            self.focus_editor_now(window, cx);
+            self.after_activate(cx);
+            return;
+        }
         for side in Side::ALL {
-            if let Some(ix) = self
-                .panel(side)
-                .tools
-                .iter()
-                .position(|t| t.tool == Tool::Terminal && t.instance == id)
-            {
+            if let Some(ix) = self.panel_mut(side).seek(this) {
                 self.close_tool_tab(side, ix, window, cx);
                 return;
             }
@@ -372,6 +374,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let had_focus = self.panel(side).focus_handle.contains_focused(window, cx);
+        // An editor tab dropped here closes as an editor tab does, asking
+        // first when that would lose unsaved edits.
+        if let Some(ToolTab {
+            tool: Tool::Docked,
+            instance,
+        }) = self.panel(side).tools.get(ix).copied()
+        {
+            if let Some(id) = self.docked_tab(instance).map(Tab::id) {
+                self.close_tabs(vec![id], window, cx);
+            }
+            return;
+        }
         let panel = self.panel_mut(side);
         if ix >= panel.tools.len() {
             return;
@@ -382,16 +396,7 @@ impl Workspace {
         } else if panel.active > ix {
             panel.active -= 1;
         }
-        if tab.tool == Tool::Terminal {
-            self.terminals.retain(|(id, _)| *id != tab.instance);
-        }
-        if tab.tool == Tool::Run {
-            self.drop_run(tab.instance, cx);
-        }
-        // M8: the last Debug tab takes the ended debug sessions with it.
-        if tab.tool == Tool::Debug {
-            self.debug_tab_closed(cx);
-        }
+        self.tool_tab_gone(tab, cx);
         if had_focus {
             if self.panel(side).tools.is_empty() {
                 self.focus_editor_now(window, cx);
@@ -427,6 +432,7 @@ impl Workspace {
     ) -> bool {
         for side in Side::ALL {
             let panel = self.panel(side);
+            // The half holding the focus is the current one (`sync_islands`).
             if !panel.open || !panel.focus_handle.contains_focused(window, cx) {
                 continue;
             }
@@ -459,6 +465,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A terminal in the bottom panel's other half counts too.
+        let terminal = |t: &ToolTab| t.tool == Tool::Terminal;
+        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
+            self.panel_mut(Side::Bottom).seek(terminal);
+        }
+        // None in the bottom panel, one dragged among the editor's tabs:
+        // that one is shown (not a new shell).
+        if !self.panel(Side::Bottom).tools.iter().any(terminal) {
+            if let Some((p, ix)) = self.hosted_tool(terminal) {
+                self.chooser = None;
+                self.activate_tab(p, ix, window, cx);
+                return;
+            }
+        }
         let panel = self.panel(Side::Bottom);
         let ix = panel
             .tools

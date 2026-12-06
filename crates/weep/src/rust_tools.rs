@@ -182,6 +182,7 @@ impl RustTools {
     }
 
     /// Whether `tool` is one of these.
+    #[cfg(test)]
     pub fn has(tool: Tool) -> bool {
         matches!(
             tool,

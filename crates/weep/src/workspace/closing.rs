@@ -372,9 +372,7 @@ enum Answer {
 
 impl Workspace {
     fn open_tabs(&self, cx: &App) -> Vec<OpenTab<EntityId>> {
-        self.panes
-            .iter()
-            .flat_map(|p| &p.tabs)
+        self.every_tab()
             .map(|tab| OpenTab {
                 tab: tab.id(),
                 document: tab.editor().map(|e| e.read(cx).document.entity_id()),
@@ -383,7 +381,7 @@ impl Workspace {
             .collect()
     }
 
-    fn tab_place(&self, id: EntityId) -> Option<(usize, usize)> {
+    pub(super) fn tab_place(&self, id: EntityId) -> Option<(usize, usize)> {
         self.panes
             .iter()
             .enumerate()
@@ -405,6 +403,9 @@ impl Workspace {
                     self.remove_tab(p, ix, cx);
                     self.focus_editor_now(window, cx);
                     self.after_activate(cx);
+                } else {
+                    // An editor tab dropped on a panel.
+                    self.remove_docked(id, cx);
                 }
             }
             return;
@@ -412,8 +413,9 @@ impl Workspace {
         let (message, save) = match close.tabs.as_slice() {
             [tab] => {
                 let title = self
-                    .tab_place(*tab)
-                    .map(|(p, ix)| self.panes[p].tabs[ix].title(cx))
+                    .every_tab()
+                    .find(|t| t.id() == *tab)
+                    .map(|t| t.title(cx))
                     .unwrap_or_default();
                 (format!("{title} has unsaved changes."), "Save")
             }
@@ -435,6 +437,8 @@ impl Workspace {
                 for id in close.to_close(&this.open_tabs(cx)) {
                     if let Some((p, ix)) = this.tab_place(id) {
                         this.remove_tab(p, ix, cx);
+                    } else {
+                        this.remove_docked(id, cx);
                     }
                 }
                 this.after_activate(cx);
@@ -636,7 +640,7 @@ impl Workspace {
     }
 
     fn editor_of(&self, document: EntityId, cx: &App) -> Option<Entity<EditorView>> {
-        let mut editors = self.panes.iter().flat_map(|p| &p.tabs);
+        let mut editors = self.every_tab();
         editors
             .find_map(|t| {
                 t.editor()

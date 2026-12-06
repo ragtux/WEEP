@@ -340,14 +340,17 @@ impl Workspace {
     /// one, else in the right panel (batch 13; Fleet shows it as the
     /// session starts and on a stop). Returns where it is.
     fn reveal_debug_tool(&mut self, cx: &mut Context<Self>) -> Option<(Side, usize)> {
+        // Dragged among the editor's tabs: shown there.
+        if let Some((p, ix)) = self.hosted_tool(|t| t.tool == Tool::Debug) {
+            self.panes[p].active = Some(ix);
+            cx.notify();
+            return None;
+        }
         let side = self
-            .panels
-            .iter()
-            .position(|p| p.tools.iter().any(|t| t.tool == Tool::Debug))
-            .map(|ix| Side::ALL[ix])
+            .side_showing(Tool::Debug)
             .unwrap_or_else(|| workbench::tool_side(Tool::Debug));
         let panel = self.panel_mut(side);
-        let ix = match panel.tools.iter().position(|t| t.tool == Tool::Debug) {
+        let ix = match panel.seek(|t| t.tool == Tool::Debug) {
             Some(ix) => ix,
             None => {
                 panel.tools.push(ToolTab::single(Tool::Debug));
@@ -373,10 +376,8 @@ impl Workspace {
 
     /// A Debug tool tab closed: with none left, the ended sessions go.
     pub(super) fn debug_tab_closed(&mut self, cx: &mut Context<Self>) {
-        let any_left = self
-            .panels
-            .iter()
-            .any(|p| p.tools.iter().any(|t| t.tool == Tool::Debug));
+        let any_left = self.side_showing(Tool::Debug).is_some()
+            || self.hosted_tool(|t| t.tool == Tool::Debug).is_some();
         if any_left {
             return;
         }

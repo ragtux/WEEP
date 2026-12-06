@@ -4883,3 +4883,126 @@ of M10's pass (Fleet 1.48.261 has not changed; the newest of `r1` to `r10` per s
 - Adding a dependency to the fixture's `Cargo.toml` let rust-analyzer's `cargo metadata`
   refresh the crates.io index's `config.json` and `.global-cache` in the real `~/.cargo`
   (xprobe gives WEEP the network); no crate was downloaded.
+
+## Tab dragging and splits (Linux, `xprobe.py` displays 141 to 144, scale 2, 2026-12-05)
+
+Fleet 1.48 offline in its sandbox and WEEP's release build of 2026-12-05 (`--skin tui` too), the
+probe fixture with main.rs, config.json, Cargo.toml, notes.txt and settings.toml open (tab row
+main.rs 388-475, config.json 480-590, Cargo.toml 600-710, notes.txt 720-815, settings.toml
+822-948 at the window's 1280 × 800). Every drag was a press, a pause, motion in steps and shots
+before the release; values in logical px (shots at 2 device px each). The scene is
+`tools/fleet-probe/scenes/tab-drag.json` (both editors); the sweeps were driven by hand
+(`open`, then one step at a time, a shot or a pixel sample after each 4-12 px of motion).
+"Measured" is read off the shots; "seen" is behaviour in the shots without a number; "inferred"
+is a reading of what was seen.
+
+### Fleet: editor tabs
+
+| What | Fleet | Source |
+| --- | --- | --- |
+| Drag threshold | 5 px of motion from the press does nothing, 6 px starts the drag (horizontal, two runs) | measured |
+| Drag start | the dragged tab becomes the active tab of its split at once (the editor shows its file) and leaves the row: the others close up and a gap of its width opens where it would drop | seen |
+| Ghost | the tab inside a 2 px `tab.focusOutline.dragAndDrop` ring (`#2A7DEB`), the ring outside the tab, the tab where the pointer holds it (pressed at 430 in a tab from 381.5, at 440 the ring starts at 390; at 420 a tab from 822.5 pressed at 880 has it at 360.5); its row is the tab's own until the pointer leaves it. The tab is drawn as its row shows it: selected (white, semibold) while in its own row, plain once out of it. Under it a blur of what it covers (config.json's orange icon is a smudge under main.rs's ghost), so nothing under it can be read; over a filled zone it has the fill's colour. The same ghost over the row, over an editor body and over a panel | measured (ring 4 device px `#2A7DEB`; places from three shots); the blur seen. The first reading ("about 8 px left of the grab point", "a soft dark shadow") took the tab to start at its icon, 388, and the blur for a shadow |
+| Reorder | the gap moves past a neighbour when the pointer crosses that neighbour's centre, the neighbour taken where it lies at that moment (a tab after the gap lies the gap's width further right): config.json dragged from the row's start passed Cargo.toml, then at 503-613, between 556 and 560; back, it passes it again only at that tab's new centre, 115 px further left. At the start the gap opens after the tabs whose centre the pointer has passed in the row as it lay, the dragged tab's own included: main.rs (centre 431) pressed at 430 and dragged to 436 put config.json before the gap at once, where config.json (centre 443) pressed at 430 kept the gap in its own place | measured (the 4 px sweep `fs430`-`fs600`, the scene's `threshold-6`, `reorder-520`, `reorder-560`); the first reading ("the neighbour's centre, closed up") did not fit `threshold-6` |
+| Drop in the row | the tab lands in the gap and stays active | seen |
+| Over an editor body | the split's tab row closes the gap (the tab is out of the row) and the split shows the tab it showed before the dragged one (main.rs, selected and focused, while settings.toml is dragged); the split gets a frame in `dragAndDrop.border.default` (`#0870E440`, shot `#092340`), 2 px thick and 2 px outside the island (device px 744-747 beside an island from 752, 64-67 above one from 72, scale 2), so in the middle of the 8 px gap, round the corners too; it brightens towards the pointer to `dragAndDrop.border.highlight` (`#0870E4`, shot up to `#0868D3`): all of it within about a tenth of the reach, then less in a straight line down to none at the reach, which is 0.6 of the target's shorter side (442 on the 896 × 736 split: 0.99 at 51 px, 0.54 at 225, 0.25 at 343, none at 478; 216 on the 360 wide left panel: 0.73 at 75, 0.47 at 125, 0.11 at 195, none at 215); the zone under the pointer filled with `dragAndDrop.background` (`#0870E426`, shot `#152639` on the island's `#18191B`), from the island's edge, no inset, square corners | measured (colours from the shots and `out/themes/dark.json`; the frame's place and the highlight read off `zone-left`, `zone-top` and `tool-bottom-half`, the blue channel every 30 px along the frame; the first reading had the frame 1 px, 1 px out) |
+| Zones | left and right: the outer 20 % of the split's width (left 376-556 of 376-1272, right 1096-1272; on a 528 wide split 376-482 and 800-904); top and bottom: the outer 25 % of its height (on a 428 tall split 36-148 and 358-464); the rest is the centre. The filled area is the half of the split on that side (left zone: 376-824 of 376-1272) or, for the centre, the whole split | measured (sweeps; 20 % and 25 % fit both sizes) |
+| Next to a closed panel | the outer 10 % of the editor area on the side of a closed panel opens that panel as a drop target while the drag lasts: right from x = 1184 (88 of 896), bottom from y = 700 (72 of 736). The opened panel shows its empty state and is filled as a target; it closes again when the pointer leaves it, and stays open when the drag ends over it (dropped or cancelled) | measured (two sweeps) |
+| Drop on a side zone | the tab moves (not a copy) into a new split on that side, halves of the old one: left zone on 376-1272 gave 376-820 and 828-1272 (8 px gap); top zone gave a split above with halves of the height; the new split is active and focused | measured |
+| Nesting | splits nest in both directions: left then top then left again gave three levels (a column split in two rows, the upper row split in two columns); `split-right` in a nested split splits that one again. No limit was met | seen (three levels) |
+| Drop on the centre | the tab joins that split's tabs (dropped over another split's row it lands at the gap) | seen |
+| Emptied split | when a drag takes a split's last tab, the split closes at once (during the drag, as soon as the tab is out), the neighbour takes its space (`closeEmptySplit`, default true, was not changed) | seen |
+| The same file twice | a split-right copy dragged into the original's split gives two tabs of the file in one row | seen |
+| Escape | cancels at once, the button still down: the tab is back in its place in its split, which keeps it as the active tab; the ghost, the fill and the frame are gone, and further motion and the release do nothing; a panel opened by the drag stays open (the pointer was over it) | seen (run `esc`, Escape sent with `keyheld`: over a body, over the band-opened right panel). The three earlier sightings were `key escape`, which xdotool turns into release, Escape, press (`docs/probe-plan.md`): Fleet showed the same end, how is not known |
+| Released outside the window | nothing changes; the tab is back in its place (once the pointer left the window the ghost was gone and the tab showed in its slot again) | seen |
+| Auto-scroll | a full row did not scroll while the ghost sat at its left end for 1.8 s; the right end could not be tried apart from the panel band | seen (left end only) |
+| Cursor | not observable (Xvfb shots carry no cursor) | — |
+| Glitch | once, a drop on the top zone after the pointer had crossed the 8 px gap next to an open right panel lost the tab from view and left the drop frame on the split until a restart | seen once, not reproduced |
+
+### Fleet: tool tabs and panels
+
+| What | Fleet | Source |
+| --- | --- | --- |
+| Tool tabs drag | yes, as editor tabs: the same threshold, a small ghost (the tool's name in the ring), the tab leaves its row | seen |
+| Zones over a panel | left and right panel: centre (the whole island), top 25 % and bottom 25 % (the half on that side is filled: 36-404 or 404-772 of 36-772; zone edges at y 214 and 592, steps of 12); no left or right zone (an x sweep over the left panel filled the whole island everywhere) | measured |
+| Bottom panel | split into a left and a right half (an editor tab dropped on the bottom panel's right part made halves 376-820 and 828-1272 under the editor, island 472-772) | measured |
+| Once only | a panel already in halves offers only the half under the pointer, whole (no zones inside a half): a second split of the same panel is refused | seen (left and bottom panels) |
+| A half | an island of its own with its own tab row and `+`; halves of the panel, 8 px gap; an empty half shows the panel's empty state ("Bottom Panel" / "Right Panel", Open Tool) with a `×` at its top-left that closes the half | measured / seen |
+| An empty panel | can be split: a tab dropped on the top zone of the closed right panel opened it with the tab in the top half and the bottom half empty | seen |
+| Splitter between halves | the 8 px gap drags; each half keeps at least 73 px (the upper half stopped at 36-109, the lower at 699-772); no collapse | measured |
+| Removing a half | dragging out a half's last tool closes the half and the panel is whole again; so does the empty half's `×` (seen, not clicked) | seen |
+| Tool tab into the editor | yes: over an editor split the same zones and fill as an editor tab; dropped in a split's row the tool becomes an editor tab there (History in the editor beside main.rs) | seen |
+| Editor tab into a panel | yes: an editor tab dropped on a panel becomes a tab of that panel (notes.txt in the bottom panel, settings.toml previewed in a panel half's row) | seen |
+| Escape with a tool tab | cancels as for an editor tab: Git, dragged over the left panel's bottom zone, was back in its row and its panel's active tab | seen (run `esc`, `keyheld`). The two earlier sightings of a committed drop were the driver's: `key escape` released the button first |
+| Actions | `split-right`, `unsplit`, `focus-{left,right,top,bottom,first,last,next,previous}-split`, `move-tab-to-{left,right,top,bottom,first,last,next,previous}-split`, `hide-active-panel`, `hide-all-panels`, `toggle-{left,right,bottom}-panel` (`out/actions.txt`); `split-down` and `unsplit-all` only in `documentation.yaml`; no panel-split action and no panel split in a menu | inventory |
+| Kept | Fleet's profile db (`localStorage/<id>/frontend/db.1.48.0.json`) records a `fleet.frontend.layout.ToolAnchor` per tool kind with a position: `MainPanel` (git-changes), `BottomPanel` (text-search), `RightPanelTop` (git-history), so the panel halves have names. A restart after the driver's SIGTERM came back with Fleet's default layout and no tabs; a clean quit was not reached (Ctrl+Q did nothing) | read off the profile; restart seen |
+
+The model the user gave holds: the left and right panels split once into a top and a bottom
+half, the bottom panel once into a left and a right half, the editor area in both directions
+without limit. To it Fleet adds that tools and editor tabs cross between the two (a tool can
+be an editor tab, a file a panel tab), that an empty panel can be split, and that the outer
+10 % of the editor area opens a closed panel as a target.
+
+### WEEP against it (the same drags)
+
+After the tab-drag pass (2026-12-05; `tiling.rs`, `workspace/drag.rs`), played with the same
+scene on displays 161 to 165 in the Fleet skin (dark and light) and the tui skin. The table
+before the pass is in this file's history: no threshold, no gap, no zones, no drag of tool
+tabs, a drop on the right-hand neighbour doing nothing, the slot left invisible by a release
+outside the window, no focus after a drop in another split.
+
+| What | WEEP | Fleet |
+| --- | --- | --- |
+| Threshold | 6 px from the press (gpui's own 2 px starts its drag; nothing shows before 6); a release before that is a click | 6 px |
+| Drag start | the tab becomes its split's active one and leaves the row; the gap opens as Fleet's does | the same |
+| Ghost | the tab in the 2 px ring where the pointer holds it, selected in its own row and plain out of it; opaque in the island's colour (tinted over a filled zone), no blur | a blur of what lies under it |
+| Reorder | Fleet's rule (`tiling::Strip::enter` and `cross`); row for row as Fleet's in `threshold-6`, `reorder-520`, `reorder-560`, `reorder-dropped`, but for WEEP's tabs lying up to 5 px further right along the row (an older difference of the tab row's) | — |
+| Editor body | the five zones, the fill, the 2 px frame 2 px out with Fleet's highlight (at the frame's left edge `#084D9A` where Fleet has `#084890`, `#086EE1` at the brightest where Fleet has `#0867D1`: Fleet's stops a little short of the highlight colour); the split shows the tab it showed before | the same |
+| Split by drag | any side, nested without limit; the new split has the tab, is active and has the keyboard focus (a typed Q lands in it); an emptied split closes at once, during the drag (`closeEmptySplit`); the gaps between splits drag and stop where any split on either side, nested ones included, would fall under 73 px along the drag (estimate; each side's least is what its own splits need at their ratios, gaps included) | the same; the minimum not measured |
+| Panels | a half per panel, once; each half an island with its tab row and `+`; the gap drags, 73 px each; an empty half has the empty state and a `×` (its place an estimate); a half closes when its last tool is dragged out; a closed or empty panel splits by a drop; tool tabs drag within a row, to another panel or half | the same |
+| Crossing | a tool dropped on a split is an editor tab showing the tool's own view (one view: a moved tool is asked for where it is); an editor tab dropped on a panel is a panel tab with its icon, its unsaved dot and close cross, closed through the same unsaved-changes question; `open-settings`, the Changed Files tab's openers and `terminal/jump-to-tool` show the tab where it was dropped rather than open a second one | the same, as far as seen |
+| Band | the outer 10 % beside a closed panel opens it; it closes when the pointer leaves, stays after a drop or an Escape over it. Over a tab row (any split's, any panel half's) there is no band: the row's reorder wins, so an overflowing row's right end, a row's start beside a closed left panel and a low split's row in the bottom band stay rows (WEEP's choice, `tiling::band`; seen on screen 2026-12-05) | the same, but for the tab row: Fleet's case not measured |
+| Escape | cancels both kinds of drag at once | the same |
+| Released outside the window | nothing changes; the tab is back in its row, active | the same |
+| tui skin | the same model on cells (`docs/tui-skin.md`, Drag and drop) | — |
+| Kept | panels' open state and size only (`layout.json`); no tabs, splits, halves or tool places | tool anchors at least |
+
+What is left against Fleet, seen or known:
+
+1. The ghost has no blur (gpui has none): opaque where Fleet's is frosted.
+2. An editor tab docked in a panel has no find bar and no Markdown layout button of its own
+   split; `find` there opens the active split's bar.
+3. A tool as an editor tab keeps the editor tab's form (the 16 px icon box, empty, and the
+   close cross); Fleet's History tab in the editor row looked like a panel's tab (name alone).
+   Not measured.
+4. `move-tab-to-{left,right,top,bottom}-split` with no split on that side opens one there
+   (as `move-tab-to-next-split` past the last did): Fleet's not probed. Which neighbour
+   `focus-*-split` takes among several is the first by position: not probed either.
+5. A corner of a split is the left or right zone (not measured); the bottom panel's left and
+   right zones are 25 % (seen, not measured).
+6. Nothing of the layout but the panels' open state and size outlives a restart.
+7. Auto-scroll of a full tab row under the ghost: none (Fleet's left end did not scroll;
+   its right end is unknown).
+8. A pressed tab does not take Fleet's pressed fill before the drag starts, and the split's
+   focused tab greys for that moment (the press moves the focus to the island; older).
+9. A Debug or Tests tool among the editor's tabs, when shown again (read in the code), is made
+   its split's active tab without the focus, as in a panel. (A run's tab there takes the focus
+   with its split on a rerun, and a snapshot's diff tab dropped on a panel takes the new diff
+   where it is and closes when a restore leaves no difference: both seen on a screen.)
+10. The band gives way to a tab row (WEEP's choice; Fleet's behaviour there not measured). A
+    tab dragged to an overflowing row's right end lands after the last tab shown, not at the
+    row's true end, until the row auto-scrolls (7).
+11. A window or panel resize that shrinks the editor area scales the splits by their ratios,
+    so a split can fall under the 73 px minimum (a bottom panel opened by the band left two
+    nested 73 px splits about 36 px tall); only a dragged gap keeps the minimum.
+
+Values for WEEP from this pass (`theme.rs`, `metrics`; measured unless marked): `DRAG_THRESHOLD`
+6; `DROP_ZONE_X` 20 % and `DROP_ZONE_Y` 25 % of a split; `PANEL_DROP_ZONE` 25 % (top and
+bottom measured, the bottom panel's left and right an estimate); `PANEL_BAND` 10 % of the
+editor area (none over a tab row: WEEP's choice, an estimate); `DROP_FRAME` 2 and `DROP_FRAME_GAP` 2; `DROP_FRAME_REACH` 0.6 of the target's
+shorter side and `DROP_FRAME_CORE` a tenth of that (a fit to three shots); `PANEL_HALF_MIN`
+73; `SPLIT_MIN` 73 (estimate: Fleet's editor splits were not dragged to their least), kept by a dragged
+gap for every split on either side, nested ones included; new
+splits and halves at half size with the 8 px gap. Estimates besides: the empty half's `×`
+at the tab row's padding, the tui skin's least of 4 cells for a split (nested ones
+included) or a half.

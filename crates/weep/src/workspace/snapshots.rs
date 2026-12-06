@@ -255,9 +255,16 @@ impl Workspace {
                 Some((p, ix))
             })
         };
+        // One dropped on a panel is kept too (`docked_snapshot` finds it).
+        let docked = &self.docked;
+        let is_docked = |view: EntityId| {
+            docked
+                .iter()
+                .any(|(_, t)| matches!(&t.view, TabView::Diff(d) if d.entity_id() == view))
+        };
         self.history
             .tabs
-            .retain(|(_, view)| find(view.entity_id()).is_some());
+            .retain(|(_, view)| find(view.entity_id()).is_some() || is_docked(view.entity_id()));
         let view = self
             .history
             .tabs
@@ -266,6 +273,21 @@ impl Workspace {
             .1
             .entity_id();
         find(view)
+    }
+
+    /// Snapshot `id`'s tab when it was dropped on a panel: its place in
+    /// `docked`.
+    fn docked_snapshot(&self, id: &str) -> Option<usize> {
+        let view = self
+            .history
+            .tabs
+            .iter()
+            .find(|(i, _)| i == id)?
+            .1
+            .entity_id();
+        self.docked
+            .iter()
+            .position(|(_, t)| matches!(&t.view, TabView::Diff(d) if d.entity_id() == view))
     }
 
     /// Snapshot `id` against the workspace into its tab: a new tab when
@@ -279,7 +301,13 @@ impl Workspace {
         let key = id.clone();
         self.snapshot_differences(id, cx, move |this, mut diffs, cx| {
             let open = this.snapshot_tab(&key);
+            let docked = this.docked_snapshot(&key);
             if diffs.is_empty() {
+                if let Some(at) = docked {
+                    let tab = this.docked[at].1.id();
+                    this.history.tabs.retain(|(i, _)| i != &key);
+                    this.remove_docked(tab, cx);
+                }
                 if show {
                     this.notify(
                         Level::Info,
@@ -297,7 +325,7 @@ impl Workspace {
                 }
                 return;
             }
-            if !show && open.is_none() {
+            if !show && open.is_none() && docked.is_none() {
                 return;
             }
             let first = active
@@ -327,6 +355,17 @@ impl Workspace {
             let view = cx.new(|cx| DiffView::custom(title, sources, cx));
             this.history.tabs.retain(|(i, _)| i != &key);
             this.history.tabs.push((key, view.clone()));
+            // The tab dropped on a panel takes the new diff where it is.
+            if let Some(at) = docked {
+                let id = view.entity_id();
+                this.wire_diff_view(&view, cx);
+                this.docked[at].1.view = TabView::Diff(view);
+                if show {
+                    this.reveal_docked(id, cx);
+                }
+                cx.notify();
+                return;
+            }
             match open {
                 Some((p, ix)) => this.replace_diff_tab(p, ix, view, show, cx),
                 None => this.open_diff_tab(view, cx),
@@ -388,9 +427,8 @@ impl Workspace {
         for d in diffs {
             let path = self.root.join(&d.path);
             let editor = self
-                .panes
-                .iter()
-                .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor().cloned()))
+                .every_tab()
+                .filter_map(|t| t.editor().cloned())
                 .find(|e| e.read(cx).path(cx).as_deref() == Some(path.as_path()));
             if let Some(editor) = editor {
                 let now = editor.read(cx).document.read(cx).buffer.text();

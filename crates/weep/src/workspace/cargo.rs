@@ -580,9 +580,8 @@ impl Workspace {
                 return Some(e.clone());
             }
         }
-        self.panes
-            .iter()
-            .flat_map(|p| p.tabs.iter().filter_map(|t| t.editor()))
+        self.every_tab()
+            .filter_map(|t| t.editor())
             .find(|e| &e.read(cx).document == document)
             .cloned()
     }

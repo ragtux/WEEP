@@ -125,12 +125,22 @@ does not draw (the `shadow.*` keys are the popups').
   at zoom 2.0 be compared with WEEP at 1.0.
 - Panels: left, bottom and right islands with draggable splitters, minimum
   sizes, persisted widths, `hide-active-panel`, panel tab rows with more than
-  one tool, the `+` tool chooser.
+  one tool, the `+` tool chooser. Since the tab-drag pass (2026-12-05,
+  `docs/fleet-probe.md`, "Tab dragging and splits"): a panel splits once into
+  two halves (top and bottom for the left and right panels, left and right
+  for the bottom one), tool tabs drag within a row, to another panel or half,
+  and among the editor's tabs; halves, tab places and tool places are not
+  kept across a restart yet.
 - Editor tabs: hover and modified states, close button (`ff.tabCloseButtonOnTheLeft`),
-  overflow scrolling, drag to reorder, `tabs/close-other-tabs`,
+  overflow scrolling, drag to reorder (Fleet's drag since the tab-drag pass:
+  the 6 px threshold, the live gap, the five drop zones of a split, a drop
+  on a panel), `tabs/close-other-tabs`,
   `tabs/close-tabs-to-the-right`, `tabs/close-saved-tabs`, `tabs/reopen-closed-tab`,
   preview tab (`editor.previewTab`).
 - Splits: `split-right`, `unsplit`, `focus-*-split`, `move-tab-to-*-split`.
+  Since the tab-drag pass the editor region is a split tree, nested in both
+  directions (`tiling.rs`), and the `left`, `right`, `top` and `bottom` forms
+  of both actions go by direction.
 - Tooltips (`tooltip.*`), focus outline (`focusOutline`), scrollbars
   (`scrollbar.*`) on every scrolling surface, separators, island shadow.
 - Light theme pass and theme switching at runtime; `themes/*.json` from

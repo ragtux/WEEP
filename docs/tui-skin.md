@@ -411,6 +411,29 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 ### Drag and drop
 - The dragged tab or file is a one-row box following the pointer, snapped to cells; the drop
   target's frame turns `drag_border_highlight`; a split target fills its half in `drag_bg`.
+- Tabs drag as in the Fleet skin (`workspace/drag.rs`, the same decisions from `tiling.rs`), on
+  cells. An editor tab's box is ` ◆ name ` (the file's glyph), a tool tab's ` ▪ name `; neither
+  shows before the pointer is 6 px from the press. The dragged tab leaves its strip and the
+  others close up; where it would land the strip has a gap of the tab's cells, the frame's line
+  hidden under it.
+- Over a split's body: the outer 20 % of its columns are the left and right zones, the outer
+  25 % of its rows the top and bottom ones, the rest the centre. The zone's cells (the half on
+  that side, to the nearest column or row, or the whole split) are filled in `drag_bg` over the
+  text, and the split's frame is drawn again in `drag_border_highlight`, whole (no fade towards
+  the pointer: a line of the grid has one colour). A panel is the same with its own zones: top
+  and bottom for a side panel, left and right for the bottom one, none once it is in halves.
+- A drop on a side zone makes a split there: the two share the cells, less the gap column (row),
+  the odd cell going to the first. Splits nest; every gap between two is a splitter as the
+  panels' are (`┃` or `━━` on hover, moved by whole cells, each split on either side, nested
+  ones included, keeping 4 along the drag).
+- A panel in halves is two framed islands a cell apart, each with its tabs and `+` in its own
+  top edge; the gap is a splitter too. An empty half has ` × ` before its title in the frame,
+  which closes the half.
+- A tool among the editor's tabs is ` ▪ name ` in the strip and its view in the body, its lists'
+  scroll bar on the frame as in a panel. An editor tab in a panel is a panel tab with a `×` on
+  hover (`●` in that cell while it has unsaved edits); the editor's badge and scroll bar sit on the panel's frame.
+- The outer 10 % of the editor region beside a closed panel opens that panel while the drag
+  lasts, as in the Fleet skin, except over a strip of tabs, where the strip's reorder wins.
 
 ### Floating debug panel, quick evaluate, attach to process (M8)
 - The floating debug panel: a three-row box at the top right of the active editor (one cell in
