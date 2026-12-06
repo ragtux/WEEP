@@ -140,8 +140,15 @@ html[data-layout="doc"] main {
   font-size:13px; color:var(--text); padding:4px 12px; border-radius:var(--r-s);
   border:1px solid transparent;
 }
-.mainnav a:hover { background:var(--hover); color:var(--head); }
-.mainnav a.on { background:var(--accent-soft); border-color:rgba(157,79,207,.5); color:var(--head); }
+/* Where the reader is: a line under the entry, not a filled frame, which read as a
+   button held down. The template lights every entry the page's address starts with,
+   so on the roadmap (/docs/roadmap/, inside /docs/) only the later, closer one keeps it. */
+.mainnav a.on {
+  color:var(--head);
+  background:linear-gradient(var(--btn), var(--btn)) center bottom / calc(100% - 24px) 2px no-repeat;
+}
+.mainnav a.on:has(~ a.on) { color:var(--text); background-image:none; }
+.mainnav a:hover { background-color:var(--hover); color:var(--head); }
 .search input, .theme-btn, .menu-btn {
   border-radius:var(--r-s); border:1px solid transparent; background:var(--panel); color:var(--text); height:30px;
 }
