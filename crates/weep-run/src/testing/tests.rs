@@ -239,7 +239,8 @@ fn test<'a>(tree: &'a TestTree, package: &str, full_name: &str) -> (NodeId, &'a 
         .into_iter()
         .map(|id| (id, tree.node(id)))
         .find(|(id, node)| {
-            node.test.as_ref().unwrap().full_name == full_name
+            // rustdoc names a doctest by its file, with the platform's separator.
+            node.test.as_ref().unwrap().full_name.replace('\\', "/") == full_name
                 && tree.binary_of(*id).unwrap().info.package.as_deref() == Some(package)
         })
         .unwrap_or_else(|| panic!("no test {full_name}: {:#?}", rows(tree)))
@@ -412,11 +413,12 @@ fn check_first_run(tree: &TestTree, root: &Path) {
     );
 
     // A doctest: its values, and its place in the file.
+    let sep = std::path::MAIN_SEPARATOR;
     let (id, node) = test(tree, "fx-a", "a/src/lib.rs - add (line 13)");
     assert_eq!(tree.binary_of(id).unwrap().info.kind, BinaryKind::Doc);
     assert_eq!(
         node.test.as_ref().unwrap().location,
-        Location::parse("a/src/lib.rs:13:1")
+        Location::parse(&format!("a{sep}src{sep}lib.rs:13:1"))
     );
     let comparison = tree.failure(id).unwrap().comparison.unwrap();
     assert_eq!(
