@@ -1547,6 +1547,46 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      for, not from snapshots shipped with WEEP; the columns query names
      `attgenerated`, which PostgreSQL has from 12 on (no older server was
      tried); a cancel in the middle of a read is built and not tested.
+
+   **Checked against other clients** (2026-12-06; a web search of
+   DataGrip's help for 2026.3, Microsoft's PostgreSQL extension for VS Code,
+   SQLTools' settings and VS Code's API reference; 22 claims held, 3 did
+   not). The order above stands, and the tools need no category of their
+   own: DataGrip and VS Code both keep such tools away by showing them on a
+   condition (Database Output opens on the first run; a view's `when`
+   clause), which is rule 4. What it adds to steps 4 to 7, none of it built
+   or decided yet:
+   - What makes the tools show is not written down: a `.sql` file, a
+     `.sqlite` or `.duckdb` file, or a connections file.
+   - Step 5: the log and the result tabs are one tool (DataGrip's Database
+     Output holds both, with the query plan a third kind of tab, which can
+     come later), opened by the first run. The result tab is used again by
+     the next run and can be pinned; DataGrip's default, a tab per query
+     being a setting.
+   - Step 5: a result in the panel, as in DataGrip and Microsoft's
+     extension; SQLTools puts it in an editor tab beside the file. Opening
+     one as an editor tab can be an action later, as the tiling already
+     lets a tool be.
+   - Step 6: export from the grid (CSV at least), which DataGrip and
+     Microsoft's extension have and the plan lacked.
+   - Step 7: before the changes are submitted, show the statements they
+     become (DataGrip's DML preview).
+   - Step 7: what Submit means is to be decided first. DataGrip has two
+     modes: Auto commits at each submit, Manual keeps the changes in a
+     transaction until Commit or Roll back. `transactions: manual` is read
+     from the connection and not built.
+   - Step 1: SQLTools keeps its connections as JSON too, but ships a form
+     that writes it. Within rule 5 that is completion and checking inside
+     the connections file, or a prompt that writes a row.
+   - Join results became editable in DataGrip only in 2025.2, and a union,
+     a self-join and a computed column still are not: step 7's "only where
+     the row's key is known" is the order DataGrip took.
+
+   Not found out: what users call clutter in DataGrip and DBeaver and like
+   in TablePlus or Beekeeper Studio (forum threads were read, no claim from
+   them was checked); how Zed, DBeaver, DbGate, Harlequin and lazysql do
+   any of this; how a client other than DataGrip picks the statement at the
+   caret; which transaction mode the simpler clients default to.
 3. **Web** (WebStorm, and what seven of eight IDEs bundle; XL). Probed
    2026-12-02 (`../jetbrains-probe/webstorm/reports/00-synthesis.md`; two
    static lanes and a live one). After M11, whose proof is its first step.
