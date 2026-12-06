@@ -1011,6 +1011,8 @@ mod tests {
         let mut plan =
             BarePlan::new(Path::new("/w"), Path::new("/w/target"), &tools, &args).unwrap();
         plan.rustflags = Some("-D warnings".into());
+        // Joined paths carry the platform's separator: compared with `/`.
+        let slashes = |s: Option<&str>| s.map(|s| s.replace('\\', "/"));
         let test = plan.test_command();
         assert_eq!(test.args, vec!["test", "--workspace", "--", "adds"]);
         assert_eq!(
@@ -1018,11 +1020,11 @@ mod tests {
             Some("-D warnings -C instrument-coverage")
         );
         assert_eq!(
-            test.env_value("CARGO_TARGET_DIR"),
+            slashes(test.env_value("CARGO_TARGET_DIR")).as_deref(),
             Some("/w/target/weep-coverage")
         );
         assert_eq!(
-            test.env_value("LLVM_PROFILE_FILE"),
+            slashes(test.env_value("LLVM_PROFILE_FILE")).as_deref(),
             Some("/w/target/weep-coverage/profraw/weep-%p-%m.profraw")
         );
         let objects = plan.objects_command();
@@ -1032,7 +1034,7 @@ mod tests {
         );
         let merge = plan.merge_command(&[PathBuf::from("/p/a.profraw")]);
         assert_eq!(
-            merge.display(),
+            merge.display().replace('\\', "/"),
             "/t/llvm-profdata merge -sparse /p/a.profraw -o /w/target/weep-coverage/profraw/weep.profdata"
         );
         let export = plan.export_command(&[PathBuf::from("/a"), PathBuf::from("/b")]);

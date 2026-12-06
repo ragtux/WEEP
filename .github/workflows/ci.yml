@@ -99,4 +99,5 @@ jobs:
 
       - name: Test
         shell: bash
-        run: cargo test --workspace --locked
+        # Every crate's tests run even after one fails, so a run shows all of them.
+        run: cargo test --workspace --locked --no-fail-fast
