@@ -262,27 +262,30 @@ mod unit {
 
     #[test]
     fn the_cache_folder_follows_xdg_then_home() {
-        let os = |s: &str| Some(OsString::from(s));
+        // Absolute paths as this platform spells them: with a drive on Windows.
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let os = |s: &str| Some(OsString::from(s.replace('~', root)));
+        let path = |s: &str| Some(PathBuf::from(s.replace('~', root)));
         assert_eq!(
-            cache_dir_from(os("/scratch/cache"), os("/home/u"), false),
-            Some(PathBuf::from("/scratch/cache/weep"))
+            cache_dir_from(os("~/scratch/cache"), os("~/home/u"), false),
+            path("~/scratch/cache/weep")
         );
         assert_eq!(
-            cache_dir_from(os("/scratch/cache"), os("/Users/u"), true),
-            Some(PathBuf::from("/scratch/cache/weep"))
+            cache_dir_from(os("~/scratch/cache"), os("~/Users/u"), true),
+            path("~/scratch/cache/weep")
         );
         assert_eq!(
-            cache_dir_from(None, os("/home/u"), false),
-            Some(PathBuf::from("/home/u/.cache/weep"))
+            cache_dir_from(None, os("~/home/u"), false),
+            path("~/home/u/.cache/weep")
         );
         assert_eq!(
-            cache_dir_from(None, os("/Users/u"), true),
-            Some(PathBuf::from("/Users/u/Library/Caches/weep"))
+            cache_dir_from(None, os("~/Users/u"), true),
+            path("~/Users/u/Library/Caches/weep")
         );
         // The XDG specification: a relative value is ignored.
         assert_eq!(
-            cache_dir_from(os("cache"), os("/home/u"), false),
-            Some(PathBuf::from("/home/u/.cache/weep"))
+            cache_dir_from(os("cache"), os("~/home/u"), false),
+            path("~/home/u/.cache/weep")
         );
         assert_eq!(cache_dir_from(os(""), None, false), None);
     }

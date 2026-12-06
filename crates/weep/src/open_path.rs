@@ -225,7 +225,9 @@ mod tests {
 
     #[test]
     fn the_prompt_opens_on_the_base() {
-        assert_eq!(initial_text(Path::new("/w/ws")), "/w/ws/");
+        // The platform's separator, as the completions spell it.
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(initial_text(Path::new("/w/ws")), format!("/w/ws{sep}"));
         assert_eq!(initial_text(Path::new("/")), "/");
     }
 }

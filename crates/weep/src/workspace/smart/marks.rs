@@ -857,9 +857,11 @@ mod tests {
 
     #[test]
     fn tooltips_name_the_other_file() {
-        let uri: lsp::Url = "file:///w/src/lib.rs".parse().unwrap();
+        // A file URI has no path on Windows without a drive.
+        let root = if cfg!(windows) { "C:/w" } else { "w" };
+        let uri: lsp::Url = format!("file:///{root}/src/lib.rs").parse().unwrap();
         let other = lsp::Location {
-            uri: "file:///w/src/shapes.rs".parse().unwrap(),
+            uri: format!("file:///{root}/src/shapes.rs").parse().unwrap(),
             range: Default::default(),
         };
         let index = LineIndex::new("");

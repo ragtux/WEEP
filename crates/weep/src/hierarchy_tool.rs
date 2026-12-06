@@ -816,11 +816,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The fixtures' folder as this platform spells an absolute path: a
+    /// file URI has no path on Windows without a drive.
+    const SRC: &str = if cfg!(windows) { "C:/w/src" } else { "/w/src" };
+
+    fn src(file: &str) -> PathBuf {
+        PathBuf::from(format!("{SRC}/{file}"))
+    }
+
     fn item(name: &str, file: &str, line: u32) -> Item {
+        let uri = format!("file:///{}/{file}", SRC.trim_start_matches('/'));
         let r =
             json!({"start": {"line": line, "character": 3}, "end": {"line": line, "character": 7}});
         weep_lsp::hierarchy::items(&json!([{"name": name, "kind": 12,
-            "uri": format!("file:///w/src/{file}"), "range": r, "selectionRange": r}]))
+            "uri": uri, "range": r, "selectionRange": r}]))
         .remove(0)
     }
 
@@ -877,10 +886,7 @@ mod tests {
         assert!(!tree.toggle(helper));
         assert_eq!(tree.rows().len(), 4);
         // A caller's site is in its own file.
-        assert_eq!(
-            tree.jump(helper),
-            Some((PathBuf::from("/w/src/lib.rs"), site(23)))
-        );
+        assert_eq!(tree.jump(helper), Some((src("lib.rs"), site(23))));
         // The root jumps to its name.
         assert_eq!(tree.jump(0).unwrap().1.start.line, 15);
     }
@@ -896,10 +902,7 @@ mod tests {
                 sites: vec![site(31)],
             }],
         );
-        assert_eq!(
-            tree.jump(1),
-            Some((PathBuf::from("/w/src/main.rs"), site(31)))
-        );
+        assert_eq!(tree.jump(1), Some((src("main.rs"), site(31))));
         // A failed level shows as empty, without a chevron.
         tree.expand(1);
         tree.failed(1);
