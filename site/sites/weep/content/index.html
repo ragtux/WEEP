@@ -3,28 +3,48 @@ title: WEEP
 layout: page
 description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBrains Fleet — Fleet's islands, its theme and keymap files, its sizes and colors measured off a running copy — growing the tools of the other JetBrains IDEs onto it. MIT, not affiliated with JetBrains.
 ---
+<div class="ticker" aria-hidden="true"><span>Pre-release v0.2.0 /// Keep your work in version control /// No JVM /// No account /// No telemetry /// MIT /// Linux · macOS · Windows /// Fleet 1.48 measured /// Not affiliated with JetBrains /// Pre-release v0.2.0 /// Keep your work in version control /// No JVM /// No account /// No telemetry /// MIT /// Linux · macOS · Windows /// Fleet 1.48 measured /// Not affiliated with JetBrains /// </span></div>
+
 <section class="hero">
-  <img class="mark" src="/assets/logo.svg" alt="WEEP" width="112" height="112">
-  <span class="badge pre">Pre-release · v0.2.0 · Linux, macOS, Windows</span>
-  <h1>Fleet's shape, the IDEs' tools, native.</h1>
-  <p class="lede">
-    A code editor in Rust on <a href="https://gpui.rs">GPUI</a>, shaped like
-    <a href="https://www.jetbrains.com/fleet/">JetBrains Fleet</a>: its islands, its tools,
-    its theme and keymap files, its measured sizes. Onto that frame come the tools the other
-    JetBrains IDEs give each language, on open language servers and debug adapters.
-    No JVM, no account, no telemetry.
-  </p>
-  <div class="btn-row">
-    <a class="btn primary" href="https://github.com/ragtux/WEEP/releases/latest">Download v0.2.0</a>
-    <a class="btn" href="/docs/install/">Build it</a>
-    <a class="btn" href="/docs/">Manual</a>
-    <a class="btn" href="https://github.com/ragtux/WEEP">GitHub</a>
+  <span class="badge pre">Pre-release · v0.2.0</span>
+  <h1>Fleet's shape.<br>The IDEs' tools.<br><mark>Native.</mark><span class="caret" aria-hidden="true"></span></h1>
+  <div class="hero-cols">
+    <div>
+      <p class="lede">
+        A code editor in Rust on <a href="https://gpui.rs">GPUI</a>, shaped like
+        <a href="https://www.jetbrains.com/fleet/">JetBrains Fleet</a>: its islands, its tools,
+        its theme and keymap files, its measured sizes. Onto that frame come the tools the other
+        JetBrains IDEs give each language, on open language servers and debug adapters.
+      </p>
+      <div class="btn-row">
+        <a class="btn primary" href="https://github.com/ragtux/WEEP/releases/latest">Download v0.2.0</a>
+        <a class="btn" href="/docs/install/">Build it</a>
+        <a class="btn" href="/docs/">Manual</a>
+        <a class="btn" href="https://github.com/ragtux/WEEP">Source</a>
+      </div>
+      <p class="hero-foot">
+        Linux, macOS and Windows archives, or <code>cargo</code> from source. MIT.
+        An independent project, not affiliated with JetBrains.
+      </p>
+    </div>
+    <div class="win" role="img" aria-label="A terminal session: cloning the repository and running WEEP with cargo, followed by a list of what WEEP is made of: Rust on GPUI, tree-sitter syntax, LSP for Smart Mode, DAP for the debugger, and no JVM, account or telemetry.">
+      <div class="bar">sh <span class="r">~/src</span></div>
+<pre><span class="p">$</span> git clone https://github.com/ragtux/WEEP
+<span class="p">$</span> cd WEEP
+<span class="p">$</span> cargo run --release -p weep -- .
+
+<span class="c"># what starts</span>
+<span class="k">ui</span>          Rust on GPUI, one binary
+<span class="k">syntax</span>      tree-sitter
+<span class="k">smart mode</span>  language servers (LSP)
+<span class="k">debugger</span>    debug adapters (DAP)
+<span class="k">jvm</span>         <span class="no">none</span>
+<span class="k">account</span>     <span class="no">none</span>
+<span class="k">telemetry</span>   <span class="no">none</span></pre>
+    </div>
   </div>
-  <p class="dim small" style="margin-top:22px">
-    Linux, macOS and Windows archives, or <code>cargo</code> from source. MIT.
-    An independent project, not affiliated with JetBrains.
-  </p>
-  <figure class="shot">
+  <figure class="win">
+    <div class="bar">workspace.png <span class="r">Fleet Dark · macOS</span></div>
     <img src="/assets/img/app/workspace.png" width="1600" height="1148" loading="lazy" decoding="async"
          alt="The WEEP window on its own repository: the Files tool on the left, a Rust file in the editor with syntax highlighting, the Git tool below it with a commit field and changed files, and Text Search results on the right.">
     <figcaption>WEEP on its own source, in Fleet Dark.</figcaption>
@@ -43,14 +63,14 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       <h3>Every constant has a source</h3>
       <p>Sizes live in one table, each recorded with the probe or Fleet file it came from —
       or marked an estimate.</p>
-      <p style="margin-top:.8em"><a href="/docs/measured/">How it's measured →</a></p>
+      <p><a href="/docs/measured/">How it's measured →</a></p>
     </div>
     <div class="card">
       <span class="k">Same files</span>
       <h3>Fleet's formats are WEEP's</h3>
       <p>Themes, keymaps and <code>settings.json</code> use Fleet's keys verbatim, and WEEP
       falls back to Fleet's own settings file.</p>
-      <p style="margin-top:.8em"><a href="/docs/themes-and-keymaps/">Themes and keymaps →</a></p>
+      <p><a href="/docs/themes-and-keymaps/">Themes and keymaps →</a></p>
     </div>
     <div class="card">
       <span class="k">Clean room</span>
@@ -59,11 +79,13 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       WEEP's own.</p>
     </div>
   </div>
-  <div class="stats">
-    <div class="stat"><b>174/203</b><span>of Fleet's default-bound action ids</span></div>
-    <div class="stat"><b>112</b><span>Fleet <code>settings.json</code> keys read</span></div>
-    <div class="stat"><b>243</b><span>theme color keys painted</span></div>
-    <div class="stat"><b>1.48</b><span>Fleet's last version, the one measured</span></div>
+  <div class="win after-grid" role="img" aria-label="The coverage script's output against Fleet 1.48.261: 174 of 203 default-bound action ids, 243 of 684 theme color keys, 54 of 157 text attribute keys, and 112 of 430 settings keys.">
+    <div class="bar">coverage.py <span class="r">against Fleet 1.48.261, its last version</span></div>
+<pre><span class="p">$</span> python3 tools/fleet-probe/coverage.py tools/fleet-probe/out .
+<span class="k">actions  </span> 174/203  <span class="b">█████████████████████</span><span class="t">░░░</span>  86%
+<span class="k">colors   </span> 243/684  <span class="b">█████████</span><span class="t">░░░░░░░░░░░░░░░</span>  36%
+<span class="k">attrs    </span>  54/157  <span class="b">████████</span><span class="t">░░░░░░░░░░░░░░░░</span>  34%
+<span class="k">settings </span> 112/430  <span class="b">██████</span><span class="t">░░░░░░░░░░░░░░░░░░</span>  26%</pre>
   </div>
 </section>
 
@@ -85,7 +107,7 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       <h3>Goto, Search, Files, Settings</h3>
       <p>The Goto popup with its preview, find and replace across the workspace, the Files
       tree, Fleet's menus and dialogs, and the Settings pages as a tab.</p>
-      <p style="margin-top:.8em"><a href="/docs/tools/">The tools →</a></p>
+      <p><a href="/docs/tools/">The tools →</a></p>
     </div>
     <div class="card">
       <span class="k">Git · Terminal · Run <span class="tag now">Built</span></span>
@@ -108,9 +130,31 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       <p>For Rust, after a probe of RustRover: a test runner, call hierarchy, a Cargo tool,
       coverage, <code>Cargo.toml</code> help, and memory, disassembly and parallel stacks in
       the debugger. Databases and the web come next.</p>
-      <p style="margin-top:.8em"><a href="/docs/roadmap/">The roadmap →</a></p>
+      <p><a href="/docs/roadmap/">The roadmap →</a></p>
     </div>
   </div>
+</section>
+
+<section class="band">
+  <h2>Two skins, one program</h2>
+  <p class="lede">Fleet's look is the default and the one that is measured. Set
+  <code>"weep.skin": "tui"</code> and the same window is drawn on a grid of character cells.
+  Below, the pointer crosses and drags the gaps between panels in each.</p>
+  <div class="pair">
+    <figure class="win">
+      <div class="bar">--skin fleet <span class="r">default</span></div>
+      <img src="/assets/img/app/resize-highlight.gif" width="960" height="600" loading="lazy" decoding="async"
+           alt="The pointer moves along the gap between two islands and a thin blue line appears, brightest at the pointer; dragging the gap turns it bright blue and resizes the panel.">
+      <figcaption>Fleet's resize highlight, read off Fleet's pixels: a 2 px line, brightest at the pointer.</figcaption>
+    </figure>
+    <figure class="win">
+      <div class="bar">--skin tui <span class="r">character cells</span></div>
+      <img src="/assets/img/app/resize-tui.gif" width="960" height="600" loading="lazy" decoding="async"
+           alt="The same window in the tui skin: monospaced text on a grid, panels as thin frames; the pointer hovers and drags the gaps between them.">
+      <figcaption>The same pointer path: frames a cell apart, resized by whole cells.</figcaption>
+    </figure>
+  </div>
+  <p style="margin-top:2.4em"><a href="/docs/tools/#the-tui-skin">The tui skin →</a></p>
 </section>
 
 <section class="band" id="where-it-is">
@@ -141,7 +185,7 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
       yet.</p>
     </div>
   </div>
-  <div class="btn-row" style="margin-top:26px">
+  <div class="btn-row" style="margin-top:44px">
     <a class="btn primary" href="https://github.com/ragtux/WEEP/releases/latest">Download v0.2.0</a>
     <a class="btn" href="/docs/install/">Build from source</a>
     <a class="btn" href="/docs/roadmap/">Roadmap</a>

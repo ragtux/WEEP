@@ -39,7 +39,7 @@ lib/template.mjs       the page shell: top bar, sidebar, on-this-page, pager, fo
 shared/                copied into /assets — site.css, site.js, Fira fonts
 sites/weep/site.json   host, nav, sidebar order, footer, the CTA button
 sites/weep/content/    the pages; .md is rendered, .html is passed through
-sites/weep/assets/     logo.svg, favicon.svg, weep.css and Inter, over shared/
+sites/weep/assets/     logo.svg, favicon.svg, weep.css and JetBrains Mono, over shared/
 sites/weep/assets/img/app/  the README's screenshots, re-cut by `just site-media`
 dist/weep/             the output to deploy (gitignored)
 ```
@@ -53,15 +53,30 @@ there to be reachable.
 ## The look
 
 `shared/site.css` is the vendored stylesheet and is not edited here. Everything
-that makes weep.cc look like WEEP is in `sites/weep/assets/weep.css`, which
-began as scoria.cc's and keeps its shape — Inter, hairlines instead of panels,
-mono micro-labels, one loud action per page — with Fleet's ink: Fleet Dark's
-`background.primary` and `text.primary` as the page, and Fleet's focus blue
-(`border.focused`, `#2A7DEB`) as the accent. The comment at the top of the file
-gives the contrast of each text colour.
+that makes weep.cc look like itself is in `sites/weep/assets/weep.css`, and it is
+meant to look nothing like scoria.cc, which is air and hairlines in a sans face.
+weep.cc is a programmer's page drawn the brutalist way:
 
-The Inter faces in `assets/fonts/` are the subset Scoria's site cut from the
-same Inter release the app bundles; `LICENSE-Inter.txt` ships beside them.
+- One face, JetBrains Mono, for everything; headings bold and in capitals.
+  Ligatures are off, so a file name keeps the characters typed.
+- 2 px frames in the ink colour, square corners, hard offset shadows with no
+  blur, a grid-paper page, sections numbered, headings carrying their Markdown
+  marks.
+- Three inks: Fleet Dark's `background.primary` and a near-white, the logo's
+  yellow (`#FDE030`) for fills and links, Fleet's focus blue for what is
+  selected. Hazard stripes carry the pre-release warning. The light theme is
+  paper with black frames; small marks use `--mark` and take the ink there.
+- The parts are an editor's: the top bar a tab row, the sidebar a file tree,
+  the footer a status bar, figures and terminals windows with a title strip
+  (`.win`), the coverage figures the script's own output.
+
+The landing page's own blocks (`.ticker`, `.hero-cols`, `.win`, `.pair`,
+`.caret`) are in the same file. The ticker and the carets stop under
+`prefers-reduced-motion`.
+
+The JetBrains Mono faces in `assets/fonts/` are subsets of the TTFs the app
+bundles (`crates/weep/assets/fonts`), cut with `pyftsubset` to Latin, arrows,
+box drawing and block elements; `LICENSE-JetBrainsMono.txt` ships beside them.
 
 ## The marks
 
