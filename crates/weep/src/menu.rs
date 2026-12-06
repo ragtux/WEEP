@@ -888,6 +888,8 @@ impl ContextMenu {
                 .text_system()
                 .shape_line(text.clone(), px(m.ui_font_size), &[run], None)
                 .width
+                // A text's box is its shaped width rounded up.
+                .ceil()
         };
         let mut widest = px(0.);
         let rows = match &self.filter {
@@ -943,7 +945,13 @@ impl ContextMenu {
         } else {
             0.
         };
-        widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + section_indent)
+        // The frame's 1 px border is outside the plain menu's pads (a boxed
+        // filter's pads count from the outer edge). Without it the widest row
+        // was 2 px short of its own text and its label ended in "…"
+        // ("Toggle Bottom Pa…" in View). An estimate: Fleet's widest row not
+        // measured (`docs/fleet-probe.md`).
+        let border = if self.boxed_filter() { 0. } else { 2. };
+        widest + px(2. * m.menu_row_pad_x + 2. * m.popup_pad + border + section_indent)
     }
 }
 

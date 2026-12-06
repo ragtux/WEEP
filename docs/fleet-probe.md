@@ -5007,3 +5007,20 @@ gap for every split on either side, nested ones included; new
 splits and halves at half size with the 8 px gap. Estimates besides: the empty half's `×`
 at the tab row's padding, the tui skin's least of 4 cells for a split (nested ones
 included) or a half.
+
+## Labels cut with room to spare (Linux, 2026-12-05)
+
+Not a Fleet measurement: two faults of WEEP's own found on the headless display.
+
+- **A label in a box as wide as its own text** lost its end (`diff_vi…` in the Files tree and in
+  the Search tool's rows, `inlay.…`): gpui's truncator adds up single glyph advances, the box is
+  sized by the shaped line, and kerning ("_v", "y.") makes the shaped line the narrower. Such
+  labels are now `label::fitted`, which compares the shaped line with the box (1 px of slack
+  for the rounding of a box's edges, an estimate) and truncates only past it; a label whose box
+  takes the room left in its row keeps gpui's `truncate()`. The tree gives the ellipsis to the
+  last name of a row alone.
+- **A plain menu's widest row** ended in "…" ("Toggle Bottom Pa…" in View): the menu's width
+  left out the frame's 1 px border at each side, and summed shaped widths where the rows' boxes
+  are those rounded up. The width now counts both, so a plain menu is 2 px wider than before.
+  An estimate: Fleet's widest row was not measured, and the row's gap (40) and pads may be what
+  should give instead.
