@@ -1,11 +1,12 @@
 ---
 title: Manual contents
-description: The WEEP manual — what it is, building and running it, the window and its tools, settings, themes and keymaps, and the roadmap.
+description: The WEEP manual — what it is, building and running it, the window and its tools, the two skins, settings, themes and keymaps, and the roadmap.
 ---
 
 # The WEEP manual
 
-A native code editor in the shape of [JetBrains Fleet](https://www.jetbrains.com/fleet/).
+A native code editor in the shape of [JetBrains Fleet](https://www.jetbrains.com/fleet/),
+growing the tools of the other JetBrains IDEs onto that base.
 This manual covers what is built today; anything missing says so in place.
 
 > **Note** An independent project, not affiliated with JetBrains. Fleet is a trademark of
@@ -25,8 +26,8 @@ This manual covers what is built today; anything missing says so in place.
 
 | Page | What it covers |
 |---|---|
-| [The window and its tools](/docs/tools/) | Islands, tabs and splits, Goto, Search, Git, Terminal, Run, Smart Mode |
-| [Settings](/docs/settings/) | Where `settings.json` lives, how it layers over Fleet's, zoom |
+| [The window and its tools](/docs/tools/) | Islands, tabs and splits, the tui skin, Goto, Search, Git, Terminal, Run, Smart Mode, the debugger, the Rust tools |
+| [Settings](/docs/settings/) | Where `settings.json` lives, how it layers over Fleet's, a workspace's own settings, zoom, the skin |
 | [Themes and keymaps](/docs/themes-and-keymaps/) | The bundled themes, loading a Fleet theme, keymap presets and overrides |
 
 ## Reference

@@ -1,16 +1,18 @@
 ---
 title: WEEP
 layout: page
-description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBrains Fleet — Fleet's islands, its theme and keymap files, its sizes and colors measured off a running copy. MIT, not affiliated with JetBrains.
+description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBrains Fleet — Fleet's islands, its theme and keymap files, its sizes and colors measured off a running copy — growing the tools of the other JetBrains IDEs onto it. MIT, not affiliated with JetBrains.
 ---
 <section class="hero">
   <img class="mark" src="/assets/logo.svg" alt="WEEP" width="112" height="112">
   <span class="badge pre">Pre-release · v0.2.0 · Linux, macOS, Windows</span>
-  <h1>Fleet's shape, native.</h1>
+  <h1>Fleet's shape, the IDEs' tools, native.</h1>
   <p class="lede">
     A code editor in Rust on <a href="https://gpui.rs">GPUI</a>, shaped like
     <a href="https://www.jetbrains.com/fleet/">JetBrains Fleet</a>: its islands, its tools,
-    its theme and keymap files, its measured sizes. No JVM, no account, no telemetry.
+    its theme and keymap files, its measured sizes. Onto that frame come the tools the other
+    JetBrains IDEs give each language, on open language servers and debug adapters.
+    No JVM, no account, no telemetry.
   </p>
   <div class="btn-row">
     <a class="btn primary" href="https://github.com/ragtux/WEEP/releases/latest">Download v0.2.0</a>
@@ -58,23 +60,25 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     </div>
   </div>
   <div class="stats">
-    <div class="stat"><b>145/203</b><span>of Fleet's default-bound action ids</span></div>
-    <div class="stat"><b>104</b><span>Fleet <code>settings.json</code> keys read</span></div>
-    <div class="stat"><b>199</b><span>theme color keys painted</span></div>
-    <div class="stat"><b>12</b><span>probe batches run against Fleet 1.48</span></div>
+    <div class="stat"><b>174/203</b><span>of Fleet's default-bound action ids</span></div>
+    <div class="stat"><b>112</b><span>Fleet <code>settings.json</code> keys read</span></div>
+    <div class="stat"><b>243</b><span>theme color keys painted</span></div>
+    <div class="stat"><b>1.48</b><span>Fleet's last version, the one measured</span></div>
   </div>
 </section>
 
 <section class="band">
   <h2>What is in it today</h2>
-  <p class="lede">Milestones M0 to M6 are built. M7, Smart Mode over LSP, has its first pass in.</p>
+  <p class="lede">The Fleet base, M0 to M10, is built. Past it: the Rust tools Fleet lacks, and
+  a language table that TypeScript and JavaScript were the first to join.</p>
   <div class="grid">
     <div class="card">
       <span class="k">Editor <span class="tag now">Built</span></span>
       <h3>Everything Fleet does to text</h3>
       <p>Multiple carets, find and replace, folding, soft wrap, the indenter, auto-pairs,
-      <code>.editorconfig</code>, autosave, one document per file across tabs and splits.
-      Highlighting is tree-sitter on Fleet's <code>textAttributes</code> keys.</p>
+      <code>.editorconfig</code>, autosave, snippets, one document per file across tabs and
+      splits. Highlighting is tree-sitter on Fleet's <code>textAttributes</code> keys, and
+      Markdown has Fleet's preview, painted natively.</p>
     </div>
     <div class="card">
       <span class="k">Workbench <span class="tag now">Built</span></span>
@@ -86,15 +90,24 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     <div class="card">
       <span class="k">Git · Terminal · Run <span class="tag now">Built</span></span>
       <h3>The tools around the code</h3>
-      <p>Status, staging, commit, history, blame, side-by-side Changed Files, push and pull;
-      a terminal on a real PTY; <code>.fleet/run.json</code> configurations.</p>
+      <p>Status, staging, commit, history, blame, side-by-side Changed Files, the three-pane
+      merge, push and pull; a terminal on a real PTY; <code>.fleet/run.json</code>
+      configurations.</p>
     </div>
     <div class="card">
-      <span class="k">Smart Mode <span class="tag soon">In progress</span></span>
+      <span class="k">Smart Mode · Debugger <span class="tag now">Built</span></span>
       <h3>Language servers, Fleet's surface</h3>
-      <p>Diagnostics, completion, navigation, usages, rename, quick fixes and reformat
-      through rust-analyzer — the server Fleet's Rust Smart Mode runs too. The debugger over
-      DAP comes next.</p>
+      <p>Diagnostics, completion, navigation, usages, inline rename, quick fixes, reformat,
+      code vision and inlay hints through rust-analyzer — the server Fleet's Rust Smart Mode
+      runs too — and a TypeScript server with ESLint. The debugger runs over DAP through
+      lldb-dap.</p>
+    </div>
+    <div class="card">
+      <span class="k">Past Fleet <span class="tag soon">In progress</span></span>
+      <h3>The IDEs' tools, language by language</h3>
+      <p>For Rust, after a probe of RustRover: a test runner, call hierarchy, a Cargo tool,
+      coverage, <code>Cargo.toml</code> help, and memory, disassembly and parallel stacks in
+      the debugger. Databases and the web come next.</p>
       <p style="margin-top:.8em"><a href="/docs/roadmap/">The roadmap →</a></p>
     </div>
   </div>
@@ -115,14 +128,17 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     </div>
     <div class="card">
       <span class="k">Languages</span>
-      <h3>Rust, JSON, TOML, Markdown</h3>
-      <p>Those four have grammars; Rust gets rust-analyzer. Anything else opens as text.</p>
+      <h3>Rust first, then the web</h3>
+      <p>Grammars for Rust, JSON, TOML, Markdown, JavaScript and TypeScript. Rust has the
+      full set of tools; TypeScript and JavaScript have a server and ESLint. Anything else
+      opens as text.</p>
     </div>
     <div class="card">
       <span class="k">Not yet</span>
       <h3>Known gaps</h3>
-      <p>No debugger, inlay hints, code vision, inline rename or snippets, and no server but
-      rust-analyzer.</p>
+      <p>The newest work was built and measured on Linux; macOS and Windows have not been
+      looked at again since. No debugger but lldb-dap's, and no language pack past Rust
+      yet.</p>
     </div>
   </div>
   <div class="btn-row" style="margin-top:26px">

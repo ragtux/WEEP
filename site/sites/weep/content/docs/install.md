@@ -41,18 +41,19 @@ The first build pulls GPUI and takes a while.
 ## The command line
 
 ```
-weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--size WxH] [--scratch]
+weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--skin fleet|tui] [--size WxH] [--scratch]
 ```
 
 | Flag | Effect |
 |---|---|
-| `path` | A folder to open as the workspace, or files to open in it |
+| `path` | A folder to open as the workspace, or files to open in it. With none, the startup page or the last session's workspaces |
 | `--theme` | A bundled theme by name, or any Fleet-format theme file |
 | `--zoom` | The interface scale, as Fleet's `zoomLevel` |
+| `--skin` | `fleet`, the default, or `tui`: a terminal's look on a grid of character cells |
 | `--size` | The window's size in logical pixels, e.g. `1400x900` |
 | `--scratch` | Open a new scratch file |
 
-Without `--theme`, the theme comes from WEEP's settings, or Fleet's.
+Without `--theme` or `--skin`, they come from WEEP's settings, or Fleet's.
 
 ## Running the tests
 
@@ -62,4 +63,5 @@ cargo check -p weep                        # the app
 ```
 
 The terminal, run and git crates are tested against a real shell, real processes and real
-git; the LSP crate against a real rust-analyzer.
+git; the LSP crate against a real rust-analyzer, and a real TypeScript server and ESLint
+when they are installed; the DAP crate against a real lldb-dap.

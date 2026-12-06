@@ -13,7 +13,21 @@ memory. When the two disagree, Fleet is measured again.
 A probe is a scripted scene — open this folder, show that popup — played into both with
 real input. Both windows are captured at the same zoom and `tools/fleet-probe/compare.py`
 compares the screenshots: island, tab and status-bar edges within one logical pixel, colors
-exact. Twelve batches so far, grouped by milestone.
+exact. Thirteen batches, grouped by milestone, then a last pass over the standing
+estimates.
+
+JetBrains stopped Fleet in December 2025, so 1.48 is the last version there will be to
+measure. On Linux the probe runs unattended: each editor on a virtual display of its own at
+two device pixels per logical pixel, Fleet offline in a sandbox with a scratch home, so a
+run touches neither the desktop nor the real profile. On Windows and macOS a driver sends
+real input to a window on the desktop.
+
+Where one screenshot is not enough, the pixels are read over time. The resize highlight in
+a hovered gap was sampled a hundred times a second to get its ramp, its two colors and
+how long it takes to change.
+
+The other JetBrains IDEs are probed too, for what a tool does and never for how it looks:
+sizes, colors and words stay Fleet's.
 
 ## Provenance
 
