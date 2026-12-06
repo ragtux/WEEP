@@ -165,5 +165,9 @@ fn a_run_reports_failed_tests_with_what_ran() {
     // A build that fails says so.
     std::fs::write(root.join("src/lib.rs"), "pub fn x() -> u32 { \"no\" }\n").unwrap();
     let err = run_blocking(&tools, &root, &root.join("target"), &[]).unwrap_err();
-    assert!(err.to_string().contains("cargo test failed"), "{err}");
+    let step = match outcome.route {
+        Route::CargoLlvmCov => "cargo llvm-cov failed",
+        Route::Bare => "cargo test failed",
+    };
+    assert!(err.to_string().contains(step), "{err}");
 }

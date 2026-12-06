@@ -2,7 +2,7 @@
 //! per-line hits with per-file and total percentages.
 //!
 //! Two routes, both on LLVM's source-based coverage:
-//! - `cargo llvm-cov --lcov --output-path <file> [args]`, when the
+//! - `cargo llvm-cov --ignore-run-fail --lcov --output-path <file> [args]`, when the
 //!   `cargo-llvm-cov` subcommand is installed. It finds `llvm-cov` and
 //!   `llvm-profdata` through `LLVM_COV` and `LLVM_PROFDATA` (set here from
 //!   the tools found) or rustup's `llvm-tools` component.
@@ -320,13 +320,18 @@ impl Tools {
         env
     }
 
-    /// `cargo llvm-cov --lcov --output-path <lcov> <args>` in `root`, the
+    /// `cargo llvm-cov --ignore-run-fail --lcov --output-path <lcov> <args>` in `root`, the
     /// tools passed through `LLVM_COV` and `LLVM_PROFDATA`. `args` select
     /// what is tested (`--workspace`, `--package x`, features, `-- filter`).
     pub fn cargo_llvm_cov(&self, root: &Path, lcov: &Path, args: &[String]) -> CargoCommand {
-        let mut cmd = CargoCommand::cargo(root, &["llvm-cov", "--lcov", "--output-path"])
-            .arg(lcov.display().to_string())
-            .args(args.iter().cloned());
+        // `--ignore-run-fail`: a failed test still leaves its report, and
+        // cargo-llvm-cov then exits with 0, cargo's words on stderr.
+        let mut cmd = CargoCommand::cargo(
+            root,
+            &["llvm-cov", "--ignore-run-fail", "--lcov", "--output-path"],
+        )
+        .arg(lcov.display().to_string())
+        .args(args.iter().cloned());
         cmd.env.extend(self.llvm_env());
         cmd
     }
@@ -580,10 +585,15 @@ pub fn run_blocking(
             };
             let mut report = parse_lcov(&text);
             report.retain_under(root);
+            // With `--ignore-run-fail` the exit code no longer tells.
+            let tests_failed = !out.success
+                || crate::messages::strip_ansi(&out.stderr)
+                    .lines()
+                    .any(|l| l.starts_with("error: test failed"));
             Ok(Outcome {
                 report,
                 route,
-                tests_failed: (!out.success).then(|| out.failure()),
+                tests_failed: tests_failed.then(|| out.failure()),
             })
         }
         Route::Bare => {
@@ -1043,7 +1053,7 @@ mod tests {
         let llvm_cov = tools.cargo_llvm_cov(Path::new("/w"), Path::new("/w/lcov.info"), &[]);
         assert_eq!(
             llvm_cov.display(),
-            "cargo llvm-cov --lcov --output-path /w/lcov.info"
+            "cargo llvm-cov --ignore-run-fail --lcov --output-path /w/lcov.info"
         );
         assert_eq!(llvm_cov.env_value("LLVM_COV"), Some("/t/llvm-cov"));
     }
