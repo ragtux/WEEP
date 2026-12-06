@@ -2920,8 +2920,9 @@ the menu's plain colour (WEEP's menu has no dangerous row), the bar has the logo
 the page's top (152 under the island's, one window height measured), the window it opens in (the
 last workspace window's bounds; X11 placed it elsewhere under Xvfb).
 
-**The two keys.** `showEmptyStateOnLastClosedWindow` (default on): closing the last workspace
-window opens the startup page on every platform; off, Linux and Windows quit as before and macOS
+**The two keys.** `showEmptyStateOnLastClosedWindow` (Fleet's default on; WEEP's off since
+2026-12-05, a departure the owner chose: closing the last workspace window quits): on, closing the
+last workspace window opens the startup page on every platform; off, Linux and Windows quit and macOS
 keeps the app without a window. Closing the startup page itself quits where the platform's
 convention does (not on macOS). `restoreWorkspacesOnStartup` (default on): `weep` with no path
 reopens the workspaces open at the last quit (`session.json` beside `layout.json`; closing the

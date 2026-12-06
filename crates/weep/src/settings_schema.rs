@@ -442,7 +442,8 @@ pub const SECTIONS: &[Section] = &[
                     check(
                         "Show startup page when closing the last window",
                         "showEmptyStateOnLastClosedWindow",
-                        "true",
+                        // WEEP's default, not Fleet's (`weep-settings::workbench`).
+                        "false",
                     ),
                     check("Confirm before quitting", "warn.before.quitting", "false"),
                 ],

@@ -88,10 +88,13 @@ impl Settings {
     }
 
     /// `showEmptyStateOnLastClosedWindow`: "Show startup page when closing
-    /// the last remaining workspace". Default true (checked on Fleet's page, M10).
+    /// the last remaining workspace". Fleet's default is true (checked on its
+    /// page, M10); WEEP's is false, the owner's choice (2026-12-05): closing
+    /// the last workspace window quits. A Fleet settings file that sets the
+    /// key still decides.
     pub fn show_empty_state_on_last_closed_window(&self) -> bool {
         self.bool("showEmptyStateOnLastClosedWindow")
-            .unwrap_or(true)
+            .unwrap_or(false)
     }
 }
 
