@@ -1822,3 +1822,35 @@ mod tests {
         assert!(filter_entries(&all, "↑0").is_empty());
     }
 }
+
+/// macOS: the rows of an in-window menu as the menu bar's items (a bar menu
+/// per submenu of the main menu). A greyed row stays greyed; a row for an
+/// action nothing in the focus path handles greys itself through the system.
+/// Hints, headers and sections have no place in the bar.
+pub fn native_items(entries: &[MenuEntry]) -> Vec<gpui::MenuItem> {
+    let mut items: Vec<gpui::MenuItem> = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(row) => items.push(gpui::MenuItem::Action {
+                name: row.label.clone(),
+                action: row.action.boxed_clone(),
+                os_action: None,
+                checked: false,
+                disabled: !row.enabled,
+            }),
+            MenuEntry::Separator => {
+                if !matches!(items.last(), None | Some(gpui::MenuItem::Separator)) {
+                    items.push(gpui::MenuItem::Separator);
+                }
+            }
+            MenuEntry::Submenu { label, entries, .. } => items.push(gpui::MenuItem::submenu(
+                gpui::Menu::new(label.clone()).items(native_items(entries)),
+            )),
+            MenuEntry::Hint(_) | MenuEntry::Header(_) | MenuEntry::Section(_) => {}
+        }
+    }
+    if matches!(items.last(), Some(gpui::MenuItem::Separator)) {
+        items.pop();
+    }
+    items
+}

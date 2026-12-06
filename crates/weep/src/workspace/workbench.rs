@@ -1720,6 +1720,19 @@ impl Workspace {
         entries
     }
 
+    /// macOS: the menu bar as Fleet's, the application menu then the main
+    /// menu's nine submenus, set when this window takes the focus (the Git
+    /// rows' greying follows the repository then).
+    pub(super) fn set_native_menus(&self, cx: &mut App) {
+        let mut menus = vec![crate::app_menu()];
+        for entry in self.main_menu(cx) {
+            if let MenuEntry::Submenu { label, entries, .. } = entry {
+                menus.push(gpui::Menu::new(label).items(crate::menu::native_items(&entries)));
+            }
+        }
+        cx.set_menus(menus);
+    }
+
     /// The main menu (batch 7): Fleet's nine submenus; Git's rows are the
     /// M10 git pass's (`git_forms.rs`).
     fn main_menu(&self, cx: &App) -> Vec<MenuEntry> {

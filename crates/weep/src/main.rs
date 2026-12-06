@@ -326,10 +326,11 @@ fn probe_keys(window: &mut gpui::Window, cx: &mut App) {
         .detach();
 }
 
-/// macOS: the menu bar holds the application menu alone, as Fleet's does
-/// (fourteenth pass: Fleet's bar shows only "Fleet"; its main menu stays
-/// behind `show-main-menu`). The rows are the system's usual ones, an
-/// estimate until Fleet's own menu is captured. A workspace answers About,
+/// macOS: the menu bar starts with the application menu alone (the startup
+/// page's); a workspace window adds Fleet's nine menus after it
+/// (`Workspace::set_native_menus`: File, Edit, View, Goto, Code, Run, Git,
+/// Window, Help, as Fleet's bar shows them). The application menu's rows are
+/// the system's usual ones, an estimate until Fleet's own is captured. A workspace answers About,
 /// Settings and Quit; the app answers Quit itself when none has the focus
 /// (it asks about every window's unsaved files too), and the Hide rows
 /// always.
@@ -344,7 +345,12 @@ fn mac_app_menu(cx: &mut App) {
         KeyBinding::new("cmd-h", actions::HideApp, None),
         KeyBinding::new("alt-cmd-h", actions::HideOtherApps, None),
     ]);
-    cx.set_menus(vec![Menu::new("WEEP").items([
+    cx.set_menus(vec![app_menu()]);
+}
+
+/// The application menu, first in the bar of every window.
+pub fn app_menu() -> Menu {
+    Menu::new("WEEP").items([
         MenuItem::action("About WEEP", actions::About),
         MenuItem::separator(),
         MenuItem::action("Settings…", actions::OpenSettings),
@@ -356,7 +362,7 @@ fn mac_app_menu(cx: &mut App) {
         MenuItem::action("Show All", actions::ShowAllApps),
         MenuItem::separator(),
         MenuItem::action("Quit WEEP", actions::Quit),
-    ])]);
+    ])
 }
 
 /// Writes stdout and stderr to the terminal WEEP was started from, if any,

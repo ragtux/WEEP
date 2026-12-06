@@ -1238,6 +1238,9 @@ impl Workspace {
             this.new_terminal(None, false, window, cx);
         }
         this.refresh_git(cx);
+        if cfg!(target_os = "macos") {
+            this.set_native_menus(cx);
+        }
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
         this.watch_drag_escape(cx);
@@ -1247,6 +1250,9 @@ impl Workspace {
         cx.observe_window_activation(window, |this, window, cx| {
             // M10: the workspace's own `autoSave` wins.
             let auto_save = crate::settings::for_root(cx, &this.root).auto_save();
+            if cfg!(target_os = "macos") && window.is_window_active() {
+                this.set_native_menus(cx);
+            }
             if !window.is_window_active() && auto_save == AutoSave::OnFocus {
                 this.autosave(cx);
             }
