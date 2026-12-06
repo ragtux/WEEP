@@ -7,8 +7,21 @@ mod common;
 use common::{strings, Fixture};
 use weep_cargo::messages::{apply, strip_ansi, Applicability, BuildLog, FixError, Level, Message};
 
+/// The fixture's files as rustc names them: with the platform's separator.
+const LIB_RS: &str = if cfg!(windows) {
+    "src\\lib.rs"
+} else {
+    "src/lib.rs"
+};
+const CRLF_RS: &str = if cfg!(windows) {
+    "src\\crlf.rs"
+} else {
+    "src/crlf.rs"
+};
+
 /// `lib.rs` with LF, `crlf.rs` with CRLF and a BOM; warnings with
 /// machine-applicable fixes on lines with multi-byte chars.
+
 fn fixture() -> Fixture {
     Fixture::new(&[
         (
@@ -64,7 +77,7 @@ fn both_formats_parse_alike() {
         .diagnostics
         .iter()
         .map(|m| &m.diagnostic)
-        .find(|d| d.code.as_deref() == Some("unused_mut") && d.spans[0].file_name == "src/lib.rs")
+        .find(|d| d.code.as_deref() == Some("unused_mut") && d.spans[0].file_name == LIB_RS)
         .unwrap();
     assert_eq!(unused_mut.level, Level::Warning);
     assert_eq!(unused_mut.title(), "Variable does not need to be mutable");
@@ -81,7 +94,7 @@ fn both_formats_parse_alike() {
     assert_eq!(grouped.len(), 1);
     let files: Vec<&str> = grouped[0].1.iter().map(|(f, _)| *f).collect();
     assert!(
-        files.contains(&"src/lib.rs") && files.contains(&"src/crlf.rs"),
+        files.contains(&LIB_RS) && files.contains(&CRLF_RS),
         "{files:?}"
     );
 }
@@ -148,7 +161,7 @@ fn a_fix_on_a_file_changed_since_is_refused() {
         .diagnostics
         .iter()
         .flat_map(|m| m.diagnostic.machine_applicable_fixes())
-        .find(|f| f.files() == ["src/lib.rs"])
+        .find(|f| f.files() == [LIB_RS])
         .unwrap();
     let path = fx.path("src/lib.rs");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -156,7 +169,9 @@ fn a_fix_on_a_file_changed_since_is_refused() {
     std::fs::write(&path, format!("// new\n{text}")).unwrap();
     let err = fix.apply_to_files(&fx.root()).unwrap_err();
     assert!(matches!(err, FixError::Stale { line: 4, .. }), "{err:?}");
-    assert!(err.to_string().contains("src/lib.rs changed at line 4"));
+    assert!(err
+        .to_string()
+        .contains(&format!("{LIB_RS} changed at line 4")));
     // The same line with other text.
     let edited = text.replace("unused_é = 1", "unused_é = 22");
     std::fs::write(&path, &edited).unwrap();
@@ -166,7 +181,7 @@ fn a_fix_on_a_file_changed_since_is_refused() {
     // offsets no longer agree.
     let shifted = text.replacen("pub mod crlf;", "pub mod crlf; ", 1);
     std::fs::write(&path, &shifted).unwrap();
-    assert!(fix.changes_in("src/lib.rs", &shifted).is_ok());
+    assert!(fix.changes_in(LIB_RS, &shifted).is_ok());
     assert!(fix.apply_to_files(&fx.root()).is_err());
     // A file that is gone.
     std::fs::remove_file(&path).unwrap();

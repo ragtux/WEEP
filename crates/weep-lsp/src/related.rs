@@ -228,11 +228,19 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The standard library's file in the fixture, as this platform spells
+    /// an absolute path: a file URI has no path on Windows without a drive.
+    const STD: &str = if cfg!(windows) {
+        "C:/rust/library/std/src/macros.rs"
+    } else {
+        "/rust/library/std/src/macros.rs"
+    };
+
     /// The shape rust-analyzer 2026-06-01 published for a moved value.
     fn moved(uri: &str) -> Vec<Diagnostic> {
         let r = |l1: u32, c1: u32, l2: u32, c2: u32| json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}});
         let at = |l1, c1, l2, c2| json!({"uri": uri, "range": r(l1, c1, l2, c2)});
-        let std = "file:///rust/library/std/src/macros.rs";
+        let std = format!("file:///{}", STD.trim_start_matches('/'));
         serde_json::from_value(json!([
             {"range": r(2, 4, 2, 23), "severity": 4, "code": "E0382",
              "codeDescription": {"href": "https://doc.rust-lang.org/error-index.html#E0382"},
@@ -265,7 +273,8 @@ mod tests {
     fn a_moved_value_reads_as_notes() {
         let text =
             "    let s = String::from(\"x\");\n    let t = s;\n    println!(\"{s} {t}\");\n    x\n";
-        let uri: Url = "file:///w/src/main.rs".parse().unwrap();
+        let main = if cfg!(windows) { "C:/w" } else { "w" };
+        let uri: Url = format!("file:///{main}/src/main.rs").parse().unwrap();
         let index = LineIndex::new(text);
         let all = moved(uri.as_str());
         let details: Vec<Detail> = all
@@ -301,10 +310,7 @@ mod tests {
         let std = &primary.notes[0];
         assert_eq!(std.kind, NoteKind::Macro);
         assert_eq!(std.span, None);
-        assert_eq!(
-            std.path.as_deref(),
-            Some(std::path::Path::new("/rust/library/std/src/macros.rs"))
-        );
+        assert_eq!(std.path.as_deref(), Some(std::path::Path::new(STD)));
         let native = &details[3];
         assert_eq!(native.origin, Origin::Native);
         assert!(!native.origin.is_check());

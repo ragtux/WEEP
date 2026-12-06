@@ -201,18 +201,22 @@ mod tests {
 
     #[test]
     fn answers_read_and_recursion_is_found() {
+        // A file URI has no path on Windows without a drive.
+        let main = if cfg!(windows) {
+            "C:/w/src/main.rs"
+        } else {
+            "/w/src/main.rs"
+        };
+        let uri = format!("file:///{}", main.trim_start_matches('/'));
         let fact = json!({"name": "fact", "kind": 12, "detail": "fn fact(n: u64) -> u64",
-            "uri": "file:///w/src/main.rs", "range": r(15, 0, 20, 1), "selectionRange": r(15, 3, 15, 7)});
+            "uri": uri, "range": r(15, 0, 20, 1), "selectionRange": r(15, 3, 15, 7)});
         let helper = json!({"name": "helper", "kind": 12, "detail": "fn helper() -> u64",
-            "uri": "file:///w/src/main.rs", "range": r(22, 0, 24, 1), "selectionRange": r(22, 3, 22, 9)});
+            "uri": uri, "range": r(22, 0, 24, 1), "selectionRange": r(22, 3, 22, 9)});
         let prepared = items(&json!([fact]));
         assert_eq!(prepared.len(), 1);
         let item = &prepared[0];
         assert_eq!(item.detail.as_deref(), Some("fn fact(n: u64) -> u64"));
-        assert_eq!(
-            item.path.as_deref(),
-            Some(std::path::Path::new("/w/src/main.rs"))
-        );
+        assert_eq!(item.path.as_deref(), Some(std::path::Path::new(main)));
         let callers = incoming(&json!([
             {"from": fact, "fromRanges": [r(19, 8, 19, 12)]},
             {"from": helper, "fromRanges": [r(23, 4, 23, 8)]}

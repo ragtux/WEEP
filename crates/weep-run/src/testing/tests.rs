@@ -129,6 +129,17 @@ fn manifest(name: &str, edition: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n")
 }
 
+/// A folder as cargo and git name it: links resolved (macOS's temporary
+/// folder sits behind one), without the `\\?\` Windows resolves to, which
+/// no tool prints or takes.
+fn real(dir: &Path) -> PathBuf {
+    let path = dir.canonicalize().unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
+
 /// The workspace: package `fx-a` in `a` (edition 2021), `fx-b` in `b`
 /// (edition 2024, whose doctests rustdoc builds as one).
 fn workspace() -> tempfile::TempDir {
@@ -451,7 +462,7 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     let dir = workspace();
     // macOS's temporary directory is behind a link, and cargo names the
     // real one.
-    let root = dir.path().canonicalize().unwrap();
+    let root = real(dir.path());
     let source = cargo(&root, &["test", "--workspace"]);
     assert!(is_test(&source));
     let plan = TestPlan::new(&source, &setup(&root, &source)).unwrap();
@@ -573,7 +584,7 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
 #[test]
 fn the_same_workspace_reports_as_text_without_a_helper() {
     let dir = workspace();
-    let root = dir.path().canonicalize().unwrap();
+    let root = real(dir.path());
     let source = cargo(&root, &["test", "--workspace"]);
     let plan = TestPlan::new(&source, &Setup::default()).unwrap();
     assert_eq!(plan.reporting, Reporting::Human);
@@ -624,7 +635,7 @@ fn the_same_workspace_reports_as_text_without_a_helper() {
 #[test]
 fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
     let dir = workspace();
-    let root = dir.path().canonicalize().unwrap();
+    let root = real(dir.path());
     let source = cargo(
         &root,
         &[
@@ -711,7 +722,7 @@ fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
 #[test]
 fn a_build_that_fails_runs_nothing_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
-    let root: PathBuf = dir.path().canonicalize().unwrap();
+    let root: PathBuf = real(dir.path());
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("Cargo.toml"), manifest("broken", "2021")).unwrap();
     std::fs::write(
@@ -730,7 +741,8 @@ fn a_build_that_fails_runs_nothing_and_says_why() {
     // The compiler's message is rendered for the console.
     let err = text(&events, Stream::Stderr);
     assert!(err.contains("mismatched types"), "{err}");
-    assert!(err.contains("src/lib.rs:3:18"), "{err}");
+    // rustc names the file with the platform's separator.
+    assert!(err.replace('\\', "/").contains("src/lib.rs:3:18"), "{err}");
 }
 
 /// Runs only where cargo-nextest is installed (`nix-shell -p cargo-nextest`).
@@ -744,7 +756,7 @@ fn nextest_reports_and_reruns_where_it_is_installed() {
         return;
     }
     let dir = workspace();
-    let root = dir.path().canonicalize().unwrap();
+    let root = real(dir.path());
     let source = cargo(&root, &["nextest", "run", "--workspace"]);
     let plan = TestPlan::new(&source, &Setup::default()).unwrap();
     let mut tree = TestTree::new();

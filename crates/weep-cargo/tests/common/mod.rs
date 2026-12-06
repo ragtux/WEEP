@@ -22,9 +22,14 @@ impl Fixture {
         Fixture { dir }
     }
 
-    /// The root as cargo names it (temp dirs may sit behind a symlink).
+    /// The root as cargo names it: links resolved (temp dirs may sit behind
+    /// one), without the `\\?\` Windows resolves to, which cargo never prints.
     pub fn root(&self) -> PathBuf {
-        self.dir.path().canonicalize().unwrap()
+        let path = self.dir.path().canonicalize().unwrap();
+        match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) => PathBuf::from(plain),
+            None => path,
+        }
     }
 
     pub fn path(&self, rel: &str) -> PathBuf {

@@ -527,7 +527,8 @@ mod tests {
                 [
                     "install",
                     "--prefix",
-                    "/own/eslint",
+                    // Joined with the platform's separator.
+                    Path::new("/own").join("eslint").to_str().unwrap(),
                     "--no-audit",
                     "--no-fund",
                     "vscode-langservers-extracted"

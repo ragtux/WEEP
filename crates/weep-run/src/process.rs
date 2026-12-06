@@ -471,7 +471,8 @@ mod tests {
 
     #[test]
     fn stderr_lines_are_told_apart() {
-        let command = Command::shell("echo to-err 1>&2", Path::new("."));
+        // No space before the redirection: cmd would echo it.
+        let command = Command::shell("echo to-err>&2", Path::new("."));
         let mut run = Run::spawn(&command, || {}).unwrap();
         let events = drain(&mut run);
         assert_eq!(

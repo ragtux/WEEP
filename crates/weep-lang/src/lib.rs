@@ -499,7 +499,8 @@ mod tests {
     };
 
     fn holds<'a>(marked: &'a [&'a str]) -> impl Fn(&Path, &str) -> bool + 'a {
-        move |folder, name| marked.contains(&folder.join(name).to_str().unwrap())
+        // As paths: a joined one carries the platform's separator.
+        move |folder, name| marked.iter().any(|m| Path::new(m) == folder.join(name))
     }
 
     #[test]

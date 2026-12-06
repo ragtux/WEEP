@@ -299,9 +299,13 @@ impl T {
             return None;
         }
         let dir = tempfile::tempdir().unwrap();
-        let repo = Repo {
-            root: dir.path().canonicalize().unwrap(),
+        // Without the `\\?\` Windows resolves to: git takes it for a host.
+        let root = dir.path().canonicalize().unwrap();
+        let root = match root.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) => plain.into(),
+            None => root,
         };
+        let repo = Repo { root };
         let t = T { _dir: dir, repo };
         t.git(&["init", "-q", "-b", "trunk"]);
         for (key, value) in [

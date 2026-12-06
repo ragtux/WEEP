@@ -2293,7 +2293,12 @@ mod tests {
 
     #[test]
     fn stages_hunks_of_crlf_files_and_odd_names() {
-        let name = "dir é/sp ace \"q\".txt";
+        // Windows forbids a quote in a name.
+        let name = if cfg!(windows) {
+            "dir é/sp ace 'q'.txt"
+        } else {
+            "dir é/sp ace \"q\".txt"
+        };
         let Some(t) = TestRepo::new(&[("crlf.txt", "a\r\nb\r\nc\r\nd\r\n"), (name, TEN)]) else {
             return;
         };
