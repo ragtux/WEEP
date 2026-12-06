@@ -56,6 +56,133 @@ pub(super) struct DragState {
     /// The closed panel this drag opened, and the band that asked for it.
     band: Option<(Side, Rect)>,
     ghost: Entity<TabGhost>,
+    /// Where the pointer holds the dragged tab, from its top-left corner,
+    /// and the tab's height: the ghost keeps both.
+    grab: Point<Pixels>,
+    height: Pixels,
+    /// The tab row the ghost lies on (`tiling::ghost_row`).
+    lock: Option<tiling::RowId>,
+}
+
+/// What the ghost covers in the tab row it lies on, painted under it
+/// blurred: Fleet's ghost lies over a blur of what it covers
+/// (`drag_ghost::smudge`). Over a split's body or a panel WEEP shows
+/// nothing of what it covers.
+#[derive(Default)]
+pub(super) struct Frost {
+    /// The pointer's offset in the tab when gpui began the drag: gpui puts
+    /// the ghost's view at the pointer less it.
+    offset: Point<Pixels>,
+    /// The dragged tab's width.
+    width: Pixels,
+    /// The row the ghost lies on: its slots as laid out this frame, and
+    /// what each of its tabs shows by its index in the row less the
+    /// dragged tab.
+    row: Option<(Slots, Vec<Covered>)>,
+}
+
+/// A tab of the row under the ghost, as the row shows it.
+#[derive(Clone)]
+struct Covered {
+    title: SharedString,
+    icon: Option<&'static str>,
+    tool: bool,
+    selected: bool,
+}
+
+impl Frost {
+    /// The covered tabs, blurred, placed as they lie under the ghost whose
+    /// ring is `shift` from where gpui puts the view; none off a tab row.
+    /// Clipped to the ghost.
+    pub(super) fn layer(
+        &self,
+        shift: Point<Pixels>,
+        window: &Window,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> Option<gpui::AnyElement> {
+        let (slots, tabs) = self.row.as_ref()?;
+        let ring = px(m.editor_tab_drag_ring);
+        let reach = px(3. * m.ghost_frost_sigma) + ring;
+        // The ghost's tab corner (inside the ring), in the window.
+        let corner = window.mouse_position() - self.offset + shift + point(ring, ring);
+        let (left, right) = (corner.x - reach, corner.x + self.width + reach);
+        let slots = slots.borrow();
+        let placed = slots
+            .iter()
+            .filter(|(_, b)| b.size.width > px(0.) && b.right() > left && b.origin.x < right)
+            .filter_map(|(closed, b)| Some((*b, tabs.get((*closed)?)?)))
+            .map(|(b, tab)| covered_tab(tab, b, corner, theme, m))
+            .collect::<Vec<_>>();
+        if placed.is_empty() {
+            return None;
+        }
+        let frost = div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .children(placed);
+        Some(frost.into_any_element())
+    }
+}
+
+/// A covered tab where it lies (`b`), from the ghost's tab `corner`, as the
+/// blur shows it: its fill, its icon a soft spot, its name a soft bar
+/// (`drag_ghost::smudge`); the close cross, faint and small, is left out.
+fn covered_tab(
+    tab: &Covered,
+    b: Bounds<Pixels>,
+    corner: Point<Pixels>,
+    theme: &Theme,
+    m: &Metrics,
+) -> gpui::AnyElement {
+    use crate::drag_ghost::smudge;
+    use crate::theme::metrics::GHOST_FROST_INK;
+    let (sigma, inset) = (m.ghost_frost_sigma, m.ghost_frost_inset);
+    let text = if tab.selected {
+        theme.tab_text_selected
+    } else {
+        theme.tab_text
+    };
+    let body = div()
+        .absolute()
+        .left(b.origin.x - corner.x)
+        .top(b.origin.y - corner.y)
+        .w(b.size.width)
+        .h(b.size.height)
+        .flex()
+        .items_center()
+        .when(tab.selected, |d| {
+            d.shadow(vec![smudge(theme.tab_bg_selected, sigma, 0.)])
+        })
+        .text_color(gpui::transparent_black());
+    // The name, laid out as the row lays it, painting only its blur.
+    let label = |bold: bool| {
+        div()
+            .whitespace_nowrap()
+            .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .shadow(vec![smudge(text.opacity(GHOST_FROST_INK), sigma, inset)])
+            .child(tab.title.clone())
+    };
+    if tab.tool {
+        return body
+            .px(px(m.panel_tab_pad_x))
+            .child(label(tab.selected))
+            .into_any_element();
+    }
+    body.pl(px(m.editor_tab_pad_left))
+        .when(tab.icon.is_some(), |d| {
+            let spot = smudge(theme.icon_secondary.opacity(GHOST_FROST_INK), sigma, inset);
+            d.child(
+                div()
+                    .size(px(m.icon_size))
+                    .flex_shrink_0()
+                    .mr(px(m.editor_tab_icon_gap))
+                    .shadow(vec![spot]),
+            )
+        })
+        .child(label(tab.selected))
+        .into_any_element()
 }
 
 /// Where a dragged tab is now.
@@ -324,7 +451,19 @@ impl Workspace {
         // now; Fleet's tab keeps the offset the press had, the ring outside it.
         let ring = px(m.editor_tab_drag_ring);
         let shift = point(at.x - press.x - ring, at.y - press.y - ring);
-        ghost.update(cx, |ghost, _| ghost.shift = shift);
+        let tab = self
+            .dragged_place(what)
+            .and_then(|place| self.slot_bounds(place));
+        let corner = tab.map_or(press, |b| b.origin);
+        let height = tab.map_or(px(m.editor_tab_height), |b| b.size.height);
+        ghost.update(cx, |ghost, _| {
+            ghost.shift = shift;
+            ghost.frost = Frost {
+                offset: at - corner,
+                width: width.unwrap_or(px(0.)),
+                row: None,
+            };
+        });
         self.drag = Some(DragState {
             what,
             press,
@@ -335,6 +474,131 @@ impl Workspace {
             previous: None,
             band: None,
             ghost,
+            grab: press - corner,
+            height,
+            lock: None,
+        });
+    }
+
+    /// Where a tab in `place` was laid out last frame (no drag showing:
+    /// its slot is its index).
+    fn slot_bounds(&self, place: Place) -> Option<Bounds<Pixels>> {
+        let (slots, ix) = match place {
+            Place::Pane(p, ix) => (&self.panes[p].slots, ix),
+            Place::Half(side, h, ix) => (&self.panel(side).halves[h].slots, ix),
+        };
+        let slots = slots.borrow();
+        let found = slots.iter().find(|(closed, _)| *closed == Some(ix))?;
+        Some(found.1).filter(|b| b.size.width > px(0.))
+    }
+
+    /// The tab rows as last laid out, each with the line its tabs lie on.
+    fn ghost_rows(&self, cx: &App) -> Vec<tiling::GhostRow> {
+        let (panes, halves) = self.drag_geometry(cx);
+        let height = self.drag.as_ref().map_or(0., |d| f32::from(d.height));
+        let row = |id, area: Rect, slots: &Slots| {
+            let slots = slots.borrow();
+            let line = slots.iter().find(|(_, b)| b.size.height > px(0.));
+            let (top, h) = match line {
+                Some((_, b)) => (f32::from(b.origin.y), f32::from(b.size.height)),
+                None => (area.y + (area.h - height) / 2., height),
+            };
+            tiling::GhostRow {
+                id,
+                area,
+                top,
+                height: h,
+            }
+        };
+        let mut rows = Vec::new();
+        for pane in panes.iter().filter(|p| p.row > 0.) {
+            if let Some(p) = self.pane_index(pane.id) {
+                let area = Rect::new(pane.rect.x, pane.rect.y, pane.rect.w, pane.row);
+                rows.push(row(
+                    tiling::RowId::Pane(pane.id),
+                    area,
+                    &self.panes[p].slots,
+                ));
+            }
+        }
+        for half in halves.iter().filter(|h| h.row > 0.) {
+            let halves = &self.panel(half.side).halves;
+            if let Some(found) = halves.iter().find(|h| h.id == half.id) {
+                let area = Rect::new(half.rect.x, half.rect.y, half.rect.w, half.row);
+                let id = tiling::RowId::Half(half.side, half.id);
+                rows.push(row(id, area, &found.slots));
+            }
+        }
+        rows
+    }
+
+    /// What the tabs of row `id` show, by their index in the row less the
+    /// dragged tab, and the row's slots.
+    fn covered_row(&self, id: tiling::RowId, cx: &App) -> Option<(Slots, Vec<Covered>)> {
+        let what = self.drag.as_ref()?.what;
+        match id {
+            tiling::RowId::Pane(pane) => {
+                let pane = &self.panes[self.pane_index(pane)?];
+                let tabs = pane.tabs.iter().enumerate();
+                let covered = tabs
+                    .filter(|(_, t)| what != Dragged::Tab(t.id()))
+                    .map(|(ix, t)| Covered {
+                        title: t.title(cx).into(),
+                        icon: t.icon(cx),
+                        tool: false,
+                        selected: pane.active == Some(ix),
+                    })
+                    .collect();
+                Some((pane.slots.clone(), covered))
+            }
+            tiling::RowId::Half(side, half) => {
+                let halves = &self.panel(side).halves;
+                let half = halves.iter().find(|h| h.id == half)?;
+                let tools = half.tools.iter().enumerate();
+                let covered = tools
+                    .filter(|(_, t)| what != Dragged::Tool(**t))
+                    .map(|(ix, t)| Covered {
+                        title: self.tool_tab_label(*t, cx),
+                        icon: None,
+                        tool: true,
+                        selected: half.active == ix,
+                    })
+                    .collect();
+                Some((half.slots.clone(), covered))
+            }
+        }
+    }
+
+    /// The ghost keeps to the tab row the pointer is in, moving only along
+    /// it, and follows the pointer freely off the rows (Fleet's: "its row
+    /// is the tab's own until the pointer leaves it"); on a row it shows
+    /// the row's tabs it covers through it.
+    fn place_ghost(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
+            return;
+        }
+        let m = *cx.global::<Metrics>();
+        let rows = self.ghost_rows(cx);
+        let Some(drag) = self.dragging() else {
+            return;
+        };
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let lock = tiling::ghost_row(&rows, drag.lock, x, y, m.ghost_row_slack);
+        let row = rows.iter().find(|r| Some(r.id) == lock);
+        let grab = (f32::from(drag.grab.x), f32::from(drag.grab.y));
+        let (gx, gy) = tiling::ghost_origin(x, y, grab, f32::from(drag.height), row);
+        let ghost = drag.ghost.clone();
+        let covered = lock.and_then(|id| self.covered_row(id, cx));
+        if let Some(drag) = self.drag.as_mut() {
+            drag.lock = lock;
+        }
+        let ring = px(m.editor_tab_drag_ring);
+        ghost.update(cx, |ghost, cx| {
+            // From where gpui puts the view to the ring's corner.
+            let view = at - ghost.frost.offset;
+            ghost.shift = point(px(gx) - ring - view.x, px(gy) - ring - view.y);
+            ghost.frost.row = covered;
+            cx.notify();
         });
     }
 
@@ -373,6 +637,7 @@ impl Workspace {
         self.drag_band(at, window, cx);
         self.retarget(from, at, cx);
         self.show_dragged_row(None, cx);
+        self.place_ghost(at, cx);
         cx.notify();
     }
 
@@ -500,6 +765,7 @@ impl Workspace {
                     let _ = window;
                     this.retarget(at, at, cx);
                     this.show_dragged_row(None, cx);
+                    this.place_ghost(at, cx);
                     cx.notify();
                 }
             });

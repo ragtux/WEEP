@@ -67,6 +67,18 @@ pub mod metrics {
     /// `background.primary` (Fleet 1.48 on Linux at scale 2, `f-find.png`:
     /// 4 device px of #090909 at 1646-1649 between halves of 447).
     pub const MD_SPLIT_LINE: f32 = 2.;
+    /// The line stops this far short of the island's edge, so island colour
+    /// parts it from the gap under the island (Fleet 1.48 on Linux at scale
+    /// 2, a screencast, "The Markdown split dragged": the line ends at 839,
+    /// the island's last row is 851). Right: at the bottom only, the top
+    /// meeting the tab row; Below: at both ends (estimate, not shown).
+    pub const MD_SPLIT_INSET: f32 = 6.;
+    /// The line's hit zone across it, centred on it, over both halves
+    /// (estimate: the island gap's, `ISLAND_MARGIN`).
+    pub const MD_SPLIT_HIT: f32 = 8.;
+    /// The least either half keeps while the line is dragged or the tab
+    /// shrinks (estimate: `SPLIT_MIN`'s; not reached in the screencast).
+    pub const MD_SPLIT_MIN: f32 = 73.;
     /// The preview's layout buttons under the status badge (Fleet 1.48 on
     /// Linux, `fleet-hover-crop.png` and `h1-c.png`): a 31 px square, or
     /// with the preview hidden and the pointer on it a 79 x 31 group of three
@@ -105,6 +117,10 @@ pub mod metrics {
     /// The resize highlight's line down the middle of a hovered gap: 371-373 in the
     /// 368-376 gap (Linux, 2026-12-05, "The resize highlight").
     pub const RESIZE_LINE: f32 = 2.;
+    /// How far a junction's hit zone (where an upright gap meets a level one; WEEP's own,
+    /// Fleet has none) reaches past the 8 x 8 crossing on each side: a 16 x 16 zone, so a
+    /// gap is still taken alone 4 px past it. An estimate ("Junctions").
+    pub const JUNCTION_REACH: f32 = 4.;
     /// The window's right margin: 6 on Windows, where the islands and the
     /// scrollbar end at 1274 in a 1280 window (batches 1 and 3); 8 on macOS,
     /// where Fleet's end at 1272 like its left margin (fifteenth pass), and on
@@ -329,6 +345,23 @@ pub mod metrics {
     /// (5 does nothing; measured). The ghost is the tab where the pointer
     /// holds it, the 2 px ring outside it (`EDITOR_TAB_DRAG_RING`).
     pub const DRAG_THRESHOLD: f32 = 6.;
+    /// The ghost keeps to a tab row's line while the pointer is in the row
+    /// and comes free the moment it leaves: no slack (measured, Linux
+    /// 2026-12-06: locked with the pointer at y 36 and 74 of the row 36-76,
+    /// free at 32 and 76; `tiling::ghost_row`).
+    pub const GHOST_ROW_SLACK: f32 = 0.;
+    /// What the ghost covers in a tab row shows through it blurred (Fleet's
+    /// backdrop blur; gpui has none). A covered label is taken as a box of
+    /// its text colour at `GHOST_FROST_INK` (the share of the box its
+    /// glyphs ink) `GHOST_FROST_INSET` inside its line box, an icon the
+    /// same inside its 16 px box, both blurred by a Gaussian of
+    /// `GHOST_FROST_SIGMA` (gpui's shadow; `drag_ghost::smudge`). Fitted
+    /// to one profile across Fleet's ghost over Cargo.toml's label (Linux,
+    /// 2026-12-06: background `#191919`, the blur rising to `#464646` and
+    /// back over about 28 px, half height 14 px apart): estimates.
+    pub const GHOST_FROST_SIGMA: f32 = 5.;
+    pub const GHOST_FROST_INSET: f32 = 3.;
+    pub const GHOST_FROST_INK: f32 = 0.33;
     /// The drop zones on a split: the outer 20 % of its width, the outer 25 %
     /// of its height (measured on two sizes). A panel's top and bottom zones
     /// are 25 % too (measured); the bottom panel's left and right zones were
@@ -377,10 +410,15 @@ pub mod metrics {
     pub const EDITOR_SCROLL_MARGIN_TOP_LINES: f32 = 1.;
     pub const EDITOR_SCROLL_MARGIN_BOTTOM_LINES: f32 = 2.;
     pub const CARET_WIDTH: f32 = 2.;
-    /// Batch 5: each selected row is its own rounded rectangle; an empty
-    /// selected row shows a short stub at the text start.
-    pub const SELECTION_RADIUS: f32 = 3.33;
-    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 3.33;
+    /// A selection is one shape over its rows, rounded where its outline
+    /// turns, convex and concave alike (`editor/selection_shape.rs`). Fitted
+    /// on the user's Fleet shot at scale 2: convex corners 7.6, concave 8.0
+    /// device px; one radius for both is the estimate, 3.8 because the same
+    /// fit on WEEP's own shot reads 0.2 to 0.4 px over what it paints. An empty
+    /// selected row's stub is 8.0 device px wide from the text start
+    /// (156.6-164.6).
+    pub const SELECTION_RADIUS: f32 = 3.8;
+    pub const SELECTION_EMPTY_LINE_WIDTH: f32 = 4.;
     /// The identifier-under-caret box is 0.67 in from the line's top and bottom
     /// with about 2 px of rounding (batch 5).
     pub const OCCURRENCE_INSET: f32 = 0.67;
@@ -1701,6 +1739,9 @@ scaled_metrics!(
     md_cell_padding_y = MD_CELL_PADDING_Y,
     md_task_box = MD_TASK_BOX,
     md_split_line = MD_SPLIT_LINE,
+    md_split_inset = MD_SPLIT_INSET,
+    md_split_hit = MD_SPLIT_HIT,
+    md_split_min = MD_SPLIT_MIN,
     md_layout_button = MD_LAYOUT_BUTTON,
     md_layout_cell = MD_LAYOUT_CELL,
     md_layout_pad = MD_LAYOUT_PAD,
@@ -1714,6 +1755,7 @@ scaled_metrics!(
     title_branch_icon_gap = TITLE_BRANCH_ICON_GAP,
     island_margin = ISLAND_MARGIN,
     resize_line = RESIZE_LINE,
+    junction_reach = JUNCTION_REACH,
     island_margin_right = ISLAND_MARGIN_RIGHT,
     island_radius = ISLAND_RADIUS,
     left_panel_width = LEFT_PANEL_WIDTH,
@@ -1779,6 +1821,9 @@ scaled_metrics!(
     editor_tab_scroll_box = EDITOR_TAB_SCROLL_BOX,
     editor_tab_drag_ring = EDITOR_TAB_DRAG_RING,
     drag_threshold = DRAG_THRESHOLD,
+    ghost_row_slack = GHOST_ROW_SLACK,
+    ghost_frost_sigma = GHOST_FROST_SIGMA,
+    ghost_frost_inset = GHOST_FROST_INSET,
     drop_frame = DROP_FRAME,
     drop_frame_gap = DROP_FRAME_GAP,
     panel_half_min = PANEL_HALF_MIN,

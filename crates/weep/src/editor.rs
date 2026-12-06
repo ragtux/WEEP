@@ -23,6 +23,7 @@ mod markers; // M10: a conflicted file's marker blocks and their chips
 pub mod problems; // M10: the problem cards, their sort and the quick fixes popup
 mod read_only; // M10: the read-only card and the big-file empty state
 pub mod rename;
+mod selection_shape; // a selection's outline over its rows, as Fleet's
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet; // M10: snippet sessions (`insert-snippet`, completion snippets)
@@ -6540,6 +6541,13 @@ impl Element for EditorElement {
                 .collect()
         };
         let caret_rows: Vec<usize> = prepaint.selections.iter().map(|(_, p)| p.row).collect();
+        // The selections as Fleet draws them: one shape over their rows, each
+        // row painting its piece (`editor/selection_shape.rs`).
+        let selection_pieces = if tm.cell.is_none() {
+            selection_pieces(prepaint, &buffer_rows, text_x, &tm)
+        } else {
+            Vec::new()
+        };
         // `editor.caretSmoothAnimation`: one caret glides to its new place (the
         // block caret, which Fleet moves at once, does not).
         let glide_offset = {
@@ -6646,9 +6654,7 @@ impl Element for EditorElement {
                     e.status_hovered,
                 )
             };
-            for (ix, (laid, (line_start, line_end))) in
-                prepaint.rows.iter().zip(buffer_rows).enumerate()
-            {
+            for (ix, laid) in prepaint.rows.iter().enumerate() {
                 let y = bounds.origin.y + prepaint.map.top(laid.display) - prepaint.scroll_y;
                 let row_text_x = if laid.continuation {
                     text_x + px(tm.wrap_indent)
@@ -6888,40 +6894,16 @@ impl Element for EditorElement {
                             .corner_radii(Corners::all(radius)),
                         );
                     }
-                    // The selections on this row: each its own rounded rectangle
-                    // ending at the row's last character; an empty row shows a short stub.
-                    for (sel, _) in &prepaint.selections {
-                        let chars = line_start..line_end;
-                        let sel = inlay::selection_on_row(&sel.range(), &chars, laid.continues);
-                        let Some(sel) = sel else {
-                            continue;
-                        };
-                        let bytes = laid.line.selected_bytes(&sel);
-                        let x0 = laid.shaped.x_for_index(bytes.start);
-                        let mut x1 = laid.shaped.x_for_index(bytes.end);
-                        if sel.after && laid.folded.is_none() {
-                            // The selection runs past the line break: one character
-                            // cell more, or a short stub on an empty row.
-                            x1 += if line_end == line_start {
-                                px(tm.selection_empty_line_width)
-                            } else {
-                                prepaint.space_width
-                            };
-                        }
-                        let color = if prepaint.focused {
-                            theme.selection_focused
-                        } else {
-                            theme.selection
-                        };
-                        if x1 > x0 {
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(point(row_text_x + x0, y), size(x1 - x0, lh)),
-                                    color,
-                                )
-                                .corner_radii(Corners::all(px(tm.selection_radius))),
-                            );
-                        }
+                    // The selections' pieces on this row: one shape per selection
+                    // over its rows, ending at each row's last character; an empty
+                    // row shows a short stub.
+                    let color = if prepaint.focused {
+                        theme.selection_focused
+                    } else {
+                        theme.selection
+                    };
+                    for piece in selection_pieces.get(ix).into_iter().flatten() {
+                        paint_selection_piece(piece, y, lh, color, window);
                     }
                     // Indent guides: one device pixel at each tab stop before the
                     // indent; the caret block's guide gets its colour painted over.
@@ -7986,6 +7968,107 @@ fn paint_tui(
         }
         let line_y = sn(window, bounds.origin.y + height) - t;
         fill_cells(window, bounds.origin.x, right, line_y, t, theme.border);
+    }
+}
+
+/// Each laid-out row's pieces of the selections (`selection_shape`): what
+/// every selection covers of each row, in x from the window's left (past the
+/// wrap indent and the sideways scroll), joined into one outline per
+/// selection over rows that touch.
+fn selection_pieces(
+    prepaint: &Prepaint,
+    buffer_rows: &[(usize, usize)],
+    text_x: Pixels,
+    tm: &TextMetrics,
+) -> Vec<Vec<selection_shape::Piece>> {
+    let rows = &prepaint.rows;
+    let mut out: Vec<Vec<selection_shape::Piece>> = vec![Vec::new(); rows.len()];
+    let (Some(first), Some(last)) = (buffer_rows.first(), buffer_rows.last()) else {
+        return out;
+    };
+    // Display rows next to each other: nothing laid between them.
+    let joins: Vec<bool> = (0..rows.len())
+        .map(|i| i > 0 && rows[i].display == rows[i - 1].display + 1)
+        .collect();
+    for (sel, _) in &prepaint.selections {
+        let range = sel.range();
+        if range.is_empty() {
+            continue;
+        }
+        let spans: Vec<Option<selection_shape::Span>> = rows
+            .iter()
+            .zip(buffer_rows)
+            .map(|(laid, &(line_start, line_end))| {
+                let row = inlay::selection_on_row(&range, &(line_start..line_end), laid.continues)?;
+                let bytes = laid.line.selected_bytes(&row);
+                let x0 = laid.shaped.x_for_index(bytes.start);
+                let mut x1 = laid.shaped.x_for_index(bytes.end);
+                if row.after && laid.folded.is_none() {
+                    // The selection runs past the line break: one character
+                    // cell more, or a short stub on an empty row.
+                    x1 += if line_end == line_start {
+                        px(tm.selection_empty_line_width)
+                    } else {
+                        prepaint.space_width
+                    };
+                }
+                let row_x = if laid.continuation {
+                    text_x + px(tm.wrap_indent)
+                } else {
+                    text_x
+                };
+                (x1 > x0).then(|| selection_shape::Span {
+                    left: f32::from(row_x + x0),
+                    right: f32::from(row_x + x1),
+                })
+            })
+            .collect();
+        // The selection goes on past the rows laid out.
+        let open = (range.start < first.0, range.end > last.1);
+        let pieces =
+            selection_shape::pieces(&spans, &joins, open, tm.selection_radius, tm.line_height);
+        for (ix, piece) in pieces.into_iter().enumerate() {
+            out[ix].extend(piece);
+        }
+    }
+    out
+}
+
+/// One row's piece of a selection, from `y` for `lh`: a single path, so the
+/// row's rectangle and the fillets beside it leave no seam between them.
+fn paint_selection_piece(
+    piece: &selection_shape::Piece,
+    y: Pixels,
+    lh: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let p = |(x, y): (f32, f32)| point(px(x), px(y));
+    // Rows meet on a whole device pixel: an edge between two pixel rows is
+    // antialiased in both pieces and leaves a thin line between them (seen
+    // where the line height is not a whole number of device pixels).
+    let top = crate::skin::snap(window, f32::from(y));
+    let bottom = crate::skin::snap(window, f32::from(y + lh));
+    let (start, steps) = selection_shape::outline(piece, top, bottom);
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(p(start));
+    let mut at = start;
+    for step in steps {
+        match step {
+            selection_shape::Step::Line { to } => {
+                path.line_to(p(to));
+                at = to;
+            }
+            selection_shape::Step::Arc { corner, to } => {
+                let (a, b) = selection_shape::arc_controls(at, corner, to);
+                path.cubic_bezier_to(p(to), p(a), p(b));
+                at = to;
+            }
+        }
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

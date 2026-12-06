@@ -22,6 +22,7 @@ mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
+mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
 mod runs;
@@ -701,8 +702,10 @@ impl Pane {
 /// is its name in the ring. Fleet's ghost is the tab over a blur of what
 /// lies under it (config.json's icon under main.rs's ghost is an orange
 /// smudge); gpui has no backdrop blur, so WEEP's is opaque in the island's
-/// colour: nothing under it shows either. Nothing shows until the press
-/// has become a drag (`shown`).
+/// colour with, on a tab row, the row's tabs it covers painted under it
+/// blurred (`drag::Frost`, `drag_ghost::smudge`); over a split's body or a
+/// panel nothing under it shows. Nothing shows until the press has become a
+/// drag (`shown`).
 struct TabGhost {
     title: SharedString,
     icon: Option<&'static str>,
@@ -717,10 +720,12 @@ struct TabGhost {
     /// From where gpui puts the view (the pointer less its offset in the
     /// tab when gpui began the drag) to where Fleet's ghost lies.
     shift: Point<Pixels>,
+    /// The row's tabs under it, seen through it.
+    frost: drag::Frost,
 }
 
 impl Render for TabGhost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         if !self.shown {
@@ -778,10 +783,11 @@ impl Render for TabGhost {
                     .rounded(px(m.editor_tab_radius + m.editor_tab_drag_ring))
                     .border(px(m.editor_tab_drag_ring))
                     .border_color(theme.tab_drag_outline)
-                    // Opaque: the row's text does not show through.
+                    // Opaque: what lies under it shows only as the frost.
                     .bg(theme.island_background)
                     .font_family(theme.ui_font.clone())
                     .text_size(px(m.ui_font_size))
+                    .children(self.frost.layer(self.shift, window, &theme, &m))
                     .child(body),
             )
             .into_any_element()
@@ -961,6 +967,8 @@ pub struct Workspace {
     /// and where the last press on a tab was.
     drag: Option<drag::DragState>,
     tab_press: Option<Point<Pixels>>,
+    /// The junction of two gaps hovered or dragged (`workspace/junctions.rs`).
+    junctions: junctions::JunctionState,
     /// Editor tabs dropped on a panel, by the id their panel tab carries.
     docked: Vec<(usize, Tab)>,
     next_docked: usize,
@@ -1170,6 +1178,7 @@ impl Workspace {
             autosave_generation: 0,
             drag: None,
             tab_press: None,
+            junctions: Default::default(),
             docked: Vec::new(),
             next_docked: 0,
             docked_active: None,
@@ -3095,6 +3104,7 @@ impl Workspace {
                     selected: true,
                     tinted: false,
                     shift: Point::default(),
+                    frost: Default::default(),
                 });
                 let at = window.mouse_position();
                 let width = slots.borrow().get(slot).map(|s| s.1.size.width);
@@ -3697,6 +3707,7 @@ impl Workspace {
                         selected: true,
                         tinted: false,
                         shift: Point::default(),
+                        frost: Default::default(),
                     });
                     let at = window.mouse_position();
                     let width = slots.borrow().get(slot).map(|s| s.1.size.width);
@@ -4210,12 +4221,15 @@ impl Workspace {
                             Side::Bottom => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
                             _ => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
                         })
-                        .child(crate::resize_line::resize_line(
-                            ElementId::NamedInteger("half-line".into(), side.index() as u64),
-                            side == Side::Bottom,
-                            theme,
-                            m,
-                        ))
+                        .child(
+                            crate::resize_line::resize_line(
+                                ElementId::NamedInteger("half-line".into(), side.index() as u64),
+                                side == Side::Bottom,
+                                theme,
+                                m,
+                            )
+                            .lit(self.gap_lit(&crate::tiling::Gap::Half(side))),
+                        )
                         .on_drag(drag::HalfDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
                         .into_any_element(),
                 );
@@ -4372,6 +4386,7 @@ impl Workspace {
                             selected: true,
                             tinted: false,
                             shift: Point::default(),
+                            frost: Default::default(),
                         });
                         let at = window.mouse_position();
                         let width = slots.borrow().get(slot).map(|s| s.1.size.width);
@@ -4553,12 +4568,15 @@ impl Workspace {
                 Side::Bottom => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
                 _ => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
             })
-            .child(crate::resize_line::resize_line(
-                ElementId::NamedInteger("splitter-line".into(), side.index() as u64),
-                side != Side::Bottom,
-                theme,
-                m,
-            ))
+            .child(
+                crate::resize_line::resize_line(
+                    ElementId::NamedInteger("splitter-line".into(), side.index() as u64),
+                    side != Side::Bottom,
+                    theme,
+                    m,
+                )
+                .lit(self.gap_lit(&crate::tiling::Gap::Panel(side))),
+            )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
 
@@ -4791,6 +4809,7 @@ impl Workspace {
                     _ => crate::tiling::Rect::new(a.x, a.bottom(), a.w, 1.),
                 };
                 let _ = b;
+                let lit = self.gap_lit(&crate::tiling::Gap::Half(side)).is_some();
                 children.push(self.render_tui_splitter(
                     ("tui-half-splitter", side.index() as u64),
                     side == Side::Bottom,
@@ -4798,6 +4817,7 @@ impl Workspace {
                     cell,
                     theme,
                     m,
+                    lit,
                     move |d| {
                         d.on_drag(drag::HalfDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
                     },
@@ -4819,6 +4839,9 @@ impl Workspace {
         for gap in tree.splitters(g.centre.rect(), 1., true) {
             let key = gap.path.iter().fold(1u64, |k, t| k * 2 + u64::from(*t));
             let path = gap.path.clone();
+            let lit = self
+                .gap_lit(&crate::tiling::Gap::Split(path.clone()))
+                .is_some();
             children.push(self.render_tui_splitter(
                 ("tui-split-gap", key),
                 gap.axis == crate::tiling::Axis::Row,
@@ -4826,6 +4849,7 @@ impl Workspace {
                 cell,
                 theme,
                 m,
+                lit,
                 move |d| {
                     d.on_drag(drag::SplitDrag { path }, |_, _, _, cx| {
                         cx.new(|_| EmptyView)
@@ -4834,6 +4858,7 @@ impl Workspace {
             ));
         }
         for (side, r) in g.splitters.iter().copied() {
+            let lit = self.gap_lit(&crate::tiling::Gap::Panel(side)).is_some();
             children.push(self.render_tui_splitter(
                 ("tui-splitter", side.index() as u64),
                 side != Side::Bottom,
@@ -4841,9 +4866,34 @@ impl Workspace {
                 cell,
                 theme,
                 m,
+                lit,
                 move |d| d.on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView)),
             ));
         }
+        // The cells where two gaps cross (`workspace/junctions.rs`).
+        let islands = crate::tiling::Islands {
+            panels: [Side::Left, Side::Bottom, Side::Right].map(|side| {
+                let r = match side {
+                    Side::Left => g.left,
+                    Side::Bottom => g.bottom,
+                    Side::Right => g.right,
+                }?;
+                let halves = (self.halves_shown(side).len() == 2).then_some(self.panel(side).ratio);
+                Some((r.rect(), halves))
+            }),
+            editor: g.centre.rect(),
+        };
+        children.extend(self.render_tui_junctions(
+            islands,
+            |d, r| {
+                let r = CellRect::of(r);
+                d.left(cell.cols(r.x))
+                    .top(cell.rows(r.y))
+                    .w(cell.cols(r.w))
+                    .h(cell.rows(r.h))
+            },
+            cx,
+        ));
         if let Some(r) = g.status {
             let bar = self.render_status_bar(theme, m, Some((cell, r.w)), cx);
             children.push(place(r).child(bar).into_any_element());
@@ -4861,7 +4911,8 @@ impl Workspace {
 
     /// The gap beside a panel in the tui skin, a column (a row under the
     /// editor) one cell wide: hovered, a double stroke through its centre
-    /// in `border_focused`, from the islands' first row to their last.
+    /// in `border_focused`, from the islands' first row to their last; `lit`
+    /// shows it so while a junction moving it is hovered or dragged.
     #[allow(clippy::too_many_arguments)]
     fn render_tui_splitter(
         &self,
@@ -4871,6 +4922,7 @@ impl Workspace {
         cell: crate::skin::Cell,
         theme: &Theme,
         m: &Metrics,
+        lit: bool,
         drag: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     ) -> gpui::AnyElement {
         let group: SharedString = format!("{}-{}", key.0, key.1).into();
@@ -4895,8 +4947,8 @@ impl Workspace {
             .child(
                 div()
                     .size_full()
-                    .invisible()
-                    .group_hover(group, |s| s.visible())
+                    // Lit by a junction over it, else shown while hovered.
+                    .when(!lit, |d| d.invisible().group_hover(group, |s| s.visible()))
                     .child(
                         canvas(
                             |_, _, _| (),
@@ -5605,12 +5657,15 @@ impl Workspace {
                 Axis::Row => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
                 Axis::Column => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
             })
-            .child(crate::resize_line::resize_line(
-                ElementId::NamedInteger("split-line".into(), key),
-                axis == Axis::Row,
-                theme,
-                m,
-            ))
+            .child(
+                crate::resize_line::resize_line(
+                    ElementId::NamedInteger("split-line".into(), key),
+                    axis == Axis::Row,
+                    theme,
+                    m,
+                )
+                .lit(self.gap_lit(&crate::tiling::Gap::Split(path.clone()))),
+            )
             .on_drag(drag::SplitDrag { path: path.clone() }, |_, _, _, cx| {
                 cx.new(|_| EmptyView)
             });
@@ -5779,6 +5834,12 @@ impl Render for Workspace {
         let prompt = self.prompt.clone();
         let jump_to = self.jump_to.clone();
         let drop_overlay = self.render_drop_overlay(&theme, &m, cx);
+        // The tui skin places its junctions on its grid (`render_tui_area`).
+        let junctions = if tui {
+            Vec::new()
+        } else {
+            self.render_fleet_junctions(cx)
+        };
         div()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
@@ -5968,6 +6029,16 @@ impl Render for Workspace {
                     this.half_gap_moved(side, e.event.position, cx);
                 }),
             )
+            // A junction: every gap meeting there at once (`workspace/junctions.rs`).
+            .on_drag_move(cx.listener(
+                |this, e: &DragMoveEvent<junctions::JunctionDrag>, window, cx| {
+                    let junction = e.drag(cx).junction.clone();
+                    this.junction_moved(junction, e.event.position, window, cx);
+                },
+            ))
+            .on_drop(
+                cx.listener(|this, _: &junctions::JunctionDrag, _, cx| this.junction_dropped(cx)),
+            )
             .size_full()
             .relative()
             .flex()
@@ -5978,6 +6049,7 @@ impl Render for Workspace {
             .text_color(theme.text_primary)
             .child(toolbar)
             .child(content)
+            .children(junctions)
             .children(drop_overlay)
             // M8 (agent E): the floating debug panel and its popups, over the window.
             .child(crate::debug_panel::DebugPanel::over(

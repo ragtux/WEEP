@@ -52,3 +52,22 @@ impl Render for SnappedGhost {
             .into_any_element()
     }
 }
+
+/// A small shape under a dragged tab's ghost as the ghost's backdrop blur
+/// shows it: Fleet's ghost lies over a blur of what it covers, a label
+/// becoming a soft bar, an icon a soft spot (`docs/fleet-probe.md`, "Tab
+/// dragging and splits"). gpui has no backdrop blur (no filter, no layer
+/// effect, nothing drawn can be read back: `gpui/src/scene.rs` has quads,
+/// shadows, paths, underlines, sprites and surfaces only, and
+/// `WindowBackgroundAppearance::Blurred` blurs only what lies behind the
+/// window), but its shadow is a true Gaussian of a box: the shape's ink is
+/// taken as its box (`inset` inside the element) in `color`, and the
+/// shadow blurs it by `sigma`. Nothing but the shadow paints.
+pub fn smudge(color: gpui::Hsla, sigma: f32, inset: f32) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(sigma),
+        spread_radius: px(-inset),
+    }
+}

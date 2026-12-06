@@ -63,6 +63,53 @@ struct Preview {
     view: Entity<MarkdownPreview>,
     shown: bool,
     layout: PreviewLayout,
+    /// The text half's share of the room beside (Right) and above (Below)
+    /// the preview, each kept while the other layout shows (in memory, as
+    /// the rest of the preview's state).
+    ratio_right: f32,
+    ratio_below: f32,
+    /// Where the split line was painted last, for its handle, and the
+    /// body holding both halves.
+    line: Rc<Cell<Bounds<Pixels>>>,
+    body: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Preview {
+    fn ratio(&self, layout: PreviewLayout) -> f32 {
+        match layout {
+            PreviewLayout::Below => self.ratio_below,
+            _ => self.ratio_right,
+        }
+    }
+}
+
+/// The line between a Markdown file's text and its preview being dragged:
+/// the editor whose tab it is in.
+struct MdSplitDrag {
+    editor: EntityId,
+}
+
+/// The text half's share of the room (the body's `extent` less the
+/// `line`) when the line is dragged to `pointer` (from the body's start),
+/// the line's centre following the pointer and each half keeping `min`;
+/// a body too small for two minimums is halved.
+fn split_ratio(extent: f32, line: f32, pointer: f32, min: f32) -> f32 {
+    let room = extent - line;
+    if room <= 2. * min || room <= 0. {
+        return 0.5;
+    }
+    (pointer - line / 2.).clamp(min, room - min) / room
+}
+
+/// The split line's handle: `hit` across the painted `line`, as long as it.
+fn split_handle(line: Bounds<Pixels>, hit: Pixels, below: bool) -> Bounds<Pixels> {
+    if below {
+        let y = line.top() + (line.size.height - hit) / 2.;
+        Bounds::new(point(line.left(), y), gpui::size(line.size.width, hit))
+    } else {
+        let x = line.left() + (line.size.width - hit) / 2.;
+        Bounds::new(point(x, line.top()), gpui::size(hit, line.size.height))
+    }
 }
 
 /// Per editor (by entity): its preview, whether it shows and where; and the
@@ -116,6 +163,10 @@ impl Workspace {
                 view,
                 shown: true,
                 layout: PreviewLayout::default(),
+                ratio_right: 0.5,
+                ratio_below: 0.5,
+                line: Rc::new(Cell::new(Bounds::default())),
+                body: Rc::new(Cell::new(Bounds::default())),
             },
         );
     }
@@ -247,6 +298,36 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `editor`'s split line dragged to `at`, its body laid out in `body`:
+    /// the text half's share follows the pointer.
+    fn md_split_moved(
+        &mut self,
+        editor: EntityId,
+        at: Point<Pixels>,
+        body: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let m = *cx.global::<Metrics>();
+        let Some(p) = self.markdown.views.get_mut(&editor) else {
+            return;
+        };
+        let (extent, pointer) = match p.layout {
+            PreviewLayout::Below => (body.size.height, at.y - body.top()),
+            _ => (body.size.width, at.x - body.left()),
+        };
+        let ratio = split_ratio(
+            f32::from(extent),
+            m.md_split_line,
+            f32::from(pointer),
+            m.md_split_min,
+        );
+        match p.layout {
+            PreviewLayout::Below => p.ratio_below = ratio,
+            _ => p.ratio_right = ratio,
+        }
+        cx.notify();
+    }
+
     /// The editor and its find bar, with the preview where its layout puts
     /// it when one is showing. `under` is the tui find bar's rows.
     #[allow(clippy::too_many_arguments)]
@@ -282,9 +363,18 @@ impl Workspace {
         let shown = preview.shown;
         let layout = preview.layout;
         let beside = shown && layout == PreviewLayout::Right && tui.is_none();
-        editor
-            .read(cx)
-            .set_status_beside(beside.then(|| px(m.md_split_line)));
+        // The badge goes past the text half by the line and the preview:
+        // the editor adds its own width, so the preview's excess over it
+        // (last frame's, as the editor's width is) goes in the gap.
+        let gap = {
+            let (line, body) = (preview.line.get(), preview.body.get());
+            let excess = (body.right() - line.right()) - (line.left() - body.left());
+            match body.size.width > px(0.) && line.size.width > px(0.) {
+                true => px(m.md_split_line) + excess,
+                false => px(m.md_split_line),
+            }
+        };
+        editor.read(cx).set_status_beside(beside.then_some(gap));
         let buttons = match tui {
             Some(_) => None,
             None => Some(self.layout_buttons(editor, shown, layout, theme, m, window, cx)),
@@ -292,6 +382,7 @@ impl Workspace {
         let body = if !shown {
             text(editor).into_any_element()
         } else {
+            let line = preview.line.clone();
             // Below, the line is stretched across the column (a percentage
             // width there came out 0).
             let separator = |below: bool| match tui {
@@ -332,49 +423,138 @@ impl Workspace {
                     .flex_shrink_0()
                     .into_any_element()
                 }
-                None => div()
+                // The line in the window's colour, stopping `md_split_inset`
+                // short of the island's edge so island colour parts it from
+                // the gap under the island: at the bottom beside the preview
+                // (its top meets the tab row), at both ends below it. Where
+                // it is painted goes to its handle.
+                None => {
+                    let inset = px(m.md_split_inset);
+                    div()
+                        .map(|d| match below {
+                            true => d.h(px(m.md_split_line)),
+                            false => d.w(px(m.md_split_line)).h_full(),
+                        })
+                        .flex_shrink_0()
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .map(|d| match below {
+                                    true => d.top_0().bottom_0().left(inset).right(inset),
+                                    false => d.left_0().right_0().top_0().bottom(inset),
+                                })
+                                .bg(theme.background_primary)
+                                .child(drag::bounds_canvas(&line)),
+                        )
+                        .into_any_element()
+                }
+            };
+            // Fleet's resize highlight and the drag, `md_split_hit` across the
+            // line and as long as it: laid out after the halves from where
+            // the line is painted this frame, so it lies over the text half's
+            // edge too and takes the pointer from it there.
+            let handle = |below: bool| {
+                let cell = line.clone();
+                let hit = px(m.md_split_hit);
+                let key = editor.entity_id().as_u64();
+                let mut handle = div()
+                    .id(ElementId::NamedInteger("md-split".into(), key))
+                    .size_full()
+                    .relative()
+                    .occlude()
                     .map(|d| match below {
-                        true => d.h(px(m.md_split_line)),
-                        false => d.w(px(m.md_split_line)).h_full(),
+                        true => d.cursor_row_resize(),
+                        false => d.cursor_col_resize(),
                     })
-                    .flex_shrink_0()
-                    .bg(theme.background_primary)
-                    .into_any_element(),
+                    .child(crate::resize_line::resize_line(
+                        ElementId::NamedInteger("md-split-line".into(), key),
+                        !below,
+                        theme,
+                        m,
+                    ))
+                    .on_drag(
+                        MdSplitDrag {
+                            editor: editor.entity_id(),
+                        },
+                        |_, _, _, cx| cx.new(|_| EmptyView),
+                    )
+                    .into_any_element();
+                canvas(
+                    move |_, window, cx| {
+                        let bounds = split_handle(cell.get(), hit, below);
+                        handle.prepaint_as_root(
+                            bounds.origin,
+                            bounds.size.map(gpui::AvailableSpace::Definite),
+                            window,
+                            cx,
+                        );
+                        handle
+                    },
+                    |_, mut handle, window, cx| handle.paint(window, cx),
+                )
+                .absolute()
+                .inset_0()
+            };
+            let id = editor.entity_id();
+            let moved = cx.listener(move |this, e: &DragMoveEvent<MdSplitDrag>, _, cx| {
+                if e.drag(cx).editor == id {
+                    this.md_split_moved(id, e.event.position, e.bounds, cx);
+                }
+            });
+            // The halves share the room by the ratio, each keeping
+            // `md_split_min`; the tui skin's stay halves of the grid.
+            let ratio = preview.ratio(layout);
+            let half = |d: gpui::Div, share: f32| match tui {
+                Some(_) => d.flex_1().min_w_0().min_h_0(),
+                None => {
+                    let min = px(m.md_split_min);
+                    let mut d = d.flex_basis(px(0.)).map(|d| match layout {
+                        PreviewLayout::Below => d.min_w_0().min_h(min),
+                        _ => d.min_h_0().min_w(min),
+                    });
+                    d.style().flex_grow = Some(share);
+                    d
+                }
             };
             // The text's half does not clip: its status badge sits over the
             // preview to its right.
-            let half = |d: gpui::Div| d.flex_1().min_w_0().min_h_0();
             match layout {
                 // Laid right to left so the text half paints last: its badge
                 // sits over the preview, not under a code block there.
                 PreviewLayout::Right => div()
                     .size_full()
+                    .relative()
                     .flex()
                     .flex_row_reverse()
                     .child(
-                        half(div())
+                        half(div(), 1. - ratio)
                             .h_full()
                             .overflow_hidden()
                             .child(preview.view.clone()),
                     )
                     .child(separator(false))
-                    .child(half(div()).h_full().child(text(editor)))
+                    .child(half(div(), ratio).h_full().child(text(editor)))
+                    .child(drag::bounds_canvas(&preview.body))
+                    .when(tui.is_none(), |d| {
+                        d.child(handle(false)).on_drag_move(moved)
+                    })
                     .into_any_element(),
                 PreviewLayout::Below => div()
                     .size_full()
+                    .relative()
                     .flex()
                     .flex_col()
                     // Stretched across, not `w_full`: a percentage of the
                     // column's width left the text half 0 wide.
-                    .child(div().flex_1().min_h_0().child(text(editor)))
+                    .child(half(div(), ratio).child(text(editor)))
                     .child(separator(true))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
+                        half(div(), 1. - ratio)
                             .overflow_hidden()
                             .child(preview.view.clone()),
                     )
+                    .when(tui.is_none(), |d| d.child(handle(true)).on_drag_move(moved))
                     .into_any_element(),
                 PreviewLayout::Only => div()
                     .size_full()
@@ -556,7 +736,52 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::{split_handle, split_ratio};
+    use gpui::{point, px, size, Bounds};
     use weep_keymap::{Keymap, Platform};
+
+    /// The line's centre follows the pointer: a 1002 wide body with a 2 px
+    /// line has 1000 of room, so the pointer at 301 gives the text 300.
+    #[test]
+    fn split_ratio_follows_the_pointer() {
+        assert_eq!(split_ratio(1002., 2., 501., 73.), 0.5);
+        assert!((split_ratio(1002., 2., 301., 73.) - 0.3).abs() < 1e-6);
+        assert!((split_ratio(1002., 2., 801., 73.) - 0.8).abs() < 1e-6);
+    }
+
+    /// Each half keeps its minimum, whichever way the pointer goes, even
+    /// out of the body.
+    #[test]
+    fn split_ratio_keeps_both_minimums() {
+        assert!((split_ratio(1002., 2., 10., 73.) - 0.073).abs() < 1e-6);
+        assert!((split_ratio(1002., 2., -500., 73.) - 0.073).abs() < 1e-6);
+        assert!((split_ratio(1002., 2., 995., 73.) - 0.927).abs() < 1e-6);
+        assert!((split_ratio(1002., 2., 5000., 73.) - 0.927).abs() < 1e-6);
+    }
+
+    /// A body with no room for two minimums is halved.
+    #[test]
+    fn split_ratio_halves_a_small_body() {
+        assert_eq!(split_ratio(140., 2., 20., 73.), 0.5);
+        assert_eq!(split_ratio(0., 2., 20., 73.), 0.5);
+    }
+
+    /// The handle is centred across the line and runs its length.
+    #[test]
+    fn split_handle_is_centred_on_the_line() {
+        let line = Bounds::new(point(px(500.), px(40.)), size(px(2.), px(600.)));
+        let h = split_handle(line, px(8.), false);
+        assert_eq!(
+            h,
+            Bounds::new(point(px(497.), px(40.)), size(px(8.), px(600.)))
+        );
+        let line = Bounds::new(point(px(6.), px(300.)), size(px(788.), px(2.)));
+        let h = split_handle(line, px(8.), true);
+        assert_eq!(
+            h,
+            Bounds::new(point(px(6.), px(297.)), size(px(788.), px(8.)))
+        );
+    }
 
     /// The `markdown/*` chords are other actions' too; gpui tries the
     /// binding added last first, so the bundled keymap must list them after

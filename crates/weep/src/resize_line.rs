@@ -121,6 +121,9 @@ pub struct ResizeLine {
     width: Pixels,
     hovered: (Stop, Stop),
     pressed: (Stop, Stop),
+    /// Lit from outside: `Some(false)` hovered, `Some(true)` pressed (a junction over the
+    /// gap, `workspace/junctions.rs`).
+    lit: Option<bool>,
 }
 
 /// The highlight for a splitter; `vertical` when the gap is between a left and a right island.
@@ -139,6 +142,17 @@ pub fn resize_line(
         width: px(m.resize_line),
         hovered: stops(stop(theme.resize_center_hovered), edge),
         pressed: stops(stop(theme.resize_center_pressed), edge),
+        lit: None,
+    }
+}
+
+impl ResizeLine {
+    /// Lights the line as if hovered (`Some(false)`) or pressed (`Some(true)`) though the
+    /// pointer is not over its own gap: a junction over the gap's end or middle is. The
+    /// line still peaks at the pointer, clamped to its ends.
+    pub fn lit(mut self, lit: Option<bool>) -> Self {
+        self.lit = lit;
+        self
     }
 }
 
@@ -217,8 +231,8 @@ impl Element for ResizeLine {
             (state.clone(), state)
         });
 
-        let hovered = hitbox.is_hovered(window);
-        let pressed = state.pressed.get();
+        let hovered = hitbox.is_hovered(window) || self.lit.is_some();
+        let pressed = state.pressed.get() || self.lit == Some(true);
         let goal = target(hovered, pressed, cx.has_active_drag());
         let elapsed = now.duration_since(state.since.get()).as_secs_f32() * 1000.;
         let at = level(state.from.get(), state.to.get(), elapsed);

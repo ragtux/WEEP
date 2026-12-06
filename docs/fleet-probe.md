@@ -299,7 +299,7 @@ replace bar is Ctrl+H), which gave the Run & Debug popup as a bonus for M6.
 
 | Element | Fleet | Constant or key |
 | --- | --- | --- |
-| Selection | `editor.selection.focused` fill, the full 22 px line, each row its own rounded rectangle (radius about 3.3: the edge rows start 1.3 px in); a row ending exactly at the line's end (Shift+End) ends at the last character; a row the selection runs past gets one character cell more (7.5–8 measured on lines 1 and 3); an empty selected row shows a 3.33 px stub at the text start; the current-line wash stays under it | `SELECTION_RADIUS` 3.33, `SELECTION_EMPTY_LINE_WIDTH` 3.33, the stub is the space advance |
+| Selection | `editor.selection.focused` fill (opaque `#6A3D88` in dark_purple, read 106,61,136 on the shot), the full 22 px line, **one shape over its rows** (the user's shot of `make_icons.py`, lines 24-40 selected, scale 2 read off the 44 px pitch; corrects the earlier "each row its own rounded rectangle"): the left edge runs straight from the first row to the last; the outline is rounded only where it turns, convex where a row sticks out past its neighbour, concave in the inner turn, both of about 4 (least-squares fit of a quarter circle to the edge coverage: convex 7.6 device px on two corners, concave 8.0 on three); a row ending exactly at the line's end (Shift+End) ends at the last character; a row the selection runs past gets one character cell more (7.5–8 measured on lines 1 and 3; 15.55 device px on the shot, a monospace cell); an empty selected row shows a stub 8.0 device px wide from the text start (156.6–164.6, the same x as the rows' left edge), and its neighbours turn into it with concave corners of the same radius; the last row's bottom corners are convex; the current-line wash stays under it. **Estimates:** one radius for both kinds (the fits differ by 0.4); two rows' ends closer than twice the radius (none on the shot) each turn with half the step; rows that do not overlap in x, and rows with something laid between them (code vision, inline usages), are separate shapes; the first row's top-left corner (under the caret on the shot) | `SELECTION_RADIUS` 3.8 (the same fit on WEEP's `xprobe` shot read 8.2/8.4 device px at 4.0), `SELECTION_EMPTY_LINE_WIDTH` 4; `editor/selection_shape.rs` |
 | Current line with a selection | the wash is painted; the selection paints over it | |
 | Identifier under the caret | `identifier.underCaret` box on every whole-word occurrence, the caret's own included: the glyph run wide, 20.67 tall (0.67 in from the line's top and bottom), rounded (AA on the end columns, about 2 px) | `OCCURRENCE_INSET` 0.67, `OCCURRENCE_RADIUS` 2 (estimate) |
 | When the boxes appear | with the caret put at 7:12 by Goto they were there; after a click at 7:15 none showed within 2 s. Estimate: when the caret touches an identifier and the view has been idle | |
@@ -3912,7 +3912,7 @@ What Fleet does show, and WEEP now does:
 
 | element | Fleet 1.48 (Linux) | WEEP |
 |---|---|---|
-| placement | a `.md` file opens with the preview to the right inside the tab: halves of 447 on an 896 island with 2 px of `background.primary` (#090909) between | the same: halves, `MD_SPLIT_LINE` 2 in `background.primary` (was a 1 px `separator.default`) |
+| placement | a `.md` file opens with the preview to the right inside the tab: halves of 447 on an 896 island with 2 px of `background.primary` (#090909) between | the same: halves, `MD_SPLIT_LINE` 2 in `background.primary` (was a 1 px `separator.default`); since 2026-12-06 draggable, with the resize highlight, and ending short of the island's edge ("The Markdown split dragged") |
 | layouts | "Show Preview on the Right", "Show Preview Below" (the text above, the preview under it), "Show Preview Only" | the three; `toggle-split-preview` (Alt+P, ⌥⌘P from Fleet's keymap) hides the preview and shows it again in the layout it had (Fleet: Below, hidden, Below again) |
 | layout button | under the status badge at the tab body's top right: the layout's 16 px icon in `text.tertiary` (#FFFFFF59); the pointer on it draws a 31 × 31 box, 1 device px `border` (#FFFFFF21), radius 4, on the island's colour; with the preview hidden it opens leftwards into a 79 × 31 group of three 24 px cells (Below, Only, Right), padded 3.5, the cell under the pointer lit (`text.primary`); right edge 15.5 in from the body's, top 40.5 under it (14.5 under the badge's box); tooltips "Show Preview Below", "Show Preview Only", "Show Preview on the Right", each with `Alt+P` | the same sizes and words (`MD_LAYOUT_*`); a click on the shown layout's cell hides the preview, any other shows that layout. Icons: expui `splitHorizontally`, `splitVertically` and WEEP's own `weep/preview-only` (a picture frame; Fleet's is filled). The colour keys are read off the values (several keys share them): an estimate of which key |
 | status badge | at the island's top right, over the preview when it is on the right; the find bar (Ctrl+F) opens over the text half, the badge stays up | the badge (and the problems widget it opens) moves to the preview's top right (`EditorView::set_status_beside`); the find bar is laid inside the text half |
@@ -4903,7 +4903,7 @@ is a reading of what was seen.
 | --- | --- | --- |
 | Drag threshold | 5 px of motion from the press does nothing, 6 px starts the drag (horizontal, two runs) | measured |
 | Drag start | the dragged tab becomes the active tab of its split at once (the editor shows its file) and leaves the row: the others close up and a gap of its width opens where it would drop | seen |
-| Ghost | the tab inside a 2 px `tab.focusOutline.dragAndDrop` ring (`#2A7DEB`), the ring outside the tab, the tab where the pointer holds it (pressed at 430 in a tab from 381.5, at 440 the ring starts at 390; at 420 a tab from 822.5 pressed at 880 has it at 360.5); its row is the tab's own until the pointer leaves it. The tab is drawn as its row shows it: selected (white, semibold) while in its own row, plain once out of it. Under it a blur of what it covers (config.json's orange icon is a smudge under main.rs's ghost), so nothing under it can be read; over a filled zone it has the fill's colour. The same ghost over the row, over an editor body and over a panel | measured (ring 4 device px `#2A7DEB`; places from three shots); the blur seen. The first reading ("about 8 px left of the grab point", "a soft dark shadow") took the tab to start at its icon, 388, and the blur for a shadow |
+| Ghost | the tab inside a 2 px `tab.focusOutline.dragAndDrop` ring (`#2A7DEB`), the ring outside the tab, the tab where the pointer holds it (pressed at 430 in a tab from 381.5, at 440 the ring starts at 390; at 420 a tab from 822.5 pressed at 880 has it at 360.5); its row is the tab's own until the pointer leaves it (the row's line kept while the pointer is anywhere in the row, free the moment it leaves, no slack: "The ghost's row and its blur" below). The tab is drawn as its row shows it: selected (white, semibold) while in its own row, plain once out of it. Under it a blur of what it covers (config.json's orange icon is a smudge under main.rs's ghost), so nothing under it can be read; over a filled zone it has the fill's colour. The same ghost over the row, over an editor body and over a panel | measured (ring 4 device px `#2A7DEB`; places from three shots); the blur seen. The first reading ("about 8 px left of the grab point", "a soft dark shadow") took the tab to start at its icon, 388, and the blur for a shadow |
 | Reorder | the gap moves past a neighbour when the pointer crosses that neighbour's centre, the neighbour taken where it lies at that moment (a tab after the gap lies the gap's width further right): config.json dragged from the row's start passed Cargo.toml, then at 503-613, between 556 and 560; back, it passes it again only at that tab's new centre, 115 px further left. At the start the gap opens after the tabs whose centre the pointer has passed in the row as it lay, the dragged tab's own included: main.rs (centre 431) pressed at 430 and dragged to 436 put config.json before the gap at once, where config.json (centre 443) pressed at 430 kept the gap in its own place | measured (the 4 px sweep `fs430`-`fs600`, the scene's `threshold-6`, `reorder-520`, `reorder-560`); the first reading ("the neighbour's centre, closed up") did not fit `threshold-6` |
 | Drop in the row | the tab lands in the gap and stays active | seen |
 | Over an editor body | the split's tab row closes the gap (the tab is out of the row) and the split shows the tab it showed before the dragged one (main.rs, selected and focused, while settings.toml is dragged); the split gets a frame in `dragAndDrop.border.default` (`#0870E440`, shot `#092340`), 2 px thick and 2 px outside the island (device px 744-747 beside an island from 752, 64-67 above one from 72, scale 2), so in the middle of the 8 px gap, round the corners too; it brightens towards the pointer to `dragAndDrop.border.highlight` (`#0870E4`, shot up to `#0868D3`): all of it within about a tenth of the reach, then less in a straight line down to none at the reach, which is 0.6 of the target's shorter side (442 on the 896 × 736 split: 0.99 at 51 px, 0.54 at 225, 0.25 at 343, none at 478; 216 on the 360 wide left panel: 0.73 at 75, 0.47 at 125, 0.11 at 195, none at 215); the zone under the pointer filled with `dragAndDrop.background` (`#0870E426`, shot `#152639` on the island's `#18191B`), from the island's edge, no inset, square corners | measured (colours from the shots and `out/themes/dark.json`; the frame's place and the highlight read off `zone-left`, `zone-top` and `tool-bottom-half`, the blue channel every 30 px along the frame; the first reading had the frame 1 px, 1 px out) |
@@ -4944,6 +4944,17 @@ without limit. To it Fleet adds that tools and editor tabs cross between the two
 be an editor tab, a file a panel tab), that an empty panel can be split, and that the outer
 10 % of the editor area opens a closed panel as a target.
 
+### The ghost's row and its blur (Linux, `xprobe.py` display 237, scale 2, 2026-12-06)
+
+Fleet 1.48 with the same five tabs; config.json (480-590) pressed at (535, 56), taken to 560 along
+the row, then down and up in steps with a shot after each (scene in the session's scratch,
+the tab-drag scene's opening with these steps). WEEP played the same steps on display 238.
+
+| What | Fleet | WEEP | Source |
+| --- | --- | --- | --- |
+| The ghost's row | with the pointer in the row (y 36-76 on the split's 36-76 row) the ghost stays on the row's line, moving only along it (its ring 40-71.5 with the pointer at 56, 62, 66, 70, 72, 74 and 36, 40, 44, 48); the moment the pointer leaves the row it is free, the tab held where the pointer holds it (ring 60-91.5 at 76, 64-95.5 at 80; 20-47.5 at 32): no slack, no animation either way | the same (`tiling::ghost_row`, `GHOST_ROW_SLACK` 0; any split's row and any panel half's; the ring 40-71.5 at 56 and 74, free at 76 and 32 as Fleet's; a tool tab in the left panel's row the same, seen) | measured (`lock-*` shots, the ring's rows read off the image) |
+| The blur under it | a covered label is a soft bar, an icon a soft spot: across the ghost over Cargo.toml's label (x 512) the background `#191919` rises to `#464646` at y 57 and back by y 69, half height at about 49.5 and 63.5; along it `#3B`-`#53` grey; nothing can be read. Over a split's body the code's text is blurred the same way, over the toolbar its title | on a tab row the covered tabs, each label taken as a bar of its text colour at 0.33 (3 px inside its line box), each icon as a spot 3 px inside its 16 px box, the selected one's fill as its box, all blurred by gpui's shadow, a Gaussian of sigma 5 (`drag_ghost::smudge`, `GHOST_FROST_SIGMA`, `GHOST_FROST_INSET`, `GHOST_FROST_INK`: estimates fitted to that profile; WEEP's at x 512: `#21` at 42, `#41` at 50, `#36` at 62, `#1D` at 69; along it `#2A`-`#52`). Off a row (over a body, a panel, the toolbar) nothing shows through: opaque in the island's colour, tinted over a filled zone | measured (Fleet's profile); WEEP's an estimate fitted to it |
+
 ### WEEP against it (the same drags)
 
 After the tab-drag pass (2026-12-05; `tiling.rs`, `workspace/drag.rs`), played with the same
@@ -4956,7 +4967,7 @@ outside the window, no focus after a drop in another split.
 | --- | --- | --- |
 | Threshold | 6 px from the press (gpui's own 2 px starts its drag; nothing shows before 6); a release before that is a click | 6 px |
 | Drag start | the tab becomes its split's active one and leaves the row; the gap opens as Fleet's does | the same |
-| Ghost | the tab in the 2 px ring where the pointer holds it, selected in its own row and plain out of it; opaque in the island's colour (tinted over a filled zone), no blur | a blur of what lies under it |
+| Ghost | the tab in the 2 px ring where the pointer holds it, selected in its own row and plain out of it; on a tab row it keeps to the row's line while the pointer is in the row; there the row's tabs it covers show through blurred (a soft bar per label, a soft spot per icon); elsewhere opaque in the island's colour (tinted over a filled zone) | the same row lock; a blur of whatever lies under it |
 | Reorder | Fleet's rule (`tiling::Strip::enter` and `cross`); row for row as Fleet's in `threshold-6`, `reorder-520`, `reorder-560`, `reorder-dropped`, but for WEEP's tabs lying up to 5 px further right along the row (an older difference of the tab row's) | — |
 | Editor body | the five zones, the fill, the 2 px frame 2 px out with Fleet's highlight (at the frame's left edge `#084D9A` where Fleet has `#084890`, `#086EE1` at the brightest where Fleet has `#0867D1`: Fleet's stops a little short of the highlight colour); the split shows the tab it showed before | the same |
 | Split by drag | any side, nested without limit; the new split has the tab, is active and has the keyboard focus (a typed Q lands in it); an emptied split closes at once, during the drag (`closeEmptySplit`); the gaps between splits drag and stop where any split on either side, nested ones included, would fall under 73 px along the drag (estimate; each side's least is what its own splits need at their ratios, gaps included) | the same; the minimum not measured |
@@ -4970,7 +4981,11 @@ outside the window, no focus after a drop in another split.
 
 What is left against Fleet, seen or known:
 
-1. The ghost has no blur (gpui has none): opaque where Fleet's is frosted.
+1. The ghost's blur is drawn, not a backdrop blur (gpui has none: no filter or layer effect,
+   nothing drawn can be read back): on a tab row the covered tabs' labels and icons are
+   painted again under it as blurred boxes (gpui's shadow), close to Fleet's but without
+   the glyphs' shapes or the icons' colours; off a row (over a body, a panel, the toolbar)
+   it is opaque where Fleet's shows the code or the title blurred.
 2. An editor tab docked in a panel has no find bar and no Markdown layout button of its own
    split; `find` there opens the active split's bar.
 3. A tool as an editor tab keeps the editor tab's form (the 16 px icon box, empty, and the
@@ -5044,3 +5059,52 @@ Not looked at in Fleet: the gap between two editor splits and between a panel's 
 (WEEP draws the same line there), and the light themes (their keys differ only in values:
 `edge.hovered` is `Transparent`, where WEEP fades the centre's colour out along the line).
 The tui skin has its own splitter (`docs/tui-skin.md`) and draws none of this.
+
+## The Markdown split dragged (Linux, a screencast, 2026-12-06)
+
+A screencast of Fleet 1.48 (the user's, dark purple theme, a `CLAUDE.md` tab with the preview on
+the right), read as 35 frames at 2 fps, 1288 x 887, at scale 2 (editor lines 44 px apart, the
+island gap 16). Frames named `fNNN`; colours are video-compressed.
+
+| What | Fleet (frames) | WEEP |
+| --- | --- | --- |
+| The line at rest | about 2 device px of the window's colour (#120D1E against the island's #1A1626; f027-f035 at x 640-641, f001 at 625-628), the same as the still in "Ported leftovers: markdown-port" | `MD_SPLIT_LINE` 2 in `background.primary`, as before |
+| Its ends | from y 115, the tab row's bottom (island top 36 + 80), to 839, while the island's last row is 851: 12 device px short of the island's bottom, the same in f001, f017, f027 and f031; the top meets the tab row with no gap | the line stops `MD_SPLIT_INSET` 6 short of the island's bottom beside the preview; below it, short of both side edges (estimate: Below is not in the screencast) |
+| Hover | the resize cursor and Fleet's resize highlight in place of the line (f009 fading in, f010 lit): purple peaking at the pointer (#924FC2 at y 428), fading to the island's colour towards both ends over the line's own length (lit from about 147 to 797), 4 device px wide, the dark line gone under it | `resize_line` on a handle as long as the line, the line hidden under it while lit |
+| Drag | the line follows the pointer and both halves resize live: the split at x 732 (f010), 578 (f011), 674 (f012), 592 (f013), 574 (f014), 774 (f024), 640 (f025 on); the highlight stays lit through the drag | `md_split_moved`: the text half's share follows the line's centre (`split_ratio`, tested) |
+| Pressed | not told apart from hovered: the drag frames' colours near the pointer (#9246C9, #9144C6) are within the video's noise of the hover frame's (#8C4BB7) | `resize_line`'s pressed colour, as the other gaps |
+| Hit zone | not readable (the cursor's hot spot is not marked) | `MD_SPLIT_HIT` 8 across the line, over both halves' edges: an estimate, the island gap's |
+| Minimum | not reached (the narrowest half seen is the preview's in f024, 776 to the island's edge at 1182: about 405 device px) | `MD_SPLIT_MIN` 73 each half, `SPLIT_MIN`'s: an estimate |
+| Kept | (not shown) | per preview, a share for Right and one for Below, kept while the other layout shows, in memory with the rest of the preview's state (not in layout.json) |
+
+The same frames show the gap between the editor island and a right panel dragged (f021-f023)
+with the same highlight. The tui skin keeps its line on a column (row) of cells and is not
+draggable.
+
+## Junctions (WEEP's own, 2026-12-06)
+
+Fleet has no junction: a press where two gaps meet takes one of them. WEEP's is its own design,
+nothing here measured, every value an estimate.
+
+- **Where.** Wherever a gap running top to bottom touches one running left to right: through
+  each other (a cross) or one ending at the other's side (a T). Every kind of gap counts: beside a
+  panel, between a panel's halves, between editor splits at any depth (`tiling::gaps`,
+  `tiling::junctions`, from last frame's layout; a layout that moved since asks for one more
+  frame).
+- **What moves.** Every gap meeting at the crossing: a T moves the gap running through and the
+  one ending in it; a cross moves all of both axes, so level gaps lined up across an upright one
+  (two splits' gaps, or a panel's half-splitter in line with an editor split's gap across the
+  panel's gap) move together and stay lined up. Each gap takes the pointer's coordinate along its
+  own axis through its own drag: the panels' minimums and collapse, the halves' 73 px, the
+  splits' least for nested splits, all unchanged. The layout is saved on the release.
+- **Hit zone.** The 8 x 8 crossing grown by `JUNCTION_REACH` 4 on every side, 16 x 16; over the
+  gaps it wins over the single splitters, and a gap is taken alone from 4 px past the crossing.
+  The zone also covers a 4 x 4 corner of each island round it, most of it outside the islands'
+  8 px rounding.
+- **Look.** Every gap the junction moves shows Fleet's resize highlight, hovered while the
+  pointer is over the zone and pressed through the drag, each line peaking at the pointer
+  (clamped to the line's end for a gap ending there). The cursor is the crosshair: gpui has no
+  four-way move cursor on any platform (`CursorStyle` stops at the two-way and diagonal resize
+  cursors), and the crosshair is drawn on all three.
+- **tui skin.** The same on cells: the junction is the one cell where two gap cells cross (no
+  reach), and its gaps' double strokes show while it is hovered or dragged.
