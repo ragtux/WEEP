@@ -1423,9 +1423,9 @@ impl EditorView {
                             .children(description.map(|d| {
                                 div()
                                     .ml(px(m.completion_detail_gap))
-                                    .truncate()
+                                    .overflow_hidden()
                                     .text_color(theme.list_text_secondary)
-                                    .child(SharedString::from(d))
+                                    .child(crate::label::fitted(d))
                             })),
                     )
                     .into_any_element()

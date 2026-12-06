@@ -755,9 +755,9 @@ impl SearchTool {
                 .children(dir.map(|d| {
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_color(theme.list_text_secondary)
-                        .child(SharedString::from(d))
+                        .child(crate::label::fitted(d))
                 }))
                 .child(div().flex_1().min_w_0())
                 .child(Self::badge(count, theme, m)),

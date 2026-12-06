@@ -151,9 +151,9 @@ impl Render for ListPopup {
                         div()
                             .ml(px(m.popup_row_icon_gap))
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_color(theme.list_text_secondary)
-                            .child(d)
+                            .child(crate::label::fitted(d))
                     }))
                     .child(div().flex_1().min_w(px(m.popup_row_icon_gap)))
                     .children(row.right.clone().map(|r| {

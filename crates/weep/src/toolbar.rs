@@ -451,8 +451,8 @@ fn render_fleet(
                 .child(
                     div()
                         .max_w(px(m.title_name_max_width))
-                        .truncate()
-                        .child(state.workspace_name.clone()),
+                        .overflow_hidden()
+                        .child(crate::label::fitted(state.workspace_name.clone())),
                 )
                 .children(state.branch.clone().map(|branch| {
                     // Fleet: a tooltip "Current Branch: main" and a click opens the

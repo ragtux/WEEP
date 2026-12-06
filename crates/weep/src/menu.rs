@@ -1180,9 +1180,9 @@ impl Render for ContextMenu {
                                 .children(dot)
                                 .child(
                                     div()
-                                        .truncate()
+                                        .overflow_hidden()
                                         .when_some(label_color, |d, c| d.text_color(c))
-                                        .child(label),
+                                        .child(crate::label::fitted(label)),
                                 )
                                 .children(extra.detail.clone().map(|d| {
                                     div()

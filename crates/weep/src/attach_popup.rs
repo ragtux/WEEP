@@ -30,7 +30,7 @@ use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Render, ScrollHandle,
-    SharedString, StyledText, Task, Window,
+    SharedString, Task, Window,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -509,10 +509,10 @@ impl Render for AttachPopup {
                                 click.update(cx, |this, cx| this.choose(Some(ix), cx))
                             })
                             .child(
-                                div().min_w_0().truncate().child(
-                                    StyledText::new(SharedString::from(text))
-                                        .with_highlights(highlights),
-                                ),
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(crate::label::fitted(text).highlights(highlights)),
                             ),
                     )
                     .into_any_element()

@@ -262,9 +262,9 @@ impl ToolchainPopup {
                     .children(path.map(|p| {
                         div()
                             .min_w_0()
-                            .truncate()
+                            .overflow_hidden()
                             .text_color(theme.text_secondary)
-                            .child(p)
+                            .child(crate::label::fitted(p))
                     }))
                     .child(div().flex_1())
                     .when(row == Row::Add, |d| {

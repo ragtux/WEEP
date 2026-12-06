@@ -42,6 +42,7 @@ mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
 mod jump_to;
 mod keymap;
+mod label; // a label cut only when its box is narrower than its text
 mod layout;
 mod list_popup;
 mod markdown_preview;

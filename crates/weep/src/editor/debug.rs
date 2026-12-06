@@ -636,9 +636,9 @@ impl Render for QuickEvaluate {
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_color(theme.text_dangerous)
-                        .child(SharedString::from(clean_error(message))),
+                        .child(crate::label::fitted(clean_error(message))),
                 )
                 .into_any_element()],
             Some(Ok(_)) => rows
@@ -713,8 +713,8 @@ impl Render for QuickEvaluate {
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .truncate()
-                                        .child(SharedString::from(value_text(var))),
+                                        .overflow_hidden()
+                                        .child(crate::label::fitted(value_text(var))),
                                 )
                                 .children(var.type_name.clone().map(|t| {
                                     div()

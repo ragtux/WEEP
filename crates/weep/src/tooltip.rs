@@ -338,9 +338,8 @@ impl Render for Tooltip {
                                 div()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .text_ellipsis()
                                     .text_color(theme.tooltip_text_secondary)
-                                    .child(s)
+                                    .child(crate::label::fitted(s))
                             })),
                     )
                     .children(self.detail.clone().map(|d| {

@@ -332,7 +332,12 @@ impl Render for JumpTo {
                                     .bg(theme.popup_text),
                             )
                         })
-                        .child(div().min_w_0().truncate().child(message)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(crate::label::fitted(message)),
+                        ),
                 ),
         )
         .into_any_element()

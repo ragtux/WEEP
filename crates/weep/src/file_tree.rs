@@ -1151,9 +1151,9 @@ impl FileTree {
                         // The ellipsis belongs to the last name alone, in a box as
                         // wide as the row has left. A text sized to its own shaped
                         // width must not truncate: gpui's truncator adds up single
-                        // glyph advances, which a kerned pair or a ligature
-                        // ("y.", "ff") makes wider than the shaped line, and the
-                        // name lost its end with room to spare. The root row's
+                        // glyph advances, which a kerned pair ("_v", "y.") makes
+                        // wider than the shaped line, and the name lost its end
+                        // with room to spare (`label.rs`). The root row's
                         // label runs to the island's edge and is clipped there,
                         // without an ellipsis (Windows probe).
                         let name = |name: SharedString, last: bool| {
