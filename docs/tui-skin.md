@@ -386,7 +386,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 ### Settings
 - A tab with two regions split by a vertical rule: the page list on the left (rows, the
-  selected one filled) and the page on the right. A setting is a row: `Label ........  value`,
+  selected one filled; a section with groups starts with `▾`, `▸` while a click on the mark
+  has hidden them) and the page on the right. A setting is a row: `Label ........  value`,
   the leader dots in `text_tertiary`, the value right-aligned: check boxes `[x]`, dropdowns
   `[ dark          ▾ ]` (opening a menu box), numbers and text as inputs; a modified setting
   has `●` in `settings_modified` before its label. Group headings are rules with a title set in.

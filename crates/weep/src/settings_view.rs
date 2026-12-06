@@ -26,7 +26,7 @@ use gpui::{
     ScrollHandle, ScrollWheelEvent, SharedString, StyledText, Window,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -75,6 +75,9 @@ pub struct SettingsView {
     query: String,
     root_name: SharedString,
     selected: TreeRow,
+    /// The sections of the scope shown whose groups the page list hides
+    /// (the chevron's click; the page itself keeps them).
+    collapsed: HashSet<usize>,
     /// The text fields, one per key, made when first shown.
     fields: HashMap<&'static str, Entity<TextInput>>,
     /// The key of the open dropdown; its list hangs under the control.
@@ -153,6 +156,7 @@ impl SettingsView {
             query: String::new(),
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
+            collapsed: HashSet::new(),
             fields: HashMap::new(),
             dropdown: None,
             content_scroll: ScrollHandle::new(),
@@ -185,6 +189,7 @@ impl SettingsView {
         self.fields.clear();
         self.dropdown = None;
         self.selected = TreeRow::Section(0);
+        self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
@@ -324,11 +329,21 @@ impl SettingsView {
         for (s, section) in self.sections().iter().enumerate() {
             for (g, group) in section.groups.iter().enumerate() {
                 if group.title == Some(title) {
+                    self.collapsed.remove(&s);
                     self.select(TreeRow::Group(s, g), cx);
                     return;
                 }
             }
         }
+    }
+
+    /// The chevron's click: hides or shows a section's groups in the page
+    /// list. As in Fleet it neither selects the section nor scrolls the page.
+    fn toggle_section(&mut self, section: usize, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&section) {
+            self.collapsed.insert(section);
+        }
+        cx.notify();
     }
 
     fn select(&mut self, row: TreeRow, cx: &mut Context<Self>) {
@@ -411,17 +426,18 @@ impl SettingsView {
             // leaves no chevron.
             let titled = (0..section.groups.len())
                 .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
+            let open = !self.collapsed.contains(&s);
             rows.push(self.tree_row(
                 TreeRow::Section(s),
                 section.title,
-                titled,
+                titled.then_some(open),
                 0,
-                (!self.query.is_empty() && !titled).then_some(count),
+                (!self.query.is_empty() && !(titled && open)).then_some(count),
                 theme,
                 m,
                 &entity,
             ));
-            if titled {
+            if titled && open {
                 for (g, group) in section.groups.iter().enumerate() {
                     let n = self.group_count(s, g);
                     if n == 0 {
@@ -431,7 +447,7 @@ impl SettingsView {
                         rows.push(self.tree_row(
                             TreeRow::Group(s, g),
                             title,
-                            false,
+                            None,
                             1,
                             (!self.query.is_empty()).then_some(n),
                             theme,
@@ -475,7 +491,8 @@ impl SettingsView {
         &self,
         row: TreeRow,
         label: &'static str,
-        chevron: bool,
+        // A section with groups: whether they show.
+        chevron: Option<bool>,
         depth: usize,
         count: Option<usize>,
         theme: &Theme,
@@ -484,6 +501,7 @@ impl SettingsView {
     ) -> gpui::AnyElement {
         let selected = self.selected == row;
         let entity = entity.clone();
+        let toggle = entity.clone();
         let id = match row {
             TreeRow::Section(s) => ElementId::NamedInteger("settings-section".into(), s as u64),
             TreeRow::Group(s, g) => {
@@ -513,17 +531,30 @@ impl SettingsView {
                     .when(selected, |d| d.bg(theme.list_bg_selected))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.select(row, cx)))
-                    .when(chevron, |d| {
+                    .when_some(chevron, |d, open| {
+                        let entity = toggle.clone();
+                        let TreeRow::Section(section) = row else {
+                            return d;
+                        };
                         d.child(
                             div()
+                                .id("settings-section-chevron")
                                 .absolute()
                                 .left(px(m.settings_tree_chevron_x))
                                 .size(px(m.icon_size))
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    entity.update(cx, |this, cx| this.toggle_section(section, cx))
+                                })
                                 .child(icon(
-                                    "expui/general/chevronDown",
+                                    if open {
+                                        "expui/general/chevronDown"
+                                    } else {
+                                        "expui/general/chevronRight"
+                                    },
                                     m.icon_size,
                                     theme.icon_secondary,
                                 )),
@@ -1665,9 +1696,12 @@ impl SettingsView {
     ) -> impl IntoElement {
         let entity = cx.entity();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        let mut push = |row: TreeRow, text: String, count: Option<usize>| {
+        // `mark`: a section with groups and whether they show; its three
+        // cells take the click that hides or shows them.
+        let mut push = |row: TreeRow, mark: Option<bool>, text: String, count: Option<usize>| {
             let selected = self.selected == row;
             let entity = entity.clone();
+            let toggle = entity.clone();
             let id = match row {
                 TreeRow::Section(s) => ElementId::NamedInteger("settings-section".into(), s as u64),
                 TreeRow::Group(s, g) => {
@@ -1675,7 +1709,8 @@ impl SettingsView {
                 }
             };
             let count = count.map(|n| format!(" {n}")).unwrap_or_default();
-            let room = cols.saturating_sub(count.chars().count() + 1);
+            let lead = if mark.is_some() { 3 } else { 0 };
+            let room = cols.saturating_sub(count.chars().count() + 1 + lead);
             rows.push(
                 div()
                     .id(id)
@@ -1691,6 +1726,21 @@ impl SettingsView {
                     })
                     .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.select(row, cx)))
+                    .when_some(mark, |d, open| {
+                        let TreeRow::Section(section) = row else {
+                            return d;
+                        };
+                        d.child(
+                            div()
+                                .id("settings-section-mark")
+                                .flex_shrink_0()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    toggle.update(cx, |this, cx| this.toggle_section(section, cx))
+                                })
+                                .child(if open { " ▾ " } else { " ▸ " }),
+                        )
+                    })
                     .child(SharedString::from(fit(&text, room)))
                     .child(
                         div()
@@ -1707,18 +1757,21 @@ impl SettingsView {
             }
             let titled = (0..section.groups.len())
                 .any(|g| section.groups[g].title.is_some() && self.group_count(s, g) > 0);
-            let mark = if titled { "▾" } else { " " };
+            let open = !self.collapsed.contains(&s);
+            let lead = if titled { "" } else { "   " };
             push(
                 TreeRow::Section(s),
-                format!(" {mark} {}", section.title),
-                (!self.query.is_empty() && !titled).then_some(count),
+                titled.then_some(open),
+                format!("{lead}{}", section.title),
+                (!self.query.is_empty() && !(titled && open)).then_some(count),
             );
-            if titled {
+            if titled && open {
                 for (g, group) in section.groups.iter().enumerate() {
                     let n = self.group_count(s, g);
                     if let (Some(title), true) = (group.title, n > 0) {
                         push(
                             TreeRow::Group(s, g),
+                            None,
                             format!("     {title}"),
                             (!self.query.is_empty()).then_some(n),
                         );
