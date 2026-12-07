@@ -72,7 +72,15 @@
 //! or [`DatabaseStore::password_cancelled`] (the workspace shows Fleet's
 //! dialog with a field, `workspace/databases.rs`). A typed password is kept
 //! where `savePassword` says only after the server took it; one the server
-//! refused is forgotten (the keyring's too) and asked for again.
+//! refused is forgotten (the keyring's too, and the keyring is asked again
+//! only once its entry is gone) and asked for again. The keyring's entry is
+//! kept with the account it is for (the user at the server) and sent to no
+//! other, since its name is the connection's key alone and another
+//! workspace's file may give that key to another server. It is deleted when
+//! the files are read again and the connection is gone from them, or its
+//! `savePassword` is no longer `forever`: the user's way to have a password
+//! forgotten. The store writes the per-user file alone, never the shared
+//! one, and no `password` key the user wrote into it.
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
@@ -85,7 +93,7 @@ use weep_db::secrets::{self, Keep, Keyring, SavePassword, Step};
 use weep_db::session::{Closed, Ended, Event, Open, TransactionState, Worker};
 use weep_db::{
     Auth, Cached, Catalog, Connection, Connections, Driver, ErrorKind, Files, Local, Notice,
-    Outcome, ResultSet, ServerInfo, Transactions,
+    Outcome, ResultSet, ServerInfo, ServerTarget, Target, Transactions,
 };
 
 /// Which pair of files a connection is from.
@@ -289,6 +297,9 @@ struct Live {
     worker: Worker,
     opened: bool,
     password: Option<String>,
+    /// Whose password it is, for the keyring ([`secrets::keyring_account`]):
+    /// the server this was opened on, whatever the files say since.
+    account: Option<String>,
     source: Source,
     reads: HashMap<u64, Read>,
     runs: HashMap<u64, RequestId>,
@@ -480,6 +491,15 @@ pub fn problems(connections: &Connections) -> Vec<String> {
             leak.name, leak.place
         ));
     }
+    for key in connections.local.leaks() {
+        let name = connections
+            .get(key)
+            .map(shown_name)
+            .unwrap_or_else(|| key.to_string());
+        out.push(format!(
+            "`{name}` has a password in the per-user file: WEEP does not use it and keeps passwords in the system's keyring"
+        ));
+    }
     out
 }
 
@@ -608,6 +628,14 @@ impl DatabaseStore {
                 }
             }
             let mut new: Vec<Entry> = Vec::new();
+            // The connections whose password the keyring is to forget.
+            let mut forgotten: Vec<String> = Vec::new();
+            let keeps = |connection: &Connection, local: &Local| {
+                (
+                    effective_auth(&connection.driver, local),
+                    local.save_password,
+                )
+            };
             for (connection, local) in listed(&connections) {
                 let key = connection.key();
                 let entry = match old.iter().position(|e| e.id.key == key) {
@@ -616,6 +644,16 @@ impl DatabaseStore {
                     // is told so.
                     Some(at) => {
                         let mut entry = old.remove(at);
+                        let (was, now) = (
+                            keeps(&entry.connection, &entry.local),
+                            keeps(connection, &local),
+                        );
+                        if was != now {
+                            self.memory.forget(key);
+                        }
+                        if secrets::forgets(was, Some(now)) {
+                            forgotten.push(key.to_string());
+                        }
                         let open = entry.live.as_ref().is_some_and(|live| live.opened);
                         if open
                             && changes_the_connect(
@@ -648,6 +686,10 @@ impl DatabaseStore {
             // The connections gone from the file close with their entries
             // (their workers roll back what is open): the log is told.
             for gone in &old {
+                self.memory.forget(&gone.id.key);
+                if secrets::forgets(keeps(&gone.connection, &gone.local), None) {
+                    forgotten.push(gone.id.key.clone());
+                }
                 if !gone.live.as_ref().is_some_and(|live| live.opened) {
                     continue;
                 }
@@ -673,6 +715,16 @@ impl DatabaseStore {
                 Scope::User => {
                     kept.extend(new);
                     self.entries = kept;
+                }
+            }
+            // The keyring's name is the key alone: one the other scope
+            // still keeps a password under stays.
+            for key in forgotten {
+                let kept_elsewhere = self.entries.iter().any(|e| {
+                    e.id.key == key && secrets::forgets(keeps(&e.connection, &e.local), None)
+                });
+                if !kept_elsewhere {
+                    cx.delete_credentials(&secrets::keyring_url(&key)).detach();
                 }
             }
         }
@@ -787,6 +839,24 @@ impl DatabaseStore {
         }
     }
 
+    /// The server a connection's files name now, with the user from where
+    /// it is written (the per-user file, else the URL).
+    fn server(&self, id: &ConnectionId) -> Option<ServerTarget> {
+        let files = self.files(id.scope)?;
+        let entry = self.entry(id)?;
+        match entry.connection.target(&files.root, Some(&entry.local)) {
+            Ok(Target::Server(server)) => Some(*server),
+            _ => None,
+        }
+    }
+
+    /// Whose password the keyring keeps for this connection
+    /// ([`secrets::keyring_account`]).
+    fn account(&self, id: &ConnectionId) -> Option<String> {
+        self.server(id)
+            .map(|server| secrets::keyring_account(&server))
+    }
+
     /// The step before a connect: the password from where it is kept, or
     /// the prompt. `refused` is what the server said to the last one.
     fn begin(
@@ -814,15 +884,17 @@ impl DatabaseStore {
             );
             return;
         }
+        let account = self.account(id).unwrap_or_default();
         let read = cx.read_credentials(&secrets::keyring_url(&id.key));
         let id = id.clone();
         cx.spawn(async move |this, cx| {
             let (keyring, works) = match read.await {
-                Ok(Some((_, password))) => (
-                    Keyring::Found(String::from_utf8_lossy(&password).into_owned()),
-                    true,
-                ),
-                Ok(None) => (Keyring::Empty, true),
+                Ok(entry) => {
+                    let entry = entry.map(|(kept_for, password)| {
+                        (kept_for, String::from_utf8_lossy(&password).into_owned())
+                    });
+                    (secrets::found_in_keyring(entry, &account), true)
+                }
                 Err(_) => (Keyring::Unavailable, false),
             };
             let _ = this.update(cx, |this, cx| {
@@ -843,6 +915,8 @@ impl DatabaseStore {
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // The prompt names the user the server will be asked for.
+        let user = self.server(id).and_then(|server| server.user);
         let Some(entry) = self.entry_mut(id) else {
             return;
         };
@@ -873,7 +947,7 @@ impl DatabaseStore {
                 cx.emit(StoreEvent::Password {
                     connection: id.clone(),
                     name: shown_name(&entry.connection),
-                    user: entry.local.user.clone(),
+                    user,
                     keep,
                     refused,
                 });
@@ -933,6 +1007,10 @@ impl DatabaseStore {
                 return;
             }
         };
+        let account = match &target {
+            Target::Server(server) => Some(secrets::keyring_account(server)),
+            _ => None,
+        };
         let mut options = entry.connection.options.clone();
         options.transactions = entry.mode;
         let open = Open {
@@ -953,6 +1031,7 @@ impl DatabaseStore {
             worker,
             opened: false,
             password,
+            account,
             source,
             reads: HashMap::new(),
             runs: HashMap::new(),
@@ -1268,10 +1347,10 @@ impl DatabaseStore {
             return;
         };
         let (password, source) = (live.password.clone(), live.source.clone());
+        let account = live.account.clone().unwrap_or_default();
         let auth = effective_auth(&entry.connection.driver, &entry.local);
         let save = entry.local.save_password;
         let keyring_works = entry.keyring_works;
-        let user = entry.local.user.clone().unwrap_or_default();
         match result {
             Ok((info, took)) => {
                 // The server took the password: keep a typed one.
@@ -1280,7 +1359,7 @@ impl DatabaseStore {
                         Keep::Keyring => cx
                             .write_credentials(
                                 &secrets::keyring_url(&id.key),
-                                &user,
+                                &account,
                                 password.as_bytes(),
                             )
                             .detach(),
@@ -1344,14 +1423,35 @@ impl DatabaseStore {
                 *slot = None;
                 if e.kind == ErrorKind::Auth && auth == Auth::Password {
                     // Forget what the server refused, then ask.
+                    let refused = Some(e.to_string());
                     match source {
                         Source::Memory => self.memory.forget(&id.key),
-                        Source::Keyring => cx
-                            .delete_credentials(&secrets::keyring_url(&id.key))
-                            .detach(),
+                        Source::Keyring => {
+                            // The keyring is asked again only once its
+                            // entry is gone: read while it goes, it gave
+                            // the refused password once more or failed
+                            // (and the prompt then offered no keyring).
+                            let delete = cx.delete_credentials(&secrets::keyring_url(&id.key));
+                            let id = id.clone();
+                            cx.spawn(async move |this, cx| {
+                                // An entry that would not go is not tried
+                                // again: the prompt, with nothing to keep.
+                                let gone = delete.await.is_ok();
+                                let _ = this.update(cx, |this, cx| {
+                                    if gone {
+                                        this.begin(&id, purpose, refused, cx)
+                                    } else {
+                                        let none = Keyring::Unavailable;
+                                        this.decide(&id, purpose, None, none, false, refused, cx)
+                                    }
+                                });
+                            })
+                            .detach();
+                            return;
+                        }
                         Source::Typed { .. } | Source::None => {}
                     }
-                    self.begin(id, purpose, Some(e.to_string()), cx);
+                    self.begin(id, purpose, refused, cx);
                 } else {
                     self.refused(id, purpose, e.to_string(), cx);
                 }
@@ -1453,15 +1553,24 @@ impl DatabaseStore {
             return;
         }
         connections.set_local(&id.key, local.clone());
-        if let Err(e) = connections.save(&files) {
+        // The per-user file alone: the shared one is the user's writing.
+        if let Err(e) = connections.save_local(&files) {
             eprintln!("weep: connections: {e}");
             return;
         }
         if let Some(entry) = self.entry_mut(id) {
             entry.local = local;
         }
-        // Its own write is no change from outside.
+        // Its own write is no change from outside. What it left out (a
+        // password written into the user's part) is no longer a problem.
         self.stamps = self.read_stamps();
+        if let Ok(written) = Connections::load(&files) {
+            let ix = match id.scope {
+                Scope::Workspace => 0,
+                Scope::User => 1,
+            };
+            self.problems[ix] = problems(&written);
+        }
     }
 
     /// Ends the statements of a connection that is gone with an error.
@@ -2001,5 +2110,20 @@ mod tests {
         assert!(said.iter().any(|line| line.contains("`pg` has a password")));
         assert!(said.iter().any(|line| line.contains("oracle")));
         assert!(said.iter().all(|line| !line.contains("hunter2")));
+        // One written into the user's part is named too.
+        let connections = Connections {
+            shared: weep_db::SharedFile::parse(
+                r#"{"connections": [{"id": "a", "name": "pg", "driver": "postgresql", "host": "db"}]}"#,
+            )
+            .unwrap(),
+            local: weep_db::LocalFile::parse(
+                r#"{"connections": {"a": {"user": "ada", "password": "hunter2"}}}"#,
+            )
+            .unwrap(),
+        };
+        let said = problems(&connections);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("`pg` has a password in the per-user file"));
+        assert!(!said[0].contains("hunter2"));
     }
 }

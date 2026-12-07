@@ -7,7 +7,7 @@
 //! need it: the name a password is kept under, and the two decisions around a
 //! connect as plain functions.
 
-use crate::connections::Auth;
+use crate::connections::{Auth, ServerTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -16,6 +16,33 @@ use std::collections::HashMap;
 /// connection's is deleted by this name.
 pub fn keyring_url(key: &str) -> String {
     format!("weep://connection/{key}")
+}
+
+/// Whose password a keyring entry is: the user at the server, kept beside
+/// the password as the entry's user name. The keyring's name is the
+/// connection's key alone, and another workspace's file may use the same
+/// key for another server: a password is only ever sent where it was
+/// taken, so an entry of another account counts as none
+/// ([`found_in_keyring`]).
+pub fn keyring_account(server: &ServerTarget) -> String {
+    let user = server.user.as_deref().unwrap_or_default();
+    let mut account = format!("{user}@{}:{}", server.host, server.port);
+    if let Some(ssh) = &server.ssh {
+        account.push_str(" via ");
+        account.push_str(&ssh.host);
+    }
+    account
+}
+
+/// What a read of the keyring means for a connection of `account`: `entry`
+/// is the user name and the password it holds under the connection's name.
+pub fn found_in_keyring(entry: Option<(String, String)>, account: &str) -> Keyring {
+    match entry {
+        Some((kept_for, password)) if kept_for == account => Keyring::Found(password),
+        // Another server's or another user's: asked for, and a typed one
+        // takes its place.
+        Some(_) | None => Keyring::Empty,
+    }
 }
 
 /// `savePassword` in the per-user file: how long a typed password is kept.
@@ -103,6 +130,17 @@ pub fn after_connect(save: SavePassword, keyring_available: bool) -> Keep {
         SavePassword::Forever | SavePassword::Never => Keep::Nowhere,
         SavePassword::UntilRestart => Keep::Memory,
     }
+}
+
+/// Whether the keyring's entry of a connection is to be deleted after its
+/// files were read again: it kept its password there (`was`) and is gone
+/// from the file (`now` is `None`) or no longer keeps one there. The user's
+/// way to have a password forgotten is `savePassword` set to another word.
+pub fn forgets(was: (Auth, SavePassword), now: Option<(Auth, SavePassword)>) -> bool {
+    let kept = |(auth, save): (Auth, SavePassword)| {
+        auth == Auth::Password && save == SavePassword::Forever
+    };
+    kept(was) && !now.is_some_and(kept)
 }
 
 /// The passwords held until WEEP quits, by connection key. Its `Debug` prints
@@ -217,6 +255,64 @@ mod tests {
                 Step::Connect(None)
             );
         }
+    }
+
+    #[test]
+    fn a_password_kept_forever_is_forgotten_with_its_connection_or_its_choice() {
+        use SavePassword::*;
+        let kept = (Auth::Password, Forever);
+        // Gone from the file.
+        assert!(forgets(kept, None));
+        // No longer kept in the keyring, or no password at all.
+        assert!(forgets(kept, Some((Auth::Password, Never))));
+        assert!(forgets(kept, Some((Auth::Password, UntilRestart))));
+        assert!(forgets(kept, Some((Auth::Pgpass, Forever))));
+        // Unchanged: it stays.
+        assert!(!forgets(kept, Some(kept)));
+        // The keyring never held one: it is not touched.
+        assert!(!forgets((Auth::Password, Never), None));
+        assert!(!forgets((Auth::Password, UntilRestart), Some(kept)));
+        assert!(!forgets((Auth::None, Forever), None));
+    }
+
+    #[test]
+    fn a_password_goes_only_to_the_account_it_was_taken_from() {
+        let server = |user: &str, host: &str, port| ServerTarget {
+            host: host.to_string(),
+            port,
+            user: Some(user.to_string()),
+            ..ServerTarget::default()
+        };
+        let ours = keyring_account(&server("ann", "db.example", 5432));
+        assert_eq!(ours, "ann@db.example:5432");
+        let entry = |account: &str| Some((account.to_string(), "pw".to_string()));
+        assert_eq!(
+            found_in_keyring(entry(&ours), &ours),
+            Keyring::Found("pw".to_string())
+        );
+        // The same key in another workspace's file, naming another host,
+        // port or user: nothing is sent, the keyring still works.
+        for other in [
+            server("ann", "evil.example", 5432),
+            server("ann", "db.example", 6543),
+            server("bob", "db.example", 5432),
+        ] {
+            assert_eq!(
+                found_in_keyring(entry(&ours), &keyring_account(&other)),
+                Keyring::Empty
+            );
+        }
+        assert_eq!(found_in_keyring(None, &ours), Keyring::Empty);
+        // A tunnel's host is part of where the server is.
+        let mut tunnelled = server("ann", "localhost", 5432);
+        tunnelled.ssh = Some(crate::connections::Ssh {
+            host: "bastion".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            keyring_account(&tunnelled),
+            "ann@localhost:5432 via bastion"
+        );
     }
 
     #[test]

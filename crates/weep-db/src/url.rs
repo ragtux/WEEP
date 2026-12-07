@@ -47,7 +47,9 @@ fn has_authority(scheme: &str) -> bool {
 
 /// Takes `url` apart, or says what is wrong with it.
 pub fn parse(url: &str) -> Result<Parts, String> {
-    let (scheme, rest) = scheme(url).ok_or_else(|| format!("`{}` has no scheme", url.trim()))?;
+    // No message quotes the URL's text: a password may be anywhere in one
+    // that does not parse.
+    let (scheme, rest) = scheme(url).ok_or_else(|| "the URL has no scheme".to_string())?;
     let mut parts = Parts {
         scheme,
         ..Parts::default()
@@ -103,7 +105,7 @@ pub fn parse(url: &str) -> Result<Parts, String> {
     if let Some(port) = port.filter(|port| !port.is_empty()) {
         parts.port = Some(
             port.parse()
-                .map_err(|_| format!("`{port}` is not a port"))?,
+                .map_err(|_| "what follows the host's `:` is not a port".to_string())?,
         );
     }
     parts.database = path.map(decode).filter(|database| !database.is_empty());
@@ -301,6 +303,19 @@ mod tests {
             strip_password("postgres://:pw@localhost?password=pw"),
             ("postgres://localhost".to_string(), Some("pw".to_string()))
         );
+    }
+
+    #[test]
+    fn a_url_that_does_not_parse_is_not_quoted() {
+        // A typo in the scheme, no scheme, and a password with an unescaped `/`.
+        for url in [
+            "postgresql ://ann:hunter2@localhost/shop",
+            "//ann:hunter2@localhost/shop",
+            "postgresql://ann:hunter2/x@localhost/shop",
+        ] {
+            let said = parse(url).unwrap_err();
+            assert!(!said.contains("hunter2"), "{said}");
+        }
     }
 
     #[test]

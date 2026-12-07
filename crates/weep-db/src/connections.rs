@@ -345,6 +345,14 @@ fn is_password_key(key: &str) -> bool {
     key.eq_ignore_ascii_case("password")
 }
 
+/// A JSON value as the text the user wrote: a string without its quotes.
+fn json_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 impl Connection {
     /// What the per-user file and the keyring know this connection by.
     pub fn key(&self) -> &str {
@@ -381,6 +389,12 @@ impl Connection {
                 out.push(leak("properties", value.clone()));
             }
         }
+        // A key WEEP does not know, written beside `host`.
+        for (key, value) in &self.rest {
+            if is_password_key(key) {
+                out.push(leak("`password` key", json_text(value)));
+            }
+        }
         out
     }
 
@@ -391,6 +405,7 @@ impl Connection {
             out.url = Some(url::strip_password(text).0);
         }
         out.properties.retain(|key, _| !is_password_key(key));
+        out.rest.retain(|key, _| !is_password_key(key));
         out
     }
 
@@ -691,11 +706,25 @@ impl LocalFile {
         serde_json::from_str(text).map_err(|e| e.to_string())
     }
 
-    /// The file's text, without the connections that say nothing.
+    /// The file's text, without the connections that say nothing and
+    /// without any password.
     pub fn to_text(&self) -> String {
         let mut clean = self.clone();
+        for local in clean.connections.values_mut() {
+            local.rest.retain(|key, _| !is_password_key(key));
+        }
         clean.connections.retain(|_, local| !is_default(local));
         to_text(&clean)
+    }
+
+    /// The keys of the connections whose part has a `password` key: WEEP
+    /// reads none from the file.
+    pub fn leaks(&self) -> Vec<&str> {
+        self.connections
+            .iter()
+            .filter(|(_, local)| local.rest.keys().any(|key| is_password_key(key)))
+            .map(|(key, _)| key.as_str())
+            .collect()
     }
 
     fn says_nothing(&self) -> bool {
@@ -801,6 +830,21 @@ impl Connections {
             write(path, &text)?;
         }
         Ok(())
+    }
+
+    /// Writes the per-user file alone, where its text is not the disk's:
+    /// what WEEP notes by itself at a connect (the server, the schemas
+    /// chosen) must not write the shared file again in WEEP's own layout,
+    /// a file under version control that the user wrote by hand.
+    pub fn save_local(&self, files: &Files) -> Result<(), String> {
+        let text = self.local.to_text();
+        let on_disk = read(&files.local)?;
+        if on_disk.as_deref() == Some(text.as_str())
+            || (self.local.says_nothing() && on_disk.is_none())
+        {
+            return Ok(());
+        }
+        write(&files.local, &text)
     }
 
     pub fn get(&self, key: &str) -> Option<&Connection> {
@@ -1067,6 +1111,33 @@ mod tests {
             panic!("a server");
         };
         assert_eq!(server.params.len(), 1);
+    }
+
+    #[test]
+    fn a_password_key_of_the_users_own_is_reported_and_never_written_back() {
+        // Beside `host`, where WEEP knows no such key and would keep it.
+        let file = SharedFile::parse(
+            r#"{"connections": [
+                {"id": "a", "name": "app", "driver": "postgresql",
+                 "host": "db", "password": "hunter2", "team": "shop"}
+            ]}"#,
+        )
+        .unwrap();
+        let leaks = file.leaks();
+        assert_eq!(leaks.len(), 1);
+        assert_eq!(leaks[0].place, "`password` key");
+        assert_eq!(leaks[0].password, "hunter2");
+        let text = file.to_text();
+        assert!(!text.contains("hunter2") && text.contains("team"), "{text}");
+        // And in the user's part.
+        let local = LocalFile::parse(
+            r#"{"connections": {"a": {"user": "ann", "Password": "swordfish", "note": "x"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(local.leaks(), vec!["a"]);
+        let text = local.to_text();
+        assert!(!text.contains("swordfish"), "{text}");
+        assert!(text.contains("ann") && text.contains("note"), "{text}");
     }
 
     #[test]
@@ -1343,6 +1414,32 @@ mod tests {
         file.connections
             .insert("empty".to_string(), Local::default());
         assert_eq!(file.to_text(), text);
+    }
+
+    #[test]
+    fn the_users_part_is_written_without_touching_the_shared_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::workspace(dir.path());
+        std::fs::create_dir_all(files.shared.parent().unwrap()).unwrap();
+        // Written by hand: one line, a password where none belongs.
+        let by_hand = r#"{"connections": [{"id": "a", "name": "app", "driver": "postgresql",
+            "url": "postgresql://ann:hunter2@db/app", "properties": {"sslmode": "prefer"}}]}"#;
+        std::fs::write(&files.shared, by_hand).unwrap();
+        let mut connections = Connections::load(&files).unwrap();
+        let local = Local {
+            user: Some("ann".to_string()),
+            ..Local::default()
+        };
+        connections.set_local("a", local);
+        connections.save_local(&files).unwrap();
+        assert_eq!(std::fs::read_to_string(&files.shared).unwrap(), by_hand);
+        let written = std::fs::read_to_string(&files.local).unwrap();
+        assert!(written.contains("ann") && !written.contains("hunter2"));
+        // The whole pair, which an edit of the list writes, has none.
+        connections.save(&files).unwrap();
+        assert!(!std::fs::read_to_string(&files.shared)
+            .unwrap()
+            .contains("hunter2"));
     }
 
     #[test]
