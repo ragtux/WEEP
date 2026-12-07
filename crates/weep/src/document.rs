@@ -79,6 +79,45 @@ pub struct Problem {
     pub diagnostic: Option<weep_lsp::lsp_types::Diagnostic>,
 }
 
+/// One list of problems a source gave for a document.
+#[derive(Clone, Debug)]
+struct SourceList {
+    /// The server's (or the checker's) id.
+    source: &'static str,
+    /// The list is the answer to a request (`textDocument/diagnostic`),
+    /// not what the server published by itself. A server may do both
+    /// (rust-analyzer publishes its own diagnostics with its check's and
+    /// answers with its own alone): neither list replaces the other, and
+    /// what both hold shows once.
+    pulled: bool,
+    /// The buffer version the ranges are in.
+    at: u64,
+    problems: Vec<Problem>,
+}
+
+/// The lists together in the current text, each moved through the edits
+/// since its version, in document order; with each problem the source
+/// that gave it. A problem a source both published and answered with is
+/// there once.
+fn merged_lists(buffer: &Buffer, lists: &mut [SourceList]) -> Vec<(&'static str, Problem)> {
+    for list in lists.iter_mut() {
+        move_problems(buffer, &mut list.at, &mut list.problems);
+    }
+    let mut all = Vec::new();
+    for list in lists.iter() {
+        let twin = lists
+            .iter()
+            .find(|other| list.pulled && !other.pulled && other.source == list.source);
+        let fresh = list
+            .problems
+            .iter()
+            .filter(|p| twin.is_none_or(|twin| !twin.problems.contains(p)));
+        all.extend(fresh.map(|p| (list.source, p.clone())));
+    }
+    all.sort_by_key(|(_, p)| (p.range.start, p.range.end));
+    all
+}
+
 /// A semantic token's span as a char range with its Fleet attribute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemanticSpan {
@@ -166,8 +205,10 @@ pub struct Document {
     /// at; `None` while no server has published for this file.
     diagnostics: Option<(u64, Vec<Problem>)>,
     /// M11: what each server on this file last published, by the server's
-    /// id, with the version it is in; `diagnostics` is these together.
-    diagnostic_sources: Vec<(&'static str, u64, Vec<Problem>)>,
+    /// id, with the version it is in; `diagnostics` is these together. A
+    /// server has two lists when it both publishes and answers when asked
+    /// ([`SourceList::pulled`]).
+    diagnostic_sources: Vec<SourceList>,
     /// The server's semantic tokens (M7) for the version they were
     /// computed at, and a counter bumped whenever they are replaced.
     semantic: Option<(u64, Vec<SemanticSpan>)>,
@@ -1020,19 +1061,19 @@ impl Document {
             let all = &self.diagnostics.as_ref().expect("checked").1;
             return all.iter().map(|p| ("", p.clone())).collect();
         }
-        let mut all = Vec::new();
-        for (source, at, problems) in &mut self.diagnostic_sources {
-            move_problems(&self.buffer, at, problems);
-            all.extend(problems.iter().map(|p| (*source, p.clone())));
-        }
-        all.sort_by_key(|(_, p)| (p.range.start, p.range.end));
-        all
+        merged_lists(&self.buffer, &mut self.diagnostic_sources)
     }
 
     /// M12: the sources that have published for this file, a list that is
     /// empty now included.
     pub fn diagnostic_source_ids(&self) -> Vec<&'static str> {
-        self.diagnostic_sources.iter().map(|s| s.0).collect()
+        let mut ids: Vec<&'static str> = Vec::new();
+        for list in &self.diagnostic_sources {
+            if !ids.contains(&list.source) {
+                ids.push(list.source);
+            }
+        }
+        ids
     }
 
     /// The problems as last computed (`problems` refreshes them).
@@ -1066,22 +1107,52 @@ impl Document {
         problems: Vec<Problem>,
         cx: &mut Context<Self>,
     ) {
-        self.put_diagnostics(source, version, problems);
+        self.put_diagnostics(source, false, version, problems);
         cx.notify();
     }
 
-    fn put_diagnostics(&mut self, source: &'static str, version: u64, mut problems: Vec<Problem>) {
+    /// The server `source` answered a request for this file's problems
+    /// (`textDocument/diagnostic`): the answer replaces its last answer,
+    /// and what it published by itself stays (rust-analyzer's check comes
+    /// only that way).
+    pub fn set_pulled_diagnostics_from(
+        &mut self,
+        source: &'static str,
+        version: u64,
+        problems: Vec<Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_diagnostics(source, true, version, problems);
+        cx.notify();
+    }
+
+    fn put_diagnostics(
+        &mut self,
+        source: &'static str,
+        pulled: bool,
+        version: u64,
+        mut problems: Vec<Problem>,
+    ) {
         problems.sort_by_key(|p| (p.range.start, p.range.end));
-        match self.diagnostic_sources.iter_mut().find(|s| s.0 == source) {
-            Some(entry) => (entry.1, entry.2) = (version, problems),
-            None => self.diagnostic_sources.push((source, version, problems)),
+        let lists = &mut self.diagnostic_sources;
+        match lists
+            .iter_mut()
+            .find(|s| s.source == source && s.pulled == pulled)
+        {
+            Some(list) => (list.at, list.problems) = (version, problems),
+            None => lists.push(SourceList {
+                source,
+                pulled,
+                at: version,
+                problems,
+            }),
         }
         self.merge_diagnostics();
     }
 
     /// Whether `source` has problems published for this file.
     pub fn has_diagnostics_from(&self, source: &str) -> bool {
-        self.diagnostic_sources.iter().any(|s| s.0 == source)
+        self.diagnostic_sources.iter().any(|s| s.source == source)
     }
 
     /// M11: the server `source` left; the other servers' problems stay
@@ -1095,7 +1166,7 @@ impl Document {
     }
 
     fn take_diagnostics_of(&mut self, source: &'static str) -> bool {
-        self.diagnostic_sources.retain(|s| s.0 != source);
+        self.diagnostic_sources.retain(|s| s.source != source);
         self.annotations.labels.drop_source(source);
         if self.diagnostic_sources.is_empty() {
             return false;
@@ -1107,10 +1178,13 @@ impl Document {
     /// M11: whether `diagnostic` is one the server `source` published for
     /// this file (a code action request tells a server its own problems).
     pub fn published_by(&self, source: &str, diagnostic: &weep_lsp::lsp_types::Diagnostic) -> bool {
-        let mut sources = self.diagnostic_sources.iter().filter(|s| s.0 == source);
+        let mut sources = self
+            .diagnostic_sources
+            .iter()
+            .filter(|s| s.source == source);
         sources.any(|s| {
-            s.2.iter()
-                .any(|p| p.diagnostic.as_ref() == Some(diagnostic))
+            let mut problems = s.problems.iter();
+            problems.any(|p| p.diagnostic.as_ref() == Some(diagnostic))
         })
     }
 
@@ -1118,17 +1192,13 @@ impl Document {
     /// published them, several servers' moved into the current text and
     /// laid together in document order.
     fn merge_diagnostics(&mut self) {
-        if let [(_, version, problems)] = self.diagnostic_sources.as_slice() {
-            self.diagnostics = Some((*version, problems.clone()));
+        if let [list] = self.diagnostic_sources.as_slice() {
+            self.diagnostics = Some((list.at, list.problems.clone()));
             return;
         }
         let now = self.buffer.version();
-        let mut all = Vec::new();
-        for (_, at, problems) in &mut self.diagnostic_sources {
-            move_problems(&self.buffer, at, problems);
-            all.extend(problems.iter().cloned());
-        }
-        all.sort_by_key(|p| (p.range.start, p.range.end));
+        let all = merged_lists(&self.buffer, &mut self.diagnostic_sources);
+        let all = all.into_iter().map(|(_, p)| p).collect();
         self.diagnostics = Some((now, all));
     }
 
@@ -1399,6 +1469,21 @@ impl Document {
         cx: &mut Context<Self>,
     ) {
         if self.annotations.labels.set(source, version, labels) {
+            cx.notify();
+        }
+    }
+
+    /// `set_span_labels` for the problems `source` answered a request
+    /// with (`set_pulled_diagnostics_from`): the labels of what it
+    /// published by itself stay.
+    pub fn set_pulled_span_labels(
+        &mut self,
+        source: &'static str,
+        version: u64,
+        labels: Vec<SpanLabel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.labels.set_pulled(source, version, labels) {
             cx.notify();
         }
     }
@@ -2009,6 +2094,7 @@ mod tests {
         let first = doc.buffer.version();
         doc.put_diagnostics(
             "types",
+            false,
             first,
             vec![problem(19..20, "no d"), problem(8..9, "no b")],
         );
@@ -2018,27 +2104,75 @@ mod tests {
         let mut cursor = weep_text::Cursor::new(&doc.buffer);
         cursor.set_cursor(&doc.buffer, 0);
         cursor.insert(&mut doc.buffer, "  ");
-        doc.put_diagnostics("lint", first, vec![problem(4..5, "unused a")]);
+        doc.put_diagnostics("lint", false, first, vec![problem(4..5, "unused a")]);
         assert_eq!(
             shown(&mut doc),
             ["6..7 unused a", "10..11 no b", "21..22 no d"]
         );
         // One server publishes again: its own problems are replaced alone.
         let now = doc.buffer.version();
-        doc.put_diagnostics("types", now, vec![problem(21..22, "no d")]);
+        doc.put_diagnostics("types", false, now, vec![problem(21..22, "no d")]);
         assert_eq!(shown(&mut doc), ["6..7 unused a", "21..22 no d"]);
         // An empty list is a server's answer too, not its absence.
-        doc.put_diagnostics("lint", now, Vec::new());
+        doc.put_diagnostics("lint", false, now, Vec::new());
         assert_eq!(shown(&mut doc), ["21..22 no d"]);
         assert!(doc.diagnostics.is_some());
+    }
+
+    /// rust-analyzer publishes its own diagnostics with its check's, and
+    /// answers `textDocument/diagnostic` with its own alone.
+    #[test]
+    fn an_answer_to_a_pull_leaves_what_the_same_server_published() {
+        let mut doc = Document::new(
+            None,
+            "fn oops() {}\nlet;\n",
+            &Settings::parse("{}").unwrap(),
+        );
+        let first = doc.buffer.version();
+        let check = || problem(3..7, "never used");
+        let own = || problem(16..17, "expected a name");
+        doc.put_diagnostics("ra", false, first, vec![check(), own()]);
+        // The answer holds the server's own alone: the check's stays, and
+        // what both lists hold shows once.
+        doc.put_diagnostics("ra", true, first, vec![own()]);
+        assert_eq!(
+            shown(&mut doc),
+            ["3..7 never used", "16..17 expected a name"]
+        );
+        let by_source = doc.problems_by_source(false);
+        assert_eq!(by_source.len(), 2);
+        assert_eq!(doc.diagnostic_source_ids(), ["ra"]);
+        // An edit, then an empty answer for the new text while the server
+        // has published nothing new: the check's problem moved with the
+        // text and stays; the server's own is gone only from the answer.
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.set_cursor(&doc.buffer, 0);
+        cursor.insert(&mut doc.buffer, "  ");
+        let now = doc.buffer.version();
+        doc.put_diagnostics("ra", true, now, Vec::new());
+        assert_eq!(
+            shown(&mut doc),
+            ["5..9 never used", "18..19 expected a name"]
+        );
+        // The server publishes again: its list is replaced alone.
+        doc.put_diagnostics("ra", false, now, vec![problem(5..9, "never used")]);
+        assert_eq!(shown(&mut doc), ["5..9 never used"]);
+        // A server that only answers (ESLint): each answer replaces the last.
+        doc.put_diagnostics("lint", true, now, vec![problem(0..1, "no var")]);
+        doc.put_diagnostics("lint", true, now, Vec::new());
+        assert_eq!(shown(&mut doc), ["5..9 never used"]);
+        // The server leaves with both of its lists.
+        assert!(doc.take_diagnostics_of("ra"));
+        assert!(shown(&mut doc).is_empty());
+        assert!(!doc.has_diagnostics_from("ra"));
     }
 
     #[test]
     fn a_server_that_leaves_takes_its_problems_and_the_last_one_all() {
         let mut doc = Document::new(None, "abc", &Settings::parse("{}").unwrap());
         let version = doc.buffer.version();
-        doc.put_diagnostics("types", version, vec![problem(0..1, "t")]);
-        doc.put_diagnostics("lint", version, vec![problem(1..2, "l")]);
+        doc.put_diagnostics("types", false, version, vec![problem(0..1, "t")]);
+        doc.put_diagnostics("lint", false, version, vec![problem(1..2, "l")]);
         // Each with a label on a related span.
         let label = |range: Range<usize>| SpanLabel {
             range,

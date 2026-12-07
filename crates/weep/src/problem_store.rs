@@ -8,8 +8,11 @@
 //!   server (its row's id and the folder it runs in). A server publishes
 //!   for files that are not open (rust-analyzer's check does, for the
 //!   whole workspace); a publish replaces that server's list for the file
-//!   and an empty one takes it away, as the server means it. A server that
-//!   stops takes all of its lists with it.
+//!   and an empty one takes it away, as the server means it. What a server
+//!   answered when asked (`textDocument/diagnostic`) is a list of its own
+//!   beside that: rust-analyzer does both for one file, its check's
+//!   problems only in what it publishes. A server that stops takes all of
+//!   its lists with it.
 //! - **open**: an open document's problems as the document has them: moved
 //!   through the edits, the parser's syntax problems and what is not a
 //!   server's (the SQL inspections) included, each with the source that
@@ -110,8 +113,9 @@ pub struct Store {
 }
 
 impl Store {
-    /// `server` published `entries` for `path`: they replace its last
-    /// list there, and none takes the list away. Whether anything changed.
+    /// `server` published `entries` for `path`, or with `pulled` answered
+    /// a request with them: they replace its last list of that kind
+    /// there, and none takes the list away. Whether anything changed.
     pub fn publish(
         &mut self,
         path: &Path,
@@ -120,7 +124,9 @@ impl Store {
         entries: Vec<Entry>,
     ) -> bool {
         let lists = self.published.entry(path.to_path_buf()).or_default();
-        let at = lists.iter().position(|p| p.server == server);
+        let at = lists
+            .iter()
+            .position(|p| p.server == server && p.pulled == pulled);
         let changed = match (at, entries.is_empty()) {
             (None, true) => false,
             (Some(ix), true) => {
@@ -130,7 +136,6 @@ impl Store {
             (Some(ix), false) => {
                 let same = lists[ix].entries == entries;
                 lists[ix].entries = entries;
-                lists[ix].pulled = pulled;
                 !same
             }
             (None, false) => {
@@ -607,6 +612,42 @@ mod tests {
         assert_eq!(words(&store), ["/w/a.js:2:5 no such name"]);
         assert!(!store.closed(a));
         assert!(!store.closed(Path::new("/w/b.js")));
+    }
+
+    /// rust-analyzer publishes its own diagnostics with its check's and
+    /// answers `textDocument/diagnostic` with its own alone.
+    #[test]
+    fn an_asked_for_list_leaves_what_the_same_server_published() {
+        let mut store = Store::default();
+        let a = Path::new("/w/src/a.rs");
+        let dead = entry(
+            6,
+            Severity::Warning,
+            "function `oops` is never used",
+            "rustc",
+        );
+        let syntax = entry(11, Severity::Error, "expected an item", "rust-analyzer");
+        assert!(store.publish(a, ra(), false, vec![dead.clone(), syntax.clone()]));
+        // The answer: the server's own, which shows once.
+        assert!(store.publish(a, ra(), true, vec![syntax]));
+        assert_eq!(store.files()[0].entries.len(), 2);
+        // An empty answer takes back only what was answered.
+        assert!(store.publish(a, ra(), true, Vec::new()));
+        assert!(!store.publish(a, ra(), true, Vec::new()));
+        assert_eq!(
+            words(&store),
+            [
+                "/w/src/a.rs:7:5 function `oops` is never used",
+                "/w/src/a.rs:12:5 expected an item"
+            ]
+        );
+        // The file closes: what the server published by itself stays.
+        assert!(!store.closed(a));
+        assert_eq!(store.files()[0].entries.len(), 2);
+        // The server stops: both kinds go.
+        store.publish(a, ra(), true, vec![dead]);
+        assert!(store.server_stopped("rust-analyzer", Path::new("/w")));
+        assert!(store.files().is_empty());
     }
 
     #[test]

@@ -1,10 +1,15 @@
 //! Diagnostics a server gives only when asked (`textDocument/diagnostic`,
 //! LSP 3.17): ESLint's server publishes nothing by itself. A server that
-//! advertises a diagnostic provider is asked after each text it was sent,
-//! and its answer stands where a `publishDiagnostics` would (M11).
+//! advertises a diagnostic provider is asked after each text it was sent
+//! (M11).
 //!
 //! WEEP does not declare the client capability: a server that can push
 //! (rust-analyzer, a TypeScript server) then goes on pushing, as before.
+//! rust-analyzer advertises the provider all the same and answers with its
+//! own diagnostics alone, while what it publishes holds its check's too
+//! (seen with 2026-06-01). So an answer is a list of its own beside what
+//! the server published, never in its place: the app keeps the two apart
+//! and shows what both hold once.
 
 use lsp_types::{
     Diagnostic, DocumentDiagnosticParams, ServerCapabilities, TextDocumentIdentifier, Url,

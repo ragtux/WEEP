@@ -151,10 +151,13 @@ pub fn moved<T: Follow + Clone>(items: &[T], edits: &[Edit]) -> Vec<T> {
 /// One kind of annotation that each of several servers on a file gives
 /// (M11): a [`Layer`] per server, by its row's id, each replaced by that
 /// server's next answer alone and read together in the order the servers
-/// first gave theirs.
+/// first gave theirs. A server has a second layer for what it gave when
+/// asked (`set_pulled`, as `Document`'s problems have a second list): the
+/// two replace only themselves, and an item both hold is read once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sourced<T> {
-    layers: Vec<(&'static str, Layer<T>)>,
+    /// By the source and whether the layer was asked for.
+    layers: Vec<((&'static str, bool), Layer<T>)>,
 }
 
 impl<T> Default for Sourced<T> {
@@ -168,13 +171,22 @@ impl<T: Follow + Clone + PartialEq> Sourced<T> {
     /// `version`; the other sources' stay. Whether anything a view shows
     /// may have changed.
     pub fn set(&mut self, source: &'static str, version: u64, items: Vec<T>) -> bool {
-        match self.layers.iter_mut().find(|(s, _)| *s == source) {
+        self.set_layer((source, false), version, items)
+    }
+
+    /// `set` for what `source` gave when asked: its other items stay.
+    pub fn set_pulled(&mut self, source: &'static str, version: u64, items: Vec<T>) -> bool {
+        self.set_layer((source, true), version, items)
+    }
+
+    fn set_layer(&mut self, key: (&'static str, bool), version: u64, items: Vec<T>) -> bool {
+        match self.layers.iter_mut().find(|(k, _)| *k == key) {
             Some((_, layer)) => layer.set(version, items),
             None => {
                 let shows = !items.is_empty();
                 let mut layer = Layer::default();
                 layer.set(version, items);
-                self.layers.push((source, layer));
+                self.layers.push((key, layer));
                 shows
             }
         }
@@ -182,10 +194,13 @@ impl<T: Follow + Clone + PartialEq> Sourced<T> {
 
     /// Forgets `source`'s items (its server left). Whether there were any.
     pub fn drop_source(&mut self, source: &str) -> bool {
-        let Some(ix) = self.layers.iter().position(|(s, _)| *s == source) else {
-            return false;
-        };
-        self.layers.remove(ix).1.clear()
+        let mut had = false;
+        self.layers.retain_mut(|((s, _), layer)| {
+            let leaves = *s == source;
+            had |= leaves && layer.clear();
+            !leaves
+        });
+        had
     }
 
     /// Forgets everything. Whether there was anything.
@@ -198,8 +213,15 @@ impl<T: Follow + Clone + PartialEq> Sourced<T> {
 
     /// Every source's items in the buffer's current text.
     pub fn current(&self, buffer: &Buffer) -> Vec<T> {
-        let layers = self.layers.iter();
-        layers.flat_map(|(_, l)| l.current(buffer)).collect()
+        let mut all: Vec<T> = Vec::new();
+        for (_, layer) in &self.layers {
+            for item in layer.current(buffer) {
+                if !all.contains(&item) {
+                    all.push(item);
+                }
+            }
+        }
+        all
     }
 }
 
@@ -536,6 +558,16 @@ mod tests {
         assert!(!labels.set("lint", v2, vec![label(5..8, "unused")]));
         assert!(labels.set("types", v2, Vec::new()));
         assert_eq!(labels.current(&buffer), [label(5..8, "unused")]);
+        // What a server gave when asked leaves what it gave by itself, a
+        // label both hold is there once, and an empty answer clears the
+        // asked-for ones alone.
+        let asked = vec![label(5..8, "unused"), label(0..1, "asked")];
+        assert!(labels.set_pulled("lint", v2, asked));
+        let got = labels.current(&buffer);
+        assert_eq!(got, [label(5..8, "unused"), label(0..1, "asked")]);
+        assert!(labels.set_pulled("lint", v2, Vec::new()));
+        assert_eq!(labels.current(&buffer), [label(5..8, "unused")]);
+        assert!(labels.set_pulled("lint", v2, vec![label(0..1, "asked")]));
         // A server that left takes its labels with it.
         assert!(labels.drop_source("lint"));
         assert!(!labels.drop_source("lint"));
