@@ -666,7 +666,14 @@ leaf), the kind's glyph in two cells in its colour (`list_popup::icon_glyph`, Go
 types, so a struct and its impl, whose rows read alike, differ as Fleet's `T` and `I` badges
 do), the signature in `list_text` (`list_text_focused` on the selected row while the tool has
 the focus) cut with `…`; the selected row filled. Scrolled by rows with the bar on the
-island's frame. Empty: the empty tool's rows (`≡`, "Symbols", then "Open a file to see
+island's frame. The rows are the fleet skin's (Fleet's per language, `docs/fleet-probe.md`,
+"The Symbols tool against Fleet's, per language"): the same symbols, the same text (a JSON
+key in its quotes, a heading with its `#`s, a function with its parameters), two cells a
+level at every depth (the fleet skin's 24 px then 16 has no cell form). The kinds that
+pass added have no glyph of their own and take their nearest kind's: a variable the
+constant's `▪`, a JSON object `◇` in `icon_blue`, a JSON array `▪`, a JSX element the
+heading's `·` (Fleet's `v` disc, `{}`, `[ ]`, `<>`). The status bar's symbol crumb is
+one name in both skins, the innermost symbol's, as Fleet's. Empty: the empty tool's rows (`≡`, "Symbols", then "Open a file to see
 its symbols", "This file type is not supported" or "No symbols in this file").
 
 ### TODO tool (M12, `todo_tool.rs`)

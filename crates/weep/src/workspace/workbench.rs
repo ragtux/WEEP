@@ -2004,6 +2004,10 @@ impl Workspace {
             docs.retain(|d| d != active);
             docs.insert(0, active.clone());
         }
+        let outline = active
+            .as_ref()
+            .map(|d| d.update(cx, |d, _| d.outline_symbols().to_vec()))
+            .unwrap_or_default();
         let symbols = docs
             .iter()
             .filter_map(|d| {
@@ -2037,6 +2041,7 @@ impl Workspace {
             recent: self.recent.clone(),
             file_carets,
             symbols,
+            outline,
             tools: self.offered_tools(),
             active_tools,
             workspaces: Layout::recent_workspaces(),

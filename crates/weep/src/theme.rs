@@ -337,6 +337,13 @@ pub mod metrics {
     /// M12: the Symbols tool's indent per level (`structure_tool.rs`), measured off
     /// Fleet's Symbols tool at scale 2 (48 device px from a member's icon to its item's).
     pub const SYMBOLS_TREE_INDENT: f32 = 24.;
+    /// Each level after the first is in by less (32 device px from a second-level
+    /// icon to a third-level one, and so on down a JSON file's nested objects).
+    pub const SYMBOLS_TREE_INDENT_DEEPER: f32 = 16.;
+    /// The `{}`, `[ ]` and `<>` of a JSON object, a JSON array and a JSX element, drawn
+    /// in the badge's colour with no disc (`structure_tool::badge`): JetBrains Mono at
+    /// 13, bold (estimate: Fleet's are pictures about 26 device px wide and 22 tall).
+    pub const SYMBOL_BADGE_GLYPH: f32 = 13.;
     /// The kind badges in the 16 px icon box of a symbol row (`structure_tool::badge`),
     /// measured off Fleet's Symbols tool at scale 2: a disc 26 device px across, a
     /// module's square 24 with corners about 4 round, a letter 16 device px tall (cap
@@ -1843,6 +1850,8 @@ scaled_metrics!(
     tree_indent = TREE_INDENT,
     tree_icon_gap = TREE_ICON_GAP,
     symbols_tree_indent = SYMBOLS_TREE_INDENT,
+    symbols_tree_indent_deeper = SYMBOLS_TREE_INDENT_DEEPER,
+    symbol_badge_glyph = SYMBOL_BADGE_GLYPH,
     symbol_badge_disc = SYMBOL_BADGE_DISC,
     symbol_badge_square = SYMBOL_BADGE_SQUARE,
     symbol_badge_square_radius = SYMBOL_BADGE_SQUARE_RADIUS,

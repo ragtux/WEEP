@@ -15,6 +15,7 @@ pub mod complete;
 mod highlight;
 pub mod outline;
 pub mod relations;
+mod script;
 pub mod source;
 mod sql;
 pub mod structure;
@@ -22,7 +23,9 @@ pub mod symbols;
 pub use complete::{complete_statement, StatementEdit};
 pub use source::Source;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
-pub use symbols::{symbol_chain, Badge, BadgeColor, BadgeShape, Symbol, SymbolKind};
+pub use symbols::{
+    crumb_at, symbol_chain, Badge, BadgeColor, BadgeShape, Crumb, Shows, Symbol, SymbolKind,
+};
 pub use tree_sitter::{InputEdit, Point};
 
 /// The languages WEEP ships grammars for.

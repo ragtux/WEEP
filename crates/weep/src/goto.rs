@@ -325,8 +325,12 @@ pub struct GotoSources {
     /// The caret of each open file (the active tab's where a file is open
     /// in several): a file's preview shows it there.
     pub file_carets: HashMap<PathBuf, weep_text::Point>,
-    /// The open documents' symbols, the active file first.
+    /// The open documents' symbols as Goto searches them, the active file
+    /// first.
     pub symbols: Vec<(PathBuf, Vec<Symbol>)>,
+    /// The active file's rows in the Symbols tool, which `show-file-symbols`
+    /// lists too (Fleet's popup is its tool's tree; seen in Smart Mode).
+    pub outline: Vec<Symbol>,
     pub tools: Vec<Tool>,
     /// The tools in a panel right now, in panel order (the Tools tab's "Active").
     pub active_tools: Vec<Tool>,
@@ -914,12 +918,13 @@ impl GotoPanel {
         out
     }
 
-    /// The active file's outline: every symbol in source order with its
-    /// signature, indented by depth; a query filters it.
+    /// The active file's outline: the Symbols tool's rows in source order
+    /// with their signatures, indented by depth; a query filters it.
     fn outline_items(&self, query: &str) -> Vec<GotoItem> {
-        let Some((path, symbols)) = self.sources.symbols.first() else {
+        let Some((path, _)) = self.sources.symbols.first() else {
             return Vec::new();
         };
+        let symbols = &self.sources.outline;
         let mut out = Vec::new();
         for (ix, s) in symbols.iter().enumerate() {
             let Some(m) = fuzzy_match(query, &s.signature) else {
@@ -937,7 +942,9 @@ impl GotoPanel {
             item.icon = Some(s.kind.icon());
             item.kind = Some(s.kind);
             item.depth = s.depth;
-            item.container = has_members || s.kind.is_container();
+            // A chevron only where rows follow (Fleet's popup: none on a
+            // struct with no fields; seen).
+            item.container = has_members;
             // Source order, not score order.
             item.score = -(ix as i32);
             out.push(item);

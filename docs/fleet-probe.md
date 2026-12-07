@@ -895,7 +895,7 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | completion popup | 1.33 under the caret's row, 397.33 wide (483.33–880.67), 4.67 of padding; 24 px rows in the editor face: a 14 px red disc with a letter 13.33 in (an "m" for a method, an "f" for a function; `self::`, `crate::`, types and keywords have none), the label 35.33 in (on the completed word's first char), the signature after it in a dimmer colour; the selected row in `listItem.background.focused` inset 4.67 | the same within 0.7 (`COMPLETION_*`) |
 | documentation pane | 6.67 right of the popup, 330 wide, its top on the popup's; "No documentation" for an item without any; shown after Ctrl+Shift+I and kept for the next popups | the same (the pane's text layout an estimate) |
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
-| status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
+| status bar | "src / main.rs / Record" with the caret in `struct Record`: a symbol follows the path (`editor.showNavBar`, on by default, with or without a server). Read then as the chain of enclosing symbols; it is one name, the innermost symbol's ("The crumbs' rule", 2026-12-07) | that one name, from the file's symbols (`weep_syntax::crumb_at`); until 2026-12-07 a chain of the enclosing blocks' symbols |
 | inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle built later ("Run icons in Rust sources") |
 | Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | the same card (`crates/weep/src/jump_to.rs`); its estimates are under "Jump to, built without Fleet" |
 
@@ -5164,8 +5164,9 @@ struct, an impl, an enum, a module and a function, then on a `.txt` file. WEEP's
   logical px past the island's left edge at depth 0, matching the file tree's pad (5),
   icon box (16) and gap (5) with the chevron box first; a member's icon 48 device px right
   of its item's: `SYMBOLS_TREE_INDENT` 24 (measured).
-- Behaviour: the caret's node is selected (the unfocused fill) as the caret moves, and is
-  the status bar's last crumb. A click on a row puts the caret at the start of the name
+- Behaviour: the caret's node is selected (the unfocused fill) as the caret moves (which
+  node, between two symbols too: "The node selected for a caret", below); the status bar's
+  crumb is the innermost symbol's name ("The crumbs' rule"). A click on a row puts the caret at the start of the name
   (nothing selected), scrolls the editor there and keeps the focus in the tool (focused
   fill). Down moves the selection and the caret with it; Left on a member goes to its item
   without moving the caret, Left again closes it, the caret's hidden node then showing as
@@ -5209,21 +5210,24 @@ values (`#E1465E`, `#E59408`, `#2A7DEB`, `#169068` sampled in the badges), excep
 |---|---|---|
 | fn, Rust method or associated fn (`Function`) | disc `f` | `icon.background.red` |
 | TS method, constructor (`Method`) | disc `m` | `icon.background.red` |
-| field, TS property (`Field`); a TS enum member (WEEP lists none) | disc `f` | `icon.background.yellow` |
+| field, TS property, a TS enum member (`Field`) | disc `f` | `icon.background.yellow` |
 | struct, union, type alias, TOML table (`Struct`, `Type`, `Table`) | disc `T` | `icon.background.blue` |
 | TS class, abstract class (`Class`, new) | disc `C` | `icon.background.blue` |
 | enum, Rust variant (`Enum`, `Variant`) | disc `E` | `icon.background.blue` |
 | trait, TS interface, every impl (`Trait`, `Impl`) | disc `I` | `icon.background.green` |
 | mod, TS namespace (`Module`) | rounded square, no letter | `icon.background.blue` |
 | const, static (`Constant`, `Static`) | diamond `C` | `icon.background.yellow` |
-| JSON key with a scalar (`Key`; WEEP's TOML keys too) | disc `p` | `#A660D4`, palette `Purple_100`, read by no key |
+| JSON key with a scalar, a JS object literal's property (`Key`) | disc `p` | `#A660D4`, palette `Purple_100`, read by no key |
 | Markdown heading (`Heading`) | disc `α` | `icon.background.green` |
 
-Not shown by Fleet, kept by WEEP with an estimated badge: `macro_rules!` (the function's), TS
-top-level `const`/`let`/`var` (the constant's diamond), TOML keys (the JSON key's). Fleet's
-JSON rows also draw a blue `{}` for an object (the root named `object`) and a green `[ ]` for
-an array, and its labels quote JSON keys and keep a heading's `#`s; WEEP's `Key` and
-`Heading` rows keep their own words (not this pass).
+What Fleet's tool leaves out (`macro_rules!`, TOML keys, a TypeScript variable that is
+neither exported nor an object), its JSON rows (`{}`, `[ ]`, quoted keys) and a heading's
+`#`s were closed in the next pass: "The Symbols tool against Fleet's, per language", below,
+which also corrects two rows of this table: a TypeScript type alias's row in Fleet is `I`
+and reads `interface` (WEEP keeps `T` and the name), and Fleet does list an exported
+top-level `const`, under a yellow disc `v`. In Goto's rows WEEP still draws a macro with the
+function's badge (Fleet's Goto: a red `f`, seen), a top-level variable with the constant's
+diamond and a TOML key with the key's `p` (estimates).
 
 Impl rows read (the struct's row `Wrap<T>`, with the struct's generics):
 
@@ -5241,9 +5245,9 @@ Impl rows read (the struct's row `Wrap<T>`, with the struct's generics):
 
 So a struct and its inherent impl read alike and the badge (`T` blue, `I` green) tells them
 apart. WEEP's rows are `Symbol::signature` (`weep_syntax::symbols::impl_label`), which the
-tool and `show-file-symbols` both show; `Symbol::name` (Goto's symbol search, the crumbs)
+tool and `show-file-symbols` both show; `Symbol::name` (Goto's symbol search)
 keeps `impl Shape for Square`. Fleet's `show-file-symbols` needs Smart Mode (Preview's Goto
-`@` says "enable Smart Mode") and was not compared; its crumbs show names without badges.
+`@` says "enable Smart Mode"); it was compared in the next pass (below), as were the crumbs.
 WEEP's Rust walker now gives an associated fn `Function` (Fleet's `f`, not `m`).
 
 | What | Value | From |
@@ -5259,6 +5263,214 @@ WEEP's Rust walker now gives an associated fn `Function` (Fleet's `f`, not `m`).
 The badges are drawn (`structure_tool::badge`) for the tool, Goto's `goto/symbol` rows and
 `show-file-symbols`: gpui paints an SVG as a one-colour mask, so the expui `nodes/*` discs had
 all come out as one grey disc. The tui skin keeps its glyphs (`list_popup::icon_glyph`).
+
+
+### The Symbols tool against Fleet's, per language (`xprobe.py` display 142, scale 2, 2026-12-07)
+
+Fleet 1.48 in Preview on a fixture of this pass's own (a folder with no dependencies:
+`src/main.rs`, `src/shapes.ts`, `src/vars.ts`, `src/app.js`, `src/view.tsx`, `Cargo.toml`,
+`data.json`, `notes.md`, each with every construct named below), the tool dragged tall and
+scrolled page by page; then the same folder with `--trust` (Smart Mode for Rust: the
+lightning blue) for the crumbs, the Symbols in File popup and Goto. Shots, in the pass's
+scratch folder: the tool `frs`'s `f3`/`f4`/`f5.png` (Rust), `fts.png`, `fv.png`
+(TypeScript), `fjsx.png` (JavaScript and TSX), `fdata.png` (TOML, JSON, Markdown); the
+crumbs `frs-`, `frs2-`, `frs3-`, `fts-`, `fv-`, `fdata-crumbs.png` and `srs-crumbs.png`
+(Smart Mode); the popup `s1.png`; Goto `g.png`. WEEP's rows are
+`weep_syntax::symbols` (`script.rs` for the web languages), each symbol saying which reader
+shows it (`Shows`); the tests there hold Fleet's rows for shortened copies of the fixtures.
+
+**Rust** (Fleet's row; a `-` is no row):
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| `use`, `extern crate` | - | - | - |
+| `pub const LIMIT: usize`, `static mut COUNT: u32` | `LIMIT`, `COUNT` (diamond `C`) | `LIMIT: usize`, `COUNT: u32` | `LIMIT`, `COUNT` |
+| `type Id = u32` | `Id` (`T`) | `Id` | `Id` |
+| `macro_rules! square` | - | `square` (`f`) | - (Goto still finds it, as Fleet's does) |
+| `extern "C" { fn abs(x: i32) -> i32; static errno: i32; }` | `abs(x: i32) → i32` (`f`) and `errno` (diamond `C`) where the block stands, no row for the block | - | the same two rows |
+| `struct Wrap<T> { inner: T, pub count: usize }` | `Wrap<T>` with `inner: T`, `count: usize` (yellow `f`) | the same | the same |
+| `struct Pair(u32, String);`, `struct Unit;` | `Pair`, `Unit`, no members | the same | the same |
+| `impl<T> Wrap<T> { const START: usize = 0; fn get(&self) -> &T { fn helper(n: usize) -> usize {..} } }` | `Wrap<T>` (`I`), `START`, `get(&self) → &T` with `helper(n: usize) → usize` under it | `START: usize`; no `helper` | as Fleet |
+| `trait Shape { type Output; const SIDES: u32; fn area(&self) -> f64; fn name(&self) -> String {..} }` | `Shape` (`I`), `Output` (`T`), `SIDES`, `area(&self) → f64`, `name(&self) → String` | no `Output`; `SIDES: u32` | as Fleet |
+| `impl Shape for Unit { type Output = f64; const SIDES: u32 = 0; .. }` | `Shape for Unit`, `Output`, `SIDES`, `area(&self) → f64` | `SIDES: u32` | as Fleet |
+| `enum Event { Quit, Key(char), Move { x: i32, y: i32 }, Code = 7 }` | `Event`, `Quit`, `Key`, `Move` with `x: i32`, `y: i32` (yellow `f`) under it, `Code` | no rows under `Move` | as Fleet |
+| `union Bits { int: u32, float: f32 }` | `Bits` (`T`) with its fields | the same | the same |
+| `mod inner { fn .. struct Deep {..} mod deeper { fn bottom() {} } }` | nested as written | the same | the same |
+| `fn free(..) { let closure = \|x\| ..; fn nested(n: u32) -> u32 {..} }` | `free(a: u32, b: u32) → u32` with `nested(n: u32) → u32` under it; no closure | no `nested` | as Fleet |
+
+Fleet's `→` is its UI font's ligature of `->`; WEEP's row holds `->` (the font's to draw).
+
+**TypeScript and JavaScript.** The record above said Fleet lists no top-level `const`; it
+lists the exported ones. What makes a variable a row was seen on `vars.ts`:
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| `export const limit = 3`, `export let`, `export var` | `limit` (yellow disc `v`) | `limit` (diamond `C`) | `limit` (`v`) |
+| `const plain = 1`, `let counter = 0`, `var legacy` at the top level, not exported | - | a row each (diamond `C`) | - (Goto still finds them) |
+| `export const double = (n: number): number => n * 2` | `double` (`v`) with `double(n: number)` (`f`) under it | `double` (`f`) | as Fleet |
+| `const triple = function (n: number) {..}`, `const arrow = (a) => a`, `let f = () => {}`, not exported | `triple(n: number)` (`f`), no `v` row | `triple` | as Fleet |
+| `const fnExpr = function named(b: number) {..}` | `named(b: number)` | `fnExpr` | as Fleet |
+| `const o = { alpha: 1, beta: { gamma: 2 }, method() {}, arrowProp: (d: number) => d }`, exported or not | `o` (`v`) with `alpha` (purple `p`), `beta` with `gamma` under it, `method()` (`f`), `arrowProp` with `arrowProp(d: number)` (`f`) under it | `o` (diamond `C`) | as Fleet |
+| `const [a, b] = ..` | - | - | - |
+| `export const { c } = { c: 1 }` | `c` (`p`) | - | as Fleet |
+| `const Klass = class { field = 1; run() {} }` | `Klass` (`C`) with its members | `Klass` (diamond `C`), no members | as Fleet |
+| `const first = 1, second = 2` and `export const third = 3, fourth = () => {}` | `third` (`v`), `fourth` (`v`) with `fourth()`; no `first`, `second` | `first`, `second`, `third` (diamond `C`), `fourth` (`f`) | as Fleet |
+| `export const E = class Named { go() {} }` | `E` (`v`) with `Named` (`C`) under it | `E` | as Fleet |
+| `type Id = string \| number`, `type Pair<A, B> = {..}`, `type Fn = (x: number) => void` | a row reading `interface` under an `I`, whatever the alias | `Id` (`T`) | `Id` (`T`): kept, see "Left" |
+| `interface Shape { readonly name: string; sides?: number; area(): number; scale(factor: number): Shape; (x: number): string; [key: string]: unknown }` | `Shape` (`I`) with `name`, `sides` (yellow `f`), `area`, `scale` (`m`, no brackets); no row for the call and the index signature | `area(): number`, `scale(factor: number): Shape` | as Fleet |
+| `enum Colour { Red, Green = "green", Blue = 4 }`, `const enum Flag { On, Off }` | `Colour` (`E`) with `Red`, `Green`, `Blue` (yellow `f`) | no members | as Fleet |
+| `class Circle implements Shape { static count = 0; readonly name = "circle"; private radius: number; #secret = 1; [key: string]: unknown; .. }` | `Circle` (`C`) with `count`, `name`, `radius`, `#secret` (yellow `f`, the name alone); no row for the index signature | the same | the same |
+| `constructor(radius: number) { this.radius = radius; }` | `constructor(radius: number)` (`m`) with `radius` (yellow `f`) under it, from `this.radius =` | no row under it | as Fleet |
+| `get diameter(): number`, `set diameter(value: number) { this.radius = .. }` | `diameter()`, `diameter(value: number)` with `radius` under it | `diameter(): number`, `diameter(value: number)` | as Fleet |
+| `area(): number { const pi = ..; }`, `static unit(): Circle`, `private async load(path: string): Promise<void>` | `area()`, `unit()`, `load(path: string)`: the parameters and no return type; no row for a local variable | `area(): number`, .. | as Fleet |
+| `handler = (event: string): void => {}` (a field) | `handler` (yellow `f`) with `handler(event: string)` (`f`) under it | `handler` | as Fleet |
+| `abstract class Base { abstract render(): string; protected id = 0 }` | `Base` (`C`), `render()`, `id` | `render(): string` | as Fleet |
+| `export namespace Geometry { export const origin = { x: 0, y: 0 }; export function distance(a: number, b: number): number; export class Point { x = 0 }; export namespace Deep { export function bottom(): void {} } }` | `Geometry` (blue square) with `origin` (`v`; `x`, `y` as `p` under it), `distance(a: number, b: number)`, `Point` with `x`, `Deep` with `bottom()` | `origin` (diamond `C`) with no rows under it, `distance(a: number, b: number): number`, `bottom(): void` | as Fleet |
+| `namespace Plain { const hidden = 1; let hiddenLet = 2; export let shown = 3; function local() {} const localArrow = () => {} }` | `Plain` (blue square); every variable a `v` row, exported or not; `localArrow` with `localArrow()` under it | no row at all (a namespace without `export` was missed) | as Fleet |
+| `declare module "ambient" { export function ambientFn(): void }` | `"ambient"` (blue square, in its quotes) with `ambientFn()` | `ambientFn(): void` | as Fleet |
+| `declare function declared(x: number): void` | `declared(x: number)` | `declared(x: number): void` | as Fleet |
+| `export function plain(a: string, b?: number): string { function innerFn() {} }` | `plain(a: string, b?: number)` with `innerFn()` under it | `plain(a: string, b?: number): string`, no `innerFn` | as Fleet |
+| `function* generator()`, `async function later()`, `export default function main(args: string[]): void` | `generator()`, `later()`, `main(args: string[])` | with the return types | as Fleet |
+| In a function's body: `const insideArrow = () => {}`, `class InsideClass { m() {} }`, `return function () {}` | `insideArrow()`, `InsideClass` with `m()`, `function()` (a function with no name), each under the function; no row for `const insideConst = 1` | none | as Fleet |
+| `class Holder { static block = { key: 1 }; arrow = () => { const deep = () => {} }; method() { this.assigned = 1; const local = function () {} } }` | `block` with `key` (`p`); `arrow` with `arrow()` and under that `deep()`; `method()` with `assigned` (yellow `f`) and `local()` | `block`, `arrow`, `method()` | as Fleet |
+| `export { plainConst }`, `export default plainLet`, `import ..` | - | - | - |
+| JavaScript (`app.js`): the same without types | `double(n)`, `constructor(radius)`, `plain(a, b)`; a class's fields (`count`, `name`, `#secret`, `handler`); `const settings = { depth: 1, run() {} }` as `settings` (`v`), `depth` (`p`), `run()` (`f`); `export default class Widget` as `Widget` | `limit`, `counter`, `legacy` and `settings` (diamond `C`), `double`, `triple`; no field of a JavaScript class | as Fleet |
+| TSX: `export const Header = ({ title }: Props) => <h1>{title}</h1>` | `Header` (`v`), `Header({ title }: Props)` (`f`), under it `h1` with a green `<>` for its badge | `Header` (`f`) | as Fleet |
+| `export function Panel(props: Props) { return (<div><Header {...props} /></div>); }` | `Panel(props: Props)`, `div` (`<>`), `Header` (`<>`) under it | `Panel(props: Props)` | as Fleet |
+| `class Legacy extends React.Component<Props> { state = { open: false }; render() { return <Panel .. />; } }` | `Legacy`, `state` with `open` (`p`), `render()` with `Panel` (`<>`) | no rows under `state` and `render()` | as Fleet |
+| `const Memo = React.memo(Panel)` | - | `Memo` | - (Goto still finds it) |
+| `<Legacy title="x" onClose={() => {}} />` in `App()` | `Legacy` (`<>`) with `function()` under it | - | as Fleet |
+
+**TOML, JSON, Markdown:**
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| TOML `[package]`, `[profile.release]`, `[workspace.metadata.docs]` | one flat list of the tables by their whole names (`T`) | the same, with the keys under each | the tables alone |
+| TOML keys, a key above every table, `[[bin]]` and its keys | - | a row each | - (Goto still finds them) |
+| JSON root `{ .. }` | `object` under a blue `{}` | no row | as Fleet |
+| JSON `"name": "x"`, a number, `true`, `null` | `"name"` in its quotes (purple `p`) | `name` | as Fleet |
+| JSON `"nested": { .. }` | `"nested"` under a blue `{}`, its keys under it, to any depth | `nested` (`p`), three levels | as Fleet |
+| JSON `"list": [1, 2]`, `"none": []` | `"list"` under a green `[ ]`, no rows under it | `list` (`p`) | as Fleet |
+| JSON an array's `{ .. }` and `[3, 4]`, its other elements | `object` (`{}`) with its keys, `array` (`[ ]`); no row for a string or a number | none | as Fleet |
+| Markdown `# Title`, `## First part`, `#### Deeper still` | `# Title`, `## First part`, ..: the `#`s kept, one flat list whatever the levels | `Title`, nested by level | as Fleet |
+| Markdown `## Second part ##` | `## Second part` | `Second part ##` | as Fleet |
+| Markdown setext headings (`===`, `---` under the text) | `# Setext top`, `## Setext second` | `Setext top`, both at the top level | as Fleet |
+| Markdown `` ### `code` and *emphasis* `` | the source as written | the same without `###` | as Fleet |
+
+New badges, all in Fleet's `icon.background.*` values as sampled: a variable's yellow
+disc `v` (`#E59408`); `{}` in blue (`#2A7DEB`), `[ ]` and `<>` in green (`#169068`), drawn
+with no disc. WEEP draws the three as text in the mono font in the badge's colour
+(`SymbolKind::badge`, `BadgeShape::Glyph`).
+
+**The tree's indent.** A JSON file nested five deep gives every level: icons at 48, 80,
+112, 144 device px past a top-level row's, so the first level is in by 24 logical px and
+each one after by 16 (`SYMBOLS_TREE_INDENT` 24 as measured before,
+`SYMBOLS_TREE_INDENT_DEEPER` 16; `weep_syntax::outline::indent`). The popup's tree is
+laid the same way in Fleet (24, then 16); WEEP's popup keeps Goto's own indent.
+
+**The node selected for a caret.** With the caret in a symbol the tool selects the
+innermost one; on a blank line between two members it selects the one that comes next
+(line 15, between the macro and the `extern` block: `abs`; line 32, inside the impl
+between `START` and `get`: `get`; line 45, in the trait between `SIDES` and `area`:
+`area`; line 101, between `free` and `main`: `main`; after a field's comma the next
+field); in a container's head and after its last member the container itself (`trait
+Shape {`: `Shape`; `get`'s last lines, past `helper`: `get`). WEEP:
+`weep_syntax::outline::Outline::at` (before, the innermost fold head's symbol by rows).
+Before the file's first symbol was not seen (WEEP selects nothing there).
+
+#### The crumbs' rule
+
+The status bar's symbol crumb, in Preview and in Smart Mode alike (`frs-`, `frs2-`,
+`frs3-crumbs.png` against `srs-crumbs.png`: the same names line for line): **one name,
+never a chain**: that of the innermost symbol holding the caret, by the symbol's exact
+extent and not by rows, and nothing where that symbol has no name of its own. The record
+of the status bar above (`src / main.rs / Record` with the caret in `struct Record`) was
+one symbol deep and was read as a chain; it is one crumb.
+
+| Caret | Fleet's crumbs |
+|---|---|
+| in a free fn's body (`let closure ..` in `free`) | `src / main.rs / free` |
+| in a nested fn (`n * 2` in `nested`, in `free`) | `.. / nested`; back in `free` past it: `.. / free` |
+| in a method of an inherent impl (`&self.inner` in `get`) | `.. / get` |
+| in a method of a trait's impl (`fmt` in `impl std::fmt::Display for Wrap<u8>`, `area` in `impl Shape for Unit`) | `.. / fmt`, `.. / area` |
+| in an impl outside its members (`impl<T> Wrap<T> {`, the blank line after `START`) | none |
+| in a trait: a default method's body, `type Output;`, `const SIDES`, a blank line between | `.. / name`, `.. / Output`, `.. / SIDES`, `.. / Shape` |
+| in a struct's field (`inn\|er: T`); after the field's comma | `.. / inner`; `.. / Wrap` |
+| in a variant (`Key(char)`, `Move { .. }`), after its comma | `.. / Key`, `.. / Move`; `.. / Event` |
+| in a mod's fn (`inside` in `mod inner`), a mod's struct, a mod's mod, between its items | `.. / inside`, `.. / Deep`, `.. / deeper`, `.. / inner` |
+| in `extern "C" {`, in its fn | none; `.. / abs` |
+| in `macro_rules!` (head or body), a `use`, a blank line between items | none |
+| TypeScript: in a class's method (`const pi ..` in `area`, in `Circle`) | `src / shapes.ts / area` |
+| in a class's field name; in the `static` before it; in `export class Circle` | `.. / count`; `.. / Circle`; `.. / Circle` |
+| in a namespace's function (`distance` in `Geometry`), in a nested namespace's | `.. / distance`, `.. / bottom`; in `export const origin`, before the name: `.. / Geometry` |
+| in an interface's member, an enum's member | `.. / name`, `.. / area`, `.. / Red` |
+| in an arrow function or a `function` with no name, whatever holds it (`const triple = function ..`, `export const double = (n) => ..`, a field's, a property's) | none |
+| in `function named(b) {..}` held by a variable | `.. / named` |
+| in `this.radius = radius` | none; elsewhere in the constructor `.. / constructor` |
+| in a local `const insideConst = 1`, inside the declaration | `.. / insideConst` (no row of the tool) |
+| in an object literal's property, a namespace's variable | `.. / alpha`, `.. / gamma`, `.. / hidden` |
+| before a top-level variable's name (`export const limit`), in an `import` | none |
+| Markdown: in a heading | `notes.md / ## First part`: the line as written (`## Second part ##` with its closing `#`s, a setext heading without any) |
+| Markdown: in the text under a heading, however deep | none |
+| JSON: in a key or its scalar value; in the root | `data.json / "name"`; `data.json / {` |
+| JSON: in an array's object or array | the first line of its text: `{ "id": 1, "tags": ["a"] }`, `[3, 4]` |
+| TOML: in a table's header or one of its keys | `Cargo.toml / package` |
+| TOML: in a key above every table, in a `[[bin]]` table | none |
+
+WEEP: `weep_syntax::crumb_at` over all the file's symbols, each with its `Crumb` (`Name`,
+other words, `Blank` for an impl, a function with no name and a `this.x =`, `Skip` for
+what is no crumb and lets the symbol around it show: a macro, a TOML key, a JSX
+element). Before, WEEP showed the chain of enclosing symbols by rows (`impl
+std::fmt::Display for Wrap<u8> / fmt`, `inner / deeper / bottom`, `# Title / ## First
+part` under a nested heading; `w-before-crumbs`: read off the old walkers). `Document::symbol_chain` remains for a recent location's
+"enclosing names", which is WEEP's own and unchanged.
+
+#### The other readers of the list, seen in Smart Mode
+
+- **Symbols in File** (`show-file-symbols`, Ctrl+Shift+O; `s1.png`): the tool's tree with
+  its chevrons, row for row (`LIMIT` .. `helper(n: usize) → usize` under `get`), and no
+  macro: `squ` typed there says "No symbols found". WEEP's popup now lists the tool's rows
+  (`Document::outline_symbols`); before it listed every symbol. A chevron stands only
+  on a row with rows under it (Fleet's `Pair` and `Unit` have none; WEEP drew one on every
+  struct).
+- **Goto's symbols** (Ctrl+K, a name typed; `g.png`): finds `square` (the macro, under a red
+  `f`), `helper` and `nested` (the nested fns, their function greyed after the name),
+  `abs` and `errno` (the `extern` block's), `Output` (the trait's and the impl's), `count`
+  (the field, `Wrap<T>` after it), `Quit` (the variant, `Event` after it), `START`. So Goto
+  finds what the tool lists and the macro besides: WEEP's Goto searches every symbol the
+  tool shows that has a name of its own, and what the tool leaves out and WEEP's Goto found
+  before (`macro_rules!`, a TypeScript or JavaScript top-level variable, TOML keys and
+  `[[tables]]`). Fleet's Goto on a TypeScript file was not seen (no TypeScript server in
+  the offline profile), so those stay as they were. WEEP's row is still the name alone
+  with the file at the right; Fleet's greyed container after the name is not drawn.
+- **The author code vision and a recent location's enclosing names** (WEEP's own) go by
+  the declarations they had (`Shows::declared`): nothing this pass adds for the tool (a
+  nested fn, an `extern` block's items, a variant's fields, a trait's associated type, an
+  enum's members, what stands in a function's body) is among them. A namespace declared
+  without `export` and its members, which the old walker missed, are; so are a
+  JavaScript class's fields.
+- The folds, `complete-statement` and the run icons do not read the symbols.
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOLS_TREE_INDENT_DEEPER` | 16 | measured: 32 device px a level from the second level on |
+| `SYMBOL_BADGE_GLYPH` | JetBrains Mono at 13, bold, in the badge's colour | estimate: Fleet's `{}`, `[ ]`, `<>` are pictures about 13 logical px wide; WEEP's own drawing as text, `[ ]` without its space, `<>` as the font's ligature of the two |
+| A variable's badge | disc `v`, `icon.background.yellow` | sampled `#E59408` |
+| `{}`; `[ ]`, `<>` | `icon.background.blue`; `icon.background.green` | sampled `#2A7DEB`, `#169068` |
+| `function`, `object`, `array`, `class` | the rows' words for a function, a JSON object or array, a class with no name | Fleet's words (seen), `class` an estimate (unseen) |
+
+**Left**, each seen in Fleet and not taken:
+
+- A TypeScript type alias: Fleet's row reads `interface` under an `I` for every alias and
+  the crumb shows nothing in it; WEEP's row is the alias's name under `T` and its crumb the
+  name. Fleet's row looks like a missing name, not a form.
+- Fleet shows no crumb with the caret inside a JSON key's array of scalars (`"list": [1,
+  |2]`) or its empty object, while a key's other values give the key; WEEP gives the key.
+- Fleet's crumb in a JSX element was not seen (WEEP: the function around it).
+- Goto's symbol rows do not show Fleet's greyed container; WEEP's Symbols in File popup
+  keeps Goto's indent, not the tool's 24 then 16.
+- Fleet's tool was not seen on an object literal that is a call's argument or on
+  `module.exports = ..` (WEEP lists the functions found in them, no properties).
 
 
 ## M12: the author as code vision (Linux, `xprobe.py` display 110, scale 2, 2026-12-07)

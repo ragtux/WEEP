@@ -1,21 +1,21 @@
 //! M12: the Symbols in File tool's tree (Fleet's `new-symbols-tree-tool`;
-//! the IDEs' Structure tool), as plain data over the same [`Symbol`] list
-//! `show-file-symbols` and the status bar's crumbs read, so the three never
-//! disagree.
+//! the IDEs' Structure tool), as plain data over the rows Fleet's tool
+//! shows (`crate::symbols::outline`: what the tool lists of the file's
+//! symbols, which `show-file-symbols` lists too, so the two never
+//! disagree).
 //!
 //! - [`Outline::new`] nests the list: a symbol's parent is the nearest one
 //!   before it with a smaller `depth` (the walkers emit members right after
-//!   their item, one level deeper; a Markdown heading under a shallower one).
-//! - [`Outline::at_row`] is the node holding a row, found as the crumbs
-//!   find their last name (`symbol_chain`): a symbol starting on the row,
-//!   else the one on the innermost fold head enclosing it.
+//!   their item, one level deeper).
+//! - [`Outline::at`] is the node the tool selects for a caret, as Fleet's
+//!   does (seen): the innermost node holding it, and between two nodes the
+//!   one that comes next.
 //! - A node's [`Key`] is its chain of names with each name's count among
 //!   same-named siblings before it; what is collapsed or selected is kept
 //!   by key, so it outlives a reparse that moved or renumbered the list.
 //! - [`Outline::rows`] is what shows under the collapsed keys, and
 //!   [`Outline::step`] the arrow keys over it, as the IDEs' trees move.
 
-use crate::structure::{enclosing_heads, Fold};
 use crate::Symbol;
 use std::collections::HashSet;
 
@@ -52,6 +52,16 @@ pub enum Move {
     Right,
     Home,
     End,
+}
+
+/// How far a row at `depth` stands in from a top-level row, as Fleet's
+/// tool lays its tree (measured, `docs/fleet-probe.md`): `first` for the
+/// first level and `deeper` for each one after it.
+pub fn indent(depth: usize, first: f32, deeper: f32) -> f32 {
+    match depth {
+        0 => 0.,
+        d => first + (d - 1) as f32 * deeper,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -137,17 +147,30 @@ impl Outline {
         out
     }
 
-    /// The node holding editor row `row`: the crumbs' innermost name.
-    /// `symbols` and `folds` are in editor rows (`Symbol::row`, the
-    /// document's moved folds).
-    pub fn at_row(symbols: &[Symbol], folds: &[Fold], row: usize) -> Option<usize> {
-        if let Some(ix) = symbols.iter().position(|s| s.row == row) {
-            return Some(ix);
+    /// The node Fleet's tool selects with the caret at `byte` (seen in
+    /// Fleet 1.48): the innermost node holding the caret, or, with the
+    /// caret between two of a node's members, the member that comes next
+    /// (a blank line between two functions selects the second, one inside
+    /// an `impl` between two methods the second method). Before a node's
+    /// first member and after its last it is the node itself; before the
+    /// file's first node and after its last, none. `symbols` are the
+    /// tree's own (`crate::symbols::outline`).
+    pub fn at(&self, symbols: &[Symbol], byte: usize) -> Option<usize> {
+        let mut level = &self.roots;
+        let mut found = None;
+        loop {
+            // In source order, whatever order the rows are shown in.
+            let next = level.iter().position(|&ix| symbols[ix].end >= byte);
+            let Some(at) = next else {
+                return found;
+            };
+            let ix = level[at];
+            if symbols[ix].start > byte {
+                return if at == 0 { found } else { Some(ix) };
+            }
+            found = Some(ix);
+            level = &self.nodes[ix].children;
         }
-        enclosing_heads(folds, row)
-            .into_iter()
-            .rev()
-            .find_map(|head| symbols.iter().position(|s| s.row == head))
     }
 
     /// `nodes` in the order shown: as given (source order), or by the
@@ -256,13 +279,17 @@ impl Outline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structure::Fold;
     use crate::{Language, SyntaxTree};
 
     const RUST: &str = "struct Record {\n    id: u32,\n}\n\nimpl Record {\n    fn new() -> Self {\n        todo!()\n    }\n\n    fn id(&self) -> u32 {\n        self.id\n    }\n}\n\nfn main() {}\n";
 
     fn parsed(language: Language, text: &str) -> (Vec<Symbol>, Vec<Fold>) {
         let tree = SyntaxTree::parse(language, text).unwrap();
-        (tree.symbols(text), tree.folds(text))
+        (
+            crate::symbols::outline(&tree.symbols(text)),
+            tree.folds(text),
+        )
     }
 
     fn names(symbols: &[Symbol], outline: &Outline, rows: &[Row]) -> Vec<String> {
@@ -292,34 +319,59 @@ mod tests {
     }
 
     #[test]
-    fn markdown_headings_nest_by_level_even_when_one_is_skipped() {
+    fn the_first_level_is_indented_more_than_the_ones_after() {
+        // Fleet at scale 2: icons at 48, 80 and 112 device px past a
+        // top-level row's.
+        let at: Vec<f32> = (0..4).map(|d| indent(d, 24., 16.)).collect();
+        assert_eq!(at, [0., 24., 40., 56.]);
+    }
+
+    #[test]
+    fn markdown_headings_are_one_flat_list() {
+        // Fleet's tool does not nest a heading under a shallower one (seen).
         let text = "# A\n\n### deep\n\n## B\n\ntext\n\n# C\n";
         let (symbols, _) = parsed(Language::Markdown, text);
         let outline = Outline::new(&symbols);
         let rows = outline.rows(&HashSet::new());
-        assert_eq!(
-            names(&symbols, &outline, &rows),
-            ["A", "  deep", "  B", "C"]
-        );
+        assert_eq!(names(&symbols, &outline, &rows), ["A", "deep", "B", "C"]);
+        assert!(rows.iter().all(|r| r.chevron.is_none()));
     }
 
+    /// What Fleet 1.48's tool selected for these carets (seen on the
+    /// probe's Rust fixture).
     #[test]
-    fn the_node_at_a_row_is_the_crumbs_innermost() {
-        let (symbols, folds) = parsed(Language::Rust, RUST);
-        let name = |row| Outline::at_row(&symbols, &folds, row).map(|ix| symbols[ix].name.clone());
-        // On the item's own row, inside a method's body, inside the impl
-        // between methods, and in the blank line between items.
-        assert_eq!(name(0).as_deref(), Some("Record"));
-        assert_eq!(name(6).as_deref(), Some("new"));
-        assert_eq!(name(8).as_deref(), Some("impl Record"));
-        assert_eq!(name(10).as_deref(), Some("id"));
-        assert_eq!(name(3), None);
-        // The crumbs end with the same name.
-        for row in 0..15 {
-            let chain =
-                crate::symbol_chain(&folds, &symbols, row, |b| RUST[..b].matches('\n').count());
-            assert_eq!(chain.last().cloned(), name(row), "row {row}");
-        }
+    fn the_node_at_a_caret_is_the_innermost_or_the_next() {
+        let text = "struct Record {\n    id: u32,\n}\n\nimpl Record {\n\n    fn new() -> Self {\n        fn helper() {}\n        todo!()\n    }\n\n    fn id(&self) -> u32 {\n        self.id\n    }\n}\n\nfn main() {}\n\n";
+        let (symbols, _) = parsed(Language::Rust, text);
+        let outline = Outline::new(&symbols);
+        let at = |needle: &str, past: usize| {
+            let byte = text.find(needle).unwrap() + past;
+            outline
+                .at(&symbols, byte)
+                .map(|ix| symbols[ix].signature.as_str())
+        };
+        // In a name, in a body, in a nested function.
+        assert_eq!(at("Record", 2), Some("Record"));
+        assert_eq!(at("id: u32", 1), Some("id: u32"));
+        assert_eq!(at("helper", 3), Some("helper()"));
+        // Past the nested function, still in the body: the function.
+        assert_eq!(at("todo!", 2), Some("new() -> Self"));
+        assert_eq!(at("self.id", 2), Some("id(&self) -> u32"));
+        // In the impl's head and on the blank line before its first
+        // method: the impl. Between two methods: the second.
+        assert_eq!(at("impl Record", 2), Some("Record"));
+        assert_eq!(at("impl Record {\n", 14), Some("Record"));
+        assert_eq!(at("    }\n\n    fn id", 6), Some("id(&self) -> u32"));
+        // After the impl's last method, in the impl: the impl.
+        assert_eq!(at("    }\n}\n\nfn main", 6), Some("Record"));
+        // On the blank line between two items: the next one.
+        assert_eq!(at("}\n\nimpl", 2), Some("Record"));
+        assert_eq!(at("}\n\nfn main", 2), Some("main()"));
+        // Before the first one and after the last: none.
+        assert_eq!(outline.at(&symbols, text.len()), None);
+        let (late, _) = parsed(Language::Rust, "use a::b;\n\nfn a() {}\n");
+        assert_eq!(Outline::new(&late).at(&late, 3), None);
+        assert_eq!(Outline::new(&[]).at(&[], 0), None);
     }
 
     #[test]

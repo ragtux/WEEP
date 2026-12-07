@@ -80,6 +80,8 @@ fn push(
         end: item.end_byte(),
         depth,
         container: container.map(str::to_string),
+        shows: crate::symbols::Shows::ALL,
+        crumb: crate::symbols::Crumb::Name,
     });
 }
 
@@ -230,6 +232,8 @@ fn from_tokens(error: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
                     end: create.end_byte(),
                     depth: 0,
                     container: None,
+                    shows: crate::symbols::Shows::ALL,
+                    crumb: crate::symbols::Crumb::Name,
                 });
                 at = None;
             }

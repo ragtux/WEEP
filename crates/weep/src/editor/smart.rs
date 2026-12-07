@@ -1085,12 +1085,17 @@ impl EditorView {
         Some(doc.buffer.line_to_char(row) + col)
     }
 
-    /// The names of the blocks around the caret, outer first, for the
-    /// status bar's crumbs (`editor.showNavBar`: Fleet appends the symbol
-    /// chain after the path, with or without a server, thirteenth pass).
+    /// The status bar's symbol crumb (`editor.showNavBar`): Fleet appends
+    /// one name after the path, with or without a server, that of the
+    /// innermost symbol around the caret, and none where that symbol has
+    /// no name to give (`weep_syntax::crumb_at`; seen per construct,
+    /// `docs/fleet-probe.md`, "The crumbs' rule").
     pub fn nav_chain(&mut self, cx: &mut App) -> Vec<String> {
-        let row = self.cursor_position(cx).row;
-        self.document.update(cx, |doc, _| doc.symbol_chain(row))
+        let offset = self.caret(cx);
+        self.document
+            .update(cx, |doc, _| doc.crumb(offset))
+            .into_iter()
+            .collect()
     }
 
     // ---- geometry ----------------------------------------------------------------

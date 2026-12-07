@@ -8,16 +8,19 @@
 //! staying in the tool, Left going out without moving the caret, Enter
 //! opening or closing the node and giving the editor the focus.
 //!
-//! - The symbols are the document's (`Document::symbols`, the same list
-//!   `show-file-symbols` and the status bar's crumbs read): tree-sitter's,
-//!   as the last parse found them, moved through the edits since, so
-//!   typing never waits for the tool. Smart Mode's `documentSymbol` is not
-//!   asked, as the popup does not ask it either, so the two never disagree.
+//! - The rows are the document's (`Document::outline_symbols`, which
+//!   `show-file-symbols` lists too): of tree-sitter's symbols those Fleet's
+//!   tool shows, per language (`weep_syntax::symbols`, seen in Fleet per
+//!   construct), as the last parse found them, moved through the edits
+//!   since, so typing never waits for the tool. Smart Mode's
+//!   `documentSymbol` is not asked, as the popup does not ask it either,
+//!   so the two never disagree.
 //! - It follows the active editor (`Workspace::render` hands it over, as it
 //!   does the find bar's), and redraws when the editor or its document
-//!   changes the caret's row, the text or the parse.
-//! - The node holding the caret is the crumbs' innermost name
-//!   (`weep_syntax::outline::Outline::at_row`); it is selected, its
+//!   changes the caret, the text or the parse.
+//! - The caret's node is the innermost one holding it, or between two
+//!   members the one that comes next, as Fleet's tool selects
+//!   (`weep_syntax::outline::Outline::at`); it is selected, its
 //!   ancestors opened and its row scrolled into view whenever the caret
 //!   moves to another node. Up and Down, Home and End move the selection;
 //!   Right opens or goes in, Left closes or goes out (the tree's logic is
@@ -35,7 +38,8 @@
 //! Rows are the file tree's pieces (`tree_*` metrics) laid as Fleet's
 //! Symbols rows are: a chevron box on every row (empty on a leaf), the
 //! kind's badge (`badge`, Fleet's lettered discs, as in the popup) in another, the
-//! popup's signature as the text, 24 px a level (`symbols_tree_indent`,
+//! popup's signature as the text, 24 px in for the first level and 16
+//! for each one after (`symbols_tree_indent`, `symbols_tree_indent_deeper`,
 //! measured). The tui skin
 //! draws the hierarchy tool's rows: `▾`/`▸`, the kind's glyph
 //! (`list_popup::icon_glyph`, as Goto's tui rows), the signature.
@@ -56,7 +60,7 @@ use gpui::{
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weep_syntax::outline::{Key, Move, Outline, Row};
-use weep_syntax::{BadgeColor, BadgeShape, Fold, Symbol, SymbolKind};
+use weep_syntax::{BadgeColor, BadgeShape, Symbol, SymbolKind};
 
 gpui::actions!(structure_tool, [StructureHome, StructureEnd]);
 
@@ -67,7 +71,7 @@ const TUI_INDENT: usize = 2;
 const CONTEXT: &str = "SymbolsTreeTool";
 
 /// What was last read off the editor: the document, the version of the
-/// text and of the analysis shown, and the caret's row.
+/// text and of the analysis shown, and the caret's byte.
 type Seen = (EntityId, (u64, u64), usize);
 
 pub struct StructureTool {
@@ -142,6 +146,10 @@ pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
         BadgeColor::Green => theme.icon_green,
         BadgeColor::Purple => gpui::rgb(BADGE_PURPLE).into(),
     };
+    // `{}`, `[ ]` and `<>` are the badge themselves, in its colour (seen:
+    // no disc under them); `[ ]` is drawn without its space, which the
+    // box has no room for.
+    let glyph = b.shape == BadgeShape::Glyph;
     let letter = b.letter.map(|l| {
         div()
             .absolute()
@@ -149,12 +157,21 @@ pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
             .flex()
             .items_center()
             .justify_center()
+            .whitespace_nowrap()
             .font_family(theme.mono_font.clone())
-            .text_size(px(m.symbol_badge_letter))
             .line_height(px(m.icon_size))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(gpui::rgb(BADGE_LETTER))
-            .child(l)
+            .map(|d| match glyph {
+                true => d
+                    .text_size(px(m.symbol_badge_glyph))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(fill)
+                    .child(if l == "[ ]" { "[]" } else { l }),
+                false => d
+                    .text_size(px(m.symbol_badge_letter))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::rgb(BADGE_LETTER))
+                    .child(l),
+            })
     });
     let shape = match b.shape {
         BadgeShape::Disc => div()
@@ -168,6 +185,7 @@ pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
             .bg(fill)
             .into_any_element(),
         BadgeShape::Diamond => icon("weep/badge-diamond", m.icon_size, fill).into_any_element(),
+        BadgeShape::Glyph => div().into_any_element(),
     };
     div()
         .relative()
@@ -264,28 +282,29 @@ impl StructureTool {
             }
             return;
         };
-        let row = editor.update(cx, |e, cx| e.cursor_position(cx).row);
+        let caret = editor.update(cx, |e, cx| e.caret(cx));
         let document = editor.read(cx).document.clone();
         let version = document.read(cx).shown_key();
-        let seen = (document.entity_id(), version, row);
+        let byte = {
+            let buffer = &document.read(cx).buffer;
+            buffer.char_to_byte(caret.min(buffer.len_chars()))
+        };
+        let seen = (document.entity_id(), version, byte);
         if self.seen == Some(seen) {
             return;
         }
         let text_changed = self.seen.is_none_or(|s| (s.0, s.1) != (seen.0, seen.1));
         self.seen = Some(seen);
-        let folds: Vec<Fold> = document.update(cx, |d, _| {
-            if text_changed {
+        if text_changed {
+            document.update(cx, |d, _| {
                 self.path = d.path.clone();
                 self.supported = d.language.is_some();
-                self.symbols = d.symbols().to_vec();
-            }
-            d.folds().to_vec()
-        });
-        if text_changed {
+                self.symbols = d.outline_symbols().to_vec();
+            });
             self.outline = Outline::new(&self.symbols);
             self.outline.by_name = self.by_name;
         }
-        let caret = Outline::at_row(&self.symbols, &folds, row);
+        let caret = self.outline.at(&self.symbols, byte);
         let caret_key = caret.and_then(|ix| self.outline.key(ix).cloned());
         // The caret's node is known by key across an edit: only a move to
         // another node takes the selection.
@@ -519,9 +538,12 @@ impl StructureTool {
                             .size_full()
                             .flex()
                             .items_center()
-                            .pl(px(
-                                m.tree_pad_left + row.depth as f32 * m.symbols_tree_indent
-                            ))
+                            .pl(px(m.tree_pad_left
+                                + weep_syntax::outline::indent(
+                                    row.depth,
+                                    m.symbols_tree_indent,
+                                    m.symbols_tree_indent_deeper,
+                                )))
                             .pr(px(m.panel_pad_x))
                             .rounded(px(m.tree_row_radius))
                             .cursor_pointer()

@@ -197,7 +197,11 @@ pub struct Document {
     syntax_problems: Vec<Problem>,
     syntax_problems_version: Option<(u64, u64)>,
     /// The file's symbols (Goto's, the crumbs'), the same way.
+    /// Every symbol of the last parse, moved to the current text; each
+    /// reader's own list beside it (`weep_syntax::symbols`).
     symbols: Vec<Symbol>,
+    searched: Vec<Symbol>,
+    outlined: Vec<Symbol>,
     symbols_version: Option<(u64, u64)>,
     /// The crumbs' chain of names for a row, the same way and per row.
     chain: Option<((u64, u64, usize), Vec<String>)>,
@@ -312,6 +316,8 @@ impl Document {
             syntax_problems: Vec::new(),
             syntax_problems_version: None,
             symbols: Vec::new(),
+            searched: Vec::new(),
+            outlined: Vec::new(),
             symbols_version: None,
             chain: None,
             diagnostics: None,
@@ -1001,10 +1007,14 @@ impl Document {
         &self.syntax_problems
     }
 
-    /// The file's symbols, as the last parse found them, moved to the
-    /// current text (for the crumbs and Goto; parsed now when no parse runs
-    /// in the background).
-    pub fn symbols(&mut self) -> &[Symbol] {
+    /// Every symbol of the file, as the last parse found them, moved to
+    /// the current text (parsed now when no parse runs in the background).
+    /// One list for several readers, each of which takes its own:
+    /// `symbols` (Goto), `outline_symbols` (the Symbols tool and the
+    /// Symbols in File popup), `crumb` (the status bar), and the
+    /// declarations (`weep_syntax::symbols::declared`: the author code
+    /// vision, a recent location's enclosing names).
+    pub fn all_symbols(&mut self) -> &[Symbol] {
         if !self.background {
             self.analyse_now();
         }
@@ -1014,11 +1024,15 @@ impl Document {
                 Some((analysis, edits)) => analysis
                     .symbols
                     .iter()
-                    .map(|s| Symbol {
-                        range: moved(s.range.start, &edits, Bias::After)
-                            ..moved(s.range.end, &edits, Bias::Before),
-                        start: moved(s.start, &edits, Bias::After),
-                        ..s.clone()
+                    .map(|s| {
+                        let start = moved(s.start, &edits, Bias::After);
+                        Symbol {
+                            range: moved(s.range.start, &edits, Bias::After)
+                                ..moved(s.range.end, &edits, Bias::Before),
+                            start,
+                            end: moved(s.end, &edits, Bias::Before).max(start),
+                            ..s.clone()
+                        }
                     })
                     .collect(),
                 None => Vec::new(),
@@ -1027,9 +1041,33 @@ impl Document {
             for s in &mut self.symbols {
                 s.row = self.buffer.byte_to_row(s.start);
             }
+            self.searched = weep_syntax::symbols::searched(&self.symbols);
+            self.outlined = weep_syntax::symbols::outline(&self.symbols);
             self.symbols_version = Some(key);
         }
         &self.symbols
+    }
+
+    /// The symbols Goto's symbol search finds.
+    pub fn symbols(&mut self) -> &[Symbol] {
+        self.all_symbols();
+        &self.searched
+    }
+
+    /// The rows of the Symbols tool and of the Symbols in File popup, as
+    /// Fleet's tool has them.
+    pub fn outline_symbols(&mut self) -> &[Symbol] {
+        self.all_symbols();
+        &self.outlined
+    }
+
+    /// The status bar's symbol crumb with the caret at char `offset`:
+    /// one name or none (`weep_syntax::crumb_at`, Fleet's rule).
+    pub fn crumb(&mut self, offset: usize) -> Option<String> {
+        let byte = self
+            .buffer
+            .char_to_byte(offset.min(self.buffer.len_chars()));
+        weep_syntax::crumb_at(self.all_symbols(), byte)
     }
 
     /// The problems the editor shows: the server's diagnostics once it has
@@ -1313,9 +1351,9 @@ impl Document {
             .as_ref()
             .is_some_and(|(_, l)| !l.is_empty())
             || self
-                .symbols()
+                .all_symbols()
                 .iter()
-                .any(|s| crate::code_author::is_declaration(s.kind))
+                .any(|s| s.shows.declared && crate::code_author::is_declaration(s.kind))
     }
 
     /// The author entries (M12) laid into the rows: after a row's lenses,
@@ -1339,7 +1377,7 @@ impl Document {
         let declarations: Vec<(Range<usize>, usize)> = analysis
             .symbols
             .iter()
-            .filter(|s| crate::code_author::is_declaration(s.kind))
+            .filter(|s| s.shows.declared && crate::code_author::is_declaration(s.kind))
             .map(|s| {
                 let start = moved(s.start, &byte_edits, Bias::After);
                 let end = moved(s.end, &byte_edits, Bias::Before).max(start);
@@ -1665,13 +1703,13 @@ impl Document {
         &self.folds
     }
 
-    /// The names of the blocks around `row`, outer first, for the status
-    /// bar's crumbs (`symbol_chain` over the folds and symbols shown); kept
-    /// until the text, the parse or the row changes, as the crumbs are
-    /// drawn every frame.
+    /// The names of the blocks around `row`, outer first, for a recent
+    /// location (`symbol_chain` over the folds and the declarations
+    /// shown); kept until the text, the parse or the row changes. The
+    /// status bar's crumb is `crumb`.
     pub fn symbol_chain(&mut self, row: usize) -> Vec<String> {
         self.folds();
-        self.symbols();
+        self.all_symbols();
         let (version, parsed) = self.shown_key();
         let key = (version, parsed, row);
         if let Some((kept, chain)) = &self.chain {
@@ -1700,7 +1738,7 @@ impl Document {
         let symbols: Vec<Symbol> = self
             .symbols
             .iter()
-            .filter(|s| heads.contains(&s.row))
+            .filter(|s| s.shows.declared && heads.contains(&s.row))
             .cloned()
             .collect();
         let chain = weep_syntax::symbol_chain(&folds, &symbols, row, |b| buffer.byte_to_row(b));
@@ -2733,7 +2771,7 @@ mod tests {
         ] {
             let mut doc = Document::new(Some(PathBuf::from(path)), text, &settings);
             let folds = doc.folds().to_vec();
-            let symbols = doc.symbols().to_vec();
+            let symbols = weep_syntax::symbols::declared(doc.all_symbols());
             for row in 0..doc.buffer.line_count() {
                 let all = weep_syntax::symbol_chain(&folds, &symbols, row, |b| {
                     doc.buffer.byte_to_row(b)
