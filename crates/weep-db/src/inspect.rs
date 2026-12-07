@@ -222,6 +222,10 @@ fn statement(
                 if source.function || source.derived.is_some() || source.parts.is_empty() {
                     continue;
                 }
+                // `sales.` is a name half typed, not a table called `sales`.
+                if stmt.ts[source.name_tokens.end - 1].is(".") {
+                    continue;
+                }
                 let pos = stmt.ts[source.at].range.start;
                 let ctes = stmt.ctes_at(pos);
                 let resolved = stmt.resolve(&source, &ctes, Some(catalog), 0);
@@ -533,6 +537,14 @@ mod tests {
             []
         );
         assert_eq!(found("select * from nope", &SQLITE, None), []);
+        // A name half typed: its schema and the dot.
+        for text in [
+            "select * from main.",
+            "select * from customers c join main.",
+            "select * from nope.;",
+        ] {
+            assert_eq!(found(text, &SQLITE, Some(&cat)), [], "{text}");
+        }
         // Only queries and changes are inspected.
         assert_eq!(found("drop table nope", &SQLITE, Some(&cat)), []);
     }
