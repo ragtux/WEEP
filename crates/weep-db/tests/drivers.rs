@@ -748,7 +748,13 @@ fn a_worker_connects_runs_in_order_and_closes() {
         assert!(matches!(wait(&mut worker), Event::Pinged(Ok(_))));
         worker.close();
         assert_eq!(wait(&mut worker), Event::Closed(Closed::Asked));
-        assert_eq!(wakes.try_iter().count(), 7, "one wake an event");
+        // The worker wakes after it has sent, so the last event may be here
+        // before its wake has run.
+        let mut woken = 0;
+        while woken < 7 && wakes.recv_timeout(Duration::from_secs(10)).is_ok() {
+            woken += 1;
+        }
+        assert_eq!(woken + wakes.try_iter().count(), 7, "one wake an event");
         assert_eq!(worker.poll(), []);
     }
 }
