@@ -54,6 +54,12 @@ pub struct Kind {
     /// then leaves alone (`cargo +nightly ...`): the program's file name
     /// and its first argument.
     pub opt_out: fn(&str, Option<&str>) -> bool,
+    /// The programs whose path the selector shows for a toolchain, the
+    /// first it has (M12).
+    pub programs: &'static [&'static str],
+    /// The line that installs a toolchain the workspace names and the
+    /// machine lacks (WEEP installs none; M12).
+    pub install: fn(&str) -> String,
 }
 
 /// Every kind WEEP knows (M11 moves this table into the language table).

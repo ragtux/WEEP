@@ -14,9 +14,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
 use crate::settings::{self, AppSettings};
-use crate::settings_schema::{
-    option_label, values_equal, Item, Kind, Section, SECTIONS, WORKSPACE_SECTIONS,
-};
+use crate::settings_schema::{option_label, values_equal, Item, Kind, Section, SECTIONS};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
@@ -175,7 +173,7 @@ impl SettingsView {
     fn sections(&self) -> &'static [Section] {
         match self.scope {
             Scope::Global => SECTIONS,
-            Scope::Workspace => WORKSPACE_SECTIONS,
+            Scope::Workspace => crate::settings_schema::workspace_sections(),
         }
     }
 

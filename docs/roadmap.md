@@ -966,7 +966,7 @@ means built; "Rust" means built for Rust alone and to be made common.
 | --- | --- | --- |
 | Tool windows on three sides | Panels as islands with tool tabs and the `+` chooser | Have |
 | Project view | Files | Have |
-| Search Everywhere (files, symbols, actions, text) | Goto with its four tabs | Have; run configurations and Git's commits and branches, in every IDE's, are missing |
+| Search Everywhere (files, symbols, actions, text) | Goto with its four tabs | Have, with run configurations, Git's branches and commits, snapshots and snippets as groups (M12) |
 | Find in Files | Text Search, the Search tool | Have |
 | Commit, the Git log, annotate, diff | Git, History, blame, Changed Files | Have, with branches and the three-way merge (M10); stash left (Fleet has no form for it) |
 | Run configurations, the run widget, gutter run icons | `.fleet/run.json`, Run & Debug, the gutter | Have; types beyond `command` and `cargo` come with their packs |
@@ -975,19 +975,19 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Completion, parameter info, quick documentation, inlay hints, code vision | Smart Mode over LSP | Have |
 | Navigation bar | The status bar's symbol crumbs | Have |
 | Status bar: position, line ending, encoding, branch, read-only, indent | The status bar | Have but the read-only mark; the indent to check |
-| Status bar, per language: the toolchain, the checker | The linter's item, the toolchain's item | Rust |
-| Code vision: the author from VCS | A code vision row from blame | Missing |
-| The test runner's tree | The Tests tool | Rust |
-| Coverage | The Coverage tool, gutter stripes | Rust |
-| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Rust |
-| Help in the dependency manifest | `Cargo.toml` help | Rust |
-| Hierarchy | Call Hierarchy; type hierarchy missing | Rust |
+| Status bar, per language: the toolchain, the checker | The linter's item, the toolchain's item | Have, as slots a language's row fills (M12); Rust fills them |
+| Code vision: the author from VCS | An entry in the code vision row, from blame | Have (M12; `weep.editor.showCodeAuthor`, off by default) |
+| The test runner's tree | The Tests tool | Have, common (M12); libtest is the one runner |
+| Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's is the one coverer |
+| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo is the one build tool, and the tab still reads "Cargo" |
+| Help in the dependency manifest | `Cargo.toml` help | Have, common (M12); crates.io is the one registry |
+| Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
 | SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector) |
-| Problems for the whole project | A Problems tool beside the per-file widget | Missing |
-| Structure | A Structure tool (`show-file-symbols` is the popup) | Missing |
-| Bookmarks | A Bookmarks tool, gutter marks | Missing |
-| TODO | A TODO tool on Text Search's engine | Missing |
-| Recent locations | Beside `goto/recent-file` | Missing |
+| Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
+| Structure | Fleet's Symbols tool (`show-file-symbols` is the popup) | Have (M12) |
+| Bookmarks | A Bookmarks tool, gutter marks | Have (M12); mnemonics and lists left |
+| TODO | A TODO tool on Text Search's engine | Have (M12) |
+| Recent locations | Beside `goto/recent-file` | Have (M12) |
 | Local history | The Snapshots tool (WEEP's own design: Fleet's is unreachable) | Have |
 | Live and postfix templates | Fleet's `insert-snippet`, snippets in completion, `weep/insert-live-template` | Have; postfix templates as far as the server sends them |
 | Refactor This | The editor menu's Refactor rows, from the server's code actions | Have, as far as each server goes |
@@ -1040,7 +1040,8 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 
 Sizes as above. M10 is done and M11 is built (the Rust tools' seams cut
 2026-12-05, as lookups by the table's names; what each hands back is still
-Rust's shape, below); M12 follows. The
+Rust's shape, below). M12 is built (2026-12-07, on Linux; its closing
+look and quiet test are recorded in its section). The
 database tools needed neither and ran beside them (closed 2026-12-06,
 `docs/databases.md`); the other packs follow M12, in the order below.
 
@@ -1393,6 +1394,190 @@ vision; the per-language slots in the language table (the build tool's tool,
 the toolchain's and the checker's status bar items). The list is the
 platform diff's; a live pass on two IDEs at once says what each does, so
 that only what both do is taken as the platform's.
+
+**Built 2026-12-07 on Linux**, in ten lanes at once, each in a worktree of
+its own and merged after. The live pass ran RustRover 2026.3 and WebStorm
+2026.3 side by side on all of it
+(`../jetbrains-probe/platform/reports/01-common-tools-live.md`, 166 shots);
+each lane took what both do and looked at Fleet first for a form. Ids are in
+`docs/weep-ids.md` ("The common tools (M12)"), estimates in
+`docs/fleet-probe.md` (a section per tool), the tui forms in
+`docs/tui-skin.md`.
+
+- **The Tests tool made common** (`weep_run::testing::runner`). A runner
+  hangs on a `run.json` type, not on a language (`Language::test_runners`,
+  Rust's `[("cargo", "libtest")]`), so a language may have several; a
+  `command` row is still asked of each. What a runner hands back is a
+  `Plan`, a `Reader`, neutral `TestEvent`s (suites, not binaries) and a
+  `Dialect` (how a name splits into rows, what the two sides of a failed
+  comparison are called, the benchmark unit); the tree's levels are the rows
+  above a suite, the suite, the groups a name gives, the test.
+  `test_tool.rs` names no runner. Rerun Failed is something a runner offers
+  (in the live pass RustRover had it and `node:test` did not), and the
+  button shows only then. A second runner in `weep-run`'s tests (a line
+  protocol a shell script speaks) uses every part of the seam against a
+  real process. `weep/tests/*` leave Goto's Actions and the keymap where no
+  language present has a runner. One change it forced: output sent while a
+  test runs is kept when the result brings none.
+- **The build tool's tool, Coverage, manifest help and the three slots**
+  (`weep_cargo::build`). A build tool reads a `Project`: a tree of `Node`s
+  with what each starts, optional check boxes and presets, the settings
+  keys its choices are written to, and a coverage run as per-line hits.
+  Cargo's is one (`weep_cargo::project`), a scripts manifest in tests the
+  second. Manifests are found below the root (the root's files and the
+  file index, so not what git ignores), the shallowest first, skipping what
+  a read project covers, eight per build tool; a package in a subfolder
+  shows, and several projects each get a row. Manifest help is a `Helper`
+  per build tool with its registry inside (`weep_crates::help`). The
+  checker's status item is a `weep_lsp::checker::Checker` named by the
+  row's new `checker` field; the toolchain's item and the Settings rows
+  take their words from the kind. Neither IDE shows a toolchain item, so
+  that one rests on Fleet's `toolchains` alone. `weep/cargo/*`,
+  `weep/coverage/*` and `weep/linter/*` are gated by presence.
+- **Problems for the workspace** (`problem_store.rs`, `problems_tool.rs`,
+  `workspace/problems.rs`). One store: what servers publish for any file,
+  open or not, by server; open documents' problems as the document has
+  them; the last build's compiler messages; merged so that a problem shows
+  once. Rows by file with the widget's tags as counts and filter (errors
+  cannot be hidden, as in both IDEs), the widget's "Sort by". Fleet has no
+  such tool. One list, not the IDEs' File and Project Errors tabs: the File
+  tab is Fleet's widget; every severity a server sends is listed. The tool
+  starts nothing.
+- **Structure, as Fleet's Symbols tool** (`weep_syntax::outline`,
+  `structure_tool.rs`). Fleet 1.48 has it (`new-symbols-tree-tool`,
+  `jump-to-symbols-tree-tool`), so the ids, the name and the behaviour are
+  Fleet's, seen in Fleet through `xprobe.py`: every node open, source
+  order, the caret's node selected, a click or an arrow moving the caret
+  with the focus kept, Enter handing the focus to the editor, the indent
+  measured (24 px). From the IDEs, two switches Fleet lacks:
+  `weep/symbols-tree/sort-alphabetically` (off) and
+  `weep/symbols-tree/follow-caret` (on, Fleet's way; off in both IDEs).
+  The symbols are the popup's, so the two cannot disagree.
+- **Bookmarks** (`bookmarks.rs`, `bookmarks_tool.rs`,
+  `editor/bookmarks.rs`). A store on the breakpoints' pattern, whose
+  edit-following code is now generic (`breakpoints::OnLine`): lines
+  followed through edits, a deleted line's bookmark kept as invalid and
+  restored by undo (both IDEs), renames and deletes through WEEP, kept in
+  `layout.json`. `weep/toggle-bookmark` at every caret, next and previous
+  in line order with wrap, the gutter's right-click menu, a mark in the
+  fold column beside a breakpoint, the tool by file with a description
+  renamed in place. IntelliJ's chords in the `intellij` preset
+  (`assets/keymap/intellij-weep.json`).
+- **TODO** (`weep_search::todo`, `todo_tool.rs`). On Text Search's walk and
+  rows; both IDEs' patterns (`\btodo\b.*`, `\bfixme\b.*`,
+  case-insensitive; `weep.todo.patterns`), comments only (the syntax tree's
+  comments, `SyntaxTree::comments`; every match in a file of no known
+  language), a block comment one row, indented lines below part of the
+  same TODO. Follows unsaved text; a file rescanned 300 ms after its
+  edits. The editor paints TODOs with Fleet's `comment.todo`.
+- **Goto's other kinds** (`weep_search::everywhere`, `goto/kinds.rs`).
+  Fleet's Goto has none of them (seen). A typed query adds groups after
+  "Found": Run Configurations, Branches, Snapshots, Snippets, Commits, five
+  rows each; a branch that starts with the query leads, as in both IDEs.
+  Enter on a branch shows it in History and never checks out, a commit
+  matches by hash prefix only and opens History on it (both as the IDEs),
+  a run row runs and Alt+Enter debugs (the Run & Debug popup's keys).
+  `weep/goto/git` is the titled list. No `git` process before a query is
+  typed.
+- **Recent locations** (`recent_locations.rs`, `goto/locations.rs`).
+  `weep/recent-locations` in the Goto frame: the file, the enclosing
+  symbol, how long ago and five highlighted lines a place, newest first,
+  25 at most, a "Changed" chip the same action toggles, Delete removing a
+  row, typing filtering on the code; Ctrl+Shift+E in the `intellij`
+  preset. Recorded where the navigation history records, when an editor
+  is left and on every edit; a place's line follows the edit log; kept in
+  `layout.json`.
+- **Type hierarchy and the marks for any server** (`weep_lsp::hierarchy`,
+  `impls`, `weep_syntax::relations`). The three type hierarchy requests,
+  shown in the Hierarchy tool (the Call Hierarchy tool renamed) with a
+  switch between subtypes and supertypes; `weep/type-hierarchy`. The
+  gutter marks no longer read rust-analyzer's outline: which declarations
+  get one comes from the syntax tree (Rust and the web grammars), the
+  targets from `textDocument/implementation`, a declaration request or a
+  walk up the supertypes, each asked of the first server that provides it;
+  overridden and overriding added. Fleet's `go-to-sub` and `go-to-super`
+  are bound, and M9's `weep/go-to-implementations` is gone for the first.
+  **No server in the table answers a type hierarchy on this machine**
+  (rust-analyzer has none; vtsls 0.3.0 says so and refuses, against the
+  WebStorm report's note): the protocol is tested against the real gopls
+  and the app's side was seen through a stand-in before vtsls.
+- **The author as code vision** (`weep_git::blame::code_author`,
+  `code_author.rs`, `workspace/authors.rs`). An entry in the code vision
+  row over a declaration the outline knows: the owner of most lines, `+N`,
+  `new *` for uncommitted ones, as both IDEs word it; a click is Fleet's
+  `git/toggle-blame`. One `git blame` a file, off the main thread, again
+  when HEAD or the file changed. `weep.editor.showCodeAuthor`, **off by
+  default** where both IDEs have it on: Fleet shows no author, and off
+  keeps Fleet's scenes as they were.
+
+**The closing look** (2026-12-07; the merged tree as a release build,
+`xprobe.py`, a Rust fixture with a nested package and two authors' commits
+and a web fixture with no Rust). Every surface above was opened in one
+session in the fleet skin and, less far, in the tui skin (not exercised
+there: next and previous bookmark, the type hierarchy and the two go-to
+ids, the author entry's click, Goto's commit, run, snapshot and snippet
+rows, a target run, Rerun Failed). On the web fixture neither Tests, Cargo
+nor Coverage is in Goto's Tools, none of their actions nor the linter's in
+Goto's Actions, no toolchain or checker item shows, and Symbols,
+Bookmarks, Problems, TODO and recent locations work. Bookmarks,
+breakpoints and recent locations come back after a restart. Found and
+fixed: WEEP stopped ("cannot read Workspace while it is already being
+updated") on Refresh TODO and on any file created, renamed or deleted once
+the TODO tool had scanned, the scan reading the workspace from inside its
+own update (now deferred, `workspace/todo.rs`); Goto listed a Snippets
+group for almost any query, a snippet's short key matching scattered
+letters (now only a key the query is, starts or holds as a word).
+
+**The quiet test** (`tools/fleet-probe/quiet.py`, the merged build against
+the commit the branch started from, both release; Fleet's shots are M10's):
+45 scenes, 325 shots a build, `compare.py`'s verdict the same on every one
+(40 pass, 133 differ, 81 with no Fleet shot, 71 with no scan), 282 of them
+the same to the pixel. What differs by M12: the new tools' rows in Goto's
+Tools and the `+` chooser, the Settings pages with the two new rows, and
+the Snippets group since removed. Under an execve trace both builds start
+the same programs and no `node`; the merged build alone runs
+`git for-each-ref` in 11 scenes, Goto reading the branches once a query is
+typed (the same program, a new subcommand; not narrowed to its call).
+
+**Left.**
+
+- Seen in the closing look and not fixed: with Symbols and Bookmarks both
+  opening on the left, that panel's tab row clips its active tab and the
+  `+` (the row clipped before M12 too, with enough tools); the Symbols
+  tool's kind icons are one grey disc in the fleet skin, and an `impl`
+  reads as its type's name alone; after Rerun Failed the Tests tree drops
+  the passed row while the header still counts it; in the tui skin the
+  author entry follows a lens with no separator; the tools' list sorts
+  "TODO" before "Terminal" (bytewise, which a test asks for); for some 35 s
+  after a save a warning of the open file was missing from the editor and
+  the Problems tool, not explained. Older than M12 and seen again: keys go
+  dead after a restart that restores empty open panels; the tui `+`
+  chooser runs off the window.
+- The second user is still to come: each seam has one real implementation
+  and one in tests. `rust_tools.rs`, `cargo_tool.rs`, `CargoState` and the
+  crate `weep-cargo` keep their names though what they hold is common; the
+  build tool's tab reads "Cargo" for any build tool. For the owner to
+  decide, ids that name cargo or a Rust command for something common:
+  `weep/cargo/jump-to-tool`, `weep/cargo/refresh`,
+  `weep.cargo.registryLookups`, `weep/linter/use-check`,
+  `weep/linter/use-clippy`, `layout.json`'s `cargoFeatures`.
+- Two ways now give WEEP's own actions IntelliJ's chords in the `intellij`
+  preset (`keymap.rs`'s `INTELLIJ_OWN`, from the recent locations lane,
+  and `intellij-weep.json`, from the bookmarks lane); one should stay.
+- Tests: Show Passed and Show Ignored, export, gutter icons taking a
+  test's status; a test that is also a container (Go's subtests). Of
+  several projects of one build tool only the first keeps its choices.
+  Coverage runs one project. Problems: quick fixes on a row, a count on
+  the tab. Symbols: no button for the two switches, which last a session.
+  Bookmarks: mnemonics (both IDEs' grid popup has no Fleet form), lists.
+  TODO: the IDEs' other tabs and filters. Goto: no "more" row past five.
+  Recent locations: a deleted row stays in back and forward. A member
+  that both implements and is overridden shows one mark.
+- Not determined by the live pass: the bookmark chords (F11 reached the
+  IDEs as Alt+F11 under Xvfb), how far apart two recent places must be
+  (WEEP merges within 3 lines, an estimate), whether Project Errors keeps
+  a closed file, the Coverage view (not observed in either IDE).
+- macOS and Windows unseen.
 
 #### The packs (each M to XL)
 

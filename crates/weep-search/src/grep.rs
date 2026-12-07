@@ -98,6 +98,24 @@ impl Results {
     }
 }
 
+/// A file's text as the search reads it: none for a binary file (a NUL in
+/// the first 8 KB), one that is not UTF-8, or, unless `big` is on, one past
+/// [`BIG_FILE_BYTES`].
+pub(crate) fn read_text(path: &Path, big: bool) -> Option<String> {
+    if !big {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > BIG_FILE_BYTES {
+                return None;
+            }
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn glob_to_regex(glob: &str) -> Option<Regex> {
     let mut out = String::from("^");
     for c in glob.trim().chars() {
@@ -324,25 +342,10 @@ impl GrepQuery {
             }
             let text = match overrides.iter().find(|(p, _)| *p == path) {
                 Some((_, t)) => t.clone(),
-                None => {
-                    if !self.options.search_big_files {
-                        if let Ok(meta) = std::fs::metadata(&path) {
-                            if meta.len() > BIG_FILE_BYTES {
-                                continue;
-                            }
-                        }
-                    }
-                    let Ok(bytes) = std::fs::read(&path) else {
-                        continue;
-                    };
-                    if bytes.iter().take(8192).any(|b| *b == 0) {
-                        continue;
-                    }
-                    match String::from_utf8(bytes) {
-                        Ok(t) => t,
-                        Err(_) => continue,
-                    }
-                }
+                None => match read_text(&path, self.options.search_big_files) {
+                    Some(t) => t,
+                    None => continue,
+                },
             };
             let mut lines = self.search_text(&text);
             if lines.is_empty() {

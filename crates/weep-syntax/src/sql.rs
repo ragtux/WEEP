@@ -77,6 +77,7 @@ fn push(
         range: name.byte_range(),
         row: item.start_position().row,
         start: item.start_byte(),
+        end: item.end_byte(),
         depth,
         container: container.map(str::to_string),
     });
@@ -226,6 +227,7 @@ fn from_tokens(error: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
                     range: token.byte_range(),
                     row: create.start_position().row,
                     start: create.start_byte(),
+                    end: create.end_byte(),
                     depth: 0,
                     container: None,
                 });

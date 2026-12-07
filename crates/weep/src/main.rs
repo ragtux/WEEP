@@ -17,9 +17,12 @@ mod annotations; // M9: what other lanes hand the editor to draw
 mod assets;
 mod attach_popup; // M8: attach to process (agent E)
 mod banner; // M10: the banner.* bands (the history lane)
+mod bookmarks; // M12: the bookmark store
+mod bookmarks_tool; // M12: the Bookmarks tool
 mod breakpoints;
 mod breakpoints_tool;
 mod cargo_tool; // M9: the Cargo tool (the cargo lane)
+mod code_author; // M12: the author as code vision
 mod coverage; // M9: the Coverage tool (the cargo lane)
 mod data_grid; // the databases pack, step 6: the data grid
 mod database_store; // the databases pack: the workspace's connections, for the tool, the console and the grid
@@ -56,7 +59,10 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod popup;
+mod problem_store; // M12: every problem of the workspace (the Problems tool's store)
+mod problems_tool; // M12: the Problems tool
 mod query_output; // the databases pack: the Query Output tool (the console's log and results)
+mod recent_locations; // M12: the places the caret has been (the locations lane)
 mod resize_line; // Fleet's resize highlight in a hovered or dragged gap
 mod run_icons;
 mod run_popup;
@@ -72,10 +78,12 @@ mod snapshots_tool; // M10: the Snapshots tool (the history lane)
 mod snippets; // M10: the snippets `insert-snippet` lists
 mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
 mod start_page; // M10: Fleet's startup page (the start-forms lane)
+mod structure_tool; // M12: the Symbols in File tool
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
 mod tiling; // the split tree, the drop zones, the panels' halves (plain)
+mod todo_tool; // M12: the TODO tool
 mod tool_tab;
 mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
@@ -476,6 +484,7 @@ fn main() {
             cx.set_quit_mode(gpui::QuitMode::Explicit);
             start_page::init(cx);
             breakpoints::BreakpointStore::init(cx);
+            bookmarks::BookmarkStore::init(cx);
             debugger::Debugger::init(cx);
             // M9: the last coverage run's lines, for the gutter and the table.
             annotations::CoverageStore::init(cx);
@@ -493,6 +502,8 @@ fn main() {
             debug_tool::bind_keys(cx);
             // M8: the Run & Debug popup's Alt+Enter (batch 13).
             run_popup::bind_keys(cx);
+            // M12: Goto's run rows debug on Alt+Enter too.
+            goto::bind_keys(cx);
             let preset = cx
                 .global::<settings::AppSettings>()
                 .settings

@@ -14,16 +14,24 @@
 //!   `-C instrument-coverage` with `llvm-profdata` and `llvm-cov`), the tools
 //!   found, and lcov as per-line hits with per-file and total percentages.
 //!
+//! M12: what the tools draw is no longer cargo's shape. [`build`] is what
+//! the build tool's tool and the Coverage tool ask of any build tool (a
+//! tree of nodes with what each starts and its check boxes, a coverage
+//! run as per-line hits), [`project`] cargo's side of it, and
+//! [`BuildTool`] the row a build tool is found by.
+//!
 //! Every process goes through [`command::CargoCommand`] and, where the app
 //! must not wait, [`job::Job`] (a worker thread that answers through a
 //! channel and wakes its owner, as `weep-run`'s `Run` does).
 
+pub mod build;
 pub mod command;
 pub mod coverage;
 pub mod features;
 pub mod job;
 pub mod messages;
 pub mod metadata;
+pub mod project;
 
 pub use command::CargoCommand;
 pub use job::Job;
@@ -32,29 +40,22 @@ use std::path::Path;
 
 /// A build tool, by the name the language table gives it
 /// (`weep_lang::Language::build_tool`): what the build tool's tool, a run
-/// tab and the Coverage tool ask of one. The workspace it reads
-/// ([`metadata::Workspace`]: packages, their targets and features, the run
-/// of a target) is cargo's own shape until a second build tool says what
-/// of it is common.
+/// tab and the Coverage tool ask of one. What it reads is a
+/// [`build::Project`], the same shape for every build tool.
 #[derive(Clone, Copy, Debug)]
 pub struct BuildTool {
     /// The table's name for it.
     pub id: &'static str,
-    /// The workspace's packages from the manifests under a folder. Blocking.
-    pub load: fn(&Path) -> Result<metadata::Workspace, String>,
+    /// What the tool says and shows for it.
+    pub words: build::Words,
+    /// The project of the manifest in a folder. Blocking.
+    pub load: fn(&Path) -> build::Loaded,
     /// A build's arguments with the tool's machine-read messages asked
     /// for, where the arguments start a build and ask for no format of
     /// their own: a run tab reads the compiler's fixes from them.
     pub with_messages: fn(&[String]) -> Option<Vec<String>>,
-    /// What a coverage run passes on from a test configuration's
-    /// arguments; `None` when they run no tests.
-    pub coverage_args: fn(&[String]) -> Option<Vec<String>>,
-    /// A coverage run of everything: what the tool calls it, and its
-    /// arguments.
-    pub coverage_all: (&'static str, &'static [&'static str]),
-    /// Runs the tests under coverage in a workspace root, building in its
-    /// target directory. Blocking.
-    pub coverage: fn(&Path, &Path, &[String]) -> Result<coverage::Outcome, coverage::CoverageError>,
+    /// How it runs tests under coverage, when it can.
+    pub coverage: Option<build::Coverer>,
 }
 
 /// Every build tool WEEP knows.
@@ -71,23 +72,11 @@ pub fn build_tool(id: &str) -> Option<&'static BuildTool> {
 /// Rust's.
 pub const CARGO: BuildTool = BuildTool {
     id: "cargo",
-    load: metadata::load_blocking,
+    words: project::WORDS,
+    load: project::load,
     with_messages: messages::with_json_messages,
-    coverage_args: coverage::test_args,
-    coverage_all: ("cargo test --workspace", &["--workspace"]),
-    coverage: cover,
+    coverage: Some(project::COVERER),
 };
-
-/// [`BuildTool::coverage`]: by the route the machine's tools offer
-/// ([`coverage::detect`]), with the toolchain chosen for the root (M10).
-fn cover(
-    root: &Path,
-    target_directory: &Path,
-    args: &[String],
-) -> Result<coverage::Outcome, coverage::CoverageError> {
-    let tools = coverage::detect(&coverage::Lookup::for_dir(root));
-    coverage::run_blocking(&tools, root, target_directory, args)
-}
 
 #[cfg(test)]
 mod tests {
@@ -97,19 +86,32 @@ mod tests {
     fn a_build_tool_is_found_by_the_tables_name() {
         let cargo = build_tool("cargo").unwrap();
         assert_eq!(cargo.id, "cargo");
+        assert_eq!(cargo.words.name, "Cargo");
         assert!(build_tool("npm").is_none());
         let args =
             |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
         // A build asks for JSON messages; a line with its own format does not.
         assert!((cargo.with_messages)(&args(&["build"])).is_some());
-        assert_eq!(
-            (cargo.coverage_args)(&args(&["test", "-p", "x"])),
-            Some(args(&["-p", "x"]))
-        );
-        assert_eq!((cargo.coverage_args)(&args(&["run"])), None);
-        assert_eq!(cargo.coverage_all.0, "cargo test --workspace");
+        let coverage = cargo.coverage.unwrap();
+        assert_eq!(coverage.all.0, "cargo test --workspace");
         for t in build_tools() {
             assert_eq!(build_tool(t.id).map(|x| x.id), Some(t.id));
         }
+    }
+
+    /// The second user of the shape (`build::scripts`, tests only): a
+    /// build tool with no messages and no coverage is a row like cargo's.
+    #[test]
+    fn a_build_tool_without_coverage_is_a_row_too() {
+        let scripts = BuildTool {
+            id: "scripts",
+            words: build::scripts::WORDS,
+            load: build::scripts::load,
+            with_messages: |_| None,
+            coverage: None,
+        };
+        assert!(scripts.coverage.is_none());
+        assert!((scripts.load)(Path::new("/nonexistent")).is_err());
+        assert_eq!(scripts.words.units, "Projects");
     }
 }

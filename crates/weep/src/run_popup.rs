@@ -771,7 +771,7 @@ enum TuiLine {
 impl RunPopup {
     /// A configuration's one-cell mark: `$` a shell command, the Rust
     /// glyph for cargo, `▶` the rest.
-    fn tui_glyph(kind: &str, theme: &Theme) -> (&'static str, gpui::Hsla) {
+    pub(crate) fn tui_glyph(kind: &str, theme: &Theme) -> (&'static str, gpui::Hsla) {
         match kind {
             "command" | "shell" => ("$", theme.text_secondary),
             _ => match crate::pack::file_of_run_type(kind) {

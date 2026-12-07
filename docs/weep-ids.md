@@ -21,12 +21,12 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 
 | Id | Kind | Does |
 |---|---|---|
-| `weep/tests/jump-to-tool` | action | Shows the Tests tool. Fleet has no tests tool |
-| `weep/tests/rerun-failed` | action | Runs the last run's failed tests again. Fleet's `run/rerun*` ids rerun a whole configuration |
-| `weep/call-hierarchy` | action | The callers and callees of the function at the caret, in the Call Hierarchy tool. Fleet has none |
-| `weep/call-hierarchy/jump-to-tool` | action | Shows the Call Hierarchy tool |
+| `weep/tests/jump-to-tool` | action | Shows the Tests tool. Fleet has no tests tool. M12: answers (Goto's Actions, the keymap) only where the workspace holds a file of a language with a test runner |
+| `weep/tests/rerun-failed` | action | Runs the last run's failed tests again. Fleet's `run/rerun*` ids rerun a whole configuration. M12: gated as the one above |
+| `weep/call-hierarchy` | action | The callers and callees of the function at the caret, in the Hierarchy tool. Fleet has none |
+| `weep/call-hierarchy/jump-to-tool` | action | Shows the Hierarchy tool (M12: it holds the type hierarchy too; the id is M9's) |
+| `weep/type-hierarchy` | action | M12: the subtypes and supertypes of the type at the caret, in the Hierarchy tool, from any server with a type hierarchy. Fleet has none |
 | `weep/expand-macro` | action | The expansion of the macro call at the caret, in a popup. Fleet has none |
-| `weep/go-to-implementations` | action | The implementations of the item at the caret, as a gutter mark's click lists them. Fleet's inventory has no implementation id |
 | `weep/linter/run` | action | Runs the linter (rust-analyzer's check) now |
 | `weep/linter/cancel` | action | Stops the check that is running |
 | `weep/linter/use-check` | action | Sets Fleet's `rust-analyzer.check.command` to `check` |
@@ -46,10 +46,11 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans |
 | `weep.editor.showGutterMarks` | setting, bool, default `true` | The gutter's marks on implemented, implementing and recursive items |
 | `weep.coverage.showInGutter` | setting, bool, default `true` | The last coverage run's stripes in the gutter |
-| `weep.tests.runner` | setting, `"cargo"` or `"nextest"`, default `"cargo"` | What runs a test configuration for the Tests tool |
+| `weep.tests.runner` | setting, a string, default `"cargo"` | What runs a test configuration for the Tests tool. M12: each test runner names the values it takes and passes over the others'; libtest's are `"cargo"` and `"nextest"` |
 | `weep.debugger.skipStdlibInStepping` | setting, bool, default `false` | A step into std, core or alloc carries on out of it. Fleet has no step filter |
 | `weep.debugger.skipDependenciesInStepping` | setting, bool, default `false` | The same for the crates `Cargo.lock` takes from a registry or git |
 | `weep/insert-live-template` | action, no chord (M10) | A list of the file's snippets in the Goto frame, filtered as you type; Enter inserts one at every caret with a session. The IDEs' Insert Live Template; Fleet has no snippet list (its `insert-snippet` expands the prefix at the caret) |
+| `weep/goto/git` | action, no chord (M12) | Goto's titled list "Branches and Commits": the local and remote branches, then the newest commits of HEAD (5000 read), a branch by name, a commit by a hash prefix; Enter shows the branch's log or the commit in the History tool (never a checkout). Only in a git repository. Fleet's Goto has no Git rows; the IDEs' Search Everywhere does |
 | `snippets/` in WEEP's config folder | file location (M10) | The user's snippets in Fleet's `snippets.json` format: `<language>.json`, and `*.code-snippets` files with a `scope`. Fleet has no user snippet file at all (the forms probe, `docs/fleet-probe.md` "Snippets") |
 
 Fleet's own ids M9 uses: the action `run/test/show-comparison-failure` (the assert diff), the
@@ -57,7 +58,22 @@ settings `rust-analyzer.check.command` and `rust-analyzer.cargo.features`. `sele
 and the `toolchains` key are Fleet's too; M10 built them for Rust (`weep-toolchain`,
 `docs/fleet-probe.md`, "M10: toolchains"), with no chord, as in Fleet's keymaps.
 
-The seven tool names (Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly, Parallel
+M9's `weep/go-to-implementations` is gone (M12): Fleet has the id, `go-to-sub`
+(`actions.txt`; Cmd+Alt+B, Alt+Shift+B in its keymap), and `go-to-super` for the other
+direction (in six of its preset keymaps, with no chord in its own), and WEEP now binds both.
+
+M12 made the build tool's tool, Coverage, manifest help and the checker's status item common
+and added no id. Ids that now name cargo or a Rust command for something common, kept as they
+are until the owner decides: `weep/cargo/jump-to-tool` and `weep/cargo/refresh` (the build
+tool's tool, any build tool's), `weep.cargo.registryLookups` (cargo's registry alone; each
+manifest help names its own key, `weep_crates::Help::lookups_key`), `weep/linter/use-check` and
+`weep/linter/use-clippy` (the commands of rust-analyzer's check; a checker lists the actions
+that choose its commands), and `layout.json`'s `cargoFeatures` (a build tool's choices).
+`weep/cargo/*` and `weep/coverage/*` answer, in Goto and from the keymap, only where a language
+present has a build tool (for coverage, one that measures it), `weep/linter/*` only where one
+has a checker.
+
+The seven tool names (Tests, Hierarchy, which was Call Hierarchy until M12, Cargo, Coverage, Memory, Disassembly, Parallel
 Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
 
 ## The language seam (M11) and the web languages' servers
@@ -130,3 +146,68 @@ connection in WEEP's config folder alone does not make them show. No chord unles
 | `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
 | `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
 
+
+## The common tools (M12)
+
+Built once, with no language's name in them (`docs/roadmap.md`, M12). `weep/goto/git`,
+`weep/type-hierarchy` and Fleet's `go-to-sub` and `go-to-super` are in the tables above, beside
+the ids they stand next to.
+
+### Symbols (Fleet's tool: `jump-to-symbols-tree-tool`, `new-symbols-tree-tool`)
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/symbols-tree/sort-alphabetically` | action | Shows the Symbols tool's siblings by name, or back in source order (off at first, as the IDEs' Structure "Sort Alphabetically"). Fleet's tool has no sorting |
+| `weep/symbols-tree/follow-caret` | action | Whether the Symbols tool selects the node under the caret as it moves (on at first, as Fleet's tool does; the IDEs' "Always Select Opened Element", off there) |
+
+### Problems
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/problems/jump-to-tool` | action | Shows the Problems tool (the bottom panel): every problem the running servers, the open files' checks and the last build report in the workspace, by file. Fleet has the per-file problems widget alone (`editor/go-to-next-problem`, `editor/close-problems-view`) and no id for a workspace list |
+
+
+### TODO
+
+Fleet 1.48 has no TODO tool, action or setting (`tools/fleet-probe/out/`: none of
+`actions.txt`, `settings.txt`, `documentation.yaml.md` names one; its theme has the
+`comment.todo` text attribute, which WEEP paints), so these are WEEP's own.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/todo/jump-to-tool` | action, no chord | Shows the TODO tool (the bottom panel): every TODO and FIXME in the comments of the workspace's files |
+| `weep/todo/refresh` | action, no chord | Shows it and scans the workspace again (its refresh button) |
+| `weep.todo.patterns` | setting, a list of regexes, default `["\\btodo\\b.*", "\\bfixme\\b.*"]` (both IDEs' defaults) | What the TODO tool lists and the editor paints with `comment.todo`; each matched without regard to case unless it says `(?-i)`, within comments only. An empty list finds nothing. The IDEs keep theirs in a settings page (Editor > TODO); Fleet has no key |
+
+
+### Recent locations
+
+Fleet 1.48 has no recent-locations list, id or key (its inventory has `goto/recent-file` and
+`back`/`forward` only), so these are WEEP's own. No language, no server.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/recent-locations` | action, no chord in Fleet's keymap; `ctrl-shift-e` (`cmd-shift-e`) in the `intellij` preset, where that preset moves Fleet's `editor/go-to-previous-problem` to `shift-f2` | The places the caret has recently been, newest first, as a titled list in the Goto frame: each a row (the file, its folder, the enclosing symbol, how long ago) over its five lines of code, the preview under the list. With the list open, the action again switches between all places and the changed ones. The IDEs' Recent Locations |
+| `weep/recent-changed-locations` | action, no chord | The same list showing only the places where the text was changed (the IDEs' "edited only") |
+| `recentLocations` in `layout.json` | key | The workspace's places, newest first: `{ "path": relative to the root, "line": 0-based, "changed": bool, "at": seconds since the epoch }`, at most 25, written with the layout |
+
+
+### Bookmarks
+
+Fleet 1.48 has no bookmarks (no action id, key or icon in its inventory), so these are
+WEEP's own. No chord in Fleet's keymap (its F11 and Shift+F11 step into and out); the
+`intellij` preset gives IntelliJ's defaults where Fleet's `intellij.json` leaves them free
+(`crates/weep/assets/keymap/intellij-weep.json`).
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/toggle-bookmark` | action, `f11` (macOS `f3`) in the `intellij` preset | Adds a bookmark on each caret's line, or removes the one there |
+| `weep/next-bookmark`, `weep/previous-bookmark` | actions, no chord (as in IntelliJ) | The next or previous bookmark from the caret, in line order within the file, wrapping (both IDEs, the live pass) |
+| `weep/bookmarks/jump-to-tool` | action, `shift-f11` (macOS `cmd-f3`) in the `intellij` preset | Shows the Bookmarks tool (the left panel) |
+| `bookmarks` in `layout.json` | key | A workspace's bookmarks: `{ "path": relative, "line": 0-based, "description"?: text }` |
+
+### The code author
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.editor.showCodeAuthor` | setting, bool, default `false` | The author of most of a declaration's lines, from git's blame, as a code vision entry over it (`Ada Quill +1`; `code_author.rs`). Fleet 1.48 has only `editor.showCodeVision` and names no author in its rows, so the key is WEEP's own and off by default; it shows only while `editor.showCodeVision` is on too. A click on the entry is Fleet's `git/toggle-blame` |

@@ -23,6 +23,48 @@ pub(crate) struct Harness {
     seen: usize,
 }
 
+/// The candidates for the gutter's marks of `text`, as the app makes them
+/// from the syntax tree's declarations (`workspace/smart/marks.rs`): each
+/// with the name of the type holding it, where there is one, and how the
+/// grammar's language finds what a member implements.
+pub(crate) fn targets_of(
+    language: weep_syntax::Language,
+    text: &str,
+    enc: Encoding,
+) -> (
+    Vec<(crate::impls::Target, Option<lsp_types::Range>)>,
+    Option<weep_syntax::relations::SuperVia>,
+) {
+    use weep_syntax::relations::Role;
+    let tree = weep_syntax::SyntaxTree::parse(language, text).unwrap();
+    let index = crate::edits::LineIndex::new(text);
+    let range = |bytes: &std::ops::Range<usize>| {
+        let chars = |b: usize| text[..b].chars().count();
+        lsp_types::Range::new(
+            index.position(chars(bytes.start), enc),
+            index.position(chars(bytes.end), enc),
+        )
+    };
+    let targets = tree
+        .declarations(text)
+        .into_iter()
+        .map(|d| {
+            let target = crate::impls::Target {
+                subject: match d.role {
+                    Role::Type => crate::impls::Subject::Type,
+                    Role::Member => crate::impls::Subject::Member,
+                    Role::Inheriting => crate::impls::Subject::Inheriting,
+                },
+                selection: range(&d.name_range),
+                name: d.name,
+                concrete: d.concrete,
+            };
+            (target, d.container.as_ref().map(range))
+        })
+        .collect();
+    (targets, weep_syntax::relations::super_via(language))
+}
+
 impl Harness {
     fn start(root: &Path, config: Value) -> Option<Harness> {
         let command = crate::servers::rust_analyzer()?;
@@ -349,8 +391,14 @@ fn m9_requests_against_rust_analyzer() {
         ));
     assert!(hierarchy::items(&h.response(id, 30).unwrap()).is_empty());
 
-    // The outline and the implementation marks.
-    use crate::impls::{self, Ask, MarkKind, Subject};
+    // rust-analyzer has no type hierarchy: it is never asked for one.
+    assert!(!h.client.provides(hierarchy::TypeHierarchyPrepare::METHOD));
+    assert!(h.client.provides(impls::GotoImplementation::METHOD));
+    assert!(h.client.provides(impls::GotoDeclaration::METHOD));
+
+    // The implementation marks, at the declarations the syntax tree
+    // names; the outline is only the recursion mark's.
+    use crate::impls::{self, MarkKind, Subject};
     let outline = h.ask::<impls::DocumentSymbolRequest>(
         30,
         || DocumentSymbolParams {
@@ -362,32 +410,33 @@ fn m9_requests_against_rust_analyzer() {
     );
     let symbols = impls::symbols(&outline);
     assert!(!symbols.is_empty(), "a nested outline: {outline}");
-    let targets = impls::targets(&symbols);
+    let (targets, via) = targets_of(weep_syntax::Language::Rust, text, enc);
+    assert_eq!(via, Some(weep_syntax::relations::SuperVia::Declaration));
     let seen: Vec<(Subject, &str)> = targets
         .iter()
-        .map(|t| (t.subject, t.name.as_str()))
+        .map(|(t, _)| (t.subject, t.name.as_str()))
         .collect();
     assert_eq!(
         seen,
         [
-            (Subject::Trait, "Shape"),
-            (Subject::TraitItem, "area"),
-            (Subject::TraitItem, "name"),
+            (Subject::Type, "Shape"),
+            (Subject::Member, "area"),
+            (Subject::Member, "name"),
             (Subject::Type, "Square"),
-            (Subject::ImplItem, "area"),
+            (Subject::Inheriting, "area"),
         ]
     );
     let mut marks = Vec::new();
-    for t in &targets {
-        let answer = match t.ask() {
-            Ask::Implementation => {
+    for (t, _) in &targets {
+        let answer = match t.subject {
+            Subject::Inheriting => {
+                let id = h.client.request::<impls::GotoDeclaration>(t.params(&uri));
+                h.response(id, 30).unwrap()
+            }
+            _ => {
                 let id = h
                     .client
                     .request::<impls::GotoImplementation>(t.params(&uri));
-                h.response(id, 30).unwrap()
-            }
-            Ask::Declaration => {
-                let id = h.client.request::<impls::GotoDeclaration>(t.params(&uri));
                 h.response(id, 30).unwrap()
             }
         };

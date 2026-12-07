@@ -185,9 +185,9 @@ fn cargo(root: &Path, args: &[&str]) -> Command {
 }
 
 /// Runs `plan` into `tree` as the app would; the events and the exit code.
-fn run(plan: &TestPlan, tree: &mut TestTree) -> (Vec<TestEvent>, Option<i32>) {
-    let mut parser = plan.parser();
-    let mut process = Run::spawn(&plan.command, || {}).unwrap();
+fn run(plan: &dyn Plan, tree: &mut TestTree) -> (Vec<TestEvent>, Option<i32>) {
+    let mut parser = plan.reader();
+    let mut process = Run::spawn(plan.command(), || {}).unwrap();
     let mut events = Vec::new();
     let mut code = None;
     let started = Instant::now();
@@ -241,7 +241,14 @@ fn test<'a>(tree: &'a TestTree, package: &str, full_name: &str) -> (NodeId, &'a 
         .find(|(id, node)| {
             // rustdoc names a doctest by its file, with the platform's separator.
             node.test.as_ref().unwrap().full_name.replace('\\', "/") == full_name
-                && tree.binary_of(*id).unwrap().info.package.as_deref() == Some(package)
+                && tree
+                    .suite_of(*id)
+                    .unwrap()
+                    .info
+                    .above
+                    .first()
+                    .map(String::as_str)
+                    == Some(package)
         })
         .unwrap_or_else(|| panic!("no test {full_name}: {:#?}", rows(tree)))
 }
@@ -266,6 +273,11 @@ fn finished(events: &[TestEvent]) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// The tree's failed tests as cargo's plan takes them.
+fn failed_of(tree: &TestTree) -> Vec<FailedTest> {
+    tree.failed().iter().map(FailedTest::of).collect()
 }
 
 /// What both formats must show of the workspace's first run.
@@ -311,7 +323,7 @@ fn check_first_run(tree: &TestTree, root: &Path) {
     );
     assert_eq!(tree.build_ok(), Some(true));
     assert!(!tree.is_running());
-    assert!(!tree.json_refused());
+    assert!(!tree.unreadable());
     let lib = root.join("a/src/lib.rs");
 
     // A passed test's output is kept, stdout and stderr as captured.
@@ -415,7 +427,7 @@ fn check_first_run(tree: &TestTree, root: &Path) {
     // A doctest: its values, and its place in the file.
     let sep = std::path::MAIN_SEPARATOR;
     let (id, node) = test(tree, "fx-a", "a/src/lib.rs - add (line 13)");
-    assert_eq!(tree.binary_of(id).unwrap().info.kind, BinaryKind::Doc);
+    assert_eq!(tree.suite_of(id).unwrap().info.kind, "doc");
     assert_eq!(
         node.test.as_ref().unwrap().location,
         Location::parse(&format!("a{sep}src{sep}lib.rs:13:1"))
@@ -429,18 +441,14 @@ fn check_first_run(tree: &TestTree, root: &Path) {
 
     // The binaries know their packages' directories.
     let (id, _) = test(tree, "fx-b", "tests::b_ok");
-    let binary = &tree.binary_of(id).unwrap().info;
+    let binary = &tree.suite_of(id).unwrap().info;
     assert_eq!(
-        (
-            binary.name.as_str(),
-            binary.kind,
-            binary.manifest_dir.clone()
-        ),
-        ("fx_b", BinaryKind::Lib, Some(root.join("b")))
+        (binary.name.as_str(), binary.kind, binary.dir.clone()),
+        ("fx_b", "lib", Some(root.join("b")))
     );
 
     // What a rerun of the failed tests is given.
-    let failed = tree.failed();
+    let failed: Vec<FailedTest> = tree.failed().iter().map(FailedTest::of).collect();
     assert_eq!(failed.len(), 9);
     assert!(failed.contains(&FailedTest {
         package: Some("fx-a".into()),
@@ -469,7 +477,7 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     assert!(is_test(&source));
     let plan = TestPlan::new(&source, &setup(&root, &source)).unwrap();
     assert_eq!(plan.reporting, Reporting::Json);
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let (events, code) = run(&plan, &mut tree);
     tree.finish_run(true);
@@ -490,7 +498,7 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     for binary in tree.children(package) {
         assert!(tree
             .node(*binary)
-            .binary
+            .suite
             .as_ref()
             .unwrap()
             .suite_time
@@ -506,10 +514,6 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     let err = text(&events, Stream::Stderr);
     assert!(err.contains("Running unittests src/lib.rs"), "{err}");
     assert!(err.contains("Doc-tests fx_a"), "{err}");
-    // The executables are the build's.
-    let (id, _) = test(&tree, "fx-a", "integ_ok");
-    let executable = tree.binary_of(id).unwrap().info.executable.clone().unwrap();
-    assert!(executable.is_file(), "{executable:?}");
 
     // One test is mended and one is deleted; then the failed ones rerun.
     let ids: Vec<(NodeId, String)> = tree.tests().iter().map(|id| (*id, tree.key(*id))).collect();
@@ -525,7 +529,7 @@ fn a_workspace_reports_through_the_helper_and_reruns_its_failed_tests() {
     assert_ne!(mended, LIB_A);
     assert!(!mended.contains("plain_panic"));
     std::fs::write(root.join("a/src/lib.rs"), &mended).unwrap();
-    let again = plan.rerun_failed(&tree.failed()).unwrap();
+    let again = plan.rerun_failed(&failed_of(&tree)).unwrap();
     assert_eq!(
         again.source.args[..4],
         ["test", "-p", "fx-a", "--"].map(String::from)
@@ -590,7 +594,7 @@ fn the_same_workspace_reports_as_text_without_a_helper() {
     let source = cargo(&root, &["test", "--workspace"]);
     let plan = TestPlan::new(&source, &Setup::default()).unwrap();
     assert_eq!(plan.reporting, Reporting::Human);
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let (events, code) = run(&plan, &mut tree);
     tree.finish_run(true);
@@ -607,7 +611,7 @@ fn the_same_workspace_reports_as_text_without_a_helper() {
     // The text has no time for a test, only for a binary.
     let (id, node) = test(&tree, "fx-a", "tests::passes");
     assert_eq!(node.duration, None);
-    assert!(tree.binary_of(id).unwrap().suite_time.is_some());
+    assert!(tree.suite_of(id).unwrap().suite_time.is_some());
 
     // A run from the gutter, as rust-analyzer words it, into the same
     // tree: one test, the others as they were.
@@ -654,7 +658,7 @@ fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
     let plan = TestPlan::new(&source, &setup).unwrap();
 
     // The listing, then the run, as one run of the tree.
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let list = plan.list().unwrap();
     let (events, code) = run(&list, &mut tree);
@@ -697,19 +701,19 @@ fn a_listing_names_the_tests_and_a_refused_run_falls_back() {
     };
     let source = cargo(&root, &["test", "-p", "fx-b", "--lib"]);
     let plan = TestPlan::new(&source, &elsewhere).unwrap();
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let (_, code) = run(&plan, &mut tree);
     tree.finish_run(true);
     assert_eq!(code, Some(101));
-    assert!(tree.json_refused());
+    assert!(tree.unreadable());
     assert_eq!(tree.counts().total(), 0);
     let plan = plan.human();
     tree.begin_run(Rerun::All);
     let (events, code) = run(&plan, &mut tree);
     tree.finish_run(true);
     assert_eq!(code, Some(0), "{}", text(&events, Stream::Stderr));
-    assert!(!tree.json_refused());
+    assert!(!tree.unreadable());
     assert_eq!(
         rows(&tree),
         [
@@ -733,7 +737,7 @@ fn a_build_that_fails_runs_nothing_and_says_why() {
     )
     .unwrap();
     let plan = TestPlan::new(&cargo(&root, &["test"]), &Setup::default()).unwrap();
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let (events, code) = run(&plan, &mut tree);
     tree.finish_run(true);
@@ -761,7 +765,7 @@ fn nextest_reports_and_reruns_where_it_is_installed() {
     let root = real(dir.path());
     let source = cargo(&root, &["nextest", "run", "--workspace"]);
     let plan = TestPlan::new(&source, &Setup::default()).unwrap();
-    let mut tree = TestTree::new();
+    let mut tree = TestTree::new(command::DIALECT);
     tree.begin_run(Rerun::All);
     let (events, code) = run(&plan, &mut tree);
     tree.finish_run(true);
@@ -776,14 +780,14 @@ fn nextest_reports_and_reruns_where_it_is_installed() {
     assert_eq!(rows(&tree), expected);
     let (id, node) = test(&tree, "fx-a", "tests::fails_eq");
     assert!(node.duration.is_some());
-    assert_eq!(tree.binary_of(id).unwrap().info.kind, BinaryKind::Lib);
+    assert_eq!(tree.suite_of(id).unwrap().info.kind, "lib");
     let comparison = tree.failure(id).unwrap().comparison.unwrap();
     assert_eq!(
         (comparison.left.as_str(), comparison.right.as_str()),
         ("3", "4")
     );
 
-    let again = plan.rerun_failed(&tree.failed()).unwrap();
+    let again = plan.rerun_failed(&failed_of(&tree)).unwrap();
     tree.begin_run(Rerun::Failed);
     let (events, code) = run(&again, &mut tree);
     tree.finish_run(true);

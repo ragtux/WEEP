@@ -1,7 +1,11 @@
-//! The tests of a run configuration as a tree: package, test binary,
-//! module path, test. Each test has a state, a duration, its output; each
-//! node above counts its tests by state. Events ([`TestEvent`]) change it
-//! one at a time.
+//! The tests of a run configuration as a tree, whatever runner ran them
+//! (M12): the rows a runner groups its suites by ([`NodeKind::Above`];
+//! libtest: the package), the suite ([`NodeKind::Suite`]; libtest: the
+//! test binary), the groups a test's name gives ([`NodeKind::Group`];
+//! libtest: the module path), the test. Each test has a state, a
+//! duration, its output; each node above counts its tests by state. Events
+//! ([`TestEvent`]) change it one at a time; how a name splits into rows
+//! and why a failed test failed is the runner's [`Dialect`] to say.
 //!
 //! A node keeps its [`NodeId`] for as long as the tree lives, through any
 //! number of runs: a rerun finds its tests by their names, and one that is
@@ -10,11 +14,12 @@
 //! same that outlives the tree.
 //!
 //! A run goes [`TestTree::begin_run`], [`TestTree::apply`] per event,
-//! [`TestTree::finish_run`]. A listing (`--list`) and the run after it may
+//! [`TestTree::finish_run`]. A listing and the run after it may
 //! be one run for the tree: the listed tests wait as queued.
 
-use super::event::{Binary, BinaryKind, Outcome, TestEvent};
-use super::failure::{self, Failure, Location};
+use super::event::{Outcome, Suite, TestEvent};
+use super::failure::{Failure, Location};
+use super::runner::{Dialect, TestId};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,7 +38,7 @@ pub enum State {
     Failed,
     Ignored,
     /// The run ended before the test did, or before it started: the
-    /// process was stopped, its binary crashed, or the build failed.
+    /// process was stopped, its suite crashed, or the build failed.
     Stopped,
 }
 
@@ -91,13 +96,16 @@ impl Counts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Root,
-    Package,
-    Binary(BinaryKind),
-    Module,
+    /// A row the runner groups its suites by ([`Suite::above`]).
+    Above,
+    Suite,
+    /// A row between a suite and its tests, from a test's name
+    /// ([`super::TestPath::groups`]).
+    Group,
     Test,
 }
 
-/// A `#[bench]` result: nanoseconds per iteration.
+/// A benchmark's result, in the unit of the runner's [`Dialect`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BenchResult {
     pub median: f64,
@@ -108,33 +116,36 @@ pub struct BenchResult {
 /// What a test node holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TestData {
-    /// libtest's name, which filters take: `tests::nested::inner`,
-    /// `a/src/lib.rs - add (line 7)`.
+    /// The runner's name for it, which its events carry and its filters
+    /// take (libtest: `tests::nested::inner`, `a/src/lib.rs - add (line 7)`).
     pub full_name: String,
-    /// The captured output (stdout and stderr together, as libtest
-    /// captures them). While the test runs again this is still the last
+    /// The captured output (stdout and stderr together, where the runner
+    /// captures them so). While the test runs again this is still the last
     /// run's.
     pub output: String,
-    /// The `#[ignore]` reason, or libtest's note on the result.
+    /// Why it was ignored, or the runner's note on the result.
     pub message: Option<String>,
-    /// Where the test is: from a listing its name's place, for a doctest
-    /// its file and the line its name gives.
+    /// Where the test is: from a listing its name's place, else what its
+    /// name says ([`super::TestPath::location`]).
     pub location: Option<Location>,
     pub bench: Option<BenchResult>,
-    /// Running past libtest's 60 seconds.
+    /// Running longer than the runner thinks right ([`TestEvent::Timeout`]).
     pub slow: bool,
     /// Reset for this run and not heard of since.
     stale: bool,
+    /// The output is this run's: a runner may send it while the test
+    /// runs ([`TestEvent::Output`]), before the result.
+    fresh: bool,
     /// The result it had when this run started it.
     prior: Option<State>,
 }
 
-/// What a binary node holds.
+/// What a suite's node holds.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BinaryData {
-    pub info: Binary,
-    /// libtest's own time for the whole binary, which runs tests side by
-    /// side; `None` until it finished in this run.
+pub struct SuiteData {
+    pub info: Suite,
+    /// The runner's own time for the whole suite, which may run tests
+    /// side by side; `None` until it finished in this run.
     pub suite_time: Option<Duration>,
     /// Introduced in this run.
     announced: bool,
@@ -142,19 +153,18 @@ pub struct BinaryData {
     ran: bool,
     /// Its suite came to its end in this run.
     finished: bool,
-    /// It named all its tests in this run (`--list`).
+    /// It named all its tests in this run (a listing).
     listed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub kind: NodeKind,
-    /// What a row shows: the package, the binary (`fx_a`, `integ`,
-    /// `fx_a (doc-tests)`), a module, the test's own name.
+    /// What a row shows: a suite's label, a group's name, the test's own.
     pub name: String,
     pub parent: Option<NodeId>,
-    /// Modules before tests, each by name (a number in a name by its
-    /// value); packages and binaries in the order they first ran.
+    /// Groups before tests, each by name (a number in a name by its
+    /// value); suites and the rows above them in the order they first ran.
     pub children: Vec<NodeId>,
     /// A test's own state; above a test, what its counts say.
     pub state: State,
@@ -163,7 +173,7 @@ pub struct Node {
     /// A test's own time.
     pub duration: Option<Duration>,
     pub test: Option<TestData>,
-    pub binary: Option<BinaryData>,
+    pub suite: Option<SuiteData>,
     /// Gone from the tree; its id waits for the name to come back.
     removed: bool,
 }
@@ -181,53 +191,20 @@ pub enum Rerun {
     Partial,
 }
 
-/// A failed test, as [`super::TestPlan::rerun_failed`] takes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FailedTest {
-    pub package: Option<String>,
-    pub binary: String,
-    pub kind: BinaryKind,
-    /// libtest's name.
-    pub name: String,
-}
-
 #[derive(Debug)]
 pub struct TestTree {
     nodes: Vec<Node>,
-    /// Packages, binaries and modules by parent, kind and name.
+    /// How the runner's tests read.
+    dialect: Dialect,
+    /// Every row above a test by parent, kind and name.
     groups: HashMap<(NodeId, NodeKind, String), NodeId>,
-    /// Tests by binary and libtest's name.
+    /// Tests by suite and the runner's name.
     tests: HashMap<(NodeId, String), NodeId>,
-    /// The parser's binary numbers in this run.
-    binaries: HashMap<usize, NodeId>,
+    /// The reader's suite numbers in this run.
+    suites: HashMap<usize, NodeId>,
     running: bool,
     build_ok: Option<bool>,
-    json_refused: bool,
-}
-
-impl Default for TestTree {
-    fn default() -> Self {
-        TestTree::new()
-    }
-}
-
-/// A doctest's name in parts: `a/src/lib.rs - module::add (line 7)`.
-struct DocName<'a> {
-    file: &'a str,
-    /// `module::add`; empty for the crate's own documentation.
-    item: &'a str,
-    line: u32,
-}
-
-fn doc_name(name: &str) -> Option<DocName<'_>> {
-    let (file, rest) = name.split_once(" - ")?;
-    let rest = rest.strip_suffix(')')?;
-    let (item, line) = rest.rsplit_once("(line ")?;
-    Some(DocName {
-        file,
-        item: item.trim_end(),
-        line: line.parse().ok()?,
-    })
+    unreadable: bool,
 }
 
 /// Names in order, a run of digits as its number: `add (line 9)` before
@@ -262,14 +239,12 @@ fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// The file a doctest stands in, for a rerun's filter.
-pub(super) fn doc_file(name: &str) -> Option<&str> {
-    doc_name(name).map(|d| d.file)
-}
-
 impl TestTree {
-    pub fn new() -> TestTree {
+    /// An empty tree for the tests of a runner whose names read as
+    /// `dialect` says ([`super::Plan::dialect`]).
+    pub fn new(dialect: Dialect) -> TestTree {
         TestTree {
+            dialect,
             nodes: vec![Node {
                 kind: NodeKind::Root,
                 name: String::new(),
@@ -279,16 +254,21 @@ impl TestTree {
                 counts: Counts::default(),
                 duration: None,
                 test: None,
-                binary: None,
+                suite: None,
                 removed: false,
             }],
             groups: HashMap::new(),
             tests: HashMap::new(),
-            binaries: HashMap::new(),
+            suites: HashMap::new(),
             running: false,
             build_ok: None,
-            json_refused: false,
+            unreadable: false,
         }
+    }
+
+    /// How the runner's tests read.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
     }
 
     pub fn root(&self) -> NodeId {
@@ -317,15 +297,16 @@ impl TestTree {
         self.running
     }
 
-    /// Whether the run's build succeeded; `None` before cargo said.
+    /// Whether the run's build succeeded; `None` before the runner said
+    /// (one without a build may never).
     pub fn build_ok(&self) -> Option<bool> {
         self.build_ok
     }
 
-    /// A test binary of this run refused the JSON flags
-    /// ([`TestEvent::JsonRefused`]): run it in the text format instead.
-    pub fn json_refused(&self) -> bool {
-        self.json_refused
+    /// This run's results could not be read ([`TestEvent::Unreadable`]):
+    /// its plan may know another form ([`super::Plan::fallback`]).
+    pub fn unreadable(&self) -> bool {
+        self.unreadable
     }
 
     /// Every test in the tree, in row order.
@@ -342,14 +323,14 @@ impl TestTree {
         out
     }
 
-    /// The node's time: a test's own, a binary's as libtest measured it,
-    /// else the sum below.
+    /// The node's time: a test's own, a suite's as the runner measured
+    /// it, else the sum below.
     pub fn duration(&self, id: NodeId) -> Option<Duration> {
         let node = self.node(id);
         if node.kind == NodeKind::Test {
             return node.duration;
         }
-        if let Some(time) = node.binary.as_ref().and_then(|b| b.suite_time) {
+        if let Some(time) = node.suite.as_ref().and_then(|b| b.suite_time) {
             return Some(time);
         }
         node.children
@@ -358,13 +339,13 @@ impl TestTree {
             .reduce(|a, b| a + b)
     }
 
-    /// The binary a node belongs to.
-    pub fn binary_of(&self, id: NodeId) -> Option<&BinaryData> {
+    /// The suite a node belongs to.
+    pub fn suite_of(&self, id: NodeId) -> Option<&SuiteData> {
         let mut at = Some(id);
         while let Some(id) = at {
             let node = self.node(id);
-            if node.binary.is_some() {
-                return node.binary.as_ref();
+            if node.suite.is_some() {
+                return node.suite.as_ref();
             }
             at = node.parent;
         }
@@ -380,14 +361,12 @@ impl TestTree {
             let node = self.node(id);
             let part = match node.kind {
                 NodeKind::Root => break,
-                NodeKind::Package => format!("p:{}", node.name),
-                NodeKind::Binary(kind) => format!(
-                    "b:{kind:?}:{}",
-                    node.binary
-                        .as_ref()
-                        .map_or(node.name.as_str(), |b| b.info.name.as_str())
-                ),
-                NodeKind::Module => format!("m:{}", node.name),
+                NodeKind::Above => format!("a:{}", node.name),
+                NodeKind::Suite => match &node.suite {
+                    Some(suite) => format!("s:{}:{}", suite.info.kind, suite.info.name),
+                    None => format!("s::{}", node.name),
+                },
+                NodeKind::Group => format!("g:{}", node.name),
                 NodeKind::Test => format!(
                     "t:{}",
                     node.test
@@ -409,21 +388,21 @@ impl TestTree {
             .find(|id| !self.node(*id).removed && *id != self.root() && self.key(*id) == key)
     }
 
-    /// Why a failed test failed: the panic's place and message, the two
-    /// sides of an assertion.
+    /// Why a failed test failed, as the runner's [`Dialect`] reads its
+    /// output: the place and message, the two sides of a comparison.
     pub fn failure(&self, id: NodeId) -> Option<Failure> {
         let node = self.node(id);
         let test = node.test.as_ref()?;
         if node.state != State::Failed {
             return None;
         }
-        failure::failure(&test.output, test.message.as_deref())
+        (self.dialect.failure)(&test.output, test.message.as_deref())
     }
 
     /// The file and 1-based line and column to open for a test: where it
     /// failed when it did and the file is at hand, else where it stands.
     pub fn jump(&self, id: NodeId) -> Option<(PathBuf, u32, u32)> {
-        let dir = self.binary_of(id)?.info.manifest_dir.clone()?;
+        let dir = self.suite_of(id)?.info.dir.clone()?;
         let failed = self.failure(id).and_then(|f| f.location);
         let stands = self.node(id).test.as_ref()?.location.clone();
         failed
@@ -432,20 +411,21 @@ impl TestTree {
             .find_map(|l| Some((l.resolve(&dir)?, l.line, l.column)))
     }
 
-    /// The failed tests, for [`super::TestPlan::rerun_failed`].
-    pub fn failed(&self) -> Vec<FailedTest> {
+    /// A test as a plan takes it ([`super::Plan::rerun_failed`],
+    /// [`super::Runner::debug_one`]); `None` for a node that is no test.
+    pub fn test_id(&self, id: NodeId) -> Option<TestId> {
+        Some(TestId {
+            suite: self.suite_of(id)?.info.clone(),
+            name: self.node(id).test.as_ref()?.full_name.clone(),
+        })
+    }
+
+    /// The failed tests, for [`super::Plan::rerun_failed`].
+    pub fn failed(&self) -> Vec<TestId> {
         self.tests()
             .into_iter()
             .filter(|id| self.node(*id).state == State::Failed)
-            .filter_map(|id| {
-                let binary = &self.binary_of(id)?.info;
-                Some(FailedTest {
-                    package: binary.package.clone(),
-                    binary: binary.name.clone(),
-                    kind: binary.kind,
-                    name: self.node(id).test.as_ref()?.full_name.clone(),
-                })
-            })
+            .filter_map(|id| self.test_id(id))
             .collect()
     }
 
@@ -453,17 +433,20 @@ impl TestTree {
     pub fn begin_run(&mut self, rerun: Rerun) {
         self.running = true;
         self.build_ok = None;
-        self.json_refused = false;
-        self.binaries.clear();
+        self.unreadable = false;
+        self.suites.clear();
         for node in &mut self.nodes {
-            if let Some(binary) = &mut node.binary {
-                binary.announced = false;
-                binary.ran = false;
-                binary.finished = false;
-                binary.listed = false;
+            if let Some(suite) = &mut node.suite {
+                suite.announced = false;
+                suite.ran = false;
+                suite.finished = false;
+                suite.listed = false;
             }
         }
         for id in self.tests() {
+            if let Some(test) = &mut self.node_mut(id).test {
+                test.fresh = false;
+            }
             let state = self.node(id).state;
             let again = match rerun {
                 Rerun::All => true,
@@ -482,20 +465,20 @@ impl TestTree {
 
     /// The run's process ended; `completed` when by itself (whatever its
     /// exit code), not when it was stopped. What was still running is
-    /// stopped; but a test left "running" in a binary that reported its
+    /// stopped; but a test left "running" in a suite that reported its
     /// end did not run (nextest says "started" of tests it then skips):
     /// it is as it was before, or gone if it was not there. A test that waited from before the run and was not heard
-    /// of is gone if its binary ran to its end or listed its tests, or
+    /// of is gone if its suite ran to its end or listed its tests, or
     /// never came up in a run that built everything; else it is stopped. One a listing brought
-    /// stays queued unless its binary went on to run.
+    /// stays queued unless its suite went on to run.
     pub fn finish_run(&mut self, completed: bool) {
         self.running = false;
         let whole = completed && self.build_ok != Some(false);
         for id in self.tests() {
             let node = self.node(id);
             let stale = node.test.as_ref().is_some_and(|t| t.stale);
-            let binary = self.binary_of(id);
-            let (announced, ran, finished) = binary.map_or((false, false, false), |b| {
+            let suite = self.suite_of(id);
+            let (announced, ran, finished) = suite.map_or((false, false, false), |b| {
                 (b.announced, b.ran, b.finished || b.listed)
             });
             let prior = node.test.as_ref().and_then(|t| t.prior);
@@ -525,23 +508,23 @@ impl TestTree {
     /// Takes one event in; false when it changed nothing a view shows.
     pub fn apply(&mut self, event: &TestEvent) -> bool {
         match event {
-            TestEvent::Artifact(_) | TestEvent::Text { .. } => false,
+            TestEvent::Text { .. } => false,
             TestEvent::BuildFinished { success } => {
                 self.build_ok = Some(*success);
                 true
             }
-            TestEvent::JsonRefused => {
-                self.json_refused = true;
+            TestEvent::Unreadable => {
+                self.unreadable = true;
                 true
             }
-            TestEvent::Binary { binary, info } => {
-                let id = self.binary_node(info);
-                self.binaries.insert(*binary, id);
+            TestEvent::Suite { suite, info } => {
+                let id = self.suite_node(info);
+                self.suites.insert(*suite, id);
                 true
             }
-            TestEvent::SuiteStarted { binary, .. } => {
-                let id = self.binary(*binary);
-                if let Some(data) = &mut self.node_mut(id).binary {
+            TestEvent::SuiteStarted { suite, .. } => {
+                let id = self.suite(*suite);
+                if let Some(data) = &mut self.node_mut(id).suite {
                     data.ran = true;
                     data.finished = false;
                     data.suite_time = None;
@@ -549,12 +532,12 @@ impl TestTree {
                 true
             }
             TestEvent::SuiteFinished {
-                binary,
+                suite,
                 summary,
                 listed,
             } => {
-                let id = self.binary(*binary);
-                if let Some(data) = &mut self.node_mut(id).binary {
+                let id = self.suite(*suite);
+                if let Some(data) = &mut self.node_mut(id).suite {
                     if *listed {
                         data.listed = true;
                     } else {
@@ -566,13 +549,13 @@ impl TestTree {
                 true
             }
             TestEvent::Discovered {
-                binary,
+                suite,
                 name,
                 message,
                 location,
                 ..
             } => {
-                let id = self.test(*binary, name);
+                let id = self.test(*suite, name);
                 let test = self.node_mut(id).test.get_or_insert_with(TestData::default);
                 test.stale = false;
                 if location.is_some() {
@@ -583,8 +566,8 @@ impl TestTree {
                 }
                 true
             }
-            TestEvent::Started { binary, name } => {
-                let id = self.test(*binary, name);
+            TestEvent::Started { suite, name } => {
+                let id = self.test(*suite, name);
                 let state = self.node(id).state;
                 let prior = matches!(state, State::Passed | State::Failed | State::Ignored)
                     .then_some(state);
@@ -600,19 +583,24 @@ impl TestTree {
                 true
             }
             TestEvent::Finished {
-                binary,
+                suite,
                 name,
                 outcome,
                 duration,
                 output,
                 message,
             } => {
-                let id = self.test(*binary, name);
+                let id = self.test(*suite, name);
                 let state = match outcome {
                     Outcome::Passed => State::Passed,
                     Outcome::Failed => State::Failed,
                     Outcome::Ignored => State::Ignored,
                 };
+                // What the test said while it ran, where the result brings
+                // no output of its own.
+                let said = self.node_mut(id).test.as_mut().and_then(|test| {
+                    (test.fresh && output.is_none()).then(|| std::mem::take(&mut test.output))
+                });
                 self.reset(id);
                 self.set_state(id, state);
                 let node = self.node_mut(id);
@@ -620,8 +608,9 @@ impl TestTree {
                 if let Some(test) = &mut node.test {
                     test.stale = false;
                     test.slow = false;
-                    if let Some(output) = output {
-                        test.output = output.clone();
+                    test.fresh = true;
+                    if let Some(output) = output.clone().or(said) {
+                        test.output = output;
                     }
                     if message.is_some() {
                         test.message = message.clone();
@@ -629,28 +618,32 @@ impl TestTree {
                 }
                 true
             }
-            TestEvent::Output { binary, name, text } => {
-                let id = self.test(*binary, name);
+            TestEvent::Output { suite, name, text } => {
+                let id = self.test(*suite, name);
                 if let Some(test) = &mut self.node_mut(id).test {
+                    // Until now it showed the last run's.
+                    if !std::mem::replace(&mut test.fresh, true) {
+                        test.output.clear();
+                    }
                     test.output.push_str(text);
                 }
                 true
             }
-            TestEvent::Timeout { binary, name } => {
-                let id = self.test(*binary, name);
+            TestEvent::Timeout { suite, name } => {
+                let id = self.test(*suite, name);
                 if let Some(test) = &mut self.node_mut(id).test {
                     test.slow = true;
                 }
                 true
             }
             TestEvent::Bench {
-                binary,
+                suite,
                 name,
                 median,
                 deviation,
                 mib_per_second,
             } => {
-                let id = self.test(*binary, name);
+                let id = self.test(*suite, name);
                 self.set_state(id, State::Passed);
                 if let Some(test) = &mut self.node_mut(id).test {
                     test.stale = false;
@@ -717,7 +710,7 @@ impl TestTree {
                 .then_with(|| natural(&a.name, &b.name))
                 == Ordering::Less
         };
-        let ordered = matches!(self.node(id).kind, NodeKind::Module | NodeKind::Test);
+        let ordered = matches!(self.node(id).kind, NodeKind::Group | NodeKind::Test);
         let at = if ordered {
             self.node(parent)
                 .children
@@ -773,7 +766,7 @@ impl TestTree {
                     counts: Counts::default(),
                     duration: None,
                     test: None,
-                    binary: None,
+                    suite: None,
                     removed: true,
                 });
                 self.groups.insert(key, id);
@@ -786,24 +779,23 @@ impl TestTree {
         id
     }
 
-    /// The node of a binary the run introduces.
-    fn binary_node(&mut self, info: &Binary) -> NodeId {
-        let parent = match &info.package {
-            Some(package) => self.group(self.root(), NodeKind::Package, package),
-            None => self.root(),
-        };
-        let id = self.group(parent, NodeKind::Binary(info.kind), &info.name);
-        let node = self.node_mut(id);
-        if info.kind == BinaryKind::Doc {
-            node.name = format!("{} (doc-tests)", info.name);
+    /// The node of a suite the run introduces, under the rows it names.
+    fn suite_node(&mut self, info: &Suite) -> NodeId {
+        let mut parent = self.root();
+        for above in &info.above {
+            parent = self.group(parent, NodeKind::Above, above);
         }
-        match &mut node.binary {
+        let key = format!("{}:{}", info.kind, info.name);
+        let id = self.group(parent, NodeKind::Suite, &key);
+        let node = self.node_mut(id);
+        node.name = info.label.clone();
+        match &mut node.suite {
             Some(data) => {
                 data.info = info.clone();
                 data.announced = true;
             }
             None => {
-                node.binary = Some(BinaryData {
+                node.suite = Some(SuiteData {
                     info: info.clone(),
                     suite_time: None,
                     announced: true,
@@ -816,58 +808,33 @@ impl TestTree {
         id
     }
 
-    /// The node of the parser's binary `index`.
-    fn binary(&mut self, index: usize) -> NodeId {
-        if let Some(id) = self.binaries.get(&index) {
+    /// The node of the reader's suite `index`; one of no name for a
+    /// number nobody introduced.
+    fn suite(&mut self, index: usize) -> NodeId {
+        if let Some(id) = self.suites.get(&index) {
             return *id;
         }
-        let id = self.binary_node(&Binary {
-            package: None,
-            manifest_dir: None,
-            name: "tests".into(),
-            kind: BinaryKind::Unknown,
-            executable: None,
-        });
-        self.binaries.insert(index, id);
+        let id = self.suite_node(&Suite::named("tests"));
+        self.suites.insert(index, id);
         id
     }
 
-    /// The node of a test of binary `index`, made (queued) when new.
+    /// The node of a test of suite `index`, made (queued) when new.
     fn test(&mut self, index: usize, full_name: &str) -> NodeId {
-        let binary = self.binary(index);
-        let key = (binary, full_name.to_string());
+        let suite = self.suite(index);
+        let key = (suite, full_name.to_string());
         if let Some(id) = self.tests.get(&key).copied() {
             if self.node(id).removed {
                 self.revive(id);
             }
             return id;
         }
-        let doc = doc_name(full_name);
-        let (modules, leaf, location) = match &doc {
-            Some(doc) => {
-                let mut path: Vec<&str> = doc.item.split("::").filter(|s| !s.is_empty()).collect();
-                let item = path.pop();
-                let leaf = match item {
-                    Some(item) => format!("{item} (line {})", doc.line),
-                    None => format!("(line {})", doc.line),
-                };
-                let location = Location {
-                    path: doc.file.to_string(),
-                    line: doc.line,
-                    column: 1,
-                };
-                (path, leaf, Some(location))
-            }
-            None => {
-                let mut path: Vec<&str> = full_name.split("::").collect();
-                let leaf = path.pop().unwrap_or(full_name).to_string();
-                (path, leaf, None)
-            }
-        };
-        let mut parent = binary;
-        for module in modules {
-            parent = self.group(parent, NodeKind::Module, module);
+        let path = (self.dialect.path)(full_name);
+        let mut parent = suite;
+        for group in &path.groups {
+            parent = self.group(parent, NodeKind::Group, group);
         }
+        let (leaf, location) = (path.leaf, path.location);
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(Node {
             kind: NodeKind::Test,
@@ -882,7 +849,7 @@ impl TestTree {
                 location,
                 ..TestData::default()
             }),
-            binary: None,
+            suite: None,
             removed: true,
         });
         self.tests.insert(key, id);
@@ -909,7 +876,8 @@ impl TestTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::event::Summary;
+    use crate::testing::command::{FailedTest, DIALECT};
+    use crate::testing::event::{Binary, BinaryKind, Summary};
 
     fn binary(package: &str, name: &str, kind: BinaryKind) -> Binary {
         Binary {
@@ -922,26 +890,26 @@ mod tests {
     }
 
     fn announce(tree: &mut TestTree, index: usize, package: &str, name: &str, kind: BinaryKind) {
-        tree.apply(&TestEvent::Binary {
-            binary: index,
-            info: binary(package, name, kind),
+        tree.apply(&TestEvent::Suite {
+            suite: index,
+            info: binary(package, name, kind).suite(),
         });
         tree.apply(&TestEvent::SuiteStarted {
-            binary: index,
+            suite: index,
             test_count: 0,
         });
     }
 
     fn started(tree: &mut TestTree, binary: usize, name: &str) {
         tree.apply(&TestEvent::Started {
-            binary,
+            suite: binary,
             name: name.into(),
         });
     }
 
     fn finished(tree: &mut TestTree, binary: usize, name: &str, outcome: Outcome) {
         tree.apply(&TestEvent::Finished {
-            binary,
+            suite: binary,
             name: name.into(),
             outcome,
             duration: Some(Duration::from_millis(10)),
@@ -952,7 +920,7 @@ mod tests {
 
     fn suite_end(tree: &mut TestTree, binary: usize) {
         tree.apply(&TestEvent::SuiteFinished {
-            binary,
+            suite: binary,
             summary: Summary {
                 duration: Some(Duration::from_millis(15)),
                 ..Summary::default()
@@ -1004,7 +972,7 @@ mod tests {
 
     #[test]
     fn events_build_the_tree() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         tree.begin_run(Rerun::All);
         announce(&mut tree, 0, "fx-a", "fx_a", BinaryKind::Lib);
         started(&mut tree, 0, "tests::b");
@@ -1025,7 +993,7 @@ mod tests {
         assert_eq!(tree.counts().passed, 1);
         tree.finish_run(true);
 
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         assert_eq!(
             rows(&tree),
@@ -1072,8 +1040,9 @@ mod tests {
             tree.node(doc).test.as_ref().unwrap().location,
             Location::parse("a/src/lib.rs:7:1")
         );
+        let failed: Vec<FailedTest> = tree.failed().iter().map(FailedTest::of).collect();
         assert_eq!(
-            tree.failed(),
+            failed,
             [
                 FailedTest {
                     package: Some("fx-a".into()),
@@ -1093,7 +1062,7 @@ mod tests {
 
     #[test]
     fn ids_and_keys_survive_a_rerun() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         let ids: Vec<(NodeId, String)> = (1..tree.nodes.len() as u32)
             .map(|i| (NodeId(i), tree.key(NodeId(i))))
@@ -1103,7 +1072,7 @@ mod tests {
         assert_eq!(tree.counts().queued, 7);
         assert_eq!(tree.counts().total(), 7);
         // Nothing of the last run is left on a waiting test.
-        let b = tree.find("p:fx-a\u{1f}b:Lib:fx_a\u{1f}m:tests\u{1f}t:tests::b");
+        let b = tree.find("a:fx-a\u{1f}s:lib:fx_a\u{1f}g:tests\u{1f}t:tests::b");
         let b = b.unwrap();
         assert_eq!(tree.node(b).state, State::Queued);
         assert_eq!(tree.node(b).test.as_ref().unwrap().output, "");
@@ -1115,7 +1084,7 @@ mod tests {
             assert_eq!(tree.find(key), Some(*id));
         }
         // The same keys in a tree built anew.
-        let mut other = TestTree::new();
+        let mut other = TestTree::new(DIALECT);
         first_run(&mut other);
         for (_, key) in &ids {
             assert!(other.find(key).is_some(), "{key}");
@@ -1124,10 +1093,10 @@ mod tests {
 
     #[test]
     fn a_test_that_is_gone_leaves_and_comes_back_as_itself() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         let inner = tree
-            .find("p:fx-a\u{1f}b:Lib:fx_a\u{1f}m:tests\u{1f}m:nested\u{1f}t:tests::nested::inner")
+            .find("a:fx-a\u{1f}s:lib:fx_a\u{1f}g:tests\u{1f}g:nested\u{1f}t:tests::nested::inner")
             .unwrap();
         let nested = tree.node(inner).parent.unwrap();
         // The second run has neither `nested::inner` nor the package fx-b.
@@ -1173,7 +1142,7 @@ mod tests {
 
     #[test]
     fn a_stopped_run_stops_what_did_not_end() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         tree.begin_run(Rerun::All);
         tree.apply(&TestEvent::BuildFinished { success: true });
@@ -1213,7 +1182,7 @@ mod tests {
     fn a_start_without_a_run_is_taken_back() {
         // cargo-nextest 0.9.136 reports "started" for tests it skips, and
         // the binary's end before its tests'.
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         let before = rows(&tree);
         tree.begin_run(Rerun::Partial);
@@ -1227,7 +1196,7 @@ mod tests {
         assert_eq!(tree.counts().running, 3);
         tree.finish_run(true);
         assert_eq!(rows(&tree), before);
-        let b = tree.find("p:fx-a\u{1f}b:Lib:fx_a\u{1f}m:tests\u{1f}t:tests::b");
+        let b = tree.find("a:fx-a\u{1f}s:lib:fx_a\u{1f}g:tests\u{1f}t:tests::b");
         let b = tree.node(b.unwrap()).test.as_ref().unwrap();
         assert_eq!(b.output, "output of tests::b\n");
         // Stopped by hand, they are stopped like any other.
@@ -1241,7 +1210,7 @@ mod tests {
 
     #[test]
     fn rerunning_the_failed_leaves_the_others() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         tree.begin_run(Rerun::Failed);
         let counts = tree.counts();
@@ -1272,7 +1241,7 @@ mod tests {
 
     #[test]
     fn a_partial_run_touches_only_its_tests() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         first_run(&mut tree);
         let before = tree.counts();
         tree.begin_run(Rerun::Partial);
@@ -1289,15 +1258,15 @@ mod tests {
 
     #[test]
     fn a_listing_fills_the_tree_before_the_run() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         tree.begin_run(Rerun::All);
-        tree.apply(&TestEvent::Binary {
-            binary: 0,
-            info: binary("fx-a", "fx_a", BinaryKind::Lib),
+        tree.apply(&TestEvent::Suite {
+            suite: 0,
+            info: binary("fx-a", "fx_a", BinaryKind::Lib).suite(),
         });
         for (name, line) in [("tests::a", 3), ("tests::b", 4), ("tests::c", 5)] {
             tree.apply(&TestEvent::Discovered {
-                binary: 0,
+                suite: 0,
                 name: name.into(),
                 ignored: false,
                 message: None,
@@ -1309,7 +1278,7 @@ mod tests {
             });
         }
         tree.apply(&TestEvent::SuiteFinished {
-            binary: 0,
+            suite: 0,
             summary: Summary::default(),
             listed: true,
         });
@@ -1322,13 +1291,13 @@ mod tests {
         // reach is stopped, and a test from before that is not listed is
         // gone.
         tree.begin_run(Rerun::All);
-        tree.apply(&TestEvent::Binary {
-            binary: 0,
-            info: binary("fx-a", "fx_a", BinaryKind::Lib),
+        tree.apply(&TestEvent::Suite {
+            suite: 0,
+            info: binary("fx-a", "fx_a", BinaryKind::Lib).suite(),
         });
         for name in ["tests::a", "tests::b"] {
             tree.apply(&TestEvent::Discovered {
-                binary: 0,
+                suite: 0,
                 name: name.into(),
                 ignored: false,
                 message: None,
@@ -1336,7 +1305,7 @@ mod tests {
             });
         }
         tree.apply(&TestEvent::SuiteFinished {
-            binary: 0,
+            suite: 0,
             summary: Summary::default(),
             listed: true,
         });
@@ -1373,17 +1342,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("a/src")).unwrap();
         std::fs::write(dir.path().join("a/src/lib.rs"), "").unwrap();
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         tree.begin_run(Rerun::All);
-        tree.apply(&TestEvent::Binary {
-            binary: 0,
+        tree.apply(&TestEvent::Suite {
+            suite: 0,
             info: Binary {
                 manifest_dir: Some(dir.path().join("a")),
                 ..binary("fx-a", "fx_a", BinaryKind::Lib)
-            },
+            }
+            .suite(),
         });
         tree.apply(&TestEvent::Discovered {
-            binary: 0,
+            suite: 0,
             name: "t".into(),
             ignored: false,
             message: None,
@@ -1394,7 +1364,7 @@ mod tests {
         assert_eq!(tree.jump(t), Some((file.clone(), 3, 8)));
         assert_eq!(tree.failure(t), None);
         tree.apply(&TestEvent::Finished {
-            binary: 0,
+            suite: 0,
             name: "t".into(),
             outcome: Outcome::Failed,
             duration: None,
@@ -1415,11 +1385,11 @@ mod tests {
 
     #[test]
     fn output_of_the_text_format_and_benches_land_on_their_tests() {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         tree.begin_run(Rerun::All);
         announce(&mut tree, 0, "bn", "bn", BinaryKind::Lib);
         tree.apply(&TestEvent::Finished {
-            binary: 0,
+            suite: 0,
             name: "t".into(),
             outcome: Outcome::Failed,
             duration: None,
@@ -1427,20 +1397,20 @@ mod tests {
             message: None,
         });
         tree.apply(&TestEvent::Output {
-            binary: 0,
+            suite: 0,
             name: "t".into(),
             text: "boom\n".into(),
         });
         tree.apply(&TestEvent::Started {
-            binary: 0,
+            suite: 0,
             name: "slow".into(),
         });
         tree.apply(&TestEvent::Timeout {
-            binary: 0,
+            suite: 0,
             name: "slow".into(),
         });
         tree.apply(&TestEvent::Bench {
-            binary: 0,
+            suite: 0,
             name: "sums".into(),
             median: 0.25,
             deviation: 0.0,
@@ -1459,8 +1429,8 @@ mod tests {
         let sums = by_name(&tree, "sums");
         assert_eq!(sums.state, State::Passed);
         assert_eq!(sums.test.unwrap().bench.unwrap().median, 0.25);
-        assert!(!tree.json_refused());
-        tree.apply(&TestEvent::JsonRefused);
-        assert!(tree.json_refused());
+        assert!(!tree.unreadable());
+        tree.apply(&TestEvent::Unreadable);
+        assert!(tree.unreadable());
     }
 }

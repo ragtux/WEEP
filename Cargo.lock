@@ -7219,6 +7219,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "weep-lang",
+ "weep-syntax",
  "weep-text",
  "weep-toolchain",
 ]

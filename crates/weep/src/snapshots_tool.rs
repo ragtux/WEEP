@@ -141,6 +141,20 @@ impl SnapshotsTool {
         cx.notify();
     }
 
+    /// M12: every snapshot, newest first (Goto's snapshot rows).
+    pub fn snapshots(&self) -> &[Snapshot] {
+        &self.snapshots
+    }
+
+    /// M12: Goto chose snapshot `id`: its row selected and in view.
+    pub fn select_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.snapshots.iter().position(|s| s.id == id) {
+            self.selected = ix;
+            self.reveal = true;
+            cx.notify();
+        }
+    }
+
     pub fn snapshot(&self, id: &str) -> Option<&Snapshot> {
         self.snapshots.iter().find(|s| s.id == id)
     }

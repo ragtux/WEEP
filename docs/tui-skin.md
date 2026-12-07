@@ -177,6 +177,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - **Code vision:** a whole row of cells above the declaration, the lens titles (`4 implementations`)
   in the line's columns from its first non-blank one, a cell between two, in
   `editor.interline.text.default` (`.hovered` under the pointer); the row scrolls like a line.
+  M12: the author (`weep.editor.showCodeAuthor`: `Ada Quill +1`, `new *`) is one more title in that
+  row after the server's, or a row of its own over a declaration no server lens is on; the
+  same cells and colours, nothing of its own.
 
 ### Find / replace bar
 - A command line at the bottom of the editor's island: a rule across the frame (`├──┤`) and one
@@ -205,6 +208,21 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
 - `weep/insert-live-template` (M10, WEEP's own; Fleet has no snippet list): no tabs,
   `Insert Live Template` in the top edge as `Recent Workspaces` has; rows `prefix  description`; the bottom edge's hints ` ↵ insert  esc close `.
+- M12, the Goto tab's other kinds: with a query, after `Found` the groups `Run Configurations`,
+  `Branches`, `Snapshots`, `Snippets`, `Commits` as headings in the list; a run row marked as in
+  the run popup (`$`, the language's glyph, `▶`), a branch `├` (the font has no `⎇`) in `text_secondary` with
+  `current` at the right, a commit `●` in `text_tertiary` with `short id  date` at the right, a
+  snapshot `◷` with its time. `weep/goto/git`: no tabs, `Branches and Commits` in the top edge,
+  hints ` ↵ open  esc close `. A branch that starts with the query leads, its heading in the top
+  rule. While one of these rows is selected the preview region is not drawn. The History tool
+  washes the commit Goto chose, or a chosen branch's tip (`list_bg_selected`), and scrolls it
+  into view.
+- `weep/recent-locations` (M12, WEEP's own): no tabs, `Recent Locations` in the top edge; row
+  2 the one chip ` Changed `, filled when on. Each place is a list row (`◆ name  dim/folder`, the
+  enclosing symbol and how long ago in the right column) over its five lines of code, a row each: the number right-aligned
+  in `line_number` (the place's own line in `line_number_current`), a cell, the code in the
+  theme's syntax colours cut to the list's columns. The preview on the right as Goto's. The
+  bottom edge's hints ` ↵ open  del remove  esc close `.
 
 ### Jump to (`goto/line`)
 - A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. After Enter on a bad value the box adds a rule and a
@@ -509,6 +527,16 @@ list fills with `FrameBars::add` and the island's frame draws on its right edge)
 status bar's linter item is a ` text ` segment before the line ending's, a `│` after it.
 Each lane adds its tool's own form here as it builds it.
 
+- **Hierarchy** (`hierarchy_tool.rs`; "Call Hierarchy" until M12). Row 1: one cell in,
+  the title (`Callers of fact`, `Subtypes of Shape`) in `text_primary`, cut to the room,
+  and one cell from the right edge the switch in brackets in `text_secondary`, naming the
+  other direction of the same hierarchy (`[Callees]`, `[Callers]`, `[Supertypes]`,
+  `[Subtypes]`). Then a row per node: one cell and two per level of indent, `▾ ` or `▸ `
+  (two blanks for a node with nothing under it) in `icon_primary`, the name in `list_text`,
+  a blank and `file:line` in `list_text_secondary` (` loading…` after it while a level is
+  asked for). The type hierarchy's rows are the call hierarchy's. The gutter's marks keep
+  their three glyphs (`↓ ↑ ∞`): an overridden member or an extended class is `↓`, an
+  overriding member `↑`, told apart by the tooltip's words.
 - **Tests** (`test_tool.rs`). Row 1: the tests done and the time in `text_secondary`
   (`17 of 18 tests, 3.0 s`), then `[ ▶ Rerun ] [ ▶ Failed ] [ ■ Stop ] [ ↑ ] [ ↓ ] [ ± Diff ]
   [ ● Debug ]` right-aligned, one that cannot act in `text_disabled`. Row 2: a rule with the
@@ -537,6 +565,16 @@ Each lane adds its tool's own form here as it builds it.
   caveats of the features' rust-analyzer form, one row each in `text_tertiary`, under the list.
   Arrows move and fold, Enter or Space runs, folds or ticks. A failed first read is the empty
   tool (`◆`, `cargo metadata failed`, cargo's words, `[ Refresh ]`).
+  M12, the same view for any build tool (the rows are `weep_cargo::build::Node`s; the header's
+  word, the `⋯` menu's presets, the empty tool's glyph, title and text are the build tool's
+  `Words`): a node with children takes the chevron, one with a check box `[x]`, any other its
+  icon's glyph (the kinds above, `$` a script, `≡` a group of choices, the build tool's own
+  glyph for a unit). With more than one project (two build tools, or packages no workspace
+  joins) each gets a row of its own over its nodes, one level out: `▾ tools/gen Cargo` (its
+  folder in the workspace, `.` for the root's, then the build tool's name in
+  `list_text_secondary`); one project alone has no such row. A manifest the limit left unread
+  is said under the list in `text_tertiary`, with the caveats. The `⋯` menu ends in Expand
+  All, Collapse All and Refresh (both IDEs' build tool windows have the three).
 - **Coverage** (`coverage.rs`). Row 1: ` Coverage` and the totals `12/17  70.6%` before
   `[ Run ] [ Clear ]`; row 2 the state (what ran and the route in `text_secondary`; `Tests
   failed; …` or a failed run in `text_dangerous`; `Running … under coverage…`). Then a row per
@@ -580,6 +618,28 @@ Each lane adds its tool's own form here as it builds it.
 - **Gallery tool** (`gallery_tool.rs`): ` Banners`, then each example as a section rule with
   its name set in, the banners stacked with a blank row between, a variation's label in the
   first 14 cells; scrolled by whole rows.
+
+### Symbols tool (M12, `structure_tool.rs`)
+
+The outline of the active editor's file on whole rows, as the hierarchy tool's: one cell,
+two per level of indent, `▾`/`▸` in two cells for a node with members (two blanks on a
+leaf), the kind's glyph in two cells in its colour (`list_popup::icon_glyph`, Goto's),
+the signature in `list_text` (`list_text_focused` on the selected row while the tool has
+the focus) cut with `…`; the selected row filled. Scrolled by rows with the bar on the
+island's frame. Empty: the empty tool's rows (`≡`, "Symbols", then "Open a file to see
+its symbols", "This file type is not supported" or "No symbols in this file").
+
+### TODO tool (M12, `todo_tool.rs`)
+
+- Row 1: a rule with the counter set in (the Search tool's words, `3 results in 2 files`, or a
+  bad pattern's error in `text_dangerous`) and `[↻]` (refresh) at its right end, as the
+  Search tool's `[≡]`.
+- Then the Search tool's result rows (`search_tool::ResultList::tui_row`): a file row
+  `▾ ◆ name  dir` with its count at the right end, a match `├─ 12│ text` with the match
+  filled in `search.match.*`; scrolled by whole rows, the bar on the island's right edge.
+- Nothing found: the empty tool's rows (`☐`, "No TODO items", `[ Refresh ]`).
+- In the editor a comment's TODO to the comment's end on its line takes `comment.todo`'s
+  colour, as in the Fleet skin.
 
 ### File states (M10, `file_states.rs`)
 
@@ -640,6 +700,40 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   of its kind's mark, so a table and a view differ only by their group. Not seen in this skin:
   the running statement's mark, export, the password prompt, a page past the first and its
   question.
+
+### The Problems tool (M12, `problems_tool.rs`)
+
+- Row 1: one cell in, the counts as words in their icons' colours (`icon_red`, `icon_yellow`,
+  `text_secondary`), two cells apart (`2 errors  1 warning  3 weak warnings`; a kind with none
+  is left out), and `[Sort]` right-aligned in `text_secondary`, one cell from the frame. A click
+  on the warnings' or the weak warnings' count takes its kind out of the list or puts it back
+  (errors always show); a kind left out is drawn in `text_tertiary`. `[Sort]` opens the
+  widget's "Sort by" menu.
+- Then the list on whole rows (`tui_list`, its scroll bar on the frame). A file's row:
+  ` ▾ name folder` (`▸` when closed; the folder in `list_text_secondary`) and the count of its
+  listed problems right-aligned, one cell from the frame. A problem's row: three cells in, the
+  severity's glyph in its icon's colour (`✗ ▲ △ ●`, the quick fixes popup's), the message on
+  one line, then right-aligned who reports it and ` :line:column ` in `list_text_secondary`. A
+  message too long is cut with `…`; the place is always whole, and who reports it gets at most
+  half of the row.
+- A click selects a row; a double click or Enter goes to a problem's place or folds a file
+  (the grid's chevron is not a target of its own).
+- Empty: the empty tool's rows (`✓`, "No problems found", the description).
+- Seen under `xprobe.py` on the Rust fixture, 2026-12-07: the header, a closed file's and the
+  open file's rows, the selected row, the warnings filtered out, the empty tool.
+
+### Bookmarks (M12, `bookmarks.rs`, `bookmarks_tool.rs`)
+
+- Gutter: `■` in `icon_yellow` in the fold cell; on a row whose fold cell shows `▾` or `▸`,
+  in the first cell when that holds no breakpoint, run icon or gutter mark (the bookmark
+  goes over the hint), else not shown. A click on it in the fold cell removes it.
+- Bookmarks tool: a file row `▾ ◆ name  dim/dir  2` (`▸` folded), then a row per bookmark
+  `   ■ 12: text` or `   ■ 12: description`: two cells of indent, the glyph in `icon_yellow`,
+  a cell, the words in `list_text`; a bookmark whose line was deleted all in `text_tertiary`
+  with its line's old text. The selected row filled; while renaming, `12: ` then the field
+  (`input_bg`). The empty state as rows (`■`, "Bookmarks"). The gutter's right-click menu
+  (Add or Remove Bookmark) is a boxed menu at the cell, from the first cell or the fold cell
+  (the number cells keep the editor's menu).
 
 ## Checking it
 

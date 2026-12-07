@@ -14,6 +14,8 @@ use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
+mod authors; // M12: the author as code vision (blame per file, off the main thread)
+mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
 mod cargo; // M9: the cargo lane
 pub mod closing;
@@ -24,18 +26,23 @@ mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
+mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod problems; // M12: the Problems tool's side (the common tools)
+mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
 mod smart;
 mod snapshots; // M10: the history lane (local history, the Gallery tool)
 mod snippets;
-mod sql_complete; // the databases pack: completion in a .sql file from the catalog
+mod sql_complete;
+mod structure; // M12: the Symbols in File tool // the databases pack: completion in a .sql file from the catalog
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
 mod tests; // M9: the tests lane
+mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod workbench;
 use crate::dialog::{ConfirmDialog, DialogButton};
@@ -110,11 +117,14 @@ impl Side {
 
 /// The tools a panel can show, Fleet's names. The seven Fleet lacks are
 /// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
-/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output,
-/// Preview and Problems have no content yet and show their name. M10 adds
+/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output and
+/// Preview have no content yet and show their name; Problems is M12's
+/// (`problems_tool.rs`). M10 adds
 /// Snapshots (`snapshots_tool.rs`) and Fleet's devkit Gallery (`gallery_tool.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// M12: the workspace's bookmarks (`bookmarks_tool.rs`); WEEP's own.
+    Bookmarks,
     Breakpoints,
     BuildOutput,
     CallHierarchy,
@@ -140,6 +150,11 @@ pub enum Tool {
     Run,
     Search,
     Snapshots,
+    /// M12: Fleet's Symbols tool ("Symbols in File" in its ids' words), the
+    /// IDEs' Structure (`structure_tool.rs`).
+    Structure,
+    /// M12: the TODO comments of the workspace (`todo_tool.rs`); WEEP's own.
+    Todo,
     Terminal,
     Tests,
     /// Not a tool: an editor tab dropped on a panel, shown there as a
@@ -150,10 +165,10 @@ pub enum Tool {
 
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them.
-    pub const ALL: [Tool; 24] = [
+    pub const ALL: [Tool; 27] = [
+        Tool::Bookmarks,
         Tool::Breakpoints,
         Tool::BuildOutput,
-        Tool::CallHierarchy,
         Tool::Cargo,
         Tool::Coverage,
         Tool::Database,
@@ -163,6 +178,8 @@ impl Tool {
         Tool::Files,
         Tool::Gallery,
         Tool::Git,
+        // M12: "Hierarchy" (call and type hierarchy), "Call Hierarchy" before.
+        Tool::CallHierarchy,
         Tool::History,
         Tool::Memory,
         Tool::Notifications,
@@ -173,15 +190,18 @@ impl Tool {
         Tool::Run,
         Tool::Search,
         Tool::Snapshots,
+        Tool::Structure,
+        Tool::Todo,
         Tool::Terminal,
         Tool::Tests,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Tool::Bookmarks => "Bookmarks",
             Tool::Breakpoints => "Breakpoints",
             Tool::BuildOutput => "Build Output",
-            Tool::CallHierarchy => "Call Hierarchy",
+            Tool::CallHierarchy => "Hierarchy",
             Tool::Cargo => "Cargo",
             Tool::Coverage => "Coverage",
             Tool::Database => "Database",
@@ -201,6 +221,8 @@ impl Tool {
             Tool::Run => "Run",
             Tool::Search => "Search",
             Tool::Snapshots => "Snapshots",
+            Tool::Structure => "Symbols",
+            Tool::Todo => "TODO",
             Tool::Terminal => "Terminal",
             Tool::Tests => "Tests",
             // Its tab shows the file's name (`tool_tab_label`).
@@ -210,6 +232,7 @@ impl Tool {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Tool::Bookmarks => "expui/gutter/bookmark",
             Tool::Breakpoints => "weep/breakpoint",
             Tool::BuildOutput => "expui/toolwindows/build",
             Tool::CallHierarchy => "weep/hierarchy",
@@ -232,6 +255,8 @@ impl Tool {
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
             Tool::Snapshots => "weep/snapshot",
+            Tool::Structure => "expui/toolwindows/structure",
+            Tool::Todo => "expui/toolwindows/todo",
             Tool::Terminal => "weep/terminal",
             Tool::Tests => "weep/tests",
             Tool::Docked => "expui/fileTypes/text",
@@ -954,6 +979,8 @@ pub struct Workspace {
     /// meanwhile runs after it (`git_refresh_again`), never beside it.
     git_refreshing: bool,
     git_refresh_again: bool,
+    /// M12: the authors' blame (`workspace/authors.rs`).
+    authors: authors::Authors,
     file_tree: Entity<FileTree>,
     /// The editor splits in reading order (the split tree's leaves in
     /// order: `sync_panes` keeps it so), and where each lies.
@@ -1007,6 +1034,10 @@ pub struct Workspace {
     window_closed: bool,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
+    /// M12: the places the caret has been (`workspace/recent_locations.rs`),
+    /// and the editor that was active, whose caret is a place once left.
+    locations: crate::recent_locations::RecentLocations,
+    locations_left: Option<gpui::WeakEntity<EditorView>>,
     goto_preview_hidden: bool,
     /// The Markdown previews beside Markdown files' editors.
     markdown: markdown::Previews,
@@ -1057,12 +1088,23 @@ pub struct Workspace {
     toolchains: toolchains::ToolchainsState,
     /// M10: the Snapshots and Gallery tools' views (`workspace/snapshots.rs`).
     history: snapshots::HistoryState,
+    /// M12: the Symbols in File tool's view (`workspace/structure.rs`).
+    structure: Entity<crate::structure_tool::StructureTool>,
+    /// M12: the Problems tool and its store (`workspace/problems.rs`).
+    problems: problems::ProblemsState,
+    /// M12: the Bookmarks tool (`workspace/bookmarks.rs`).
+    bookmarks: Entity<crate::bookmarks_tool::BookmarksTool>,
+    /// M12: the workspace had a bookmark at the last change (the tool opens
+    /// by itself on the first).
+    bookmarks_seen: bool,
     /// The databases pack: the connections' store and the Database tool
     /// (`workspace/databases.rs`).
     databases: databases::DatabasesState,
     /// The databases pack: the SQL console's runs and the Query Output
     /// tool (`workspace/console.rs`).
     console: console::ConsoleState,
+    /// M12: the TODO tool (`workspace/todo.rs`).
+    todo: todo::TodoState,
     /// This workspace's window, for deferred focus changes.
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
@@ -1121,6 +1163,7 @@ impl Workspace {
         )
         .detach();
         let layout = Layout::load(&root);
+        let locations = Self::load_locations(&root);
         let panels = [
             Panel::new(
                 layout.left,
@@ -1176,9 +1219,14 @@ impl Workspace {
             });
         }
         let history = snapshots::HistoryState::new(cx);
+        let structure = cx.new(crate::structure_tool::StructureTool::new);
+        let problems = problems::ProblemsState::new(root.clone(), cx);
+        // M12: the Bookmarks tool, its line texts from the open documents.
+        let bookmarks = bookmarks::new_tool(root.clone(), window, cx);
         let databases = databases::DatabasesState::new(root.clone(), cx);
         let console = console::ConsoleState::new(&root, cx);
-        // M10: the mute is kept with the workspace's layout.
+        let todo = todo::TodoState::new(root.clone(), cx); // M12
+                                                           // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
         let first_pane = Pane::new(cx);
         let mut this = Workspace {
@@ -1189,6 +1237,7 @@ impl Workspace {
             disk_ticks: 0,
             git_refreshing: false,
             git_refresh_again: false,
+            authors: Default::default(),
             root,
             file_tree,
             splits: crate::tiling::SplitTree::new(first_pane.id),
@@ -1226,6 +1275,8 @@ impl Workspace {
             asking: None,
             window_closed: false,
             recent: layout.recent.clone(),
+            locations,
+            locations_left: None,
             goto_preview_hidden: layout.goto_preview_hidden,
             markdown: Default::default(),
             tables: Default::default(),
@@ -1253,8 +1304,13 @@ impl Workspace {
             present,
             toolchains: Default::default(),
             history,
+            structure,
+            problems,
+            bookmarks,
+            bookmarks_seen: false,
             databases,
             console,
+            todo,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
@@ -1265,6 +1321,7 @@ impl Workspace {
         // M9: each lane wires its own tools (`docs/rust-tools.md`).
         this.init_tests(window, cx);
         this.init_hierarchy(window, cx);
+        this.init_problems(cx); // M12
         this.init_debug_tools(window, cx);
         this.init_cargo(window, cx);
         // M10: the chosen toolchains apply before a file opens (and so
@@ -1276,8 +1333,12 @@ impl Workspace {
         this.init_databases(window, cx);
         this.init_console(window, cx);
         this.init_grid_edits(cx);
+        // M12: the TODO tool.
+        this.init_todo(window, cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
+        // M12: the bookmarks the same way, and the tool's events.
+        this.init_bookmarks(window, cx);
         // `launchTerminalOnOpen`: a shell in the bottom panel, the editor keeping the focus.
         if Self::settings(cx).launch_terminal_on_open() {
             this.new_terminal(None, false, window, cx);
@@ -1336,6 +1397,7 @@ impl Workspace {
 
     fn save_layout(&self) {
         self.layout().save(&self.root);
+        self.save_locations();
     }
 
     fn panel(&self, side: Side) -> &Panel {
@@ -1402,11 +1464,14 @@ impl Workspace {
         });
         self.documents.push(doc.clone());
         self.diff_follow_document(&doc, cx);
+        self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
+        // M12: the TODO tool follows its edits.
+        self.todo_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1462,6 +1527,12 @@ impl Workspace {
                     path,
                     line,
                 } => this.breakpoint_context_menu(&editor, *position, path, *line, cx),
+                // M12: the gutter's menu elsewhere (`workspace/bookmarks.rs`).
+                EditorEvent::GutterMenu {
+                    position,
+                    path,
+                    line,
+                } => this.gutter_bookmark_menu(&editor, *position, path, *line, cx),
                 EditorEvent::Saved => this.refresh_git(cx),
                 EditorEvent::ShowDiff => {
                     let path = editor.read(cx).path(cx);
@@ -1622,6 +1693,7 @@ impl Workspace {
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
     fn after_activate(&mut self, cx: &mut Context<Self>) {
+        self.locations_activated(cx);
         if let Some(path) = self.active_editor().and_then(|e| e.read(cx).path(cx)) {
             self.touch_recent(&path);
             self.file_tree.update(cx, |tree, cx| {
@@ -2213,6 +2285,10 @@ impl Workspace {
         if let Some(store) = BreakpointStore::try_global(cx) {
             store.update(cx, |store, cx| store.rename_path(from, &to, cx));
         }
+        // M12: and the bookmarks.
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| store.rename_path(from, &to, cx));
+        }
         self.smart_path_renamed(from, &to);
         for doc in self.documents.clone() {
             let moved = doc
@@ -2231,6 +2307,7 @@ impl Workspace {
                 *path = moved;
             }
         }
+        self.locations.renamed(from, &to);
         // A recent file the moved one took the place of.
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|path| seen.insert(path.clone()));
@@ -2377,6 +2454,10 @@ impl Workspace {
         if let Err(e) = result {
             self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
             return;
+        }
+        // M12: its bookmarks go with it.
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| store.remove_under(path, cx));
         }
         for p in 0..self.panes.len() {
             for ix in (0..self.panes[p].tabs.len()).rev() {
@@ -4145,7 +4226,11 @@ impl Workspace {
             // M10: the history lane.
             Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
             Tool::Gallery => self.history.gallery.clone().into_any_element(),
+            Tool::Problems => self.problems.tool.clone().into_any_element(), // M12
+            Tool::Todo => self.todo.tool.clone().into_any_element(),         // M12
+            Tool::Bookmarks => self.bookmarks.clone().into_any_element(),
             Tool::Database => self.databases.tool.clone().into_any_element(),
+            Tool::Structure => self.structure.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
             Tool::Notifications => self.notifications_view().into_any_element(),
             Tool::Terminal => match self.terminal_view(tab.instance) {
@@ -4580,7 +4665,11 @@ impl Workspace {
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
             Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
             Some(Tool::Gallery) => Some(self.history.gallery.read(cx).shell().tui_bars()),
+            Some(Tool::Problems) => Some(self.problems.tool.read(cx).shell().tui_bars()),
+            Some(Tool::Todo) => Some(self.todo.tool.read(cx).shell().tui_bars()), // M12
+            Some(Tool::Bookmarks) => Some(self.bookmarks.read(cx).shell().tui_bars()),
             Some(Tool::Database) => Some(self.databases.tool.read(cx).shell().tui_bars()),
+            Some(Tool::Structure) => Some(self.structure.read(cx).shell().tui_bars()),
             Some(Tool::QueryOutput) => Some(self.console.output.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
@@ -5855,6 +5944,8 @@ impl Render for Workspace {
         // editor tab holding it is the active tab; tools among the editor's
         // tabs show their current names.
         self.sync_islands(window, cx);
+        // M12: the Problems tool follows the open documents.
+        self.problems_follow_documents(cx);
         // The split holding the focus is the active one.
         if let Some(p) = self
             .panes
@@ -5868,6 +5959,8 @@ impl Render for Workspace {
             let editor = pane.active_tab().and_then(|t| t.editor().cloned());
             pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
         }
+        // M12: the Symbols in File tool follows the active editor.
+        self.follow_structure(cx);
         let root_name = self.file_tree.read(cx).root_name();
         let title = match self.active_editor() {
             Some(e) => format!("{} — {}", e.read(cx).title(cx), root_name),
@@ -6051,6 +6144,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::goto_action))
             .on_action(cx.listener(Self::goto_tool))
             .on_action(cx.listener(Self::goto_recent_file))
+            .on_action(cx.listener(Self::goto_git))
+            .on_action(cx.listener(Self::recent_locations))
+            .on_action(cx.listener(Self::recent_changed_locations))
             .on_action(cx.listener(Self::show_file_symbols))
             .on_action(cx.listener(Self::toggle_goto_preview))
             .on_action(cx.listener(Self::show_recent_workspaces))
@@ -6089,7 +6185,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
             // M9: each lane's own actions, registered in its own file.
-            .map(|d| tests::actions(d, cx))
+            .map(|d| tests::actions(d, self.offers_tests(), cx))
             .map(|d| smart::hierarchy::actions(d, cx))
             .map(|d| smart::flycheck::actions(d, cx))
             .map(|d| smart::marks::actions(d, cx))
@@ -6098,6 +6194,13 @@ impl Render for Workspace {
             .map(|d| toolchains::actions(d, cx))
             // M10: the history lane.
             .map(|d| snapshots::actions(d, cx))
+            // M12: the Symbols in File tool.
+            .map(|d| structure::actions(d, cx))
+            // M12: the Problems tool.
+            .map(|d| problems::actions(d, cx))
+            // M12: the TODO tool.
+            .map(|d| todo::actions(d, cx))
+            .map(|d| bookmarks::actions(d, cx))
             // The databases pack.
             .map(|d| databases::actions(d, cx))
             .map(|d| console::actions(d, cx))

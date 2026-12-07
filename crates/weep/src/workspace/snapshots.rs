@@ -238,7 +238,7 @@ impl Workspace {
 
     /// The snapshot against the workspace as a diff tab, the active file's
     /// card first.
-    fn show_snapshot(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn show_snapshot(&mut self, id: String, cx: &mut Context<Self>) {
         self.load_snapshot_tab(id, true, cx);
     }
 

@@ -1,8 +1,10 @@
-//! The crates lane's side of the workspace (M9, `docs/rust-tools.md`):
-//! a `Cargo.toml`'s completion (crate names, versions, features, keys,
-//! table headers), the hint after each crates.io dependency's version, and
-//! the warnings on an outdated, unmatched or unknown one with the fix that
-//! updates it, all through `weep-crates`. No language server serves a
+//! Help in a build tool's manifest (M9 as the crates lane, M12 for any
+//! build tool's; `docs/rust-tools.md`): completion, the hints and the
+//! findings with their fixes, from the manifest's `weep_crates::Helper`.
+//! With cargo: a `Cargo.toml`'s completion (crate names, versions,
+//! features, keys, table headers), the hint after each crates.io
+//! dependency's version, and the warnings on an outdated, unmatched or
+//! unknown one with the fix that updates it. No language server serves a
 //! manifest, so these come in beside Smart Mode's requests.
 //!
 //! The hooks the shared files call:
@@ -18,21 +20,25 @@
 //!   `completion_lane` says the view is a manifest's (typed or
 //!   Ctrl+Space): no server is asked.
 //!
-//! The network (decision 4): crates.io is asked only while
-//! `weep.cargo.registryLookups` is true ([`network`]). Off (the default),
-//! every answer comes from WEEP's cache of earlier lookups and from cargo's
-//! own cache of the index under `$CARGO_HOME`, which is read, never
-//! written. All lookups run on the background executor.
+//! The network (decision 4): a registry is asked only while its help's
+//! key is true ([`network`]; cargo's: `weep.cargo.registryLookups`). Off
+//! (the default), every answer comes from WEEP's cache of earlier lookups
+//! and, for crates.io, from cargo's own cache of the index under
+//! `$CARGO_HOME`, which is read, never written. All lookups run on the
+//! background executor.
 //!
 //! Where it draws: the hints are the document's inlay hints and the
 //! findings its problems (`Document::set_inlay_hints`, `set_diagnostics`,
 //! with the parser's errors kept beside them), so both skins show them as
 //! they show a server's; completion is the editor's popup.
 //!
-//! M11: which files are manifests with help is the language table's to
-//! say (`pack::manifest_help`: a row's `manifests` and `build_tool`, the
-//! help found by the build tool's name in `weep_crates::help`). What the
-//! help works out is asked of `weep-crates` as before, the only one.
+//! Which files are manifests with help is the language table's to say
+//! (`pack::manifest_help`: a row's `manifests` and `build_tool`, the help
+//! found by the build tool's name in `weep_crates::help`). M12: what the
+//! help works out is asked of its `Helper`, one per build tool, opened on
+//! first use with its registry's cache under WEEP's cache folder; this
+//! file names no registry, and a second one stands beside crates.io as
+//! another `Help`.
 
 use super::*;
 use crate::document::{DocumentEvent, Problem, Severity};
@@ -41,30 +47,27 @@ use gpui::{Subscription, Task, WeakEntity};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use weep_crates::complete::{self, Need};
-use weep_crates::survey::{self, lookup_with, Finding, Survey};
-use weep_crates::{context, name_candidates, Config, Lockfile, Network, Registry};
+use weep_crates::complete;
+use weep_crates::survey::{self, Finding, Survey};
+use weep_crates::{Help, Helper, Network};
 use weep_lsp::inlay::{Hint, Side};
 use weep_lsp::lsp_types::{self as lsp, CompletionItem, CompletionItemLabelDetails};
 
 /// The command an accepted crate name carries: ask for its version next.
-const VERSIONS_COMMAND: &str = "weep.crates.versions";
-/// The chars after which a manifest's view asks for completion by itself.
-const TRIGGERS: [char; 5] = ['"', '.', '-', '[', ','];
+const VERSIONS_COMMAND: &str = "weep.manifest.versions";
 /// How long after the last edit a manifest's hints are worked out again.
 const SURVEY_DELAY: Duration = Duration::from_millis(400);
-/// How long typing must pause before a name is searched on crates.io.
+/// How long typing must pause before a name is searched in a registry.
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 
 /// The workspace's side of the manifests' completion and hints.
 #[derive(Default)]
 pub(super) struct ManifestState {
-    /// Made on first use, with its cache under WEEP's cache folder.
-    registry: Option<Registry>,
+    /// Each build tool's helper, made on first use with its registry's
+    /// cache under WEEP's cache folder.
+    helpers: Vec<(&'static str, Arc<dyn Helper>)>,
     docs: Vec<Watched>,
     editors: Vec<(WeakEntity<EditorView>, Subscription)>,
-    /// The crate names in cargo's cache, read once in the background.
-    local_names: Arc<OnceLock<Vec<String>>>,
     /// Bumped by each completion request; a slower answer to an older one
     /// is dropped.
     completion_epoch: Arc<AtomicU64>,
@@ -91,20 +94,20 @@ pub(super) fn is_manifest(path: &Path) -> bool {
     crate::pack::manifest_help(path).is_some()
 }
 
-/// The network a lookup may use: on only while the user turned
-/// `weep.cargo.registryLookups` on.
-pub(super) fn network(settings: &weep_settings::Settings) -> Network {
-    if settings.weep_cargo_registry_lookups() {
+/// The network a manifest help's lookups may use: on only while the user
+/// turned its key on (cargo's: `weep.cargo.registryLookups`).
+pub(super) fn network(help: &Help, settings: &weep_settings::Settings) -> Network {
+    if settings.bool(help.lookups_key).unwrap_or(false) {
         Network::On
     } else {
         Network::Off
     }
 }
 
-/// WEEP's cache folder for crates.io answers: `weep/crates-io` under
-/// `%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS, else
-/// `$XDG_CACHE_HOME` or `~/.cache`.
-fn cache_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+/// WEEP's cache folder for a registry's answers: `weep/<folder>`
+/// (crates.io's: `weep/crates-io`) under `%LOCALAPPDATA%` on Windows,
+/// `~/Library/Caches` on macOS, else `$XDG_CACHE_HOME` or `~/.cache`.
+fn cache_dir(folder: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let home = || {
         var("HOME")
             .or_else(|| var("USERPROFILE"))
@@ -120,18 +123,18 @@ fn cache_dir(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf
             .map(PathBuf::from)
             .or_else(|| home().map(|h| h.join(".cache")))?
     };
-    Some(base.join("weep").join("crates-io"))
+    Some(base.join("weep").join(folder))
 }
 
-/// The lock file that covers a manifest (`Cargo.lock`, as its build
-/// tool's help names it): beside it, or in the nearest folder above (a
-/// workspace's).
-fn lock_for(manifest: &Path) -> Option<Lockfile> {
+/// The text of the lock file that covers a manifest (`Cargo.lock`, as its
+/// build tool's help names it): beside it, or in the nearest folder above
+/// (a workspace's).
+fn lock_for(manifest: &Path) -> Option<String> {
     let name = crate::pack::manifest_help(manifest)?.lock_file;
-    manifest.ancestors().skip(1).find_map(|dir| {
-        let text = std::fs::read_to_string(dir.join(name)).ok()?;
-        Some(Lockfile::parse(&text))
-    })
+    manifest
+        .ancestors()
+        .skip(1)
+        .find_map(|dir| std::fs::read_to_string(dir.join(name)).ok())
 }
 
 /// A survey's hints as inlay hints, after each version string.
@@ -165,20 +168,14 @@ fn problem(f: &Finding) -> Problem {
 
 /// The editor's candidates for completion items: each replaces its range
 /// with its snippet, keeps the items' order on equal scores, and an
-/// accepted crate name asks for its version.
-fn candidates(items: Vec<complete::Item>, typed: &str) -> Vec<Candidate> {
+/// accepted name asks for its version. `filter` is the text the popup
+/// matches what is typed against (`Helper::filter_text`).
+fn candidates(items: Vec<complete::Item>, filter: impl Fn(&str) -> String) -> Vec<Candidate> {
     items
         .into_iter()
         .enumerate()
         .map(|(i, it)| {
-            // The editor matches what is typed against the filter text:
-            // `serde-j` must find `serde_json`, which cargo reads alike.
-            let filter = match it.label.get(..typed.len()) {
-                Some(head) if head.replace('-', "_") == typed.replace('-', "_") => {
-                    format!("{typed}{}", &it.label[typed.len()..])
-                }
-                _ => it.label.clone(),
-            };
+            let filter = filter(&it.label);
             Candidate {
                 item: CompletionItem {
                     label: it.label,
@@ -211,12 +208,24 @@ fn moved(edits: &[weep_text::Edit], offset: usize) -> usize {
 }
 
 impl Workspace {
-    fn manifest_registry(&mut self) -> Option<Registry> {
-        if self.manifest.registry.is_none() {
-            let dir = cache_dir(|k| std::env::var_os(k))?;
-            self.manifest.registry = Some(Registry::new(Config::new(dir)));
+    /// The help of the manifest at `path` and its helper, opened on first
+    /// use.
+    fn manifest_helper(&mut self, path: &Path) -> Option<(&'static Help, Arc<dyn Helper>)> {
+        let help = crate::pack::manifest_help(path)?;
+        if let Some((_, helper)) = self
+            .manifest
+            .helpers
+            .iter()
+            .find(|(tool, _)| *tool == help.build_tool)
+        {
+            return Some((help, helper.clone()));
         }
-        self.manifest.registry.clone()
+        let dir = cache_dir(help.cache, |k| std::env::var_os(k))?;
+        let helper = (help.open)(&dir);
+        self.manifest
+            .helpers
+            .push((help.build_tool, helper.clone()));
+        Some((help, helper))
     }
 
     pub(super) fn manifest_document_opened(
@@ -271,7 +280,8 @@ impl Workspace {
     /// Works out a manifest's hints and findings after `delay`: first from
     /// the caches alone, then, if lookups are on, from crates.io.
     fn manifest_survey(&mut self, doc: &Entity<Document>, delay: Duration, cx: &mut Context<Self>) {
-        let Some(registry) = self.manifest_registry() else {
+        let path = doc.read(cx).path.clone();
+        let Some((help, helper)) = path.and_then(|p| self.manifest_helper(&p)) else {
             return;
         };
         let Some(w) = self
@@ -292,7 +302,7 @@ impl Workspace {
             let Ok(Some((text, version, path, net))) = this.update(cx, |_, cx| {
                 let d = doc.read(cx);
                 let path = d.path.clone()?;
-                let net = network(Self::settings(cx));
+                let net = network(help, Self::settings(cx));
                 Some((d.buffer.text(), d.buffer.version(), path, net))
             }) else {
                 return;
@@ -303,12 +313,12 @@ impl Workspace {
             };
             let lock = Arc::new(OnceLock::new());
             for &pass in passes {
-                let (text, path, registry, lock) =
-                    (text.clone(), path.clone(), registry.clone(), lock.clone());
+                let (text, path, helper, lock) =
+                    (text.clone(), path.clone(), helper.clone(), lock.clone());
                 let survey = cx
                     .background_spawn(async move {
-                        let lock = lock.get_or_init(|| lock_for(&path));
-                        survey::survey(&text, lock.as_ref(), lookup_with(&registry, pass))
+                        let lock: &Option<String> = lock.get_or_init(|| lock_for(&path));
+                        helper.survey(&text, lock.as_deref(), pass)
                     })
                     .await;
                 let current = this
@@ -368,9 +378,12 @@ impl Workspace {
         if !path.as_deref().is_some_and(is_manifest) {
             return false;
         }
-        editor.update(cx, |e, cx| {
-            e.set_smart(true, TRIGGERS.to_vec(), Vec::new(), cx)
-        });
+        let triggers = path
+            .as_deref()
+            .and_then(crate::pack::manifest_help)
+            .map(|help| help.triggers.to_vec())
+            .unwrap_or_default();
+        editor.update(cx, |e, cx| e.set_smart(true, triggers, Vec::new(), cx));
         self.manifest.editors.retain(|(e, _)| e.upgrade().is_some());
         if !self.manifest_owns(editor) {
             let sub = cx.subscribe(editor, |this, editor, event: &EditorEvent, cx| {
@@ -493,7 +506,8 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(registry) = self.manifest_registry() else {
+        let path = editor.read(cx).document.read(cx).path.clone();
+        let Some((help, helper)) = path.and_then(|p| self.manifest_helper(&p)) else {
             return;
         };
         let (text, caret, version) = editor.update(cx, |e, cx| {
@@ -506,65 +520,31 @@ impl Workspace {
             .completion_epoch
             .fetch_add(1, Ordering::SeqCst)
             + 1;
-        let Some(ctx) = context(&text, caret) else {
+        let Some(plan) = helper.plan(&text, caret) else {
             return;
         };
-        let need = complete::need(&ctx);
         // Names come from lists cut short: typing on asks again.
-        let incomplete = matches!(need, Need::Names(_));
-        let net = network(Self::settings(cx));
-        let names = self.manifest.local_names.clone();
+        let incomplete = plan.incomplete;
+        let net = network(help, Self::settings(cx));
         let latest = self.manifest.completion_epoch.clone();
         let editor = editor.clone();
         cx.spawn(async move |this, cx| {
-            let search = matches!(&need, Need::Names(p) if p.len() >= 2) && net == Network::On;
+            let search = plan.searches && net == Network::On;
             if search {
                 cx.background_executor().timer(SEARCH_DELAY).await;
                 if latest.load(Ordering::SeqCst) != epoch {
                     return;
                 }
             }
-            let (typed, items) = cx
+            let candidates = cx
                 .background_spawn(async move {
-                    let (typed, items) = match &need {
-                        Need::Names(prefix) => {
-                            let local = names.get_or_init(|| {
-                                registry
-                                    .config()
-                                    .cargo_home
-                                    .as_deref()
-                                    .map(weep_crates::index::cargo_cached_names)
-                                    .unwrap_or_default()
-                            });
-                            let net = if search { Network::On } else { Network::Off };
-                            let hits = registry.search(prefix, 20, net).unwrap_or_default();
-                            let names = name_candidates(prefix, local, &hits, 60);
-                            let data = complete::Data {
-                                names: &names,
-                                info: None,
-                            };
-                            (prefix.clone(), complete::items(&text, &ctx, data))
-                        }
-                        Need::Crate(name) => {
-                            let info = registry.crate_info(name, net).ok().and_then(|f| f.info);
-                            let data = complete::Data {
-                                names: &[],
-                                info: info.as_deref(),
-                            };
-                            (String::new(), complete::items(&text, &ctx, data))
-                        }
-                        Need::Nothing => (
-                            String::new(),
-                            complete::items(&text, &ctx, complete::Data::default()),
-                        ),
-                    };
-                    (typed, items)
+                    let done = helper.complete(&text, caret, net, search);
+                    candidates(done.items, |label| helper.filter_text(label, &done.typed))
                 })
                 .await;
             if latest.load(Ordering::SeqCst) != epoch {
                 return;
             }
-            let candidates = candidates(items, &typed);
             let _ = this.update(cx, |_, cx| {
                 editor.update(cx, |e, cx| {
                     e.show_completions(candidates, version, incomplete, explicit, cx)
@@ -612,17 +592,30 @@ mod tests {
         assert!(!is_manifest(Path::new("/w/src")));
     }
 
+    fn cargo() -> &'static Help {
+        crate::pack::manifest_help(Path::new("/w/Cargo.toml")).unwrap()
+    }
+
     #[test]
     fn lookups_follow_the_setting() {
         let off = weep_settings::Settings::parse("{}").unwrap();
-        assert_eq!(network(&off), Network::Off);
+        assert_eq!(network(cargo(), &off), Network::Off);
         let on = weep_settings::Settings::parse(r#"{"weep.cargo.registryLookups": true}"#).unwrap();
-        assert_eq!(network(&on), Network::On);
+        assert_eq!(network(cargo(), &on), Network::On);
+        // Each help has its own key: cargo's turns no other registry on.
+        let other = Help {
+            lookups_key: "weep.other.registryLookups",
+            ..*cargo()
+        };
+        assert_eq!(network(&other, &on), Network::Off);
+        // The typed accessor and the help name the same key.
+        assert!(on.weep_cargo_registry_lookups() && !off.weep_cargo_registry_lookups());
     }
 
     /// With the setting at its default, a manifest's survey and every kind
-    /// of completion lookup reach no server: a listener stands in for
-    /// crates.io and must see no connection.
+    /// of completion lookup reach no server, asked through the seam as the
+    /// workspace asks: a listener stands in for crates.io and must see no
+    /// connection.
     #[test]
     fn nothing_is_sent_with_lookups_off() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -630,6 +623,7 @@ mod tests {
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let cache = Scratch::new("cache");
         let home = Scratch::new("home");
+        use weep_crates::{Config, CratesIo, Registry};
         let registry = Registry::new(Config {
             index_url: url.clone(),
             api_url: format!("{url}api/v1/"),
@@ -639,11 +633,18 @@ mod tests {
             timeout: Duration::from_secs(2),
             search_interval: Duration::ZERO,
         });
-        let net = network(&weep_settings::Settings::parse("{}").unwrap());
+        let net = network(cargo(), &weep_settings::Settings::parse("{}").unwrap());
         let text =
-            "[dependencies]\nserde = \"1\"\ntokio = { version = \"1\", features = [\"rt\"] }\n";
-        let s = survey::survey(text, None, lookup_with(&registry, net));
+            "[dependencies]\nserde = \"1\"\ntokio = { version = \"1\", features = [\"rt\"] }\nser";
+        let helper: Arc<dyn Helper> = Arc::new(CratesIo::new(registry.clone()));
+        let s = helper.survey(text, None, net);
         assert!(s.hints.is_empty());
+        // A name's completion would search; a version's would ask the index.
+        let end = text.chars().count();
+        assert!(helper.plan(text, end).is_some_and(|p| p.searches));
+        let _ = helper.complete(text, end, net, false);
+        let in_version = text.find("\"1\"").unwrap() + 2;
+        let _ = helper.complete(text, in_version, net, false);
         assert!(registry.crate_info("serde", net).is_err());
         assert!(registry.search("serde", 20, net).is_err());
         assert!(matches!(
@@ -667,25 +668,33 @@ mod tests {
         };
         if cfg!(windows) {
             assert_eq!(
-                cache_dir(env(&[("LOCALAPPDATA", "C:\\L")])),
+                cache_dir("crates-io", env(&[("LOCALAPPDATA", "C:\\L")])),
                 Some(PathBuf::from("C:\\L").join("weep").join("crates-io"))
             );
         } else if cfg!(target_os = "macos") {
             assert_eq!(
-                cache_dir(env(&[("HOME", "/h")])),
+                cache_dir("crates-io", env(&[("HOME", "/h")])),
                 Some(PathBuf::from("/h/Library/Caches/weep/crates-io"))
             );
         } else {
             assert_eq!(
-                cache_dir(env(&[("XDG_CACHE_HOME", "/x"), ("HOME", "/h")])),
+                cache_dir(
+                    cargo().cache,
+                    env(&[("XDG_CACHE_HOME", "/x"), ("HOME", "/h")])
+                ),
                 Some(PathBuf::from("/x/weep/crates-io"))
             );
             assert_eq!(
-                cache_dir(env(&[("HOME", "/h")])),
+                cache_dir("crates-io", env(&[("HOME", "/h")])),
                 Some(PathBuf::from("/h/.cache/weep/crates-io"))
             );
+            // A second registry's answers go beside crates.io's.
+            assert_eq!(
+                cache_dir("npm", env(&[("HOME", "/h")])),
+                Some(PathBuf::from("/h/.cache/weep/npm"))
+            );
         }
-        assert_eq!(cache_dir(env(&[])), None);
+        assert_eq!(cache_dir("crates-io", env(&[])), None);
     }
 
     #[test]
@@ -699,6 +708,7 @@ mod tests {
         )
         .unwrap();
         let lock = lock_for(&member.join("Cargo.toml")).unwrap();
+        let lock = weep_crates::Lockfile::parse(&lock);
         assert_eq!(lock.packages[0].version.to_string(), "1.2.3");
         assert!(lock_for(Path::new("/nonexistent/Cargo.toml")).is_none());
     }
@@ -712,7 +722,10 @@ mod tests {
             replace: 3..10,
             then_versions: true,
         }];
-        let c = candidates(items, "serde-j");
+        let helper = weep_crates::CratesIo::new(weep_crates::Registry::new(
+            weep_crates::Config::new(std::env::temp_dir().join("weep-manifest-unused")),
+        ));
+        let c = candidates(items, |label| helper.filter_text(label, "serde-j"));
         let item = &c[0].item;
         assert_eq!(item.filter_text.as_deref(), Some("serde-json"));
         assert_eq!(item.command.as_ref().unwrap().command, VERSIONS_COMMAND);

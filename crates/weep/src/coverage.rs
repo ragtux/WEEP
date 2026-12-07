@@ -1,6 +1,8 @@
 //! The Coverage tool (M9, the cargo lane; `docs/rust-tools.md`): the last
-//! coverage run as a table of files (`weep/coverage/run`), from
-//! `weep_cargo::coverage` through `workspace/cargo.rs`. The run's lines live
+//! coverage run as a table of files (`weep/coverage/run`), from a build
+//! tool's `weep_cargo::build::Coverer` through `workspace/cargo.rs` (M12:
+//! per-line hits per file, whichever build tool measured them; cargo's
+//! llvm-cov routes are the first). The run's lines live
 //! in `annotations::CoverageStore`, which this tool lists and the editor's
 //! gutter draws as stripes.
 //!

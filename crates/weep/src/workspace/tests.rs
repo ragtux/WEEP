@@ -2,21 +2,26 @@
 //! test configuration or a test's run icon starts a run whose results the
 //! Tests tool (`test_tool.rs`) shows as a tree, through `weep_run::testing`.
 //! Which runner follows a configuration is the language table's to say
-//! (M11, `pack.rs`): the row of the configuration's `"type"` names its
-//! test runner, and that runner says whether the command runs tests, what
-//! is started for it and how its lines are read. Rust's (`cargo` rows:
-//! libtest and nextest) is the only one.
+//! (M11, `pack.rs`): the configuration's `"type"` names its test runner
+//! (M12: a runner hangs on a run.json type, of which a language may have
+//! several), and that runner says whether the command runs tests, what is
+//! started for it and how its lines are read. Nothing here or in the tool
+//! is a runner's by name; Rust's (`cargo` rows: libtest and nextest) is
+//! the one the table has.
 //!
 //! - [`actions`], from `Workspace::render`: `weep/tests/jump-to-tool`,
 //!   `weep/tests/rerun-failed` and Fleet's
-//!   `run/test/show-comparison-failure`.
+//!   `run/test/show-comparison-failure`. Rule 4: WEEP's own two answer
+//!   only in a workspace that holds a file of a language with a test
+//!   runner ([`offered`]), from the keymap as in Goto's Actions
+//!   ([`hidden`]); Fleet's id is Fleet's and always there.
 //! - `Workspace::init_tests`, from `Workspace::new`: what the tool asks
 //!   (open a test's place, show a comparison, debug a test).
 //! - `Workspace::run_as_tests`, from `launch_config` (`runs.rs`) before a
 //!   configuration's command starts in a run tab: a configuration its
-//!   language's runner takes as a test run (`pack::test_runner_for`; for
-//!   Rust `cargo test`, `cargo bench` or `cargo nextest run`,
-//!   `weep_run::testing::is_test`) goes to the Tests tool instead, which
+//!   type's runner takes as a test run (`pack::test_runner_for`; libtest's
+//!   are `cargo test`, `cargo bench` and `cargo nextest run`) goes to the
+//!   Tests tool instead, which
 //!   is shown without taking the focus (estimate: a test started from the
 //!   editor's gutter leaves the caret where it is). Rows of run.json and
 //!   the source files' run icons both come through it; a debug session
@@ -28,20 +33,22 @@
 //!   tab (the run-gaps probe).
 //!
 //! What a run needs from the machine is asked of the runner once a window
-//! ([`TestsState`], `Runner::setup`). libtest's: WEEP's test helper,
+//! ([`TestsState`], `Runner::setup`) and kept as the runner made it
+//! (`Prepared`). libtest's: WEEP's test helper,
 //! written into WEEP's cache folder ([`cache_dir`]: `$XDG_CACHE_HOME/weep`,
 //! `~/Library/Caches/weep` on macOS), and the host's target triple
 //! (`rustc -vV`). Where there is no shell for the script (Windows), WEEP's
 //! own executable is the helper: `main` calls `testing::helper_main` first
 //! thing. Without a helper the tests report as text.
-//! `weep.tests.runner` is handed to the runner (`Runner::prepare`):
-//! `nextest` turns a `cargo test` into `cargo nextest run` where nextest
-//! can run it.
+//! `weep.tests.runner` is handed to the runner (`Runner::prepare`), each
+//! of which knows its own values (`Runner::variants`) and passes over
+//! another's: libtest's `nextest` turns a `cargo test` into `cargo nextest
+//! run` where nextest can run it.
 
 use super::*;
 use crate::diff_view::{DiffSource, DiffView};
-use crate::test_tool::{comparison_texts, TestTool, TestToolEvent};
-use weep_run::testing::{Runner, Setup};
+use crate::test_tool::{comparison_title, TestTool, TestToolEvent};
+use weep_run::testing::{Prepared, Runner};
 use weep_run::RunConfig;
 
 /// The workspace's side of the Tests tool.
@@ -49,7 +56,7 @@ use weep_run::RunConfig;
 pub(super) struct TestsState {
     /// What the machine offers each runner's runs (libtest: the helper and
     /// the host's triple), by the runner's name, once asked for.
-    setups: Vec<(&'static str, Setup)>,
+    setups: Vec<(&'static str, Prepared)>,
 }
 
 /// WEEP's cache folder from the environment's values: `$XDG_CACHE_HOME/weep`
@@ -82,16 +89,53 @@ pub(super) fn cache_dir() -> Option<PathBuf> {
     )
 }
 
-/// The lane's actions on the workspace's root.
-pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
+/// The start of the Tests tool's own action ids, for Goto to leave them
+/// out of a workspace with no test runner.
+pub(super) const ACTIONS: &str = "weep/tests/";
+
+/// Rule 4 for Goto's Actions: the starts of the ids left out, given
+/// whether the workspace holds a file of a language with a test runner
+/// (`pack::Present`). Fleet's `run/test/show-comparison-failure` is not
+/// WEEP's to hide.
+pub fn hidden(offered: bool) -> Vec<&'static str> {
+    if offered {
+        Vec::new()
+    } else {
+        vec![ACTIONS]
+    }
+}
+
+/// The lane's actions on the workspace's root. `offered`: a language with
+/// a test runner is present; without one WEEP's own two are not bound, so
+/// a chord for them falls through as an unbound one does.
+pub(super) fn actions(d: Div, offered: bool, cx: &Context<Workspace>) -> Div {
+    let d = d.on_action(cx.listener(Workspace::test_show_comparison_failure));
+    if !offered {
+        return d;
+    }
     d.on_action(cx.listener(Workspace::tests_jump_to_tool))
         .on_action(cx.listener(Workspace::tests_rerun_failed))
-        .on_action(cx.listener(Workspace::test_show_comparison_failure))
 }
 
 impl Workspace {
+    /// The Tests tool's view.
+    fn tests_tool(&self) -> &Entity<TestTool> {
+        &self.rust_tools.tests
+    }
+
+    /// Whether the Tests tool is offered here (rule 4): a language with a
+    /// test runner is present.
+    pub(super) fn offers_tests(&self) -> bool {
+        self.present.offers(Tool::Tests)
+    }
+
+    /// The Tests tool's actions Goto leaves out of this workspace.
+    pub(super) fn hidden_test_actions(&self) -> Vec<&'static str> {
+        hidden(self.offers_tests())
+    }
+
     pub(super) fn init_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tool = self.rust_tools.tests.clone();
+        let tool = self.tests_tool().clone();
         cx.subscribe_in(&tool, window, Self::on_test_tool_event)
             .detach();
     }
@@ -131,7 +175,7 @@ impl Workspace {
     }
 
     /// What the machine offers `runner`'s runs, asked for at its first.
-    fn test_setup(&mut self, runner: &'static Runner, command: &weep_run::Command) -> Setup {
+    fn test_setup(&mut self, runner: &'static Runner, command: &weep_run::Command) -> Prepared {
         if let Some((_, setup)) = self.tests.setups.iter().find(|(id, _)| *id == runner.id) {
             return setup.clone();
         }
@@ -169,9 +213,9 @@ impl Workspace {
         };
         let name = config.name.clone();
         let chained = (!config.depends_on.is_empty()).then(|| config.clone());
-        self.rust_tools
-            .tests
-            .update(cx, |tool, cx| tool.start(name, origin, plan, chained, cx));
+        self.tests_tool().clone().update(cx, |tool, cx| {
+            tool.start(name, runner, origin, plan, chained, cx)
+        });
         self.reveal_tests_tool(cx);
         true
     }
@@ -203,9 +247,12 @@ impl Workspace {
     }
 
     /// The selected failed comparison (else the run's first) as a diff
-    /// tab: what the test had on the left, what it expected on the right.
+    /// tab: its two sides in the runner's order and by its names for them
+    /// (libtest's `left` and `right`).
     fn show_test_comparison(&mut self, cx: &mut Context<Self>) {
-        let Some((name, comparison)) = self.rust_tools.tests.read(cx).comparison() else {
+        let tool = self.tests_tool().read(cx);
+        let dialect = tool.dialect();
+        let Some((name, comparison)) = tool.comparison() else {
             self.notify_error(
                 "Show Difference",
                 "No failed test of the last run compares two values.".to_string(),
@@ -213,8 +260,8 @@ impl Workspace {
             );
             return;
         };
-        let (left, right) = comparison_texts(&comparison);
-        let title = format!("{name}: left and right");
+        let (left, right) = (dialect.texts)(&comparison);
+        let title = comparison_title(&name, &dialect);
         let source = DiffSource::texts(title.clone(), None, left, right);
         let view = cx.new(|cx| DiffView::custom(title, vec![source], cx));
         self.open_diff_tab(view, cx);
@@ -238,8 +285,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.jump_to_tool(Tool::Tests, window, cx);
-        self.rust_tools
-            .tests
+        self.tests_tool()
+            .clone()
             .update(cx, |tool, cx| tool.rerun_failed(cx));
     }
 
@@ -288,5 +335,64 @@ mod unit {
             path("~/home/u/.cache/weep")
         );
         assert_eq!(cache_dir_from(os(""), None, false), None);
+    }
+
+    #[test]
+    fn the_tools_own_actions_wait_for_a_language_with_a_runner() {
+        use crate::keymap::ACTION_IDS;
+        use crate::pack::Present;
+        let listed = |offered: bool| -> Vec<&str> {
+            let hidden = hidden(offered);
+            ACTION_IDS
+                .iter()
+                .copied()
+                .filter(|id| !hidden.iter().any(|start| id.starts_with(start)))
+                .filter(|id| id.starts_with(ACTIONS) || id.starts_with("run/test/"))
+                .collect()
+        };
+        let mut all = listed(true);
+        all.sort_unstable();
+        assert_eq!(
+            all,
+            [
+                "run/test/show-comparison-failure",
+                "weep/tests/jump-to-tool",
+                "weep/tests/rerun-failed"
+            ]
+        );
+        // Without a runner only Fleet's own id stays.
+        assert_eq!(listed(false), ["run/test/show-comparison-failure"]);
+        // What "offered" is: a file, or a manifest, of a language whose
+        // row names a test runner.
+        let present = |paths: &[&str]| {
+            let entries: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            Present::of(&entries).offers(Tool::Tests)
+        };
+        assert!(present(&["src/lib.rs"]) && present(&["Cargo.toml"]));
+        assert!(!present(&[]) && !present(&["web/app.ts", "package.json", "notes.md"]));
+    }
+
+    #[test]
+    fn the_settings_list_names_the_runners_own_values() {
+        // `weep.tests.runner`'s dropdown (`settings_schema.rs`) lists what
+        // the runners of the table say they take.
+        use crate::settings_schema::{Kind, SECTIONS};
+        let own: Vec<(String, &str)> = crate::pack::test_runner_variants()
+            .into_iter()
+            .map(|(value, words)| (format!("\"{value}\""), words))
+            .collect();
+        let listed: Vec<(String, &str)> = SECTIONS
+            .iter()
+            .flat_map(|s| s.groups)
+            .flat_map(|g| g.items)
+            .filter(|i| i.key == "weep.tests.runner")
+            .flat_map(|i| match i.kind {
+                Kind::Dropdown(options) => options.to_vec(),
+                _ => Vec::new(),
+            })
+            .map(|(value, words)| (value.to_string(), words))
+            .collect();
+        assert!(!own.is_empty());
+        assert_eq!(listed, own);
     }
 }

@@ -98,6 +98,7 @@ pub(super) fn embed_options(options: &mut ViewOptions) {
     options.inline_problems = false;
     options.gutter_marks = false;
     options.coverage = false;
+    options.bookmarks = false;
 }
 
 /// The host's gutter in place of the editor's.

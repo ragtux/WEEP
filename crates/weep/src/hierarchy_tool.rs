@@ -1,10 +1,13 @@
-//! The Call Hierarchy tool (M9, the lsp lane; `docs/rust-tools.md`): the
+//! The Hierarchy tool (M9, the lsp lane; `docs/rust-tools.md`): the
 //! callers or the callees of a function as a tree, each level asked of the
 //! language server when it is first opened (`workspace/smart/hierarchy.rs`
-//! answers [`HierarchyEvent::Load`]).
+//! answers [`HierarchyEvent::Load`]). M12: the same tree holds a type's
+//! supertypes or subtypes (the type hierarchy, of any server that has
+//! one), so the tool is "Hierarchy" and its header says which it shows.
 //!
 //! - The header names the function and the direction; its button switches
-//!   between callers and callees (the tree starts over from the function).
+//!   between callers and callees (the tree starts over from the function),
+//!   or for a type between its supertypes and its subtypes.
 //! - A row: the chevron, the function's name, its file and line in the
 //!   secondary colour, and its signature as the tooltip. A function that
 //!   is its own ancestor in the tree (recursion) gets no chevron, so the
@@ -34,20 +37,38 @@ use std::path::{Path, PathBuf};
 use weep_lsp::hierarchy::{Call, Item};
 use weep_lsp::lsp_types::Range as LspRange;
 
-/// Which calls the tree lists.
+/// Which calls, or which types, the tree lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Who calls the function (`callHierarchy/incomingCalls`).
     Callers,
     /// What the function calls (`callHierarchy/outgoingCalls`).
     Callees,
+    /// What the type extends or implements (`typeHierarchy/supertypes`).
+    Supertypes,
+    /// What extends or implements the type (`typeHierarchy/subtypes`).
+    Subtypes,
 }
 
 impl Direction {
+    /// The direction the header's button switches to: the other one of
+    /// the same hierarchy.
     pub fn other(self) -> Direction {
         match self {
             Direction::Callers => Direction::Callees,
             Direction::Callees => Direction::Callers,
+            Direction::Supertypes => Direction::Subtypes,
+            Direction::Subtypes => Direction::Supertypes,
+        }
+    }
+
+    /// The name of what it lists, as the header's button and title say it.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Direction::Callers => "Callers",
+            Direction::Callees => "Callees",
+            Direction::Supertypes => "Supertypes",
+            Direction::Subtypes => "Subtypes",
         }
     }
 }
@@ -212,21 +233,18 @@ impl HierarchyTree {
             return own();
         };
         match self.direction {
-            Direction::Callers => Some((node.item.path.clone()?, *site)),
             Direction::Callees => {
                 let parent = &self.nodes[node.parent?];
                 Some((parent.item.path.clone()?, *site))
             }
+            // A type has no sites.
+            _ => Some((node.item.path.clone()?, *site)),
         }
     }
 
     /// The header's words.
     pub fn title(&self) -> String {
-        let name = &self.root().name;
-        match self.direction {
-            Direction::Callers => format!("Callers of {name}"),
-            Direction::Callees => format!("Callees of {name}"),
-        }
+        format!("{} of {}", self.direction.noun(), self.root().name)
     }
 }
 
@@ -285,9 +303,9 @@ fn nothing() -> EmptyState {
     EmptyState {
         icon: "weep/hierarchy",
         glyph: "≡",
-        title: "Call Hierarchy",
+        title: "Hierarchy",
         description:
-            "Place the caret on a function and run Call Hierarchy to see its callers and callees",
+            "Place the caret on a function and run Call Hierarchy to see its callers and callees, or on a type and run Type Hierarchy to see its supertypes and subtypes",
         button: None,
     }
 }
@@ -521,10 +539,7 @@ impl HierarchyTool {
             self.scroll.scroll_to_item(self.selected);
         }
         let switch = entity.clone();
-        let other = match tree.direction {
-            Direction::Callers => "Show Callees",
-            Direction::Callees => "Show Callers",
-        };
+        let other = format!("Show {}", tree.direction.other().noun());
         let header = div()
             .flex_shrink_0()
             .h(px(m.breakpoints_header))
@@ -553,7 +568,7 @@ impl HierarchyTool {
                     .cursor_pointer()
                     .text_color(theme.text_secondary)
                     .hover(|s| s.bg(theme.list_bg_hovered))
-                    .child(other)
+                    .child(SharedString::from(other))
                     .on_click(move |_, _, cx| {
                         switch.update(cx, |this, cx| this.switch_direction(cx));
                     }),
@@ -686,12 +701,9 @@ impl HierarchyTool {
         }
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
-        let other = match tree.direction {
-            Direction::Callers => "[Callees]",
-            Direction::Callees => "[Callers]",
-        };
+        let other = format!("[{}]", tree.direction.other().noun());
         let switch = entity.clone();
-        let title_room = cols.saturating_sub(Cell::text_cols(other) + 3);
+        let title_room = cols.saturating_sub(Cell::text_cols(&other) + 3);
         let header = div()
             .h(px(cell.h))
             .w(cell.cols(cols))
@@ -715,7 +727,7 @@ impl HierarchyTool {
                     .text_color(theme.text_secondary)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_bg_hovered))
-                    .child(other)
+                    .child(SharedString::from(other))
                     .on_click(move |_, _, cx| {
                         switch.update(cx, |this, cx| this.switch_direction(cx));
                     }),
@@ -909,5 +921,44 @@ mod tests {
         assert_eq!(tree.rows()[1].chevron, None);
         assert_eq!(place(tree.root()), "main.rs:31");
         assert_eq!(Direction::Callers.other(), Direction::Callees);
+    }
+
+    #[test]
+    fn a_types_tree_switches_between_supertypes_and_subtypes() {
+        let square = item("Square", "square.ts", 1);
+        let mut tree = HierarchyTree::new(square.clone(), Direction::Supertypes);
+        assert_eq!(tree.title(), "Supertypes of Square");
+        assert_eq!(tree.direction.other(), Direction::Subtypes);
+        assert_eq!(Direction::Subtypes.other(), Direction::Supertypes);
+        assert_eq!(Direction::Subtypes.noun(), "Subtypes");
+        let types = |names: &[(&str, u32)]| -> Vec<Call> {
+            let rows = names.iter().map(|(name, line)| Call {
+                item: item(name, "shapes.ts", *line),
+                sites: Vec::new(),
+            });
+            rows.collect()
+        };
+        tree.loaded(0, types(&[("Base", 4)]));
+        assert!(tree.toggle(1));
+        // A server answering the type itself among its supertypes ends
+        // the branch there.
+        let mut above = types(&[("Shape", 0)]);
+        above.push(Call {
+            item: square,
+            sites: Vec::new(),
+        });
+        tree.loaded(1, above);
+        let rows = tree.rows();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].depth, 2);
+        assert_eq!(rows[3].chevron, None);
+        // A type's row opens the type's name, in its own file.
+        let (path, range) = tree.jump(2).unwrap();
+        assert_eq!(path, src("shapes.ts"));
+        assert_eq!(range.start.line, 0);
+        // An interface with nothing above: no chevron once asked.
+        tree.expand(2);
+        tree.loaded(2, Vec::new());
+        assert_eq!(tree.rows()[2].chevron, None);
     }
 }

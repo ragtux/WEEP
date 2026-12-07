@@ -1725,6 +1725,13 @@ pub struct HistoryTool {
     tui_bars: crate::skin::FrameBars,
     /// The tui skin's first visible commit (rule 6: whole rows).
     tui_scroll: RowScroll,
+    /// M12: the commit Goto chose, washed, and whether the list has still
+    /// to scroll to it; the commits read, at least [`HISTORY_LIMIT`].
+    revealed: Option<String>,
+    reveal_pending: bool,
+    /// M12: the next list read reveals its first commit (a branch's tip).
+    reveal_tip: bool,
+    limit: usize,
 }
 
 impl EventEmitter<HistoryToolEvent> for HistoryTool {}
@@ -1763,9 +1770,69 @@ impl HistoryTool {
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
             tui_scroll: RowScroll::default(),
+            revealed: None,
+            reveal_pending: false,
+            reveal_tip: false,
+            limit: HISTORY_LIMIT,
         };
         tool.refresh(cx);
         tool
+    }
+
+    /// M12, Goto's commit rows: the whole repository's history on the
+    /// checked-out branch, no search or author, read down to the commit
+    /// (`index` is its place in HEAD's log), the commit washed and scrolled
+    /// to. History opens no commit further (neither does Fleet's, as far as
+    /// the probes went), so this is where Goto's Enter lands.
+    pub fn reveal_commit(&mut self, id: String, index: usize, cx: &mut Context<Self>) {
+        self.unfilter(None, cx);
+        self.limit = HISTORY_LIMIT.max(index + 1);
+        self.revealed = Some(id);
+        self.reveal_pending = true;
+        self.reveal_tip = false;
+        self.refresh(cx);
+    }
+
+    /// M12, Goto's branch rows: the branch's log (the branch chip set to
+    /// it), its tip washed, the branch never checked out (both IDEs'
+    /// Search Everywhere, the live pass of 2026-12-07).
+    pub fn reveal_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.unfilter(Some(branch), cx);
+        self.limit = HISTORY_LIMIT;
+        self.revealed = None;
+        self.reveal_pending = true;
+        self.reveal_tip = true;
+        self.refresh(cx);
+    }
+
+    /// The whole repository on `branch` (None: the checked-out one), no
+    /// search and no author.
+    fn unfilter(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_text("", cx));
+        self.author = None;
+        self.chosen_branch = branch;
+        if self.file.is_some() {
+            remember_scope(&mut self.recent_scopes, None);
+            self.file = None;
+        }
+    }
+
+    /// Where the revealed commit is among `ids` (the rows shown), and
+    /// whether the list still has to scroll there (once only).
+    fn reveal_target<'a>(
+        revealed: Option<&str>,
+        pending: &mut bool,
+        mut ids: impl Iterator<Item = &'a str>,
+    ) -> (Option<usize>, bool) {
+        let Some(id) = revealed else {
+            return (None, false);
+        };
+        let at = ids.position(|c| c == id);
+        let scroll = at.is_some() && *pending;
+        if scroll {
+            *pending = false;
+        }
+        (at, scroll)
     }
 
     pub fn set_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -1841,6 +1908,7 @@ impl HistoryTool {
         self.refreshing = true;
         let chosen_branch = self.chosen_branch.clone();
         let file = self.file.clone();
+        let limit = self.limit;
         // A file's history (`--follow`) is drawn as one lane.
         let graph = file.is_none();
         cx.spawn(async move |this, cx| {
@@ -1848,7 +1916,7 @@ impl HistoryTool {
                 .background_spawn(async move {
                     let branch = repo.branch();
                     let commits = repo
-                        .history_of(chosen_branch.as_deref(), file.as_deref(), HISTORY_LIMIT)
+                        .history_of(chosen_branch.as_deref(), file.as_deref(), limit)
                         .unwrap_or_default();
                     let parents = if graph {
                         parents_of(&commits)
@@ -1860,6 +1928,9 @@ impl HistoryTool {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.branch = branch;
+                if std::mem::take(&mut this.reveal_tip) {
+                    this.revealed = commits.first().map(|c| c.id.clone());
+                }
                 this.commits = commits;
                 this.parents = parents;
                 this.refreshing = false;
@@ -1884,13 +1955,31 @@ impl Render for HistoryTool {
         let focused = self.search.read(cx).is_focused(window);
         let query = self.search.read(cx).text().to_lowercase();
         let author = self.author.clone();
-        let commits: Vec<_> = self
+        let shown: Vec<Commit> = self
             .commits
             .iter()
             .filter(|c| query.is_empty() || c.summary.to_lowercase().contains(&query))
             .filter(|c| author.as_ref().is_none_or(|a| c.author == a.name()))
+            .cloned()
+            .collect();
+        // M12: the commit Goto chose, washed as a selected row.
+        let (revealed, scroll_to) = Self::reveal_target(
+            self.revealed.as_deref(),
+            &mut self.reveal_pending,
+            shown.iter().map(|c| c.id.as_str()),
+        );
+        if let (Some(ix), true) = (revealed, scroll_to) {
+            self.scroll.scroll_to_item(ix);
+        }
+        let commits: Vec<_> = shown
+            .iter()
             .enumerate()
-            .map(|(ix, c)| commit_row(ix, c, &theme, &m))
+            .map(|(ix, c)| {
+                div()
+                    .rounded(px(m.popup_row_radius))
+                    .when(revealed == Some(ix), |d| d.bg(theme.list_bg_selected))
+                    .child(commit_row(ix, c, &theme, &m))
+            })
             .collect();
         let scope: SharedString = match &self.file {
             Some(f) => f
@@ -2841,12 +2930,20 @@ impl HistoryTool {
             .filter(|c| author.as_ref().is_none_or(|a| c.author == a.name()))
             .collect();
         let n = shown.len();
+        let (revealed, scroll_to) = Self::reveal_target(
+            self.revealed.as_deref(),
+            &mut self.reveal_pending,
+            shown.iter().map(|c| c.id.as_str()),
+        );
         // A filtered list skips commits, so its graph is one lane.
         let filtered = !query.is_empty() || author.is_some();
         let none = Parents::new();
         let (graph, lanes) = graph_rows(&shown, if filtered { &none } else { &self.parents });
         // The field, the chips and the rule above the commits.
         let visible = self.tui_grid.get().1.saturating_sub(3);
+        if let (Some(ix), true) = (revealed, scroll_to) {
+            crate::file_tree::reveal_rows(&mut self.tui_scroll, Some(ix), n, visible.max(1));
+        }
         let top = self.tui_scroll.top.min(n.saturating_sub(visible));
         self.tui_scroll.top = top;
         let commit_cols = cols;
@@ -2856,7 +2953,17 @@ impl HistoryTool {
             .enumerate()
             .skip(top)
             .take(visible)
-            .map(|(ix, (c, row))| tui_commit_row(ix, c, row, lanes, commit_cols, cell, &theme, m))
+            .map(|(ix, (c, row))| {
+                let row = tui_commit_row(ix, c, row, lanes, commit_cols, cell, &theme, m);
+                if revealed == Some(ix) {
+                    div()
+                        .bg(theme.list_bg_selected)
+                        .child(row)
+                        .into_any_element()
+                } else {
+                    row
+                }
+            })
             .collect();
         let scope = match &self.file {
             Some(f) => f

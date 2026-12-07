@@ -221,6 +221,12 @@ impl TextInput {
         self.content.is_empty()
     }
 
+    /// Nothing selected and nothing after the caret: Delete would do
+    /// nothing here (M12: the Recent Locations list takes it then).
+    pub fn caret_at_end(&self) -> bool {
+        self.selected_range.is_empty() && self.cursor_offset() == self.content.len()
+    }
+
     /// Replaces the text and selects all of it (what Fleet's find field does
     /// with the selection it opens on), without an event.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {

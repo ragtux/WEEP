@@ -196,6 +196,10 @@ pub struct RunView {
     seen_diagnostics: HashSet<String>,
     /// M9: each package manifest's workspace root.
     roots: HashMap<PathBuf, PathBuf>,
+    /// M12: the compiler's messages of this run, each with its workspace
+    /// root, for the Problems tool; `None` while no step printed any in
+    /// JSON (the run was no build).
+    compiler: Option<Vec<(PathBuf, cargo_messages::Diagnostic)>>,
     exit: Option<Option<i32>>,
     error: Option<String>,
     focus_handle: FocusHandle,
@@ -264,6 +268,7 @@ impl RunView {
             fixes: Vec::new(),
             seen_diagnostics: HashSet::new(),
             roots: HashMap::new(),
+            compiler: None,
             exit: None,
             error: None,
             focus_handle: cx.focus_handle(),
@@ -663,6 +668,14 @@ impl RunView {
         self.lines.clear();
         self.fixes.clear();
         self.seen_diagnostics.clear();
+        self.compiler = None;
+    }
+
+    /// M12: what the compiler said in this run, each message with the
+    /// folder its file names are under; `None` for a run that built
+    /// nothing under JSON messages.
+    pub fn compiler_messages(&self) -> Option<&[(PathBuf, cargo_messages::Diagnostic)]> {
+        self.compiler.as_deref()
     }
 
     /// M9: a line of stdout under cargo's JSON messages: a diagnostic's
@@ -687,6 +700,9 @@ impl RunView {
                     .entry(m.manifest_path.clone())
                     .or_insert_with(|| cargo_messages::workspace_root_of(&m.manifest_path))
                     .clone();
+                if let Some(seen) = &mut self.compiler {
+                    seen.push((root.clone(), d.clone()));
+                }
                 for fix in d.machine_applicable_fixes() {
                     self.lines.push(OutLine::Fix(self.fixes.len()));
                     self.fixes.push(OfferedFix {
@@ -781,6 +797,7 @@ impl RunView {
             if let Some(args) = (tool.with_messages)(&command.args) {
                 command.args = args;
                 self.json = true;
+                self.compiler.get_or_insert_with(Vec::new);
             }
         }
         // M10: through the chosen toolchain, a dependency's step too.

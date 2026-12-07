@@ -228,7 +228,7 @@ tool opens as Fleet's empty tool, every action is answered by a stub in its lane
 - A problem's message at its line's end needs no hand-off: the editor reads
   `Document::problems`. The lsp lane hands over the related spans only.
 - The caret-reading actions (`weep/call-hierarchy`, `weep/expand-macro`,
-  `weep/go-to-implementations`) are in the keymap's Editor context and answered by the
+  `weep/go-to-implementations`, which M12 replaced with Fleet's `go-to-sub`) are in the keymap's Editor context and answered by the
   workspace, as M7's are. The two debugger ones that read the Debug tool's selection
   (`weep/debug/add-data-breakpoint`, `weep/debug/show-in-memory`) are in the Workspace
   context so that Go to Action reaches them.
@@ -723,7 +723,7 @@ edits in `workspace/smart.rs` and `smart/inlay.rs`; logic in tested plain functi
   file), "Recursive call". A click asks again at the mark: implemented → one target opens,
   several go to the inline usages panel under the line (titled Implementations);
   implementing → the trait's item; recursive → the function's definition.
-  `weep/go-to-implementations` is the implemented click at the caret.
+  `weep/go-to-implementations` is the implemented click at the caret (M12: Fleet's `go-to-sub`; the marks are asked of any server, `docs/fleet-probe.md`, "M12: type hierarchy").
 - **Call Hierarchy tool.** `weep/call-hierarchy` prepares at the caret and shows "Callers of
   <fn>" (or a notice "No function at the caret"); a header button switches to callees and
   back (the tree starts over). Each node is asked for when first opened; a function that is

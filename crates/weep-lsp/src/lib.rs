@@ -38,6 +38,7 @@
 //! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
 //!   preview lays it out (M10).
 
+pub mod checker;
 pub mod client;
 pub mod editing;
 pub mod edits;

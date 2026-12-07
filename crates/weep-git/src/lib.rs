@@ -22,8 +22,8 @@ pub mod branches;
 pub mod conflict;
 pub mod refs;
 pub mod words;
-pub use blame::{age_fade, blame_date, local_offset};
-pub use branches::{BranchRow, RemoteBranch};
+pub use blame::{age_fade, blame_date, code_author, local_offset, CodeAuthor};
+pub use branches::{BranchRow, RefRow, RemoteBranch};
 pub use conflict::{
     has_markers, mark_plan, marker_blocks, merge3, sanitize_branch_name, Chunk, ChunkKind,
     ConflictKind, FileConflict, MarkPlan, MarkerBlock, MarkerChoice, Merge, MergeState, Operation,

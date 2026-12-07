@@ -13,6 +13,8 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 
 pub mod complete;
 mod highlight;
+pub mod outline;
+pub mod relations;
 pub mod source;
 mod sql;
 pub mod structure;

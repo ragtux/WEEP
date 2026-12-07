@@ -334,7 +334,7 @@ fn is_retry(e: &ResponseError) -> bool {
     matches!(e.code, -32801 | -32802)
 }
 
-fn severity_of(d: &lsp::Diagnostic) -> Severity {
+pub(super) fn severity_of(d: &lsp::Diagnostic) -> Severity {
     match d.severity {
         Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
         Some(lsp::DiagnosticSeverity::INFORMATION) => Severity::Info,
@@ -772,6 +772,8 @@ impl Workspace {
 
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
         self.smart.hierarchy = None;
+        // M12: the Problems tool forgets what the servers published.
+        self.problems_servers_stopped(cx);
         let mut pending = Vec::new();
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();
@@ -1067,6 +1069,9 @@ impl Workspace {
                 let open = std::mem::take(&mut server.open);
                 let pending = std::mem::take(&mut server.pending);
                 let (row, root) = (server.row, server.root.clone());
+                // M12: its problems leave the Problems tool.
+                self.problems_server_stopped(row.id, &root, cx);
+                let server = &mut self.smart.servers[ix];
                 let name = server.client.name().to_string();
                 let last: Vec<String> = server.log.iter().rev().take(3).cloned().collect();
                 for path in open.keys() {
@@ -1294,6 +1299,8 @@ impl Workspace {
                 }
             }
         }
+        // M12: what was asked of a server for the file is not taken back by it.
+        self.problems_file_closed(path);
         self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
         self.smart.pull_epoch.remove(path);
@@ -1400,6 +1407,13 @@ impl Workspace {
         let Some(path) = weep_lsp::path(&params.uri) else {
             return;
         };
+        // M12: the Problems tool keeps what a server says of any file, open
+        // or not (`workspace/problems.rs`).
+        let server = &self.smart.servers[ix];
+        let pulls = server.client.capabilities();
+        let pulls = pulls.is_some_and(weep_lsp::pull::provided);
+        let key = (server.row, server.root.clone());
+        self.problems_published(key, pulls, &path, &params, cx);
         let Some(doc) = self.document_at(&path, cx) else {
             return;
         };
@@ -1804,6 +1818,10 @@ impl Workspace {
         lens: &Lens,
         cx: &mut Context<Self>,
     ) {
+        // M12: the author's entry toggles the blame column (`authors.rs`).
+        if lens.command.command == crate::code_author::COMMAND {
+            return self.toggle_blame(editor.clone(), cx);
+        }
         let Some(located) = self.locate(editor, Some(lens.offset), method::<CodeLensRequest>(), cx)
         else {
             return;
@@ -1904,7 +1922,20 @@ impl Workspace {
     ) -> Option<Located> {
         let path = editor.read(cx).path(cx)?;
         let server = self.serving(&path, method)?;
-        let s = &self.smart.servers[server];
+        self.locate_at(server, editor, offset, cx)
+    }
+
+    /// The caret (or `offset`) of an editor as `server` wants it, when it
+    /// is ready.
+    fn locate_at(
+        &self,
+        server: usize,
+        editor: &Entity<EditorView>,
+        offset: Option<usize>,
+        cx: &mut App,
+    ) -> Option<Located> {
+        let path = editor.read(cx).path(cx)?;
+        let s = self.smart.servers.get(server)?;
         // M10: nothing is asked about a text the server does not have yet.
         if !s.ready || self.rename_holds(&path) {
             return None;
@@ -2283,6 +2314,8 @@ impl Workspace {
 
     /// Before a jump: the present becomes the newest history entry.
     pub(super) fn record_history(&mut self, cx: &mut App) {
+        // M12: the same place is a recent location.
+        self.locations_before_jump(cx);
         if let Some(position) = self.current_position(cx) {
             let keep = self.smart.history_ix.min(self.smart.history.len());
             self.smart.history.truncate(keep);

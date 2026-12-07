@@ -15,6 +15,7 @@
 
 mod annotate; // M9: line-end notes, gutter marks, coverage stripes
 mod blame; // M10: the blame column in Fleet's form
+mod bookmarks; // M12: the toggle, the gutter mark
 pub mod debug; // M8: quick evaluate (agent E)
 mod embed; // M10: a view hosted at its full height (the merge card's result)
 mod expansion; // M9: the macro expansion popup
@@ -73,6 +74,13 @@ pub enum EditorEvent {
     /// M8: a right click on the breakpoint on `line` of `path` in the gutter:
     /// the workspace opens its menu at `position` (`breakpoints::gutter_menu`).
     BreakpointMenu {
+        position: Point<Pixels>,
+        path: PathBuf,
+        line: usize,
+    },
+    /// M12: a right click elsewhere in the gutter, on `line` of `path`: the
+    /// workspace opens the gutter's menu (Add or Remove Bookmark).
+    GutterMenu {
         position: Point<Pixels>,
         path: PathBuf,
         line: usize,
@@ -343,6 +351,8 @@ struct ViewOptions {
     inline_problems: bool,
     gutter_marks: bool,
     coverage: bool,
+    /// M12: bookmarks (no setting: off only in a hosted view).
+    bookmarks: bool,
 }
 
 /// Whether a file in `language` soft-wraps whatever `editor.softWrapEnabled`
@@ -398,6 +408,7 @@ impl ViewOptions {
             inline_problems: settings.weep_editor_show_inline_problems(),
             gutter_marks: settings.weep_editor_show_gutter_marks(),
             coverage: settings.weep_coverage_show_in_gutter(),
+            bookmarks: true,
         }
     }
 
@@ -1305,6 +1316,7 @@ impl EditorView {
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
+        view.watch_bookmarks(cx);
         view
     }
 
@@ -3175,6 +3187,24 @@ impl EditorView {
         if let Hit::RunIcon(_) = hit {
             return;
         }
+        // M12: elsewhere on a row's gutter, the gutter's menu (both IDEs
+        // add a bookmark from it, the live pass).
+        if let Hit::Bookmark(row) | Hit::Chevron(row) | Hit::Breakpoint(row) = hit {
+            if let Some(path) = self
+                .document
+                .read(cx)
+                .path
+                .clone()
+                .filter(|_| self.options.bookmarks)
+            {
+                cx.emit(EditorEvent::GutterMenu {
+                    position: event.position,
+                    path,
+                    line: row,
+                });
+                return;
+            }
+        }
         if let Hit::Text(offset) = hit {
             let inside = self.with_buffer(cx, |c, _| {
                 c.selections().iter().any(|s| s.range().contains(&offset))
@@ -3422,6 +3452,10 @@ impl EditorView {
             if foldable {
                 return Hit::Chevron(row);
             }
+            // M12: a bookmark where no chevron is.
+            if self.bookmark_in_fold_column(row, cx) {
+                return Hit::Bookmark(row);
+            }
         }
         let buffer = &self.document.read(cx).buffer;
         let range = self.map.segment_range(buffer, row, seg);
@@ -3539,6 +3573,7 @@ impl EditorView {
                 });
             }
             Hit::Breakpoint(row) => self.toggle_breakpoints(&[row], cx),
+            Hit::Bookmark(row) => self.toggle_bookmarks(&[row], cx),
             // M9: the workspace asks the server where the mark leads; a
             // list opens where a run icon's menu does.
             Hit::GutterMark(ix) => {
@@ -4466,6 +4501,8 @@ enum Hit {
     Breakpoint(usize),
     /// M9: a gutter mark (its index in `EditorView::gutter_marks`).
     GutterMark(usize),
+    /// M12: a bookmark in the fold column (its buffer row).
+    Bookmark(usize),
 }
 
 /// Whether a hunk's rows hold `row`; a deletion sits on the row after it.
@@ -5033,6 +5070,7 @@ impl EditorView {
         };
         let breakpoint_tips = self.render_breakpoint_tips(cx);
         let mark_tips = self.render_mark_tips(cx);
+        let bookmark_tips = self.render_bookmark_tips(cx);
         let expansion = self.render_macro_expansion(window, cx);
         let read_only_card = self.render_read_only_hint(window, cx);
         let marker_chips = self.render_marker_chips(window, cx);
@@ -5117,6 +5155,7 @@ impl EditorView {
             .on_action(cx.listener(Self::debug_toggle_breakpoint))
             .on_action(cx.listener(Self::debug_toggle_enabled_breakpoint))
             .on_action(cx.listener(Self::debug_remove_breakpoint))
+            .on_action(cx.listener(Self::toggle_bookmark))
             .size_full()
             .child(EditorElement {
                 editor: cx.entity(),
@@ -5124,6 +5163,7 @@ impl EditorView {
             .children(self.render_interline(cx))
             .children(breakpoint_tips)
             .children(mark_tips)
+            .children(bookmark_tips)
             .children(problems)
             .children(smart)
             .children(expansion)
@@ -5506,6 +5546,8 @@ struct LaidOutRow {
     /// its last glyph with their x from the row's text start, and its
     /// coverage stripe (`editor/annotate.rs`).
     mark: Option<crate::annotations::MarkKind>,
+    /// M12: the row carries a bookmark (first segment only).
+    bookmark: bool,
     end_note: Option<(Pixels, ShapedLine)>,
     coverage: Option<crate::annotations::Covered>,
     folded: Option<FoldedMarkLayout>,
@@ -5865,6 +5907,8 @@ impl Element for EditorElement {
             .editor
             .read(cx)
             .debug_marks(options.show_breakpoints, cx);
+        // M12: the file's bookmarked rows, sorted.
+        let bookmark_rows = self.editor.read(cx).bookmark_rows(cx);
         let lens_hovered = self.editor.read(cx).lens_hovered;
         let mut lenses: Vec<LensLayout> = Vec::new();
         let mut lens_boxes: Vec<(usize, usize, Range<Pixels>)> = Vec::new();
@@ -6357,6 +6401,7 @@ impl Element for EditorElement {
                     chevron,
                     run_icon: run_index.is_some(),
                     mark,
+                    bookmark: seg == 0 && bookmark_rows.binary_search(&row).is_ok(),
                     end_note,
                     coverage: row_coverage,
                     folded: folded_layout,
@@ -7013,7 +7058,25 @@ impl Element for EditorElement {
                     && laid.mark.is_none();
                 let breakpoint = prepaint.breakpoint_on(laid);
                 let marked = breakpoint.is_some();
-                if let Some(number) = laid.number.as_ref().filter(|_| !hinted && !marked) {
+                // M12: the bookmark, in the fold column or over the number.
+                let bookmark_spot = laid
+                    .bookmark
+                    .then(|| {
+                        bookmarks::spot(
+                            laid.chevron.is_some() || (laid.run_icon && options.run_after_numbers),
+                            marked
+                                || hinted
+                                || laid.mark.is_some()
+                                || (laid.run_icon && !options.run_after_numbers),
+                        )
+                    })
+                    .flatten();
+                let over_number = bookmark_spot == Some(bookmarks::Spot::Icon);
+                if let Some(number) = laid
+                    .number
+                    .as_ref()
+                    .filter(|_| !hinted && !marked && !over_number)
+                {
                     let _ = number.paint(
                         point(number_right - number.width, y),
                         lh,
@@ -7082,6 +7145,23 @@ impl Element for EditorElement {
                     );
                     window.paint_quad(
                         fill(hint, theme.breakpoint_hint).corner_radii(Corners::all(d / 2.)),
+                    );
+                }
+                if let Some(spot) = bookmark_spot {
+                    let x = match spot {
+                        bookmarks::Spot::Fold => origin_x + px(tm.fold_chevron_x),
+                        bookmarks::Spot::Icon => origin_x + px(tm.run_icon_x),
+                    };
+                    let _ = window.paint_svg(
+                        Bounds::new(
+                            point(x, y + (lh - px(tm.icon_size)) / 2.),
+                            size(px(tm.icon_size), px(tm.icon_size)),
+                        ),
+                        bookmarks::ICON.into(),
+                        None,
+                        gpui::TransformationMatrix::unit(),
+                        theme.icon_yellow,
+                        cx,
                     );
                 }
                 // The fold chevron in its 16 px box (batch 5).
@@ -7525,6 +7605,8 @@ fn paint_tui(
     let open_glyph = glyph("▾", theme.fold_icon, window);
     let folded_glyph = glyph("▸", theme.fold_icon, window);
     let wrap_glyph = glyph("↪", theme.text_tertiary, window);
+    // M12: a bookmark, `■` in the bookmark's yellow.
+    let bookmark_glyph = glyph(bookmarks::GLYPH, theme.icon_yellow, window);
     let in_cell = |g: &ShapedLine, x: Pixels| x + ((w - g.width) / 2.).max(px(0.));
     let (hunks, status_popup, status_hovered, commit_rows) = {
         let e = editor.read(cx);
@@ -7726,6 +7808,17 @@ fn paint_tui(
             Some(Look::Unverified) => Some(&unverified_glyph),
             None => None,
         };
+        // M12: the bookmark in the fold cell, else in the first cell when
+        // that holds nothing but the hint.
+        let bookmark_spot = laid
+            .bookmark
+            .then(|| {
+                bookmarks::spot(
+                    laid.chevron.is_some(),
+                    first.is_some() || laid.run_icon || laid.mark.is_some(),
+                )
+            })
+            .flatten();
         if let Some(g) = first {
             let _ = g.paint(
                 point(in_cell(g, origin_x), y),
@@ -7750,6 +7843,15 @@ fn paint_tui(
             let g = glyph(text, color, window);
             let _ = g.paint(
                 point(in_cell(&g, origin_x), y),
+                lh,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        } else if bookmark_spot == Some(bookmarks::Spot::Icon) {
+            let _ = bookmark_glyph.paint(
+                point(in_cell(&bookmark_glyph, origin_x), y),
                 lh,
                 TextAlign::Left,
                 None,
@@ -7822,6 +7924,7 @@ fn paint_tui(
             Some(true) => Some(&folded_glyph),
             Some(false) => Some(&open_glyph),
             None if laid.continuation => Some(&wrap_glyph),
+            None if bookmark_spot == Some(bookmarks::Spot::Fold) => Some(&bookmark_glyph),
             None => None,
         };
         if let Some(g) = fold_mark {

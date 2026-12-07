@@ -5141,3 +5141,295 @@ estimate, and every size and colour that could be is an existing metric or token
 | SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
 | SQL inspections (step 8) | `INSPECT_DELAY` 500 ms after the last edit; unknown table, unknown column and ambiguous column as Error problems, UPDATE or DELETE without WHERE as Weak | estimate |
 | Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |
+
+## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
+
+Fleet 1.48's own tool, seen headless (Preview mode, no Smart Mode) on a Rust file with a
+struct, an impl, an enum, a module and a function, then on a `.txt` file. WEEP's is
+`structure_tool.rs` with `weep_syntax::outline`.
+
+- Ids `new-symbols-tree-tool`, `jump-to-symbols-tree-tool` ("Opens the Symbols in File
+  tool"); in the `+` chooser and on its tab the tool is "Symbols", with a tree icon
+  (WEEP draws expui's `toolwindows/structure`). Chosen with Files the only tool on the left,
+  it opened as the left panel's lower half.
+- Empty: the empty tool, title "Symbols", "Open a file to see its symbols" with no editor,
+  "This file type is not supported" on a `.txt` file. A grammar's file with no symbols was
+  not seen ("No symbols in this file" is an estimate).
+- Rows: every node open at first, in source order, no sorting control; a chevron box on
+  every row, empty on a leaf; the kind's icon (Fleet's letter badges; WEEP keeps the
+  popup's expui `nodes/*`); the signature as `show-file-symbols` shows it (`new(id: u32,
+  name: &str) -> Self`, `id: u32`); an impl named by its type. Pitch the file tree's (26).
+- Measured at scale 2: chevron glyph from 25 to 30.5, icon from 41.5, text from 60.5
+  logical px past the island's left edge at depth 0, matching the file tree's pad (5),
+  icon box (16) and gap (5) with the chevron box first; a member's icon 48 device px right
+  of its item's: `SYMBOLS_TREE_INDENT` 24 (measured).
+- Behaviour: the caret's node is selected (the unfocused fill) as the caret moves, and is
+  the status bar's last crumb. A click on a row puts the caret at the start of the name
+  (nothing selected), scrolls the editor there and keeps the focus in the tool (focused
+  fill). Down moves the selection and the caret with it; Left on a member goes to its item
+  without moving the caret, Left again closes it, the caret's hidden node then showing as
+  the closed item. Enter on a node with members opens or closes it and gives the editor the
+  focus at the symbol.
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOLS_TREE_INDENT` | 24 | measured (above) |
+| Row pieces | `tree_row_height`, `tree_row_inset`, `tree_row_radius`, `tree_pad_left`, `icon_size`, `tree_icon_gap`, `panel_pad_x` | existing metrics, laid as seen |
+| Colours | `list_bg_focused`, `list_bg_selected`, `list_bg_hovered`, `list_text`, `list_text_focused`, `icon_secondary` | existing tokens |
+| "No symbols in this file" | the empty tool's words for a grammar's file with no symbols | estimate (unseen) |
+| Side | the left panel (Fleet split it, Files above) | seen; WEEP opens it in the left panel as a tab |
+| tui `TUI_INDENT` | 2 cells a level, the hierarchy tool's | estimate |
+
+Against the IDEs (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 1):
+both have "Sort Alphabetically" off and follow the caret only with "Always Select Opened
+Element" on (off by default); Fleet's tool has no sorting and follows the caret always. WEEP
+keeps Fleet's form (following on, source order) and adds both switches as actions of its own,
+`weep/symbols-tree/sort-alphabetically` (by the row's text, ignoring case) and
+`weep/symbols-tree/follow-caret`, kept for the session (estimate: not in `layout.json`). Click,
+arrow keys and Enter agree in all three; the tree updates while typing, without a save, in all
+three (WEEP: on the next parse, the symbols moved through the edits meanwhile).
+
+WEEP seen the same way (display 105, both skins): the empty tool, the tree with the caret's
+node, a click and Down moving the caret with the focus kept, Left out and closed, Enter
+closing `inner` and handing the focus over, a function typed at the end appearing and selected,
+the sort switch, a `.txt` file's "This file type is not supported" (tui) and a Markdown file's
+headings nested by level (tui).
+
+
+## M12: the author as code vision (Linux, `xprobe.py` display 110, scale 2, 2026-12-07)
+
+Fleet 1.48 has no author in its code vision: its inventory has `editor.showCodeVision` and
+`git/toggle-blame` and no key for an author, so the entry's form is Fleet's code vision row as
+measured above and its behaviour the IDEs' (`../jetbrains-probe/platform/reports/01-common-tools-live.md`,
+section 8). No new size, colour or delay: the entry is one more lens title (`CODE_VISION_*`,
+`editor.interline.text.default` / `.hovered`, the `editor.interline.separator` rule between it and
+a server's lens).
+
+| What | Value | Status |
+|---|---|---|
+| The entry's words | `Ada Quill`, `Ada Quill +1` (the owner of most committed lines, then the other authors' count), `new *` when no line is committed, ` *` after a committed one with uncommitted lines | the first three both IDEs' (live probe); the trailing ` *` on a partly changed one an estimate |
+| Where | after the server's lenses in the declaration's row (`1 implementation \| Ada Quill +1`), else a row of its own over each declaration the outline knows (fn, method, struct, enum, trait, impl, mod, const, static, type, macro; not fields or variants) | the kinds the IDEs'; the place WEEP's code vision row (the IDEs differ: RustRover above, WebStorm at the line's end) |
+| A tie between two authors | the one whose newest line is newer, then the name first in order | estimate |
+| When the blame is read | the disk poll's second, for a saved file on screen in the repository; again when HEAD's commit (read every fifth second) or the file's modification time changed | WEEP's own |
+| Default | off (`weep.editor.showCodeAuthor`): Fleet's rows name no author, so the Fleet scenes stay as measured; the IDEs have it on | decision, `docs/weep-ids.md` |
+
+Seen on the screen (a scratch repository: Ada Quill's commit, then Bo Marsh's adding a line to
+the struct, `new` and `main`; rust-analyzer hidden): `Ada Quill +1` over `pub struct Record`,
+`impl Record`, `pub fn new` (at its indent) and `fn main`, at the code vision row's height and
+colour; the key turned on live made the rows appear within a second; a click on an entry opened
+the blame column (`Dec 31, 2025 Ada Quill`, `Bo Marsh` on their rows) and the entry took the hover
+colour; a second click closed it. A function typed at the end showed `new *` before and after the
+save; committed from outside as Cy Fenn, it read `Cy Fenn` within the five seconds. With
+rust-analyzer: `1 implementation | Ada Quill +1` over the struct, one row, the server's rule
+between. The tui skin: the same titles in a row of cells (`Ada Quill +1`, `new *`).
+
+## The Problems tool (M12, WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no list of a workspace's problems. Searched first (`tools/fleet-probe/out/`):
+`actions.txt` has `editor/go-to-next-problem` and `editor/go-to-previous-problem`, the
+documentation `editor/close-problems-view` (the per-file widget's), `settings.txt` nothing,
+`icons.txt` `no-problems-found.svg` and `problems/checkmark.svg` (the status badge's); the
+"Problems Panel" in `documentation.yaml.md` is rust-analyzer's own description of two of its
+settings. The Tools list of a running Fleet has no Problems either ("M6 leftovers", above). So
+the tool, its id (`weep/problems/jump-to-tool`) and its words are WEEP's own, nothing here is
+measured against Fleet, and every size and colour is an existing metric or token:
+
+| What | Value | From |
+|---|---|---|
+| Header | the Breakpoints tool's (`breakpoints_header`, `breakpoints_top`, `debug_section_pad_x`) | existing metrics |
+| Count tags | the problems widget's tags: `file_status_size` tall, `file_status_radius`, `file_status_tag_pad_x`, `problems_tag_gap` apart, `problemsWidget.tag.error|warning|weakWarning.*` | measured for the widget (batch 11, "M10 forms: problems-forms") |
+| A tag whose kind the filter leaves out | its words in `text.tertiary` without the fill, `ghost_hovered` under the pointer | estimate |
+| Sort button | the widget's sliders button (20 px box, `weep/sliders` in `icon.secondary`); its menu the widget's "Sort by", 3.5 under the button, the right edges level | the widget's, its place an estimate |
+| Rows | the Breakpoints and Debug tools' tree rows (`tree_row_height`, `tree_row_inset`, `tree_row_radius`, `debug_row_pad`, `debug_chevron_gap`); a problem's row one `debug_indent` in | existing metrics |
+| Icons | a file's `assets::file_icon`, a problem's the widget's outline icon of its severity (`errorOutline`, `warningOutline`, `infoOutline`) | the widget's |
+| Words | "N error(s)", "N warning(s)" (the widget's), "N weak warning(s)" (weak warnings and infos together, after `problemsWidget.tag.weakWarning`); the empty tool's title "No problems found" (Fleet's badge tooltip), its description WEEP's; `rustc E0308` and `:line:column` in `listItem.text.secondary` | estimates |
+| Empty tool's icon | `weep/check` (the badge's check), glyph `✓` | WEEP's own |
+| `REFRESH_DELAY` | 150 ms from a change to the open documents' problems being read again | estimate |
+| Where it opens | the bottom panel (`workbench::tool_side`, as it was while the tool only showed its name) | estimate |
+
+Behaviour is from the live pass on RustRover and WebStorm
+(`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 3), taken where both
+agree: a file's node with its problems under it, a click selects and Enter opens the editor at
+the problem, errors cannot be hidden while the other kinds can, the list holds only what the
+analysers already running have reported. Not taken: the IDEs' two tabs (File is Fleet's own
+problems widget; the workspace list is one), "errors only" for the project (WEEP lists every
+severity a server sends, the filter hides the rest), severity as the default order (the order
+is the widget's own "Sort by", whose default Fleet set to Line Number), sort by name, group by
+inspection, the bulb's fixes in place and the preview pane (left).
+
+Seen on a screen (2026-12-07, `xprobe.py` display 103, scale 2, a debug build, the fixture
+with a type error appended to `src/main.rs` and to `misc/debuggee.rs`, which stays closed):
+
+| Scene | Fleet skin | Tui skin |
+|---|---|---|
+| Goto's Tools, "Problems", Enter | the tool opens in the bottom panel | the same |
+| rust-analyzer running, 45 s | "3 errors" and "1 warning" tags, the sliders button at the right; `debuggee.rs misc 1` with the check's error (`rustc E0308 :21:22`) though the file was never opened; `main.rs src 3` with the server's warning (`rust-analyzer non_snake_case :34:9`) and both reports of the type error (`rust-analyzer E0308`, `rustc E0308`, as the widget lists them) | ` 3 errors  1 warning` in red and yellow, `[Sort]`, the same rows with `▾` and `✗` |
+| a click on a row, then Enter | the row selected, a tooltip with the whole message; Enter: the caret at 34:9, the line centred, the editor focused | not tried |
+| the sliders button | "Sort by" with a check at Line Number, under the button, right edges level; Severity puts the errors first | not tried |
+| a click on "1 warning" | the tag loses its fill, the warning's row goes, `main.rs` counts 2 | the same state shown after the skin changed: `1 warning` dimmed |
+| a workspace with nothing reported | the empty tool: the check, "No problems found", the description on four lines | `✓` and the same words |
+| `misc/broken.rs` opened | not shot | "4 errors", `broken.rs misc`, the server's four "Syntax Error: ..." rows (their right ends under a toast) |
+| no server (`--hide rust-analyzer`), the `cargo run` row run | after the build failed: "1 error", `main.rs src 1`, "mismatched types" `rustc E0308 :38:38` from the build's JSON messages | not tried |
+
+## Goto's other kinds (M12, lane 8; built 2026-12-07, no Fleet pass)
+
+Fleet's Goto tab lists files and symbols only, under "Found"; its filter row is Files ·
+Symbols · Symbols in File, and nothing in `actions.txt` (the nine `goto/*` ids) names a run
+configuration, a branch, a commit or a snapshot. Seen in Fleet 1.48 on Linux (xprobe,
+display 108, a trusted scratch repository with branches `hotfix` and `feature/goto-kinds`, a
+remote, four commits and a run.json with "say hello"): Ctrl+K and `hotfix`, `parser` (in every
+commit subject) or `say` each gave "No files found. Use text search or enable Smart Mode to
+search symbols." and nothing else. Every IDE's Search Everywhere has run
+configurations and Git's commits and branches (the platform diff, section 5). So they come
+into Goto's own tab as groups after "Found", each under its own header, and nothing of
+Fleet's form changes: no new tab, no new filter button.
+
+| What | Value | From |
+|---|---|---|
+| Groups | "Run Configurations", "Branches", "Snapshots", "Snippets", "Commits" as Goto's section headers (`goto_header_height`), after "Found", only with a typed query | WEEP's own words; existing metrics |
+| Their order | by their best row's match (exact, prefix, a word, scattered), then the order above, after "Found"; a branch whose name starts with the query leads the whole list, above "Found" | the IDEs' All tab (live pass, below); the rest estimate (`weep_search::everywhere::order_groups`, `branches_lead`) |
+| `GROUP_ROWS` | 5 rows a group in the Goto tab | estimate |
+| `COMMIT_LIMIT` | the newest 5000 commits of HEAD, read once per opening on the background executor | estimate |
+| `HASH_MIN` | 4 hex digits before a query matches a commit's id | git's shortest abbreviation |
+| A commit's match | a hash prefix only, never its subject | the IDEs' Search Everywhere (live pass) |
+| Rows | run: the run popup's type icon and the name; branch: `weep/git-branch`, the name, "current" at the right; commit: `expui/toolwindows/commit`, the subject, the author after it, `short id  date` at the right; snapshot: `weep/snapshot`, the Snapshots tool's first line, its time at the right | existing icons and row parts |
+| `weep/goto/git` | the titled list (the Recent Workspaces form): "Branches and Commits", "Search branches and commit hashes", the branches and, with no query, the newest commits; "Reading branches and commits…" while git runs | WEEP's own words |
+| Enter and Alt+Enter on a run row | Run and Debug, the Run & Debug popup's keys (batch 13); the IDEs put Debug on Enter and Run on Shift+Enter (live pass), which WEEP does not take, Fleet's own popup deciding | Fleet's chords there |
+| Enter on a commit | the History tool on the whole repository and HEAD, the search and author emptied, the commit washed `listItem.background.selected` and scrolled to; the IDEs open their Log with the commit selected and its details (WEEP's History has no details pane) | live pass; the wash WEEP's own |
+| Enter on a branch | the History tool with its branch chip set to the branch, its tip washed; never a checkout, as in both IDEs | live pass |
+| The preview | hidden while one of these rows is selected (nothing to show), the list taking its room | estimate |
+
+The IDEs' side is the live pass of RustRover and WebStorm
+(`jetbrains-probe/platform/reports/01-common-tools-live.md`, section 6, 2026-12-07): All
+mixes kinds; "feature" put the branch first; a commit is found by its hash prefix, not by its
+message; Enter on a commit opens the Log on it; Enter on a branch shows the Log at its tip
+and does not check it out; a run configuration's row is "Debug(Enter) / Run(Shift+Enter)".
+
+## M12: type hierarchy and implementations for any server (WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no hierarchy tool and no gutter marks of this kind, so the surface is
+WEEP's own, made of M9's pieces; what Fleet has is two ids, taken: `go-to-sub`
+(`actions.txt`; Cmd+Alt+B and Alt+Shift+B in Fleet's own keymap, now in WEEP's bundled
+one) and `go-to-super` (in the `vscode`, `emacs`, `visual-studio`, `sublimeText`,
+`ij-classic` and `intellij` presets, no chord in Fleet's own keymap and so none in
+WEEP's).
+
+No new size or colour: the type hierarchy's tree is the call hierarchy's (the Breakpoints
+and Debug tools' rows and header), and an overridden or overriding member's mark is the
+implemented or implementing one's picture and colour with other words. Estimates, all
+WEEP's own:
+
+- The tool's name "Hierarchy" (it was "Call Hierarchy"), its place in the chooser's
+  alphabetical list (after Git), the header's words (`Supertypes of X`, `Subtypes of X`,
+  the button `Show Supertypes` / `Show Subtypes`), and that `weep/type-hierarchy` opens on
+  the subtypes.
+- The tooltips' words: "Is overridden in N places…", "Has N subtypes…", "Overrides
+  <line>", "Implements an item in <file>" (M9's said "of a trait").
+- The notifications' words where nothing answers: "<server> does not provide a type
+  hierarchy", "None of this file's language servers provides …", "No language server is
+  running for this file", "No type at the caret", "Nothing is implemented or overridden
+  here", "No supertypes found".
+- `MAX_ANCESTORS` = 24 (`weep_lsp::impls`): supertypes walked per type at most.
+- The marks' pacing is M9's (400 ms, 4 requests out, 300 per file); a walk up one type's
+  supertypes counts as one request out.
+
+What the servers on this machine say (2026-12-07, tested in `weep-lsp`): rust-analyzer
+2026-06-01 has `implementationProvider` and `declarationProvider` and no
+`typeHierarchyProvider`; vtsls 0.3.0 answers `typeHierarchyProvider: false` and "Unhandled
+method" to the prepare request (the WebStorm report's "vtsls only, checked" does not hold
+for this version), has `implementationProvider` and answers on an interface, a class and
+their members; gopls answers all three type hierarchy requests.
+
+Seen (`xprobe.py`, display 104, scale 2, a debug build, scratch profile, both skins;
+2026-12-07). On a TypeScript fixture with the real vtsls: the implemented and overridden
+marks, and "TypeScript does not provide a type hierarchy" from `weep/type-hierarchy` and
+from `go-to-super`, the tool not shown. With a stand-in in front of vtsls that adds a type
+hierarchy read off the files' class heads: the upward marks ("Overrides describe():
+string"), a click on one opening the parent member in the other file, the Hierarchy tool
+with "Subtypes of Square" and, switched, Square, Base and Shape level by level, a click
+on an interface's mark listing its four implementations in the inline panel, Alt+Shift+B
+(`go-to-sub`) on an interface's field, `go-to-super` from a class's head to its one
+supertype. On a Rust fixture with rust-analyzer: M9's marks as before, the recursion mark
+among them, `go-to-super` from the body of an impl's method to the trait's, `go-to-sub` on
+the trait, and "rust-analyzer does not provide a type hierarchy".
+
+## M12: the TODO tool (WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no TODO tool (no action, setting or tool name in its inventory), so the tool is
+made of the Search tool's measured pieces and nothing here is measured against Fleet.
+
+| What | Value | From |
+|---|---|---|
+| Counter row, result rows, badges, the match's fill | the Search tool's (`search_counter_*`, `search_result_*`, `search_badge*`, `search.match.*`, its counter words) | existing metrics and tokens, M10's search-forms lane |
+| Refresh button | the Search tool's sliders button's box (`search_sliders_button`), `expui/general/refresh` | existing metric, Apache-licensed icon |
+| Tool icon | `expui/toolwindows/todo` | JetBrains' Apache-licensed expui set |
+| Empty state | Fleet's empty tool; "No TODO items", "TODO and FIXME comments in the workspace's files are listed here", a Refresh button | the component measured in pass 24; the words WEEP's own |
+| Its panel | the bottom one | estimate (where RustRover's TODO tool window docks, `rust-rover-probe/reports/05-settings-themes-ui.md`) |
+| `RESCAN_MS` | 300 ms an open file's edits rest before it is scanned again | estimate |
+| `comment.todo` in the editor | from the match to the comment's end on its line (its closing `*/` or `-->` left out), and the indented comment lines below it, the theme's colour | Fleet's theme key; Fleet's painting of it not seen |
+| Behaviour | patterns `\btodo\b.*` and `\bfixme\b.*` without regard to case, comments only, a TODO's row its first line, indented following lines part of the same TODO, a count per file, the open documents' unsaved text | both IDEs alike (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, 4) |
+
+Seen on 2026-12-07 (`xprobe.py`, display 107, release build, scratch profile, a fixture of a
+`.rs` file without a `Cargo.toml`, a `.ts`, a `README.md` and a `notes.txt`): in the Fleet skin
+the tool in the bottom panel through Goto's Tools, "6 results in 4 files" with the refresh
+button at the right, the file rows with their badges and the TODOs filled; a TODO in a Rust
+string and one in Markdown prose not listed, the HTML comment's listed; Down to a row and Enter
+opened `main.rs` with the TODO selected, the comment's TODO and the indented line below it in
+`comment.todo`'s green; `weep.todo.patterns` set live to a pattern that matches nothing gave
+the empty tool ("No TODO items", Refresh) and took the editor's paint away; `"("` gave the
+counter's error in red. In the tui skin the same list as cell rows under the rule with the
+count, and the empty tool's rows. Not seen: the tui `[↻]` (under the toasts rust-analyzer
+raised for the fixture without a `Cargo.toml`).
+
+## M12: the build tool's tool, Coverage, manifest help and the status slots made common (WEEP's own, 2026-12-07)
+
+Fleet has none of the four and no IDE's sizes, colours, words or pictures were taken. The
+surfaces are M9's (the Cargo tool's rows, the Coverage table, the linter's and the toolchain's
+status items), now drawn from a build tool's, a checker's and a toolchain kind's data; no size
+or colour was added. What is new is listed here as estimates.
+
+| What | Value | From |
+|---|---|---|
+| `PROJECT_LIMIT` (`workspace/cargo.rs`) | 8 projects read per build tool; the rest is counted in a line under the tree | estimate |
+| A project's row (several projects) | the tree's own row one level out: chevron, the build tool's icon, the folder in the workspace (`.` for the root's), the build tool's name as the note | existing metrics; the form is WEEP's own |
+| Node icons | M9's per target kind, now by `weep_cargo::build::Icon`; new: a script `weep/console` (`$`), a group of choices `weep/sliders` (`≡`), any other group `expui/nodes/module`; an example its source file's icon (Rust's as before) | estimate |
+| The tool with no build tool to speak for (`NO_TOOL`) | "Build", `expui/toolwindows/build`, "Nothing in this workspace has a build tool WEEP reads" | WEEP's own words, estimate |
+| "Expand All", "Collapse All" in the `⋯` menu | menu rows before Refresh; the behaviour is both IDEs' (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, 9), the words and the place WEEP's | WEEP's own words |
+| The unread line | "N more manifests not read (the first 8 of a build tool are)" | WEEP's own words |
+| Cargo's words (`weep_cargo::project::WORDS`) | M9's, unchanged, now data of the build tool | M9 |
+| The checker's item | M9's words with the server's name from its row (`rust-analyzer`) and the command line from the checker | M9 |
+| The toolchain selector's words | "holds no bin/cargo or bin/rustc" and the install line from the kind's `programs` and `install` | M10's words, now data |
+
+## Recent locations (WEEP's own, M12)
+
+Fleet has no recent-locations list. WEEP's is the Goto frame as Recent Workspaces and Insert
+Live Template use it (a title in place of the tab chips) with the Goto tab's chip row under the
+field and the preview under the list; every value below is an estimate.
+
+| What | Value | Source |
+|---|---|---|
+| Rows | a place's row is a Goto row (`GOTO_ROW_PITCH` 26: the file's icon, name, folder in `listItem.text.secondary`; right-aligned in `text.secondary` the enclosing symbols joined by ` > ` and how long ago, two spaces apart); under it its lines of code at `GOTO_CODE_ROW_PITCH` 20 each, the number right-aligned in `editor.lineNumber` (the place's own line in the current line's colour), the code in the editor's font family at the UI size, coloured by the theme's `textAttributes` as the editor paints them, the query's hit in the search match colours | estimate |
+| Code shown | the place's line and two each side (`CONTEXT_LINES` 2, five lines), blank edge lines dropped, the indent they share cut | the count from both IDEs (`jetbrains-probe/platform/reports/01-common-tools-live.md` section 5); dropping blank edges and the indent WEEP's |
+| Time | `just now`, `N min ago`, `N h ago`, `yesterday`, `N days ago` | estimate (WEEP's words; the IDEs show a relative time) |
+| Chip | one, "Changed", Primary when on, as the Goto tab's filter buttons | estimate (WEEP's word) |
+| Field hint | "Search files and code" | estimate |
+| Places kept | 25 (`MAX_PLACES`) | the IDEs' default (the live probe) |
+| One place | two places within 3 lines in one file are one (`NEAR_LINES`) | estimate (the live probe did not settle the IDEs' distance) |
+| The caret's place | left out of the list of all places, first in the changed list when changed | both IDEs (the live probe) |
+
+## Bookmarks (M12, WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no bookmarks: no action id, settings key, theme key or icon in its inventory
+(`tools/fleet-probe/out/`). The behaviour is what RustRover and WebStorm both do in the live
+pass (`jetbrains-probe/platform/reports/01-common-tools-live.md`, section 2, and RustRover's
+help page "Bookmarks"); no IDE's size, colour or word is taken. Every value is an estimate made of
+existing metrics and tokens.
+
+| What | Value | From |
+|---|---|---|
+| The gutter mark | expui's `gutter/bookmark.svg` (Apache-2.0) in its `icon_size` box at `fold_chevron_x`; where a chevron shows on the row, at `run_icon_x` over the number when no breakpoint, run icon, gutter mark or hint is there, else hidden | existing metrics |
+| Its colour | `icon.background.yellow` (`icon_yellow`) | existing token |
+| The Bookmarks tool's rows | the Search tool's result rows: `search_result_row`, `search_result_fill_inset`, `search_result_chevron_x` for a file, `search_result_line_x` for a bookmark, `tree_icon_gap`, the count's badge `search_badge*`; the list's top `git_field_top` and sides `panel_pad_x`; the field `search_result_row - 2 x search_result_fill_inset` tall | existing metrics |
+| A bookmark's row | `line: text` or `line: description` (both IDEs' form), 1-based; an invalid one (its line deleted) in `text_tertiary` with `icon_secondary` | existing tokens |
+| Its words | "Bookmarks", "Toggle Bookmark in the editor marks the caret's line", "Rename Bookmark", "Delete Bookmark", "Add Bookmark" and "Remove Bookmark" (the gutter's right-click menu), "Description", "Bookmark" (a mark's tooltip without a description) | WEEP's own |
+| The `intellij` preset's chords | F11 toggle, Shift+F11 the tool (macOS F3, Cmd+F3) | IntelliJ's defaults (RustRover's help), free in Fleet's `intellij.json` |

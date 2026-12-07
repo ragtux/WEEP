@@ -18,4 +18,6 @@ lsp-types.workspace = true
 weep-text.workspace = true
 
 [dev-dependencies]
+# The gutter marks' candidates in the tests against the real servers.
+weep-syntax.workspace = true
 tempfile.workspace = true

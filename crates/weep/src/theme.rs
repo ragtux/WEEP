@@ -317,6 +317,9 @@ pub mod metrics {
     pub const TREE_PAD_LEFT: f32 = 5.;
     pub const TREE_INDENT: f32 = 16.;
     pub const TREE_ICON_GAP: f32 = 5.;
+    /// M12: the Symbols tool's indent per level (`structure_tool.rs`), measured off
+    /// Fleet's Symbols tool at scale 2 (48 device px from a member's icon to its item's).
+    pub const SYMBOLS_TREE_INDENT: f32 = 24.;
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
@@ -1222,6 +1225,9 @@ pub mod metrics {
     pub const GOTO_LIST_FIELD_GAP: f32 = 10.;
     pub const GOTO_HEADER_HEIGHT: f32 = 26.;
     pub const GOTO_ROW_PITCH: f32 = 26.;
+    /// M12: a line of code under a Recent Locations row (estimate: WEEP's
+    /// own list, the editor's line at Fleet's 13 px).
+    pub const GOTO_CODE_ROW_PITCH: f32 = 20.;
     pub const GOTO_PREVIEW_BOTTOM_PAD: f32 = 6.67;
     pub const GOTO_BOTTOM_PAD: f32 = 2.;
     pub const GOTO_ICON_BUTTON: f32 = 24.;
@@ -1807,6 +1813,7 @@ scaled_metrics!(
     tree_pad_left = TREE_PAD_LEFT,
     tree_indent = TREE_INDENT,
     tree_icon_gap = TREE_ICON_GAP,
+    symbols_tree_indent = SYMBOLS_TREE_INDENT,
     editor_tab_bar_height = EDITOR_TAB_BAR_HEIGHT,
     editor_tab_height = EDITOR_TAB_HEIGHT,
     editor_tab_radius = EDITOR_TAB_RADIUS,
@@ -2262,6 +2269,7 @@ scaled_metrics!(
     goto_list_field_gap = GOTO_LIST_FIELD_GAP,
     goto_header_height = GOTO_HEADER_HEIGHT,
     goto_row_pitch = GOTO_ROW_PITCH,
+    goto_code_row_pitch = GOTO_CODE_ROW_PITCH,
     goto_preview_bottom_pad = GOTO_PREVIEW_BOTTOM_PAD,
     goto_bottom_pad = GOTO_BOTTOM_PAD,
     goto_icon_button = GOTO_ICON_BUTTON,

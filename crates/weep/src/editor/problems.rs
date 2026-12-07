@@ -193,7 +193,7 @@ pub fn one_line(message: &str) -> String {
 /// A problem's icon: filled on the hover card, the expanded card and the
 /// quick fixes' header, an outline on the widget's other rows (Linux:
 /// `f-widget.png`, `f-ctrle2.png`).
-pub(super) fn severity_icon(
+pub(crate) fn severity_icon(
     severity: Severity,
     filled: bool,
     theme: &Theme,
@@ -1365,7 +1365,7 @@ fn wrapped_words(text: &str) -> gpui::Div {
         }))
 }
 
-fn severity_glyph_text(severity: Severity) -> &'static str {
+pub(crate) fn severity_glyph_text(severity: Severity) -> &'static str {
     match severity {
         Severity::Error => "✗",
         Severity::Warning => "▲",

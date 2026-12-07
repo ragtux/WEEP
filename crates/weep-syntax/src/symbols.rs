@@ -83,6 +83,9 @@ pub struct Symbol {
     pub row: usize,
     /// The byte `row` is the tree's row of (see [`Fold::ends`]).
     pub start: usize,
+    /// The byte the item ends at (M12: the lines the code vision's author
+    /// is counted over).
+    pub end: usize,
     /// Nesting depth, for an indented outline.
     pub depth: usize,
     /// For a method or field: the item it belongs to.
@@ -166,6 +169,7 @@ fn push_symbol(
         range: name_node.start_byte()..name_node.end_byte(),
         row: item.start_position().row,
         start: item.start_byte(),
+        end: item.end_byte(),
         depth,
         container: container.map(str::to_string),
     });
@@ -384,6 +388,7 @@ fn walk_markdown(node: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
                         range: start..start + line.trim_start_matches('#').trim().len(),
                         row: child.start_position().row,
                         start: child.start_byte(),
+                        end: child.end_byte(),
                         depth,
                         container: None,
                     });
@@ -457,6 +462,7 @@ fn walk_script(
                     range: name.start_byte()..name.end_byte(),
                     row: child.start_position().row,
                     start: child.start_byte(),
+                    end: child.end_byte(),
                     depth,
                     container: container.map(str::to_string),
                 });
@@ -491,6 +497,7 @@ fn walk_script(
             range: name.start_byte()..name.end_byte(),
             row: child.start_position().row,
             start: child.start_byte(),
+            end: child.end_byte(),
             depth,
             container: container.map(str::to_string),
         });

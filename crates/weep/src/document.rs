@@ -49,6 +49,10 @@ struct IndentSource {
     auto_detect: bool,
 }
 
+/// M12: the source [`Document::problems_by_source`] names for the parser's
+/// syntax problems.
+pub const SYNTAX_SOURCE: &str = "syntax";
+
 /// How bad a problem is: the server's severity, or an error for the
 /// parser's. Each paints with its own `problem.*` attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,6 +101,23 @@ pub struct Lens {
 /// Code vision by row: each buffer row with a lens, and its lenses.
 pub type CodeVisionRows = Vec<(usize, Vec<Lens>)>;
 
+/// What `code_vision()` was made for: the buffer version, the lenses'
+/// generation and the analysis's version (M12: the authors' declarations).
+type CodeVisionKey = (u64, u64, u64);
+
+/// What a file's blame was read against (M12, the author as code vision):
+/// HEAD's commit and the file's modification time.
+pub type AuthorKey = (Option<String>, Option<std::time::SystemTime>);
+
+/// The file's blame for the code vision's authors (M12): one line per row
+/// of the text of `version`, and where each of those rows started.
+struct AuthorBlame {
+    key: AuthorKey,
+    version: u64,
+    starts: Vec<usize>,
+    lines: Vec<weep_git::BlameLine>,
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     pub buffer: Buffer,
@@ -109,6 +130,10 @@ pub struct Document {
     /// the tree's generation, the semantic tokens' and the byte ranges.
     spans: Vec<Span>,
     spans_key: Option<(u64, u64, u64, Vec<Range<usize>>)>,
+    /// M12: the TODO patterns (`weep.todo.patterns`) whose matches in
+    /// comments paint with `comment.todo`.
+    todo_patterns: weep_search::todo::TodoPatterns,
+    todo_setting: Option<Vec<String>>,
     /// The syntax tree, parsed from the text of version `tree_version` and
     /// told the edits since, up to version `tree_edited`; `tree_generation`
     /// counts the trees put in its place.
@@ -153,8 +178,11 @@ pub struct Document {
     /// `code_vision()` for a buffer version and the lenses' generation:
     /// a view asks several times a frame, and moving every lens (with its
     /// command's arguments) was 8 ms a call in a long file.
-    code_vision_rows: RefCell<Option<(u64, u64, Rc<CodeVisionRows>)>>,
+    code_vision_rows: RefCell<Option<(CodeVisionKey, Rc<CodeVisionRows>)>>,
     code_vision_generation: u64,
+    /// M12: the blame the code vision's author entries are counted from
+    /// (`code_author.rs`), while `weep.editor.showCodeAuthor` is on.
+    author_blame: Option<AuthorBlame>,
     /// The server's inlay hints (M7) in the current text (`edit` moves
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
@@ -187,6 +215,8 @@ pub struct Document {
     /// Breakpoints edits deleted with their lines, until their undo step is
     /// undone or leaves the stack (M8, `breakpoints::Removed`).
     removed_breakpoints: Removed,
+    /// M12: the same for the file's bookmarks (`bookmarks::Tracked`).
+    removed_bookmarks: Removed<crate::bookmarks::Bookmark>,
     /// M10 (`file_states.rs`): the file's state as Fleet shows it. Its path
     /// is gone from disk (the tab's title struck through), it cannot be
     /// written (edits refused with the read-only card), or it is past
@@ -227,6 +257,8 @@ impl Document {
             highlighter: Highlighter::new(),
             spans: Vec::new(),
             spans_key: None,
+            todo_patterns: todo_patterns(settings),
+            todo_setting: settings.weep_todo_patterns(),
             tree: None,
             tree_version: None,
             tree_edited: None,
@@ -248,6 +280,7 @@ impl Document {
             code_vision: None,
             code_vision_rows: RefCell::new(None),
             code_vision_generation: 0,
+            author_blame: None,
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
@@ -257,6 +290,7 @@ impl Document {
             hunks: Vec::new(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),
+            removed_bookmarks: Removed::default(),
             annotations: Annotations::default(),
             coverage: None,
             coverage_rows: None,
@@ -423,6 +457,14 @@ impl Document {
         ) {
             store.update(cx, |store, cx| store.rename_path(&from, &to, cx));
         }
+        // M12: so do the bookmarks.
+        if let (Some(from), Some(to), Some(store)) = (
+            self.path.clone(),
+            path.clone(),
+            crate::bookmarks::BookmarkStore::try_global(cx),
+        ) {
+            store.update(cx, |store, cx| store.rename_path(&from, &to, cx));
+        }
         self.retarget(path);
         cx.emit(DocumentEvent::Changed);
         cx.notify();
@@ -456,6 +498,7 @@ impl Document {
         self.diagnostic_sources.clear();
         self.semantic = None;
         self.code_vision = None;
+        self.author_blame = None;
         self.code_vision_generation += 1;
         self.replace_inlay_hints(Vec::new());
     }
@@ -464,6 +507,13 @@ impl Document {
     /// `editor.indentStyle`, overridden by `.editorconfig`, overridden by what
     /// the file itself uses when `editor.autoDetectIndentation` is on.
     pub fn refresh_indent(&mut self, settings: &Settings) {
+        // M12: read with the settings too, the TODO patterns.
+        let patterns = settings.weep_todo_patterns();
+        if patterns != self.todo_setting {
+            self.todo_setting = patterns;
+            self.todo_patterns = todo_patterns(settings);
+            self.spans_key = None;
+        }
         let source = IndentSource {
             tab_size: settings.editor_tab_size(),
             style: settings.editor_indent_style(),
@@ -505,12 +555,22 @@ impl Document {
             &self.removed_breakpoints,
             cx,
         );
+        // M12: the bookmarks follow by the same rule.
+        let bookmarks = crate::bookmarks::Tracked::before_edit(
+            self.path.as_deref(),
+            &self.buffer,
+            &self.removed_bookmarks,
+            cx,
+        );
         f(&mut self.buffer);
         if self.buffer.version() != before {
             self.schedule_parse(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
+            }
+            if let Some(tracked) = bookmarks {
+                tracked.after_edit(&self.buffer, &mut self.removed_bookmarks, cx);
             }
             cx.emit(DocumentEvent::Changed);
             cx.notify();
@@ -672,13 +732,16 @@ impl Document {
             }
             None => Vec::new(),
         };
-        merge_spans(syntax, semantic)
-            .into_iter()
-            .filter_map(|s| {
-                let r = s.range.start.max(range.start)..s.range.end.min(range.end);
-                (r.start < r.end).then_some(Span { range: r, ..s })
-            })
-            .collect()
+        let rope = self.buffer.rope();
+        mark_todos(merge_spans(syntax, semantic), &self.todo_patterns, |r| {
+            rope.byte_slice(r).to_string()
+        })
+        .into_iter()
+        .filter_map(|s| {
+            let r = s.range.start.max(range.start)..s.range.end.min(range.end);
+            (r.start < r.end).then_some(Span { range: r, ..s })
+        })
+        .collect()
     }
 
     /// The syntax tree of the current text (none for plain text), parsed
@@ -845,7 +908,7 @@ impl Document {
 
     /// The key of what is shown now: the buffer's version and the
     /// analysis's.
-    fn shown_key(&self) -> (u64, u64) {
+    pub(crate) fn shown_key(&self) -> (u64, u64) {
         (
             self.buffer.version(),
             self.analysis.as_ref().map_or(u64::MAX, |a| a.version),
@@ -941,6 +1004,35 @@ impl Document {
         } else {
             &[]
         }
+    }
+
+    /// M12: [`Document::problems`] with who set each one, for the Problems
+    /// tool (`problem_store.rs`): the id a server or a checker published
+    /// under, [`SYNTAX_SOURCE`] for the parser's, and an empty one for
+    /// what was set without a name. In document order.
+    pub fn problems_by_source(&mut self, markup: bool) -> Vec<(&'static str, Problem)> {
+        if self.diagnostics.is_none() {
+            let syntax = if markup { self.syntax_problems() } else { &[] };
+            return syntax.iter().map(|p| (SYNTAX_SOURCE, p.clone())).collect();
+        }
+        if self.diagnostic_sources.is_empty() {
+            self.catch_up_diagnostics();
+            let all = &self.diagnostics.as_ref().expect("checked").1;
+            return all.iter().map(|p| ("", p.clone())).collect();
+        }
+        let mut all = Vec::new();
+        for (source, at, problems) in &mut self.diagnostic_sources {
+            move_problems(&self.buffer, at, problems);
+            all.extend(problems.iter().map(|p| (*source, p.clone())));
+        }
+        all.sort_by_key(|(_, p)| (p.range.start, p.range.end));
+        all
+    }
+
+    /// M12: the sources that have published for this file, a list that is
+    /// empty now included.
+    pub fn diagnostic_source_ids(&self) -> Vec<&'static str> {
+        self.diagnostic_sources.iter().map(|s| s.0).collect()
     }
 
     /// The problems as last computed (`problems` refreshes them).
@@ -1090,15 +1182,122 @@ impl Document {
     /// lens and its lenses in order, moved through the edits made since the
     /// server's answer (none when the log no longer reaches back to it).
     pub fn code_vision(&self) -> Rc<CodeVisionRows> {
-        let key = (self.buffer.version(), self.code_vision_generation);
-        if let Some((version, generation, rows)) = &*self.code_vision_rows.borrow() {
-            if (*version, *generation) == key {
+        let key = (
+            self.buffer.version(),
+            self.code_vision_generation,
+            self.analysis.as_ref().map_or(u64::MAX, |a| a.version),
+        );
+        if let Some((made, rows)) = &*self.code_vision_rows.borrow() {
+            if *made == key {
                 return rows.clone();
             }
         }
-        let rows = Rc::new(self.moved_code_vision());
-        *self.code_vision_rows.borrow_mut() = Some((key.0, key.1, rows.clone()));
+        let mut rows = self.moved_code_vision();
+        self.add_authors(&mut rows);
+        let rows = Rc::new(rows);
+        *self.code_vision_rows.borrow_mut() = Some((key, rows.clone()));
         rows
+    }
+
+    /// M12: what the file's blame was last read against, if it was.
+    pub fn author_key(&self) -> Option<&AuthorKey> {
+        self.author_blame.as_ref().map(|b| &b.key)
+    }
+
+    /// M12: the file's blame for the authors, read against `key` from the
+    /// text of buffer `version`; dropped when the text has changed since.
+    /// `None` forgets it (the key turned off).
+    pub fn set_author_blame(
+        &mut self,
+        blame: Option<(AuthorKey, u64, Vec<weep_git::BlameLine>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((key, version, lines)) = blame else {
+            if self.author_blame.take().is_some() {
+                self.code_vision_generation += 1;
+                cx.notify();
+            }
+            return;
+        };
+        if version != self.buffer.version() || self.is_dirty() {
+            return;
+        }
+        let rows = self.buffer.line_count();
+        let starts = (0..lines.len().min(rows))
+            .map(|row| self.buffer.line_to_char(row))
+            .collect();
+        self.author_blame = Some(AuthorBlame {
+            key,
+            version,
+            starts,
+            lines,
+        });
+        self.code_vision_generation += 1;
+        cx.notify();
+    }
+
+    /// M12: whether the file has something an author entry would show
+    /// over: a declaration the outline knows, or a server's lens.
+    pub fn has_declarations(&mut self) -> bool {
+        self.code_vision
+            .as_ref()
+            .is_some_and(|(_, l)| !l.is_empty())
+            || self
+                .symbols()
+                .iter()
+                .any(|s| crate::code_author::is_declaration(s.kind))
+    }
+
+    /// The author entries (M12) laid into the rows: after a row's lenses,
+    /// or a row of their own.
+    fn add_authors(&self, rows: &mut CodeVisionRows) {
+        let (Some(blame), Some(analysis)) = (&self.author_blame, &self.analysis) else {
+            return;
+        };
+        let (Some(edits), Some(byte_edits)) = (
+            self.buffer.edits_since(blame.version),
+            self.buffer.byte_edits_since(analysis.version),
+        ) else {
+            return;
+        };
+        let blamed = crate::code_author::rows_blamed(
+            &blame.starts,
+            &edits,
+            self.buffer.line_count(),
+            |offset| self.buffer.offset_to_point(offset).row,
+        );
+        let declarations: Vec<(Range<usize>, usize)> = analysis
+            .symbols
+            .iter()
+            .filter(|s| crate::code_author::is_declaration(s.kind))
+            .map(|s| {
+                let start = moved(s.start, &byte_edits, Bias::After);
+                let end = moved(s.end, &byte_edits, Bias::Before).max(start);
+                let first = self.buffer.byte_to_row(start);
+                let last = self.buffer.byte_to_row(end);
+                (first..last + 1, self.buffer.byte_to_char(start))
+            })
+            .collect();
+        let entries = crate::code_author::entries(&declarations, &blamed, &blame.lines);
+        if entries.is_empty() {
+            return;
+        }
+        for (row, offset, label) in entries {
+            let lens = Lens {
+                offset,
+                title: label.clone(),
+                command: std::sync::Arc::new(weep_lsp::lsp_types::Command {
+                    title: label,
+                    command: crate::code_author::COMMAND.into(),
+                    arguments: None,
+                }),
+            };
+            match rows.iter_mut().find(|(r, _)| *r == row) {
+                Some((_, lenses)) => lenses.push(lens),
+                None => rows.push((row, vec![lens])),
+            }
+        }
+        rows.sort_by_key(|(r, _)| *r);
     }
 
     fn moved_code_vision(&self) -> CodeVisionRows {
@@ -1622,6 +1821,80 @@ fn merge_spans(syntax: Vec<Span>, semantic: Vec<(Range<usize>, &'static str)>) -
     out
 }
 
+/// The TODO patterns the settings give; none on a pattern that does not
+/// compile (the TODO tool says why).
+fn todo_patterns(settings: &Settings) -> weep_search::todo::TodoPatterns {
+    weep_search::todo::TodoPatterns::from_setting(settings.weep_todo_patterns().as_deref())
+        .or_else(|_| weep_search::todo::TodoPatterns::new(&[]))
+        .unwrap_or_default()
+}
+
+/// M12: the TODOs in comment spans paint with Fleet's `comment.todo`, from
+/// the match to the comment's end on its line and over the indented lines
+/// that carry it on (the TODO tool's patterns, `weep-search`'s
+/// `todo_spans`, over the comment spans given). `text_of` gives the text
+/// of a byte range.
+fn mark_todos(
+    spans: Vec<Span>,
+    patterns: &weep_search::todo::TodoPatterns,
+    text_of: impl Fn(Range<usize>) -> String,
+) -> Vec<Span> {
+    let is_comment = |s: &Span| {
+        s.attribute == "comment"
+            || (s.attribute.starts_with("comment.") && s.attribute != "comment.todo")
+    };
+    let comments: Vec<&Span> = spans.iter().filter(|s| is_comment(s)).collect();
+    let (Some(first), Some(last)) = (comments.first(), comments.last()) else {
+        return spans;
+    };
+    let base = first.range.start;
+    let text = text_of(base..last.range.end);
+    let ranges = comments
+        .iter()
+        .map(|s| s.range.start - base..s.range.end - base)
+        .collect();
+    let todos: Vec<Range<usize>> =
+        weep_search::todo::todo_spans(patterns, &text, &weep_search::todo::Comments::Spans(ranges))
+            .into_iter()
+            .map(|r| r.start + base..r.end + base)
+            .collect();
+    if todos.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2 * todos.len());
+    for span in spans {
+        if !is_comment(&span) {
+            out.push(span);
+            continue;
+        }
+        let mut at = span.range.start;
+        for todo in todos
+            .iter()
+            .filter(|t| t.start < span.range.end && t.end > span.range.start)
+        {
+            let (start, end) = (todo.start.max(at), todo.end.min(span.range.end));
+            if start > at {
+                out.push(Span {
+                    range: at..start,
+                    attribute: span.attribute,
+                });
+            }
+            out.push(Span {
+                range: start..end,
+                attribute: "comment.todo",
+            });
+            at = end;
+        }
+        if at < span.range.end {
+            out.push(Span {
+                range: at..span.range.end,
+                attribute: span.attribute,
+            });
+        }
+    }
+    out
+}
+
 /// The key of the innermost (shortest) span covering `byte`.
 fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
     spans
@@ -1658,6 +1931,41 @@ fn move_problems(buffer: &Buffer, at: &mut u64, problems: &mut Vec<Problem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M12: a comment's TODO to its line's end paints as `comment.todo`.
+    #[test]
+    fn todos_in_comments_take_comment_todo() {
+        let text = "let todo = 1; // a TODO b\n/* FIXME x\ny */";
+        let spans = vec![
+            span(4..8, "variable"),
+            span(14..25, "comment"),
+            span(26..41, "comment.doc"),
+        ];
+        let patterns = weep_search::todo::TodoPatterns::default();
+        let marked = mark_todos(spans, &patterns, |r| text[r].to_string());
+        let got: Vec<(&str, &str)> = marked
+            .iter()
+            .map(|s| (&text[s.range.clone()], s.attribute))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("todo", "variable"),
+                ("// a ", "comment"),
+                ("TODO b", "comment.todo"),
+                ("/* ", "comment.doc"),
+                ("FIXME x", "comment.todo"),
+                ("\ny */", "comment.doc"),
+            ]
+        );
+        // No pattern: nothing changes.
+        let none = weep_search::todo::TodoPatterns::new(&[]).unwrap();
+        let spans = vec![span(14..25, "comment")];
+        assert_eq!(
+            mark_todos(spans.clone(), &none, |r| text[r].to_string()),
+            spans
+        );
+    }
 
     #[test]
     fn the_attribute_at_a_byte_is_the_innermost_spans() {

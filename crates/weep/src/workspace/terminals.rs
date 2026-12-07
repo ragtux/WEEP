@@ -81,8 +81,15 @@ impl Workspace {
             // M10: the Snapshots and Gallery tools.
             Tool::Snapshots => self.history.snapshots.read(cx).focus_handle(cx),
             Tool::Gallery => self.history.gallery.read(cx).focus_handle(cx),
+            // M12: the Problems tool's list.
+            Tool::Problems => self.problems.tool.read(cx).focus_handle(cx),
+            Tool::Todo => self.todo.tool.read(cx).focus_handle(cx), // M12
+            // M12: the Bookmarks tool.
+            Tool::Bookmarks => self.bookmarks.read(cx).focus_handle(cx),
             // The databases pack: the Database tool's tree.
             Tool::Database => self.databases.tool.read(cx).focus_handle(cx),
+            // M12: the Symbols in File tool's tree.
+            Tool::Structure => self.structure.read(cx).focus_handle(cx),
             Tool::QueryOutput => self.console.output.read(cx).focus_handle(cx),
             // An editor tab dropped on a panel: what it shows.
             Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),

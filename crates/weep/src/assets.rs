@@ -166,6 +166,7 @@ bundle!(
     "icons/expui/toolwindows/vcs.svg",
     "icons/expui/toolwindows/commit.svg",
     "icons/expui/toolwindows/build.svg",
+    "icons/expui/toolwindows/todo.svg", // M12: the TODO tool
     "icons/expui/nodes/folder.svg",
     "icons/expui/nodes/module.svg",
     "icons/expui/nodes/symlink.svg",
@@ -210,6 +211,7 @@ bundle!(
     "icons/expui/status/warning.svg",
     "icons/expui/status/info.svg",
     "icons/expui/status/success.svg",
+    "icons/expui/gutter/bookmark.svg",
     "icons/expui/gutter/fold.svg",
     "icons/expui/gutter/unfold.svg",
 );
@@ -266,6 +268,15 @@ pub const THEMES: &[(&str, &str)] = &[
 ];
 
 pub const DEFAULT_KEYMAP: &str = include_str!("../assets/keymap/default.json");
+
+/// WEEP's own actions' chords in a keymap preset (Fleet's file names them
+/// not): merged over the preset, in its file's format (M12).
+pub fn preset_extras(preset: &str) -> Option<&'static str> {
+    match preset {
+        "intellij" => Some(include_str!("../assets/keymap/intellij-weep.json")),
+        _ => None,
+    }
+}
 
 /// An icon by its path under `assets/icons`, `size` pixels square, painted in `color`.
 pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {

@@ -1,52 +1,57 @@
-//! Implementation relations for the gutter: which traits, trait items and
-//! types of a file are implemented somewhere ("is implemented"), and which
-//! items of trait impls implement a trait item ("implements"), each with
-//! the places to jump to.
+//! Implementation relations for the gutter: which types and members of a
+//! file are implemented or overridden somewhere, and which members
+//! implement or override another's, each with the places to jump to.
 //!
-//! The source, after trying each candidate on rust-analyzer 2026-06-01:
+//! M12: for any server. The candidates come from the file's syntax tree
+//! (`weep_syntax::relations`, per grammar), not from a server's outline, so
+//! nothing here reads a server's way of naming things; each is asked of
+//! the first server of the file that says it answers the method:
 //!
-//! - The file's outline (`textDocument/documentSymbol`, nested because the
-//!   client declares `hierarchicalDocumentSymbolSupport`) gives the
-//!   candidates with their names' ranges: traits (`INTERFACE`) and their
-//!   items, structs and enums, and impl blocks (`OBJECT`, named
-//!   `impl Shape for Square`) with their items. One request per file.
-//! - `textDocument/implementation` on the name of a trait, a trait item or
-//!   a type answers where it is implemented: the impl blocks' self types
-//!   for a trait or a type, the implementing items' names for a trait item
-//!   (`[]` for a default method nobody overrides, and anywhere but on the
-//!   name: the `trait` or `fn` keyword answers `[]`).
-//! - `textDocument/declaration` on an impl item's name answers the trait
-//!   item it implements; on an item of an inherent impl it answers the item
-//!   itself, which [`mark`] reads as no mark.
-//! - The code lenses cover traits and types only ("1 implementation", one
-//!   lens request and a resolve per lens), so they save nothing: a lens
-//!   resolve is a request as an implementation request is.
+//! - `textDocument/implementation` on the name of a type or of a member
+//!   answers where it is implemented or overridden (the mark "is
+//!   implemented"). Checked on rust-analyzer 2026-06-01: the impl blocks'
+//!   self types for a trait or a type, the implementing items' names for a
+//!   trait item, `[]` for a default method nobody overrides and anywhere
+//!   but on the name. Checked on vtsls 0.3.0 (`web.rs`): the implementing
+//!   and extending classes for an interface or a class, the members of
+//!   those for a member; a class's own member is among the answers and
+//!   [`mark`] leaves it out.
+//! - What a member implements or overrides (the mark "implements") has no
+//!   request of its own in the protocol. A grammar's row says which of
+//!   two ways its language goes ([`Ask`]): `textDocument/declaration` on
+//!   the member's name where that answers the implemented member (Rust: on
+//!   an item of an inherent impl it answers the item itself, which
+//!   [`mark`] reads as no mark), or the type hierarchy's supertypes of the
+//!   member's type, walked upwards ([`Ancestors`]), and the member of the
+//!   same name in the nearest of them, found by the caller in that type's
+//!   text ([`nearest`]).
 //!
-//! So a file costs one outline request and one request per candidate.
-//! Recursion: [`crate::hierarchy::recursive_sites`] from the outgoing
-//! calls of an item built from the outline (one request per function); a
-//! tree-sitter scan in the app for a call of the function's own name would
-//! be cheaper but cannot tell `self.f()` of another type, or a shadowed
-//! name, from recursion.
+//! So a file costs one request per candidate, and one supertypes request
+//! per ancestor of each type that inherits. Recursion:
+//! [`crate::hierarchy::recursive_sites`] from the outgoing calls of an item
+//! built from a server's outline ([`symbols`]), one request per function;
+//! that an item not prepared by the server is answered is rust-analyzer's
+//! (its items carry no `data`), so the app asks it only behind that
+//! server's row.
 
+use crate::hierarchy::Item;
 use lsp_types::{
     DocumentSymbol, GotoDefinitionParams, GotoDefinitionResponse, Location, PartialResultParams,
-    Range, SymbolKind, TextDocumentIdentifier, TextDocumentPositionParams, Url,
-    WorkDoneProgressParams,
+    Range, TextDocumentIdentifier, TextDocumentPositionParams, Url, WorkDoneProgressParams,
 };
+use std::collections::VecDeque;
 
 pub use lsp_types::request::{DocumentSymbolRequest, GotoDeclaration, GotoImplementation};
 
-/// What a candidate is.
+/// What a candidate is (`weep_syntax::relations::Role`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
-    Trait,
-    /// A method, constant or type of a trait.
-    TraitItem,
-    /// A struct, enum or union.
+    /// A type others may implement or extend.
     Type,
-    /// An item of a trait impl (`impl Shape for Square { fn area ... }`).
-    ImplItem,
+    /// A member of such a type.
+    Member,
+    /// A member of a type that implements or extends another.
+    Inheriting,
 }
 
 /// What to ask about a candidate.
@@ -56,6 +61,9 @@ pub enum Ask {
     Implementation,
     /// `textDocument/declaration` ([`GotoDeclaration`]).
     Declaration,
+    /// The type hierarchy's supertypes of the member's type
+    /// ([`Ancestors`]).
+    Supertypes,
 }
 
 /// One thing in the file that may get a mark.
@@ -63,22 +71,16 @@ pub enum Ask {
 pub struct Target {
     pub subject: Subject,
     pub name: String,
-    /// The whole item.
-    pub range: Range,
     /// Its name: the mark's line, and the position asked about.
     pub selection: Range,
+    /// Whether it has a body a subtype replaces: it is then overridden
+    /// where another is implemented.
+    pub concrete: bool,
 }
 
 impl Target {
-    pub fn ask(&self) -> Ask {
-        match self.subject {
-            Subject::ImplItem => Ask::Declaration,
-            _ => Ask::Implementation,
-        }
-    }
-
-    /// The request's params, for [`GotoImplementation`] or
-    /// [`GotoDeclaration`] as [`Target::ask`] says.
+    /// The params of [`GotoImplementation`] or [`GotoDeclaration`] at the
+    /// name.
     pub fn params(&self, uri: &Url) -> GotoDefinitionParams {
         GotoDefinitionParams {
             text_document_position_params: TextDocumentPositionParams {
@@ -103,10 +105,14 @@ pub struct Mark {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
-    /// A trait, trait item or type with implementations.
+    /// A type or a member without a body of its own, with implementations.
     Implemented,
-    /// An impl item implementing a trait item.
+    /// A type or a member with a body, extended or overridden somewhere.
+    Overridden,
+    /// A member implementing another type's.
     Implements,
+    /// A member replacing another type's, which has a body.
+    Overrides,
 }
 
 /// The nested outline a `textDocument/documentSymbol` answered; a flat one
@@ -114,47 +120,6 @@ pub enum MarkKind {
 /// gives none.
 pub fn symbols(answer: &serde_json::Value) -> Vec<DocumentSymbol> {
     serde_json::from_value(answer.clone()).unwrap_or_default()
-}
-
-/// The candidates of an outline, in its order.
-pub fn targets(symbols: &[DocumentSymbol]) -> Vec<Target> {
-    let mut out = Vec::new();
-    walk(symbols, None, &mut out);
-    out
-}
-
-fn walk(symbols: &[DocumentSymbol], parent: Option<&DocumentSymbol>, out: &mut Vec<Target>) {
-    for s in symbols {
-        let subject = match parent.map(|p| p.kind) {
-            Some(SymbolKind::INTERFACE) => Some(Subject::TraitItem),
-            Some(SymbolKind::OBJECT) if parent.is_some_and(is_trait_impl) => {
-                Some(Subject::ImplItem)
-            }
-            Some(SymbolKind::OBJECT) => None,
-            _ => match s.kind {
-                SymbolKind::INTERFACE => Some(Subject::Trait),
-                SymbolKind::STRUCT | SymbolKind::ENUM => Some(Subject::Type),
-                _ => None,
-            },
-        };
-        if let Some(subject) = subject {
-            out.push(Target {
-                subject,
-                name: s.name.clone(),
-                range: s.range,
-                selection: s.selection_range,
-            });
-        }
-        if let Some(children) = &s.children {
-            walk(children, Some(s), out);
-        }
-    }
-}
-
-/// Whether an impl block implements a trait (rust-analyzer names it
-/// `impl Trait for Type`, an inherent one `impl Type`).
-fn is_trait_impl(symbol: &DocumentSymbol) -> bool {
-    symbol.name.starts_with("impl") && symbol.name.contains(" for ")
 }
 
 /// The locations a goto answer holds.
@@ -174,28 +139,114 @@ pub fn locations(answer: &serde_json::Value) -> Vec<Location> {
 }
 
 /// The mark for `target` of the file at `uri` from the answer to its
-/// request, `None` when it gets none.
+/// implementation or declaration request, `None` when it gets none: the
+/// answers but the target itself (a server may answer a whole declaration
+/// holding the name, or the name).
 pub fn mark(target: &Target, uri: &Url, answer: &serde_json::Value) -> Option<Mark> {
     let targets: Vec<Location> = locations(answer)
         .into_iter()
-        .filter(|l| !(l.uri == *uri && contains(&target.selection, &l.range)))
+        .filter(|l| {
+            !(l.uri == *uri
+                && (contains(&target.selection, &l.range) || contains(&l.range, &target.selection)))
+        })
         .collect();
     if targets.is_empty() {
         return None;
     }
     Some(Mark {
-        kind: match target.subject {
-            Subject::ImplItem => MarkKind::Implements,
-            _ => MarkKind::Implemented,
+        kind: match (target.subject, target.concrete) {
+            (Subject::Inheriting, _) => MarkKind::Implements,
+            (_, true) => MarkKind::Overridden,
+            (_, false) => MarkKind::Implemented,
         },
         selection: target.selection,
         targets,
     })
 }
 
+/// The mark of an inheriting member whose implemented or overridden member
+/// was found at `location` ([`nearest`]); `concrete` is that member's.
+pub fn inherited_mark(target: &Target, found: &Super) -> Mark {
+    Mark {
+        kind: if found.concrete {
+            MarkKind::Overrides
+        } else {
+            MarkKind::Implements
+        },
+        selection: target.selection,
+        targets: vec![found.location.clone()],
+    }
+}
+
 fn contains(outer: &Range, inner: &Range) -> bool {
     let key = |p: lsp_types::Position| (p.line, p.character);
     key(outer.start) <= key(inner.start) && key(inner.end) <= key(outer.end)
+}
+
+/// Supertypes asked about at most, per type (a hierarchy deeper or wider
+/// than this is cut; an estimate).
+pub const MAX_ANCESTORS: usize = 24;
+
+/// The supertypes of a type, all the way up, asked level by level:
+/// [`Ancestors::next_type`] is the type to ask `typeHierarchy/supertypes` about,
+/// [`Ancestors::answered`] takes the answer. Nearest first; a type reached
+/// twice (a diamond, or a server's cycle) is kept once.
+#[derive(Clone, Debug)]
+pub struct Ancestors {
+    start: Item,
+    queue: VecDeque<Item>,
+    found: Vec<Item>,
+}
+
+impl Ancestors {
+    pub fn new(start: Item) -> Ancestors {
+        Ancestors {
+            queue: VecDeque::from([start.clone()]),
+            start,
+            found: Vec::new(),
+        }
+    }
+
+    /// The next type whose supertypes are to be asked; `None` when all
+    /// are known.
+    pub fn next_type(&mut self) -> Option<Item> {
+        self.queue.pop_front()
+    }
+
+    /// The supertypes of the type [`Ancestors::next_type`] gave.
+    pub fn answered(&mut self, supertypes: Vec<Item>) {
+        for item in supertypes {
+            if self.found.len() >= MAX_ANCESTORS {
+                self.queue.clear();
+                return;
+            }
+            if item.same(&self.start) || self.found.iter().any(|f| f.same(&item)) {
+                continue;
+            }
+            self.found.push(item.clone());
+            self.queue.push_back(item);
+        }
+    }
+
+    /// The supertypes found, nearest first.
+    pub fn found(self) -> Vec<Item> {
+        self.found
+    }
+}
+
+/// The member a subtype's member implements or overrides.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Super {
+    /// Its name.
+    pub location: Location,
+    /// Whether it has a body (the subtype's member then overrides it).
+    pub concrete: bool,
+}
+
+/// The member in the nearest of `ancestors` (nearest first) that has one:
+/// `member` looks in one type's text for the member's name.
+pub fn nearest(ancestors: &[Item], member: impl FnMut(&Item) -> Option<Super>) -> Option<Super> {
+    ancestors.iter().find_map(member)
 }
 
 #[cfg(test)]
@@ -207,74 +258,39 @@ mod tests {
         json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}})
     }
 
-    /// rust-analyzer 2026-06-01's outline of a trait, a struct, a trait
-    /// impl, an inherent impl and a function.
-    fn outline() -> serde_json::Value {
-        json!([
-            {"name": "Shape", "kind": 11, "range": r(0, 0, 5, 1), "selectionRange": r(0, 6, 0, 11),
-             "children": [
-                {"name": "area", "detail": "fn(&self) -> f64", "kind": 6, "range": r(1, 4, 1, 26), "selectionRange": r(1, 7, 1, 11)},
-                {"name": "name", "detail": "fn(&self) -> String", "kind": 6, "range": r(2, 4, 4, 5), "selectionRange": r(2, 7, 2, 11)}]},
-            {"name": "Square", "kind": 23, "range": r(7, 0, 7, 19), "selectionRange": r(7, 7, 7, 13)},
-            {"name": "impl Shape for Square", "kind": 19, "range": r(9, 0, 13, 1), "selectionRange": r(9, 15, 9, 21),
-             "children": [
-                {"name": "area", "kind": 6, "range": r(10, 4, 12, 5), "selectionRange": r(10, 7, 10, 11)}]},
-            {"name": "impl Square", "kind": 19, "range": r(14, 0, 16, 1), "selectionRange": r(14, 5, 14, 11),
-             "children": [
-                {"name": "side", "kind": 6, "range": r(15, 4, 15, 30), "selectionRange": r(15, 7, 15, 11)}]},
-            {"name": "fact", "kind": 12, "range": r(18, 0, 20, 1), "selectionRange": r(18, 3, 18, 7)}
-        ])
+    fn range(l1: u32, c1: u32, l2: u32, c2: u32) -> Range {
+        serde_json::from_value(r(l1, c1, l2, c2)).unwrap()
     }
 
-    #[test]
-    fn candidates_come_from_the_outline() {
-        let found = targets(&symbols(&outline()));
-        let seen: Vec<(Subject, &str, u32)> = found
-            .iter()
-            .map(|t| (t.subject, t.name.as_str(), t.selection.start.line))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                (Subject::Trait, "Shape", 0),
-                (Subject::TraitItem, "area", 1),
-                (Subject::TraitItem, "name", 2),
-                (Subject::Type, "Square", 7),
-                (Subject::ImplItem, "area", 10),
-            ]
-        );
-        assert_eq!(found[4].ask(), Ask::Declaration);
-        assert_eq!(found[0].ask(), Ask::Implementation);
-        assert_eq!(
-            found[1]
-                .params(&"file:///a.rs".parse().unwrap())
-                .text_document_position_params
-                .position,
-            lsp_types::Position::new(1, 7)
-        );
-        // A flat answer gives no outline.
-        assert!(symbols(&json!([{"name": "x", "kind": 12, "location":
-            {"uri": "file:///a.rs", "range": r(0, 0, 0, 1)}}]))
-        .is_empty());
+    fn target(subject: Subject, name: &str, selection: Range, concrete: bool) -> Target {
+        Target {
+            subject,
+            name: name.into(),
+            selection,
+            concrete,
+        }
     }
 
     #[test]
     fn marks_leave_out_the_item_itself() {
         let uri: Url = "file:///w/src/main.rs".parse().unwrap();
-        let all = targets(&symbols(&outline()));
-        let area = &all[1];
+        let area = target(Subject::Member, "area", range(1, 7, 1, 11), false);
+        assert_eq!(
+            area.params(&uri).text_document_position_params.position,
+            lsp_types::Position::new(1, 7)
+        );
         let got = mark(
-            area,
+            &area,
             &uri,
             &json!([{"uri": uri, "range": r(10, 7, 10, 11)}]),
         )
         .unwrap();
         assert_eq!(got.kind, MarkKind::Implemented);
         assert_eq!(got.targets[0].range.start.line, 10);
-        assert_eq!(mark(&all[2], &uri, &json!([])), None);
-        let impl_area = &all[4];
+        assert_eq!(mark(&area, &uri, &json!([])), None);
+        let impl_area = target(Subject::Inheriting, "area", range(10, 7, 10, 11), false);
         let got = mark(
-            impl_area,
+            &impl_area,
             &uri,
             &json!([{"uri": uri, "range": r(1, 7, 1, 11)}]),
         )
@@ -283,12 +299,94 @@ mod tests {
         // An item whose declaration is itself.
         assert_eq!(
             mark(
-                impl_area,
+                &impl_area,
                 &uri,
                 &json!([{"uri": uri, "range": r(10, 7, 10, 11)}])
             ),
             None
         );
-        assert_eq!(mark(impl_area, &uri, &serde_json::Value::Null), None);
+        assert_eq!(mark(&impl_area, &uri, &serde_json::Value::Null), None);
+        // A member with a body is overridden; the server's answer holding
+        // the member itself (its whole declaration, as a link's target
+        // may be) is not an override of it.
+        let describe = target(Subject::Member, "describe", range(7, 2, 7, 10), true);
+        let got = mark(
+            &describe,
+            &uri,
+            &json!([{"uri": uri, "range": r(7, 2, 7, 40)},
+                {"uri": "file:///w/src/other.ts", "range": r(7, 2, 7, 10)}]),
+        )
+        .unwrap();
+        assert_eq!(got.kind, MarkKind::Overridden);
+        assert_eq!(got.targets.len(), 1);
+        // A flat outline gives none.
+        assert!(symbols(&json!([{"name": "x", "kind": 12, "location":
+            {"uri": "file:///a.rs", "range": r(0, 0, 0, 1)}}]))
+        .is_empty());
+    }
+
+    fn ty(name: &str, line: u32) -> Item {
+        crate::hierarchy::types(&json!([{"name": name, "kind": 5, "uri": "file:///w/a.ts",
+            "range": r(line, 0, line + 3, 1), "selectionRange": r(line, 6, line, 10)}]))
+        .remove(0)
+    }
+
+    #[test]
+    fn ancestors_are_walked_nearest_first_and_once() {
+        let (square, base, shape, object) = (
+            ty("Square", 20),
+            ty("Base", 10),
+            ty("Shape", 0),
+            ty("Object", 40),
+        );
+        let mut walk = Ancestors::new(square.clone());
+        assert_eq!(walk.next_type().unwrap().name, "Square");
+        walk.answered(vec![base.clone(), shape.clone()]);
+        assert_eq!(walk.next_type().unwrap().name, "Base");
+        // Base implements Shape too (kept once), and a server's cycle back
+        // to the start is not followed.
+        walk.answered(vec![shape.clone(), object.clone(), square.clone()]);
+        assert_eq!(walk.next_type().unwrap().name, "Shape");
+        walk.answered(Vec::new());
+        assert_eq!(walk.next_type().unwrap().name, "Object");
+        walk.answered(Vec::new());
+        assert!(walk.next_type().is_none());
+        let found = walk.found();
+        let names: Vec<&str> = found.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Base", "Shape", "Object"]);
+
+        // The nearest ancestor with the member wins; its body says which
+        // mark the subtype's member gets.
+        let in_shape = |item: &Item| {
+            (item.name != "Base").then(|| Super {
+                location: Location {
+                    uri: item.uri.clone(),
+                    range: item.selection,
+                },
+                concrete: item.name == "Object",
+            })
+        };
+        let got = nearest(&found, in_shape).unwrap();
+        assert_eq!(got.location.range.start.line, 0);
+        let area = target(Subject::Inheriting, "area", range(21, 2, 21, 6), true);
+        let made = inherited_mark(&area, &got);
+        assert_eq!(made.kind, MarkKind::Implements);
+        assert_eq!(made.targets[0].range.start.line, 0);
+        let concrete = Super {
+            concrete: true,
+            ..got
+        };
+        assert_eq!(inherited_mark(&area, &concrete).kind, MarkKind::Overrides);
+        assert_eq!(nearest(&found, |_| None), None);
+
+        // A hierarchy wider than the cap is cut.
+        let mut walk = Ancestors::new(square);
+        walk.next_type();
+        walk.answered(
+            (0..2 * MAX_ANCESTORS as u32)
+                .map(|i| ty("T", 100 + 10 * i))
+                .collect(),
+        );
+        assert_eq!(walk.found().len(), MAX_ANCESTORS);
     }
 }

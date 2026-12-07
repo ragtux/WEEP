@@ -69,10 +69,12 @@ impl Follow for SpanLabel {
 /// What a gutter mark says about the item on its line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MarkKind {
-    /// A trait or a trait's item that has implementations: a click lists them.
+    /// A type or a member that is implemented, extended or overridden
+    /// somewhere (a trait and its items, an interface, a class and their
+    /// members): a click lists the places.
     Implemented,
-    /// An item of an `impl` that implements a trait's: a click goes to the
-    /// trait's declaration.
+    /// A member that implements or overrides another type's: a click goes
+    /// to that member.
     Implementing,
     /// A call of the function it is in.
     Recursive,
