@@ -6,6 +6,18 @@ under `weep/`, a settings key under `weep.`. No Fleet id or key starts with eith
 every one of them, whatever language or milestone it came with (moved here from
 `docs/rust-tools.md` in M11, when a second language began to add rows).
 
+Chords: an action of WEEP's own has none in Fleet's keymap (WEEP's bundled
+`assets/keymap/default.json` binds only `weep/database/run`, in a SQL file's editor; the data
+grid's keys are its own context's, `data_grid.rs`). In a preset, WEEP's own actions take that
+IDE's default chords from one data file per preset in Fleet's keymap format,
+`crates/weep/assets/keymap/<preset>-weep.json` (only `intellij-weep.json` so far, from
+RustRover's default keymaps: `$default` for Windows and Linux, "Mac OS X 10.5+" for macOS),
+loaded by `weep-keymap` like any Fleet keymap. `Keymap::merge_preset` (`weep-keymap`,
+tested) binds each of its chords only where the preset leaves it free on that platform: no
+binding of Fleet's preset file holds it, and no binding of Fleet's own keymap does but those
+of actions the preset binds elsewhere; such a moved binding is dropped, not left behind. With
+no preset file in WEEP's `keymaps/` folder, none of them is bound.
+
 One row per id: the id, what it does, why Fleet has none. A milestone that adds an id adds
 its row here before it ends (`docs/roadmap.md`, "When a phase 2 milestone ends"), and Fleet's
 inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never given a
@@ -187,7 +199,7 @@ Fleet 1.48 has no recent-locations list, id or key (its inventory has `goto/rece
 
 | Id | Kind | Does |
 |---|---|---|
-| `weep/recent-locations` | action, no chord in Fleet's keymap; `ctrl-shift-e` (`cmd-shift-e`) in the `intellij` preset, where that preset moves Fleet's `editor/go-to-previous-problem` to `shift-f2` | The places the caret has recently been, newest first, as a titled list in the Goto frame: each a row (the file, its folder, the enclosing symbol, how long ago) over its five lines of code, the preview under the list. With the list open, the action again switches between all places and the changed ones. The IDEs' Recent Locations |
+| `weep/recent-locations` | action, no chord in Fleet's keymap; `ctrl-shift-e` (`cmd-shift-e`) in the `intellij` preset (`intellij-weep.json`), where that preset moves Fleet's `editor/go-to-previous-problem` to `shift-f2` | The places the caret has recently been, newest first, as a titled list in the Goto frame: each a row (the file, its folder, the enclosing symbol, how long ago) over its five lines of code, the preview under the list. With the list open, the action again switches between all places and the changed ones. The IDEs' Recent Locations |
 | `weep/recent-changed-locations` | action, no chord | The same list showing only the places where the text was changed (the IDEs' "edited only") |
 | `recentLocations` in `layout.json` | key | The workspace's places, newest first: `{ "path": relative to the root, "line": 0-based, "changed": bool, "at": seconds since the epoch }`, at most 25, written with the layout |
 
@@ -197,7 +209,8 @@ Fleet 1.48 has no recent-locations list, id or key (its inventory has `goto/rece
 Fleet 1.48 has no bookmarks (no action id, key or icon in its inventory), so these are
 WEEP's own. No chord in Fleet's keymap (its F11 and Shift+F11 step into and out); the
 `intellij` preset gives IntelliJ's defaults where Fleet's `intellij.json` leaves them free
-(`crates/weep/assets/keymap/intellij-weep.json`).
+(`intellij-weep.json`, "Chords" at the top; that preset moves step into and out to F7 and
+Shift+F8, so F11 and Shift+F11 are the bookmarks' alone).
 
 | Id | Kind | Does |
 |---|---|---|

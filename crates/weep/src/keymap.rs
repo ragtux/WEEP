@@ -360,7 +360,8 @@ action_table! {
     "weep/insert-live-template" => InsertLiveTemplate, WORKSPACE;
     "weep/goto/git" => GotoGit, WORKSPACE;
     // M12, WEEP's own: the IDEs' Recent Locations in the Goto frame (Fleet
-    // has none); Ctrl+Shift+E in the `intellij` preset (`INTELLIJ_OWN`).
+    // has none); Ctrl+Shift+E in the `intellij` preset
+    // (`assets/keymap/intellij-weep.json`).
     "weep/recent-locations" => RecentLocations, WORKSPACE;
     "weep/recent-changed-locations" => RecentChangedLocations, WORKSPACE;
     // M12: bookmarks, WEEP's own (Fleet has none); chords only in the
@@ -694,55 +695,18 @@ pub fn action_title(id: &str) -> String {
         .join(" ")
 }
 
-/// WEEP's own actions' chords in the `intellij` preset: IntelliJ's defaults
-/// for them (RustRover's keymap, `rust-rover-probe/raw/actions/
-/// keymap-default.tsv`), as (action, chord, macOS chord).
-pub const INTELLIJ_OWN: &[(&str, &str, &str)] = &[
-    // M12: IntelliJ's Recent Locations.
-    ("weep/recent-locations", "ctrl-shift-e", "cmd-shift-e"),
-];
-
-/// Adds `own`'s chords to `keymap`, into which `preset` was merged, each
-/// only where the preset leaves the chord free: no binding of the preset
-/// holds it, and none of the base keymap's either but those of actions the
-/// preset binds elsewhere (that base binding, moved by the preset, goes).
-pub fn add_own_chords(
-    keymap: &mut Keymap,
-    preset: &Keymap,
-    own: &[(&str, &str, &str)],
-    platform: Platform,
-) {
-    let moved: std::collections::HashSet<&str> =
-        preset.bindings.iter().map(|b| b.action.as_str()).collect();
-    for (action, key, mac) in own {
-        let chord = if platform == Platform::Mac {
-            *mac
-        } else {
-            *key
-        };
-        let held_by_preset = preset
-            .bindings
-            .iter()
-            .any(|b| b.chord_for(platform) == Some(chord));
-        let held_by_base = keymap
-            .bindings
-            .iter()
-            .any(|b| b.chord_for(platform) == Some(chord) && !moved.contains(b.action.as_str()));
-        if held_by_preset || held_by_base {
-            continue;
-        }
-        keymap
-            .bindings
-            .retain(|b| b.chord_for(platform) != Some(chord));
-        keymap.bindings.push(weep_keymap::Binding {
-            key: Some(key.to_string()),
-            mac: Some(mac.to_string()),
-            win: None,
-            linux: None,
-            action: action.to_string(),
-            when: None,
-        });
-    }
+/// Fleet's preset file named `preset` (parsed) over `keymap`: a preset
+/// replaces Fleet's chords for the actions it names. WEEP's own actions take
+/// their chords for that preset (`assets::preset_extras`: the IDE's
+/// defaults, in Fleet's keymap format) where it leaves them free on
+/// `platform` (`weep_keymap::Keymap::merge_preset`).
+pub fn merge_preset(keymap: &mut Keymap, preset: &str, file: Keymap, platform: Platform) {
+    let own = crate::assets::preset_extras(preset).and_then(|text| {
+        Keymap::parse(text)
+            .map_err(|e| eprintln!("weep: WEEP's chords for {preset}: {e:#}"))
+            .ok()
+    });
+    keymap.merge_preset(file, own, platform);
 }
 
 /// The keymap in effect: the preset the `keymap` setting names (a file in
@@ -761,29 +725,13 @@ pub fn load(preset: &str) -> Keymap {
             .map(|d| d.join("keymaps").join(format!("{preset}.json")));
         match file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
             Some(text) => match Keymap::parse(&text) {
-                // A preset replaces Fleet's chords for the actions it names.
-                Ok(p) => {
-                    let p_own = (preset == "intellij").then(|| p.clone());
-                    keymap.merge(p);
-                    // WEEP's own actions take IntelliJ's chords where free.
-                    if let Some(p) = p_own {
-                        add_own_chords(&mut keymap, &p, INTELLIJ_OWN, Platform::current());
-                    }
-                }
+                Ok(p) => merge_preset(&mut keymap, preset, p, Platform::current()),
                 Err(e) => eprintln!("weep: keymap preset {preset}: {e:#}"),
             },
             None => eprintln!(
                 "weep: keymap preset {preset:?} not found; copy Fleet's {preset}.json to {}",
                 file.map(|p| p.display().to_string()).unwrap_or_default()
             ),
-        }
-        // WEEP's own actions take the IDE's default chords in its preset,
-        // where the preset leaves them free (M12).
-        if let Some(extra) = crate::assets::preset_extras(preset) {
-            match Keymap::parse(extra) {
-                Ok(p) => keymap.merge(p),
-                Err(e) => eprintln!("weep: WEEP's chords for {preset}: {e:#}"),
-            }
         }
     }
     if let Some(path) = crate::settings::keymap_file() {
@@ -1079,39 +1027,120 @@ mod tests {
         assert!(is_editor_action("weep/toggle-bookmark"));
     }
 
+    /// The bindings of WEEP's own actions under the bundled keymap with
+    /// `preset` (Fleet's `intellij.json` or a part of it), per platform.
+    fn intellij_own_bindings(preset: &str) -> Vec<(Platform, String, String)> {
+        let mut out = Vec::new();
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+            let file = Keymap::parse(preset).unwrap();
+            merge_preset(&mut keymap, "intellij", file, platform);
+            for r in keymap.resolved(platform) {
+                if r.action.starts_with("weep/") {
+                    out.push((platform, r.chord, r.action));
+                }
+            }
+        }
+        out
+    }
+
+    /// What WEEP's own actions are bound to in the `intellij` preset, on
+    /// each platform: the list before M12's two mechanisms became one.
+    fn intellij_own_expected() -> Vec<(Platform, String, String)> {
+        let mut out = Vec::new();
+        for (platform, ret, recent, toggle, tool) in [
+            (
+                Platform::Linux,
+                "ctrl-return",
+                "ctrl-shift-e",
+                "f11",
+                "shift-f11",
+            ),
+            (
+                Platform::Windows,
+                "ctrl-return",
+                "ctrl-shift-e",
+                "f11",
+                "shift-f11",
+            ),
+            (Platform::Mac, "cmd-return", "cmd-shift-e", "f3", "cmd-f3"),
+        ] {
+            for (chord, action) in [
+                // Fleet's own keymap's, in a SQL file's editor: every preset.
+                (ret, "weep/database/run"),
+                (recent, "weep/recent-locations"),
+                (toggle, "weep/toggle-bookmark"),
+                (tool, "weep/bookmarks/jump-to-tool"),
+            ] {
+                out.push((platform, chord.to_string(), action.to_string()));
+            }
+        }
+        out
+    }
+
     /// M12: WEEP's own actions take IntelliJ's chords in the `intellij`
-    /// preset only where the preset leaves them free.
+    /// preset (`intellij-weep.json`) where Fleet's `intellij.json` leaves
+    /// them free, and the bindings that preset moves away go. The preset
+    /// here is the part of Fleet's file that decides it: it moves Fleet's
+    /// Ctrl+Shift+E, F11 and Shift+F11 elsewhere and binds Ctrl+Return.
     #[test]
     fn own_chords_go_where_the_intellij_preset_leaves_them_free() {
-        let base = r#"{"keymap": [
-            {"key": "ctrl-shift-e", "action": "editor/go-to-previous-problem"},
-            {"key": "ctrl-shift-x", "action": "a"}
+        let preset = r#"{"keymap": [
+            {"key": "shift-f2", "action": "editor/go-to-previous-problem"},
+            {"key": "f7", "action": "debug/step-into"},
+            {"key": "shift-f8", "action": "debug/step-out"},
+            {"mac": "cmd-return", "key": "ctrl-return", "action": "split-line"}
         ]}"#;
-        let preset =
-            r#"{"keymap": [{"key": "shift-f2", "action": "editor/go-to-previous-problem"}]}"#;
-        let own = &[
-            ("weep/recent-locations", "ctrl-shift-e", "cmd-shift-e"),
-            ("weep/b", "ctrl-shift-x", "cmd-shift-x"),
-        ];
-        let mut keymap = Keymap::parse(base).unwrap();
-        let p = Keymap::parse(preset).unwrap();
-        keymap.merge(p.clone());
-        add_own_chords(&mut keymap, &p, own, Platform::Linux);
-        let on = |chord: &str| -> Vec<String> {
-            keymap
-                .resolved(Platform::Linux)
-                .into_iter()
-                .filter(|r| r.chord == chord)
-                .map(|r| r.action)
-                .collect()
+        assert_eq!(intellij_own_bindings(preset), intellij_own_expected());
+        for platform in [Platform::Linux, Platform::Mac] {
+            let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+            merge_preset(
+                &mut keymap,
+                "intellij",
+                Keymap::parse(preset).unwrap(),
+                platform,
+            );
+            let on = |chord: &str| -> Vec<String> {
+                keymap
+                    .resolved(platform)
+                    .into_iter()
+                    .filter(|r| r.chord == chord)
+                    .map(|r| r.action)
+                    .collect()
+            };
+            if platform == Platform::Mac {
+                assert_eq!(on("cmd-shift-e"), ["weep/recent-locations"]);
+                assert_eq!(on("f3"), ["weep/toggle-bookmark"]);
+            } else {
+                // Fleet's step into and out, moved by the preset, are gone.
+                assert_eq!(on("ctrl-shift-e"), ["weep/recent-locations"]);
+                assert_eq!(on("f11"), ["weep/toggle-bookmark"]);
+                assert_eq!(on("shift-f11"), ["weep/bookmarks/jump-to-tool"]);
+            }
+        }
+        // Fleet's own keymap takes none of them.
+        let mut fleet = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let before = fleet.bindings.len();
+        merge_preset(&mut fleet, "fleet", Keymap::default(), Platform::Linux);
+        assert_eq!(fleet.bindings.len(), before);
+    }
+
+    /// The same list against Fleet's own `intellij.json`, which is not in
+    /// the repository: `WEEP_FLEET_KEYMAPS` names its folder, else
+    /// `tools/fleet-probe/out/keymaps` (the inventory script's output).
+    #[test]
+    fn own_chords_in_fleets_intellij_preset() {
+        let dir = std::env::var("WEEP_FLEET_KEYMAPS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tools/fleet-probe/out/keymaps")
+            });
+        let Ok(text) = std::fs::read_to_string(dir.join("intellij.json")) else {
+            eprintln!("skipped: no intellij.json in {}", dir.display());
+            return;
         };
-        // Moved by the preset: the chord is free and the stale binding goes.
-        assert_eq!(on("ctrl-shift-e"), vec!["weep/recent-locations"]);
-        // Still the base's: left alone.
-        assert_eq!(on("ctrl-shift-x"), vec!["a"]);
-        assert!(INTELLIJ_OWN
-            .iter()
-            .all(|(id, _, _)| action_for(id).is_some()));
+        assert_eq!(intellij_own_bindings(&text), intellij_own_expected());
     }
 
     #[test]

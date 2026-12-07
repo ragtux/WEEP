@@ -270,7 +270,8 @@ pub const THEMES: &[(&str, &str)] = &[
 pub const DEFAULT_KEYMAP: &str = include_str!("../assets/keymap/default.json");
 
 /// WEEP's own actions' chords in a keymap preset (Fleet's file names them
-/// not): merged over the preset, in its file's format (M12).
+/// not): the IDE's defaults, in Fleet's keymap format, each bound only where
+/// the preset leaves it free (`weep_keymap::Keymap::merge_preset`).
 pub fn preset_extras(preset: &str) -> Option<&'static str> {
     match preset {
         "intellij" => Some(include_str!("../assets/keymap/intellij-weep.json")),

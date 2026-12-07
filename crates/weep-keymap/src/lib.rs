@@ -163,6 +163,65 @@ impl Keymap {
     pub fn merge(&mut self, other: Keymap) {
         self.bindings.extend(other.bindings);
     }
+
+    /// A preset (one of Fleet's keymap files) over this keymap, with `own`:
+    /// the chords an application gives its own actions in that preset, in
+    /// this same format (the IDE's defaults for actions Fleet has no id
+    /// for). The preset is merged in whole; each of `own`'s chords only
+    /// where the preset leaves it free on `platform`: no binding of the
+    /// preset holds it, and no binding of this keymap does but those of
+    /// actions the preset binds elsewhere. Such a moved binding is left
+    /// behind no longer: it goes, and the chord is `own`'s alone. The
+    /// result is for `platform` (a dropped entry goes on every platform).
+    pub fn merge_preset(&mut self, preset: Keymap, own: Option<Keymap>, platform: Platform) {
+        // The actions the preset binds on this platform: their chords here
+        // are the preset's, wherever this keymap had them.
+        let moved: std::collections::HashSet<String> = preset
+            .bindings
+            .iter()
+            .filter(|b| b.chord_for(platform).is_some())
+            .map(|b| b.action.clone())
+            .collect();
+        let preset_chords: Vec<String> = preset
+            .bindings
+            .iter()
+            .filter_map(|b| b.chord_for(platform).map(str::to_string))
+            .collect();
+        self.merge(preset);
+        let on = |b: &Binding, chord: &str| {
+            b.chord_for(platform)
+                .is_some_and(|c| same_chord(c, chord, platform))
+        };
+        for b in own.map(|k| k.bindings).unwrap_or_default() {
+            let Some(chord) = b.chord_for(platform).map(str::to_string) else {
+                continue;
+            };
+            let preset_holds = preset_chords
+                .iter()
+                .any(|c| same_chord(c, &chord, platform));
+            // This keymap's binding of an action the preset left alone, or
+            // an earlier chord of `own`.
+            let others_hold = self
+                .bindings
+                .iter()
+                .any(|x| on(x, &chord) && !moved.contains(&x.action));
+            if preset_holds || others_hold {
+                continue;
+            }
+            // Only bindings the preset moved away hold it, if any: they go.
+            self.bindings.retain(|x| !on(x, &chord));
+            self.bindings.push(b);
+        }
+    }
+}
+
+/// Whether two chords in Fleet's spelling are one key on `platform`
+/// (`return` and `numpadenter` are both gpui's `enter`).
+fn same_chord(a: &str, b: &str, platform: Platform) -> bool {
+    match (chord_to_gpui_on(a, platform), chord_to_gpui_on(b, platform)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Fleet's key names that gpui spells differently.
@@ -342,6 +401,70 @@ mod tests {
         );
         assert_eq!(chord_to_gpui("ctrl-shift-g mouse4"), None);
         assert_eq!(chord_to_gpui(""), None);
+    }
+
+    /// An application's own chords for a preset go only where the preset
+    /// leaves them free, and a base binding the preset moved goes.
+    #[test]
+    fn own_chords_go_where_the_preset_leaves_them_free() {
+        let base = Keymap::parse(
+            r#"{"keymap": [
+                {"mac": "cmd-shift-e", "key": "ctrl-shift-e", "action": "previous-problem"},
+                {"key": "f11", "action": "step-into"},
+                {"key": "ctrl-shift-x", "action": "a"},
+                {"win": "f3", "linux": "f3", "action": "next-occurrence"},
+                {"key": "ctrl-return", "action": "new-line-below"}
+            ]}"#,
+        )
+        .unwrap();
+        let preset = Keymap::parse(
+            r#"{"keymap": [
+                {"key": "shift-f2", "action": "previous-problem"},
+                {"key": "f7", "action": "step-into"},
+                {"key": "ctrl-numpadenter", "action": "split-line"},
+                {"mac": "cmd-g", "action": "next-occurrence"}
+            ]}"#,
+        )
+        .unwrap();
+        let own = Keymap::parse(
+            r#"{"keymap": [
+                {"mac": "cmd-shift-e", "key": "ctrl-shift-e", "action": "own/recent"},
+                {"mac": "f3", "key": "f11", "action": "own/toggle"},
+                {"mac": "cmd-shift-x", "key": "ctrl-shift-x", "action": "own/b"},
+                {"key": "ctrl-return", "action": "own/c"},
+                {"mac": "f3", "linux": "f3", "action": "own/d"},
+                {"key": "f11", "action": "own/e"}
+            ]}"#,
+        )
+        .unwrap();
+        let on = |platform, chord: &str| -> Vec<String> {
+            let mut keymap = base.clone();
+            keymap.merge_preset(preset.clone(), Some(own.clone()), platform);
+            keymap
+                .resolved(platform)
+                .into_iter()
+                .filter(|r| r.chord == chord)
+                .map(|r| r.action)
+                .collect()
+        };
+        for p in [Platform::Linux, Platform::Windows] {
+            // Moved by the preset: the chord is free and the stale binding goes.
+            assert_eq!(on(p, "ctrl-shift-e"), ["own/recent"], "{p:?}");
+            assert_eq!(on(p, "f11"), ["own/toggle"], "{p:?}");
+            // Still the base's: left alone.
+            assert_eq!(on(p, "ctrl-shift-x"), ["a"], "{p:?}");
+            // Held by the preset under another spelling of the key.
+            assert_eq!(on(p, "ctrl-return"), ["new-line-below"], "{p:?}");
+        }
+        // F3 is the base's next-occurrence on Linux, which the preset moves
+        // only on macOS; on macOS F3 was free all along.
+        assert_eq!(on(Platform::Linux, "f3"), ["next-occurrence"]);
+        assert_eq!(on(Platform::Mac, "f3"), ["own/toggle"]);
+        assert_eq!(on(Platform::Mac, "cmd-shift-e"), ["own/recent"]);
+        // With no chords of its own the preset is merged as it is.
+        let mut plain = base.clone();
+        plain.merge_preset(preset.clone(), None, Platform::Linux);
+        assert_eq!(plain.bindings.len(), 9);
     }
 
     #[test]
