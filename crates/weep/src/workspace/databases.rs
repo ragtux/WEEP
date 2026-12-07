@@ -44,6 +44,8 @@ pub(super) struct DatabasesState {
     pub(super) tool: Entity<DatabaseTool>,
     /// Rule 4: the workspace holds something of a database.
     pub(super) shown: bool,
+    /// The workspace holds a file that shows as a table (CSV, TSV).
+    tables: bool,
     /// The password dialog that is up, and whose it is.
     asking: Option<(ConnectionId, Entity<ConfirmDialog>)>,
 }
@@ -60,6 +62,7 @@ impl DatabasesState {
             store,
             tool,
             shown: false,
+            tables: false,
             asking: None,
         }
     }
@@ -77,9 +80,37 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
         .on_action(cx.listener(Workspace::database_open_connections))
 }
 
-/// The start of the pack's action ids, for Goto to leave them out of a
-/// workspace that shows nothing of a database.
+/// The starts of the pack's action ids, for Goto to leave them out of a
+/// workspace that has nothing for them: the database tools', a CSV file's
+/// table's, the data grid's.
 pub(super) const ACTIONS: &str = "weep/database/";
+pub(super) const TABLE_ACTIONS: &str = "weep/csv/";
+pub(super) const GRID_ACTIONS: &str = "weep/grid/";
+
+/// Rule 4 for Goto's Actions: the starts of the ids left out. `databases`:
+/// the workspace shows the database tools ([`shows`]); `tables`: it holds a
+/// CSV or TSV file ([`has_table_file`]). A data grid is a statement's
+/// result or such a file's table, so its actions wait for either.
+pub fn hidden(databases: bool, tables: bool) -> Vec<&'static str> {
+    let mut hidden = Vec::new();
+    if !databases {
+        hidden.push(ACTIONS);
+    }
+    if !tables {
+        hidden.push(TABLE_ACTIONS);
+    }
+    if !databases && !tables {
+        hidden.push(GRID_ACTIONS);
+    }
+    hidden
+}
+
+/// Whether one of these files can show as a table (`workspace/tables.rs`).
+pub fn has_table_file<'a>(files: impl IntoIterator<Item = &'a str>) -> bool {
+    files
+        .into_iter()
+        .any(|name| weep_db::csv::is_table_file(Path::new(name)))
+}
 
 /// The driver of a database file, by its name: `.sqlite`, `.sqlite3` and
 /// `.db` are SQLite's, `.duckdb` DuckDB's.
@@ -240,9 +271,14 @@ impl Workspace {
             .iter()
             .chain(self.file_index.entries())
             .map(String::as_str);
-        let shown = shows(names, self.databases.store.read(cx).has_workspace_file());
-        if shown != self.databases.shown {
+        let shown = shows(
+            names.clone(),
+            self.databases.store.read(cx).has_workspace_file(),
+        );
+        let tables = has_table_file(names);
+        if shown != self.databases.shown || tables != self.databases.tables {
             self.databases.shown = shown;
+            self.databases.tables = tables;
             cx.notify();
         }
     }
@@ -254,11 +290,7 @@ impl Workspace {
 
     /// The actions Goto leaves out of this workspace.
     pub(super) fn hidden_actions(&self) -> Vec<&'static str> {
-        if self.databases.shown {
-            Vec::new()
-        } else {
-            vec![ACTIONS]
-        }
+        hidden(self.databases.shown, self.databases.tables)
     }
 
     fn on_database_store_event(&mut self, event: &StoreEvent, cx: &mut Context<Self>) {
@@ -530,6 +562,42 @@ mod tests {
         assert!(!shown(&["shop.db.bak", "sqlite.txt", "a.dbf", "x.sqlx"]));
         // The connections file alone is enough.
         assert!(shows(std::iter::empty(), true));
+    }
+
+    #[test]
+    fn goto_lists_the_packs_actions_only_where_they_have_something() {
+        use crate::keymap::ACTION_IDS;
+        let listed = |databases: bool, tables: bool| -> Vec<&str> {
+            let hidden = hidden(databases, tables);
+            ACTION_IDS
+                .iter()
+                .copied()
+                .filter(|id| !hidden.iter().any(|start| id.starts_with(start)))
+                .filter(|id| {
+                    [ACTIONS, TABLE_ACTIONS, GRID_ACTIONS]
+                        .iter()
+                        .any(|start| id.starts_with(start))
+                })
+                .collect()
+        };
+        // Nothing of the pack: none of its actions, the grid's and the
+        // CSV table's included.
+        assert_eq!(listed(false, false), [] as [&str; 0]);
+        // A CSV file alone: its table and the grid, no database action.
+        let csv = listed(false, true);
+        assert!(csv.contains(&"weep/csv/toggle-table") && csv.contains(&"weep/grid/copy"));
+        assert!(!csv.iter().any(|id| id.starts_with(ACTIONS)));
+        // A database alone: its tools and the grid of a result, no CSV action.
+        let db = listed(true, false);
+        assert!(db.contains(&"weep/database/run") && db.contains(&"weep/grid/submit"));
+        assert!(!db.iter().any(|id| id.starts_with(TABLE_ACTIONS)));
+        // Every id of the pack is under one of the three starts.
+        let own = ACTION_IDS.iter().filter(|id| id.starts_with("weep/"));
+        assert_eq!(listed(true, true).len(), 37);
+        assert!(own.count() >= 37);
+        assert!(has_table_file(["src/main.rs", "data/rows.csv"]));
+        assert!(has_table_file(["rows.TSV"]));
+        assert!(!has_table_file(["csv", "rows.csv.bak", "notes.txt"]));
     }
 
     #[test]
