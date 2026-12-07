@@ -519,6 +519,14 @@ impl ConfirmDialog {
 
 impl Render for ConfirmDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The keys of a dialog with a field are the field's. A click beside
+        // it (the check box, the dialog's own ground) gave the focus to the
+        // dialog: typing went nowhere and Enter sent the field as it was.
+        if let Some(field) = self.field_focus(cx) {
+            if self.focus_handle.is_focused(window) {
+                field.focus(window, cx);
+            }
+        }
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.render_tui(window, cx);
         }

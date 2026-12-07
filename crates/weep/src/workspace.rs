@@ -1678,7 +1678,9 @@ impl Workspace {
         let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                if closed.is_focused(window) {
+                // The focus may be in the closed dialog's field, which has
+                // a handle of its own below `closed`.
+                if closed.contains_focused(window, cx) {
                     target.focus(window, cx);
                 }
             });
