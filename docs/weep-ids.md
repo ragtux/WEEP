@@ -89,7 +89,7 @@ by name.
 | `.fleet/weep.connections.json` | file location | A workspace's database connections, meant for version control: name, driver, the file or the host, options. Never a password. Named with `weep.` because Fleet has no such file beside its `run.json` |
 | `.fleet/weep.connections.local.json` | file location | The user's own part of each of those: the user name, how the password is kept, the schemas chosen, what the server said it is. Not meant for version control |
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
-| `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id |
+| `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id; the entry's user name is the account it is for, `user@host:port`, and it counts for that account alone |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
 
 ### The Database tool, the console, the grid and a CSV file as a table (steps 4 to 6)

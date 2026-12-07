@@ -304,7 +304,8 @@ lane may have changed it a minute ago.
   `GoToImplementations`, `LinterRun`, `LinterCancel`, `LinterUseCheck`, `LinterUseClippy`.
 - **Two hooks in your `smart.rs` are the crates lane's; keep them**: the
   `manifest_editor_created` call at the top of `smart_editor_created` and the
-  `manifest_completion` arm in `on_smart_editor_event`.
+  manifest lane of `Workspace::complete` (`completion_lane` decides it; it was the
+  `manifest_completion` arm in `on_smart_editor_event` until 2026-12-06).
 - **Must not edit**: the shared files; `editor.rs`, `editor/*`, `document.rs`.
 
 #### Phase 2, lane dap
@@ -348,8 +349,9 @@ lane may have changed it a minute ago.
 - **Owns**: `workspace/manifest.rs`.
 - **Hooks**: `Workspace::manifest_document_opened(doc)` (from `document_for` in
   `workspace.rs`, as a document is first read); `Workspace::manifest_editor_created(editor)
-  -> bool` (top of `smart_editor_created`); `Workspace::manifest_completion(editor, explicit)
-  -> bool` (the `Completion` arm of `on_smart_editor_event`); `ManifestState`
+  -> bool` (top of `smart_editor_created`); `Workspace::manifest_complete(editor, explicit)`
+  (called by `Workspace::complete` in `smart.rs`, where `completion_lane` sends typing and the
+  `completion` action alike to the manifest, the SQL or the server's lane); `ManifestState`
   (`Workspace::manifest`); `manifest::is_manifest(path)`.
 - **Hands the editor**: completions through `EditorView::show_completions` with
   `editor::smart::Candidate`s; version hints through `Document::set_inlay_hints` with

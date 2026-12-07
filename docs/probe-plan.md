@@ -151,7 +151,14 @@ nix-shell -p python3Packages.pillow --run "python3 tools/fleet-probe/compare.py 
   PATH (`<scratch>/d<N>/xdg-open.log`, the program's name before the arguments for all but
   `xdg-open`); a WEEP run also gets a runtime folder of its own (`d<N>/weep-run` as
   `XDG_RUNTIME_DIR`, as Fleet's sandbox has) and `DBUS_SESSION_BUS_ADDRESS` naming a socket
-  that does not exist, so no session bus is reachable. `XPROBE_NO_OPENER=1` (for every step of
+  that does not exist, so no session bus is reachable. `XPROBE_BUS=<address>` gives WEEP a
+  session bus the caller started for the run in place of the missing one (a `dbus-daemon` with
+  a config of its own and `gnome-keyring-daemon --unlock --components=secrets` on it, both
+  with scratch `HOME`, `XDG_DATA_HOME` and `XDG_RUNTIME_DIR`, show the keyring; `secret-tool`
+  on the same bus reads it); the user's own bus is refused. `HOME` itself is the real one in
+  every run, so what a program finds through it is the user's: WEEP's DuckDB loaded an
+  extension installed under the real `~/.duckdb` (2026-12-06, nothing written); type no
+  `INSTALL` in a probe. `XPROBE_NO_OPENER=1` (for every step of
   the run, not only `open`) leaves the stand-ins out and hides the system's six. Checked
   2026-12-02 (editor-gaps lane): with no opener a link click in the Markdown preview left WEEP
   with no child process and no socket but its two to the X server, nothing in the log; before

@@ -274,7 +274,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   under it, between the message and the buttons; a click on the row ticks it. "Push to a New
   Remote Branch" has its label row ("Branch name", `text_secondary`), the `›` input row and a
   blank row there instead. A toast with a link ("Restore") has it on a row of its own under
-  the text, in `link`.
+  the text, in `link`. The buttons are the caller's list reversed, as in the Fleet skin:
+  `[ Cancel ] [ Discard and Close ]` (2026-12-06; before, the tui row had the action first).
 
 ### Notifications
 - A toast is a box at the window's bottom right above the status bar, with a coloured `▌` cell at
@@ -589,6 +590,56 @@ Each lane adds its tool's own form here as it builds it.
 - The big-file empty state: centred rows, `(!)` in `icon_red`, a blank row, the sentence in
   `text_primary`, a blank row, the two links in `link`, the first filled with
   `list_bg_focused` while the editor has the focus.
+
+### Databases (the databases pack, `docs/databases.md`)
+
+Seen on SQLite under `xprobe.py`, 2026-12-06.
+
+- **Database tool** (`database_tool.rs`). Row 1: ` Connections 2` (the count in
+  `text_secondary`) with `[ Refresh ] [ Edit ]` right-aligned. Then the tree on whole rows in
+  the Cargo tool's form: one cell in, two per level, `▾`/`▸` in place of the mark on a node
+  that opens, a leaf's mark (`▪` column, `*` key, `→` foreign key, `≡` index, `✓` check, `!`
+  trigger, `ƒ` routine, `#` sequence) in `text_secondary`, the label, then the note
+  (`SQLite 3.54.1`, `TEXT not null`, `current`) a cell after it in `list_text_secondary` (an
+  error's words in `text_dangerous`). The connection's button is two cells at the right end:
+  `▶` connect in `icon_green`, `■` disconnect. The right-click menu is the boxed menu. Empty:
+  the empty tool (`◆`, "Database", the words, `[ Open Connections File ]`).
+- **Console.** A `.sql` file's statements take `▶` in the gutter's first cell; the inspections
+  underline as problems do. The connection is the last ` text ` segment of the status bar
+  (` shop (manual): transaction open `). A click opens a Goto box titled ` Connections `, the
+  count at its right end, rows ` ◆ shop  SQLite        this file's ` and
+  ` · Open Connections File `, the bottom edge's hints ` ↵ open  esc close `.
+- **Query Output** (`query_output.rs`). Row 1 is the tabs: a cell, `Log`, then per result a
+  painted line (`skin::vrule`, geometry, not the `│` glyph) between blank cells and the title,
+  ` · ` (`*` when pinned) and ` × `. The shown title is filled with `tab_bg_selected_focused`
+  while the tool has the focus, `tab_bg_selected` otherwise. The transaction's words sit at
+  the strip's right end. Under it, the log (time in a 13-cell column in `text_tertiary`, the
+  entry in its tone, bar on the frame) or the grid.
+- **Data grid** (`data_grid.rs`, also a CSV file's table). Cells on the grid: a column is its
+  chars with a cell either side, and the line between columns runs through the centre of its
+  right cell. The row numbers are a frozen column right-aligned in `line_number`
+  (`line_number_current` on the selection's rows), and the header is one frozen row with the
+  name in `text_secondary` (`text_primary` over the selection) and the type a cell after it in
+  `text_tertiary`. Under the header a rule runs along the row's bottom edge (the sticky lines'
+  form) and ends on the last column's line. The selection's cells are filled with
+  `list_bg_selected`, the current cell with `list_bg_focused` while focused; there is no
+  outline. NULL is `text_disabled`. Pending changes fill whole cells: a changed cell
+  `diff_modified_bg`, an added row `diff_added_bg`, a row to delete `diff_deleted_bg` with its
+  text struck through, and the row number in the git colours. The cell editor covers its cell
+  on `input_bg`, its `›` in the column's first cell so the text keeps its place. Scroll bars: a
+  one-cell column at the right and a one-row rail at the bottom, the thumb half a cell thick in
+  whole cells. A cut cell's full value and the edit's words or preview take rows under the
+  grid behind a `─` rule row (the run tool's form). The footer is one row: `< > >|` (a cell
+  either side of each) and `1-500+` at the left, then right-aligned `2 changes` in
+  `git_modified_text`, ` +row  -row  revert  sql ` (`sql` filled while the preview shows), a
+  blank cell, `[ Submit ]` (filled while there is something to submit), ` export `; a
+  read-only result shows `read-only` in place of the edit words. When the row is too narrow,
+  the right group takes a second row (seen at 64 columns only).
+- Left as found: the result tabs cut a second tab's `×` at the frame when they overflow; the
+  grid's vertical thumb starts on the header row; in the tree a node's chevron takes the place
+  of its kind's mark, so a table and a view differ only by their group. Not seen in this skin:
+  the running statement's mark, export, the password prompt, a page past the first and its
+  question.
 
 ## Checking it
 
