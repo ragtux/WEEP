@@ -8,8 +8,9 @@
 //!
 //! - `Workspace::sql_editor_created`, from `smart_editor_created`: a SQL
 //!   file's view gets the completion popup, with `.` as its trigger char.
-//! - `Workspace::sql_completion`, from `on_smart_editor_event`: a SQL
-//!   file's completion is answered here, no server asked.
+//! - `Workspace::sql_completion`, from `Workspace::complete` when
+//!   `completion_lane` says SQL (typed or Ctrl+Space): a SQL file's
+//!   completion is answered here, no server asked.
 //! - `Workspace::sql_owns` and `sql_editor_event`: its other requests (an
 //!   accepted or resolved item, a problem card's fixes) go to no server.
 //!
@@ -234,16 +235,16 @@ impl Workspace {
     }
 
     /// Completion at the caret of a SQL file's view, worked out in the
-    /// background from the attached connection's catalog. `false` where the
+    /// background from the attached connection's catalog. Nothing where the
     /// view is no SQL file's.
     pub(super) fn sql_completion(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let Some(path) = editor.read(cx).path(cx).filter(|p| console::is_sql(p)) else {
-            return false;
+            return;
         };
         let (text, caret, version) = editor.update(cx, |e, cx| {
             let caret = e.caret(cx);
@@ -261,7 +262,7 @@ impl Workspace {
             .next_back();
         let typed = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '"'));
         if !explicit && !typed {
-            return true;
+            return;
         }
         let (driver, catalog) = match self.console_connection(&path, cx) {
             Some(info) => (info.driver, info.catalog),
@@ -294,7 +295,6 @@ impl Workspace {
             });
         })
         .detach();
-        true
     }
 }
 

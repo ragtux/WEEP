@@ -1950,13 +1950,9 @@ impl Workspace {
                 self.close_usages(cx);
             }
             EditorEvent::Rename(event) => self.on_rename_event(editor, *event, cx),
-            // M9: a Cargo.toml's completion is the crates lane's
-            // (`workspace/manifest.rs`), no server's.
-            EditorEvent::Completion { explicit }
-                if self.manifest_completion(editor, *explicit, cx) => {}
-            // The databases pack: a SQL file's completion is the catalog's
-            // (`workspace/sql_complete.rs`), no server's.
-            EditorEvent::Completion { explicit } if self.sql_completion(editor, *explicit, cx) => {}
+            // Typed or asked for (`completion`), the same lanes in the same
+            // order ([`completion_lane`]).
+            EditorEvent::Completion { explicit } => self.complete(editor, *explicit, cx),
             // M9: a manifest's view has no server; its accepted and
             // resolved completions and its problems' fixes are answered by
             // the crates lane's own subscription (`manifest_editor_event`),
@@ -1976,7 +1972,6 @@ impl Workspace {
             {
                 self.sql_editor_event(editor, event, cx)
             }
-            EditorEvent::Completion { explicit } => self.request_completion(editor, *explicit, cx),
             EditorEvent::SignatureHelp => self.request_signature(editor, cx),
             // M8: while a debug session is stopped, the pointer's hover is the
             // debug panel's value popup, not the documentation.
@@ -2043,22 +2038,26 @@ impl Workspace {
         }
     }
 
+    /// Completion at `editor`'s caret, typed (`explicit` false) or asked
+    /// for by `completion` and `smart-completion`: the one way into every
+    /// lane.
+    fn complete(&mut self, editor: &Entity<EditorView>, explicit: bool, cx: &mut Context<Self>) {
+        let lane = completion_lane(self.manifest_owns(editor), self.sql_owns(editor, cx));
+        match lane {
+            CompletionLane::Manifest => self.manifest_complete(editor, explicit, cx),
+            CompletionLane::Sql => self.sql_completion(editor, explicit, cx),
+            CompletionLane::Server => self.request_completion(editor, explicit, cx),
+        }
+    }
+
+    /// A language server's completion, the file's snippets merged in; with
+    /// no server, the snippets alone.
     fn request_completion(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        // The databases pack: Ctrl+Space in a SQL file (`workspace/sql_complete.rs`).
-        if self.sql_completion(editor, explicit, cx) {
-            return;
-        }
-        // M9: the same key in a manifest asks the crates lane, which has no
-        // server (`workspace/manifest.rs`).
-        if self.manifest_owns(editor) {
-            self.manifest_complete(editor, explicit, cx);
-            return;
-        }
         let Some(located) = self.locate(editor, None, method::<CompletionRequest>(), cx) else {
             // M10: no server: the file's snippets alone (`editor/snippet.rs`).
             editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));
@@ -2874,7 +2873,7 @@ impl Workspace {
 
     pub(super) fn completion(&mut self, _: &Completion, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor().cloned() {
-            self.request_completion(&editor, true, cx);
+            self.complete(&editor, true, cx);
         }
     }
 
@@ -2887,7 +2886,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(editor) = self.active_editor().cloned() {
-            self.request_completion(&editor, true, cx);
+            self.complete(&editor, true, cx);
         }
     }
 
@@ -3565,6 +3564,45 @@ impl TuiCard {
                 ),
         )
         .into_any_element()
+    }
+}
+
+/// Which lane answers a view's completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompletionLane {
+    /// A `Cargo.toml`'s: the crates lane (`workspace/manifest.rs`).
+    Manifest,
+    /// A `.sql` file's: its connection's catalog (`workspace/sql_complete.rs`).
+    Sql,
+    /// Any other file's: its language servers, the snippets merged in (the
+    /// snippets alone without one).
+    Server,
+}
+
+/// The lane of a view that is a manifest's (`manifest`) or a SQL file's
+/// (`sql`); neither is asked of a server. Typing and `completion`
+/// (Ctrl+Space) both decide here.
+fn completion_lane(manifest: bool, sql: bool) -> CompletionLane {
+    if manifest {
+        CompletionLane::Manifest
+    } else if sql {
+        CompletionLane::Sql
+    } else {
+        CompletionLane::Server
+    }
+}
+
+#[cfg(test)]
+mod completion_lane_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_without_a_server_completes_in_its_own_lane() {
+        assert_eq!(completion_lane(true, false), CompletionLane::Manifest);
+        assert_eq!(completion_lane(false, true), CompletionLane::Sql);
+        assert_eq!(completion_lane(false, false), CompletionLane::Server);
+        // The manifest's lane is asked first, as typing always did.
+        assert_eq!(completion_lane(true, true), CompletionLane::Manifest);
     }
 }
 

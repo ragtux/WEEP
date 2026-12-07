@@ -13,10 +13,10 @@
 //! - `Workspace::manifest_editor_created`, from `smart_editor_created`
 //!   (`workspace/smart.rs`): a manifest's view gets the completion popup
 //!   and its trigger chars, and this module subscribes to its events
-//!   (completion, the problem card's fixes, an accepted name).
-//! - `Workspace::manifest_completion`, from `on_smart_editor_event`: says
-//!   the view is a manifest's, so no server is asked; the subscription
-//!   answers.
+//!   (the problem card's fixes, an accepted name).
+//! - `Workspace::manifest_complete`, from `Workspace::complete` when
+//!   `completion_lane` says the view is a manifest's (typed or
+//!   Ctrl+Space): no server is asked.
 //!
 //! The network (decision 4): crates.io is asked only while
 //! `weep.cargo.registryLookups` is true ([`network`]). Off (the default),
@@ -386,17 +386,6 @@ impl Workspace {
         self.manifest.editors.iter().any(|(e, _)| *e == weak)
     }
 
-    /// Whether the completion `editor` asks for is a manifest's. The
-    /// subscription made in `manifest_editor_created` answers it.
-    pub(super) fn manifest_completion(
-        &mut self,
-        editor: &Entity<EditorView>,
-        _explicit: bool,
-        _cx: &mut Context<Self>,
-    ) -> bool {
-        self.manifest_owns(editor)
-    }
-
     fn manifest_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -404,7 +393,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            EditorEvent::Completion { explicit } => self.manifest_complete(editor, *explicit, cx),
             EditorEvent::Accepted {
                 command: Some(command),
             } if command.command == VERSIONS_COMMAND => self.manifest_complete(editor, false, cx),
