@@ -204,11 +204,19 @@ impl Workspace {
         self.file_tree.update(cx, |tree, cx| tree.reload(cx));
         self.refresh_git(cx);
         self.reindex(cx);
-        self.search_tool.update(cx, |tool, cx| tool.refresh(cx));
+        // A search reads the open documents' unsaved text through the
+        // workspace (`Workspace::overrides`), which cannot be read while it
+        // is being updated, as it is here: both searches run again once
+        // this update is over.
+        let search_tool = self.search_tool.clone();
+        let goto = self.goto.clone();
+        cx.defer(move |cx| {
+            search_tool.update(cx, |tool, cx| tool.refresh(cx));
+            if let Some(goto) = goto {
+                goto.update(cx, |g, cx| g.refresh(cx));
+            }
+        });
         self.todo_files_changed(cx); // M12
-        if let Some(goto) = self.goto.clone() {
-            goto.update(cx, |g, cx| g.refresh(cx));
-        }
     }
 
     pub(super) fn notify(
