@@ -650,6 +650,7 @@ impl Grid {
         self.rows.remove(source);
         if source < self.paging.rows {
             self.paging.rows -= 1;
+            self.paging.total = self.paging.total.map(|total| total.saturating_sub(1));
         }
         self.order.retain(|ix| *ix != source);
         for ix in &mut self.order {
@@ -660,8 +661,10 @@ impl Grid {
     }
 
     /// The rows added by edits become rows of the page (after a submit
-    /// wrote them).
+    /// wrote them), and of the result's count where that is known.
     pub fn keep_added_rows(&mut self) {
+        let added = self.rows.len().saturating_sub(self.paging.rows);
+        self.paging.total = self.paging.total.map(|total| total + added);
         self.paging.rows = self.rows.len();
     }
 
@@ -1681,5 +1684,26 @@ mod tests {
         grid.push_row(vec![Value::Int(4), text("dan")]);
         grid.keep_added_rows();
         assert_eq!(grid.page_rows().len(), 3);
+    }
+
+    #[test]
+    fn a_submit_keeps_the_count_with_the_rows() {
+        let mut grid = sample();
+        grid.paging.total = Some(3);
+        grid.push_row(vec![Value::Int(4), text("dan")]);
+        grid.push_row(vec![Value::Int(5), text("eve")]);
+        // Pending rows are not rows of the result yet.
+        assert_eq!(grid.paging.label(), "1–3 of 3");
+        grid.keep_added_rows();
+        assert_eq!(grid.paging.label(), "1–5 of 5");
+        grid.delete_row(0);
+        assert_eq!(grid.paging.label(), "1–4 of 4");
+        // A count nobody asked for stays unknown.
+        let mut grid = sample();
+        grid.paging.total = None;
+        grid.push_row(vec![Value::Int(4), text("dan")]);
+        grid.keep_added_rows();
+        grid.delete_row(0);
+        assert_eq!(grid.paging.total, None);
     }
 }

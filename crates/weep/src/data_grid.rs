@@ -1604,6 +1604,8 @@ impl DataGrid {
     fn close_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(edit) = &mut self.edit {
             if edit.editor.take().is_some() {
+                // The words of a value it refused go with it.
+                edit.note = None;
                 self.focus_handle.focus(window, cx);
                 cx.notify();
             }
