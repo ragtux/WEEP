@@ -738,7 +738,7 @@ pub fn edge_strip_end(cell: Cell, row: usize, children: Vec<AnyElement>, bg: Hsl
         .children(children)
 }
 
-/// Key hints for a box's bottom edge: ` ↵ open  esc close `, each key in
+/// Key hints for a box's bottom edge: ` ⏎ open  esc close `, each key in
 /// `text_secondary` and its word in `text_tertiary`.
 pub fn hints(pairs: &[(&str, &str)], theme: &Theme) -> Vec<AnyElement> {
     let mut out = Vec::new();
@@ -1155,5 +1155,290 @@ impl FrameBars {
         )
         .size_full()
         .into_any_element()
+    }
+}
+
+/// Rule 3 (`docs/tui-skin.md`): every glyph the tui skin sets is the mono
+/// font's. The bundled JetBrains Mono is read here through its `cmap`
+/// table (no font crate: the few lines below suffice), and every char
+/// beyond ASCII in a string or char literal of this crate's code outside
+/// its tests is looked up in the Regular and the Bold. That covers the tui
+/// skin's tables (file glyphs, kind marks, empty tools, hints, buttons)
+/// and, more strictly than needed, the Fleet skin's words too, which
+/// today use no char the mono font lacks.
+#[cfg(test)]
+mod glyph_tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    fn u16_at(b: &[u8], at: usize) -> u32 {
+        u16::from_be_bytes([b[at], b[at + 1]]) as u32
+    }
+
+    fn u32_at(b: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    }
+
+    /// Whether the font maps `c` to a glyph, by its Unicode `cmap`
+    /// subtable: format 12 when there is one, else format 4.
+    struct Cmap {
+        font: Vec<u8>,
+        format12: Option<usize>,
+        format4: Option<usize>,
+    }
+
+    impl Cmap {
+        fn read(path: &Path) -> Cmap {
+            let font = std::fs::read(path).unwrap();
+            let tables = u16_at(&font, 4) as usize;
+            let cmap = (0..tables)
+                .map(|i| 12 + 16 * i)
+                .find(|&r| &font[r..r + 4] == b"cmap")
+                .map(|r| u32_at(&font, r + 8) as usize)
+                .expect("a cmap table");
+            let (mut format12, mut format4) = (None, None);
+            for i in 0..u16_at(&font, cmap + 2) as usize {
+                let rec = cmap + 4 + 8 * i;
+                let (platform, encoding) = (u16_at(&font, rec), u16_at(&font, rec + 2));
+                let unicode = platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10));
+                let at = cmap + u32_at(&font, rec + 4) as usize;
+                match u16_at(&font, at) {
+                    12 if unicode => format12 = Some(at),
+                    4 if unicode => format4 = Some(at),
+                    _ => {}
+                }
+            }
+            Cmap {
+                font,
+                format12,
+                format4,
+            }
+        }
+
+        fn has(&self, c: char) -> bool {
+            let c = c as u32;
+            let b = &self.font;
+            if let Some(at) = self.format12 {
+                return (0..u32_at(b, at + 12) as usize).any(|g| {
+                    let g = at + 16 + 12 * g;
+                    let (start, end, glyph) = (u32_at(b, g), u32_at(b, g + 4), u32_at(b, g + 8));
+                    start <= c && c <= end && glyph + (c - start) != 0
+                });
+            }
+            let at = self.format4.expect("a Unicode cmap subtable");
+            if c > 0xFFFF {
+                return false;
+            }
+            let segs = u16_at(b, at + 6) as usize / 2;
+            let ends = at + 14;
+            let starts = ends + 2 * segs + 2;
+            let deltas = starts + 2 * segs;
+            let offsets = deltas + 2 * segs;
+            (0..segs).any(|i| {
+                let (start, end) = (u16_at(b, starts + 2 * i), u16_at(b, ends + 2 * i));
+                if c < start || c > end {
+                    return false;
+                }
+                let (delta, offset) = (u16_at(b, deltas + 2 * i), u16_at(b, offsets + 2 * i));
+                let glyph = if offset == 0 {
+                    c + delta
+                } else {
+                    let g = u16_at(
+                        b,
+                        offsets + 2 * i + offset as usize + 2 * (c - start) as usize,
+                    );
+                    if g == 0 {
+                        0
+                    } else {
+                        g + delta
+                    }
+                };
+                glyph & 0xFFFF != 0
+            })
+        }
+    }
+
+    fn fonts() -> Vec<(&'static str, Cmap)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+        ["JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"]
+            .into_iter()
+            .map(|name| (name, Cmap::read(&dir.join(name))))
+            .collect()
+    }
+
+    /// The chars beyond ASCII in the string and char literals of `src`,
+    /// leaving out comments and every item under `#[cfg(test)]` (test data
+    /// has CJK and emoji on purpose).
+    fn literal_chars(src: &str) -> Vec<(char, usize)> {
+        let s: Vec<char> = src.chars().collect();
+        let mut out = Vec::new();
+        let (mut i, mut line) = (0, 1);
+        // `Some(depth)` while inside an item under `#[cfg(test)]`; `Some(0)`
+        // between the attribute and the item's opening brace.
+        let mut skip: Option<usize> = None;
+        let mut pending = false;
+        let starts = |i: usize, pat: &str| {
+            pat.chars()
+                .enumerate()
+                .all(|(k, p)| s.get(i + k) == Some(&p))
+        };
+        while i < s.len() {
+            let c = s[i];
+            if c == '\n' {
+                line += 1;
+                i += 1;
+            } else if starts(i, "//") {
+                while i < s.len() && s[i] != '\n' {
+                    i += 1;
+                }
+            } else if starts(i, "/*") {
+                while i < s.len() && !starts(i, "*/") {
+                    line += (s[i] == '\n') as usize;
+                    i += 1;
+                }
+                i += 2;
+            } else if starts(i, "#[cfg(test)]") {
+                if skip.is_none() {
+                    pending = true;
+                }
+                i += 12;
+            } else if c == '{' {
+                if pending {
+                    pending = false;
+                    skip = Some(1);
+                } else if let Some(d) = skip.as_mut() {
+                    *d += 1;
+                }
+                i += 1;
+            } else if c == '}' {
+                if let Some(d) = skip.as_mut() {
+                    *d -= 1;
+                    if *d == 0 {
+                        skip = None;
+                    }
+                }
+                i += 1;
+            } else if c == ';' && pending {
+                // `#[cfg(test)] mod name;` or a `use`: nothing braced follows.
+                pending = false;
+                i += 1;
+            } else if c == '"' || (c == 'r' && matches!(s.get(i + 1), Some('"') | Some('#'))) {
+                // A string, raw (`r"…"`, `r#"…"#`) or not.
+                let raw = c == 'r';
+                let mut hashes = 0;
+                if raw {
+                    i += 1;
+                    while s.get(i) == Some(&'#') {
+                        hashes += 1;
+                        i += 1;
+                    }
+                    if s.get(i) != Some(&'"') {
+                        continue;
+                    }
+                }
+                i += 1;
+                while i < s.len() {
+                    let d = s[i];
+                    if !raw && d == '\\' {
+                        line += (s.get(i + 1) == Some(&'\n')) as usize;
+                        i += 2;
+                        continue;
+                    }
+                    if d == '"' && (0..hashes).all(|k| s.get(i + 1 + k) == Some(&'#')) {
+                        i += 1 + hashes;
+                        break;
+                    }
+                    if d == '\n' {
+                        line += 1;
+                    } else if !d.is_ascii() && skip.is_none() {
+                        out.push((d, line));
+                    }
+                    i += 1;
+                }
+            } else if c == '\'' {
+                // A char literal (`'x'`, `'\n'`, `'"'`), else a lifetime.
+                let close = if s.get(i + 1) == Some(&'\\') {
+                    (i + 3..(i + 12).min(s.len())).find(|&k| s[k] == '\'')
+                } else {
+                    (s.get(i + 2) == Some(&'\'')).then_some(i + 2)
+                };
+                match close {
+                    Some(end) => {
+                        for &d in &s[i + 1..end] {
+                            if !d.is_ascii() && skip.is_none() {
+                                out.push((d, line));
+                            }
+                        }
+                        i = end + 1;
+                    }
+                    None => i += 1,
+                }
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn the_font_table_reads_as_it_should() {
+        for (name, font) in fonts() {
+            for c in ['a', '◆', '▾', '…', '⏎', '↩', '↪', '⊡', '⌸', '⋮'] {
+                assert!(font.has(c), "{name} has {c}");
+            }
+            for c in ['↵', '↳', '⌕', '▣', '▤', '▦', '⫶', '☐', '↻', '◷'] {
+                assert!(!font.has(c), "{name} lacks {c}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_literals_are_read_and_tests_left_out() {
+        let src = "let a = \"◆ x\"; // ↵ in a comment\n\
+                   let b = '▾'; let c: &'static str = r#\"⏎\"#;\n\
+                   /* ⌕ */ let d = \"http://x\";\n\
+                   #[cfg(test)]\nmod tests { fn f() { let e = \"↵ {\"; let f = '}'; } }\n\
+                   let g = \"…\";";
+        let found: Vec<(char, usize)> = literal_chars(src);
+        assert_eq!(found, vec![('◆', 1), ('▾', 2), ('⏎', 2), ('…', 6)]);
+    }
+
+    #[test]
+    fn every_glyph_the_code_sets_is_in_the_bundled_mono_font() {
+        let fonts = fonts();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        files.sort();
+        let mut missing: BTreeMap<(char, &str), Vec<String>> = BTreeMap::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (c, line) in literal_chars(&text) {
+                for (name, font) in &fonts {
+                    if !font.has(c) {
+                        let at = file.strip_prefix(&root).unwrap().display();
+                        missing
+                            .entry((c, name))
+                            .or_default()
+                            .push(format!("{at}:{line}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "chars the bundled JetBrains Mono lacks (rule 3 of docs/tui-skin.md): {missing:?}"
+        );
     }
 }

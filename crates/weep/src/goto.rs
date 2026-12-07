@@ -299,6 +299,10 @@ pub struct GotoItem {
     /// Shown right-aligned in `text.secondary` (a symbol's file, an action's
     /// shortcut, a match's `file:line`, a workspace's path).
     pub right: Option<SharedString>,
+    /// Shown after `right`, two blanks apart, and kept whole when the
+    /// column is cut: `right` gives way first (a recent location's time
+    /// after its enclosing symbol).
+    pub right_tail: Option<SharedString>,
     pub icon: Option<&'static str>,
     /// A symbol's kind: its row draws the kind's badge in the icon's place
     /// (`structure_tool::badge`, as the Symbols tool does).
@@ -816,6 +820,7 @@ impl GotoPanel {
             title: title.into(),
             detail: None,
             right: None,
+            right_tail: None,
             icon: None,
             kind: None,
             target,
@@ -1255,6 +1260,7 @@ impl GotoPanel {
                         title: text.clone().into(),
                         detail: None,
                         right: Some(format!("{name}:{}", line.row + 1).into()),
+                        right_tail: None,
                         icon: None,
                         kind: None,
                         target: GotoTarget::TextMatch {
@@ -1544,14 +1550,32 @@ impl GotoPanel {
                                     .child(crate::label::fitted(d))
                             }))
                             .child(div().flex_1())
-                            .children(item.right.clone().map(|r| {
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(m.goto_width * 0.6))
-                                    .overflow_hidden()
-                                    .text_color(theme.text_secondary)
-                                    .child(crate::label::fitted(r))
-                            })),
+                            .when(item.right.is_some() || item.right_tail.is_some(), |d| {
+                                // The tail (a recent location's time) stays
+                                // whole; `right` takes the ellipsis.
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(px(m.goto_width * 0.6))
+                                        .flex()
+                                        .overflow_hidden()
+                                        .text_color(theme.text_secondary)
+                                        .children(item.right.clone().map(|r| {
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .child(crate::label::fitted(r))
+                                        }))
+                                        .children(item.right_tail.clone().map(|t| {
+                                            let t = if item.right.is_some() {
+                                                format!("  {t}")
+                                            } else {
+                                                t.to_string()
+                                            };
+                                            div().flex_shrink_0().child(SharedString::from(t))
+                                        })),
+                                )
+                            }),
                     )
                     .into_any_element()
             }
@@ -2410,7 +2434,7 @@ impl GotoPanel {
                 ("Aa", s.case_sensitive, 0usize),
                 ("W", s.whole_word, 1),
                 (".*", s.regex, 2),
-                ("↳", s.replace_mode, 3),
+                ("↪", s.replace_mode, 3),
             ];
             for (label, on, which) in options {
                 let entity = entity.clone();
@@ -2457,7 +2481,7 @@ impl GotoPanel {
                 let all = entity.clone();
                 out.push(
                     tui_input_row(
-                        "↳",
+                        "↪",
                         s.replace.read(cx).is_focused(window),
                         s.replace.clone(),
                         vec![
@@ -2489,10 +2513,20 @@ impl GotoPanel {
                     .child(text)
                     .into_any_element()
             };
+            let scope_focused =
+                s.folder.read(cx).is_focused(window) || s.mask.read(cx).is_focused(window);
             out.push(
                 tui_input_row(
-                    "⌕",
-                    s.folder.read(cx).is_focused(window) || s.mask.read(cx).is_focused(window),
+                    // The toolbar's painted lens: the font has no `⌕` (rule 3).
+                    crate::toolbar::paint_search(
+                        cell,
+                        if scope_focused {
+                            theme.input_focus_border
+                        } else {
+                            theme.text_tertiary
+                        },
+                    ),
+                    scope_focused,
                     s.folder.clone(),
                     vec![
                         label(" mask "),
@@ -2613,6 +2647,7 @@ impl GotoPanel {
                     row.highlights = item.highlights.clone();
                     row.detail = item.detail.clone();
                     row.right = item.right.clone();
+                    row.right_tail = item.right_tail.clone();
                     row.indent = if outline { item.depth * 2 } else { 0 };
                     let hover = entity.clone();
                     let click = entity.clone();
@@ -2774,12 +2809,12 @@ impl GotoPanel {
             cols.saturating_sub(4)
         };
         let hints: &[(&str, &str)] = match self.mode {
-            GotoMode::TextSearch if idle => &[("↵", "search"), ("⇥", "next tab"), ("esc", "close")],
-            GotoMode::Workspaces => &[("↵", "open"), ("esc", "close")],
-            GotoMode::Snippets => &[("↵", "insert"), ("esc", "close")],
-            GotoMode::Git => &[("↵", "open"), ("esc", "close")],
-            GotoMode::RecentLocations => &[("↵", "open"), ("del", "remove"), ("esc", "close")],
-            _ => &[("↵", "open"), ("⇥", "next tab"), ("esc", "close")],
+            GotoMode::TextSearch if idle => &[("⏎", "search"), ("⇥", "next tab"), ("esc", "close")],
+            GotoMode::Workspaces => &[("⏎", "open"), ("esc", "close")],
+            GotoMode::Snippets => &[("⏎", "insert"), ("esc", "close")],
+            GotoMode::Git => &[("⏎", "open"), ("esc", "close")],
+            GotoMode::RecentLocations => &[("⏎", "open"), ("del", "remove"), ("esc", "close")],
+            _ => &[("⏎", "open"), ("⇥", "next tab"), ("esc", "close")],
         };
         let tabs = self.render_tui_tabs(&theme, cell, cx);
         let close = cx.entity();

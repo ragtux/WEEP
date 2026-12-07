@@ -584,11 +584,11 @@ impl Prompt {
             )
             .into_any_element();
         let hints: &[(&str, &str)] = if matches!(self.kind, PromptKind::OpenPath { .. }) {
-            &[("↵", "open"), ("⇥", "complete"), ("esc", "cancel")]
+            &[("⏎", "open"), ("⇥", "complete"), ("esc", "cancel")]
         } else if self.kind.has_field() {
-            &[("↵", "ok"), ("esc", "cancel")]
+            &[("⏎", "ok"), ("esc", "cancel")]
         } else {
-            &[("↵", "choose"), ("esc", "cancel")]
+            &[("⏎", "choose"), ("esc", "cancel")]
         };
         let close = entity.clone();
         let list_top = 1 + field_rows + usize::from(rule);

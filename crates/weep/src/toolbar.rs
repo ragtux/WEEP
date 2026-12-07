@@ -815,7 +815,8 @@ fn paint_branch(cell: skin::Cell, color: Hsla) -> impl IntoElement {
 }
 
 /// Search's mark (the font has no `⌕`): a lens and its handle, one cell.
-fn paint_search(cell: skin::Cell, color: Hsla) -> impl IntoElement {
+/// Also the tui skin's search fields' mark (Settings, Goto's folder row).
+pub(crate) fn paint_search(cell: skin::Cell, color: Hsla) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

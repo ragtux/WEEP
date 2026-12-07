@@ -625,7 +625,7 @@ impl UsagesPanel {
             rows - 1,
             2,
             vcol.saturating_sub(3),
-            skin::hints(&[("↵", "open"), ("esc", "close")], &theme),
+            skin::hints(&[("⏎", "open"), ("esc", "close")], &theme),
             bg,
         ))
         .when(!crumbs.is_empty(), |d| {

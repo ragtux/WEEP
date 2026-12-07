@@ -194,7 +194,7 @@ impl Focusable for StacksTool {
 fn nothing() -> EmptyState {
     EmptyState {
         icon: "weep/stacks",
-        glyph: "⫶",
+        glyph: "⋮",
         title: "Parallel Stacks",
         description: "Stop in a debug session to see every thread's stack, shared frames once",
         button: None,

@@ -1243,24 +1243,35 @@ impl TestTool {
         // toolbar buttons at its right.
         let mut words: Vec<AnyElement> = Vec::new();
         for (text, tone) in summary(&counts) {
+            // The counts give way, ending in `…`, only once the totals
+            // after them are gone (theirs is the far larger shrink factor).
             words.push(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .mr(px(m.debug_toolbar_gap))
                     .text_color(tone_color(tone, &theme))
-                    .child(SharedString::from(text))
+                    .child(crate::label::fitted(text))
                     .into_any_element(),
             );
         }
+        // The totals give way first, cut with `…` (`label::fitted`), so
+        // they never reach the buttons in a narrow panel.
+        let mut last = div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(theme.text_secondary);
+        // Flexbox shrinks by factor times width: the totals go first, the
+        // counts (factor 1) keep their words until the totals are gone.
+        last.style().flex_shrink = Some(1000.);
         words.push(
-            div()
-                .text_color(theme.text_secondary)
-                .child(SharedString::from(totals(
-                    &counts,
-                    self.announced,
-                    running,
-                    self.time(),
-                )))
-                .into_any_element(),
+            last.child(crate::label::fitted(totals(
+                &counts,
+                self.announced,
+                running,
+                self.time(),
+            )))
+            .into_any_element(),
         );
         let buttons: Vec<AnyElement> = self
             .buttons()
@@ -1309,6 +1320,9 @@ impl TestTool {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    // The buttons' own gap between the words and the first
+                    // button, kept when the words are cut.
+                    .mr(px(m.debug_toolbar_gap))
                     .flex()
                     .children(words),
             )

@@ -995,7 +995,7 @@ impl QuickEvaluate {
                 box_rows - 1,
                 2,
                 cols.saturating_sub(4),
-                skin::hints(&[("↵", "expand"), ("esc", "close")], &theme),
+                skin::hints(&[("⏎", "expand"), ("esc", "close")], &theme),
                 bg,
             ));
         }

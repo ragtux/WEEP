@@ -206,9 +206,9 @@ impl Mark {
     pub fn icon(self) -> Option<(&'static str, &'static str)> {
         Some(match self {
             Mark::Connection | Mark::Database => ("weep/database", "◆"),
-            Mark::Schema => ("expui/toolwindows/structure", "▣"),
+            Mark::Schema => ("expui/toolwindows/structure", "⊡"),
             Mark::Folder => ("weep/folder-outline", "▫"),
-            Mark::Table => ("weep/table", "▦"),
+            Mark::Table => ("weep/table", "⌸"),
             Mark::View => ("expui/general/show", "◫"),
             Mark::Column => ("weep/column", "▪"),
             Mark::Key => ("weep/key", "*"),

@@ -115,13 +115,10 @@ impl GotoPanel {
             let mut item = Self::item(name.clone(), &m, target);
             item.icon = Some(file_icon(&name));
             item.detail = folder.map(Into::into);
-            let right: Vec<&str> = place
-                .symbol
-                .iter()
-                .map(String::as_str)
-                .chain((!place.when.is_empty()).then_some(place.when.as_str()))
-                .collect();
-            item.right = (!right.is_empty()).then(|| right.join("  ").into());
+            // The enclosing symbol, then how long ago, kept whole when the
+            // column is cut (the symbol takes the `…`).
+            item.right = place.symbol.clone().map(Into::into);
+            item.right_tail = (!place.when.is_empty()).then(|| place.when.clone().into());
             let ix = rows.len();
             rows.push(Row::Item(item));
             for (line, hits) in place.lines.iter().zip(hits) {

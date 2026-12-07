@@ -475,7 +475,7 @@ impl ToolchainPopup {
             rows - 1,
             2,
             cols.saturating_sub(4),
-            skin::hints(&[("↵", "choose"), ("esc", "close")], &theme),
+            skin::hints(&[("⏎", "choose"), ("esc", "close")], &theme),
             bg,
         ));
         deferred(

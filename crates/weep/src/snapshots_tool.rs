@@ -378,7 +378,9 @@ impl SnapshotsTool {
                 let time = weep_history::format_time(s.time, s.offset);
                 let button = if is_selected { "[ Restore ]" } else { "" };
                 let tail = Cell::text_cols(&time) + 1 + Cell::text_cols(button) + 1;
-                let room = cols.saturating_sub(3 + tail);
+                // A blank cell between the summary (its `…` when cut) and
+                // the time.
+                let room = cols.saturating_sub(3 + 1 + tail);
                 let summary = skin::fit_text(&weep_history::summary(s), room);
                 div()
                     .id(ElementId::NamedInteger(
@@ -414,6 +416,7 @@ impl SnapshotsTool {
                             .text_color(theme.list_text)
                             .child(SharedString::from(summary)),
                     )
+                    .child(div().w(px(cell.w)).flex_shrink_0())
                     .child(
                         div()
                             .flex_shrink_0()

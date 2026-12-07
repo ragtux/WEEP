@@ -632,7 +632,7 @@ impl AttachPopup {
     /// The dialog in the tui skin: a Goto box under the toolbar of the
     /// Fleet frame's height, the title in its top edge, the field on row 1,
     /// a rule, the `LLDB` header in `text_secondary`, then ` pid name` rows
-    /// with the matched chars coloured; ` ↵ attach  esc close ` in the
+    /// with the matched chars coloured; ` ⏎ attach  esc close ` in the
     /// bottom edge.
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
@@ -734,7 +734,7 @@ impl AttachPopup {
             rows - 1,
             2,
             cols.saturating_sub(4),
-            skin::hints(&[("↵", "attach"), ("esc", "close")], &theme),
+            skin::hints(&[("⏎", "attach"), ("esc", "close")], &theme),
             bg,
         ));
         if n > visible {

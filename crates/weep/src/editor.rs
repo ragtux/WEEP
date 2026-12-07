@@ -4218,7 +4218,7 @@ impl EditorView {
                     for (fix, title) in fixes.iter().enumerate() {
                         widest = widest.max(4 + title.chars().count());
                         lines.push(
-                            row(format!("↳ {title}"), theme.link)
+                            row(format!("↪ {title}"), theme.link)
                                 .id(ElementId::NamedInteger(
                                     "problem-fix".into(),
                                     (ix * 1000 + fix) as u64,

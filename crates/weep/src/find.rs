@@ -116,7 +116,7 @@ impl FindBar {
             );
             // Fleet's fields are in the UI face, Inter (sixteenth pass); the
             // tui skin's cells are monospace anyway. The bar draws its own
-            // prompt cells (`/`, `↳`) in the tui skin.
+            // prompt cells (`/`, `↪`) in the tui skin.
             input.tui_prompt = false;
             input
         });
@@ -124,7 +124,7 @@ impl FindBar {
             let mut input = TextInput::new("Replace", cx);
             // Fleet's fields are in the UI face, Inter (sixteenth pass); the
             // tui skin's cells are monospace anyway. The bar draws its own
-            // prompt cells (`/`, `↳`) in the tui skin.
+            // prompt cells (`/`, `↪`) in the tui skin.
             input.tui_prompt = false;
             input
         });
@@ -1122,8 +1122,8 @@ impl FindBar {
     }
 
     /// The command line (`docs/tui-skin.md`, Find / replace bar): a rule
-    /// across the island, then `/ query  [Aa] [W] [.*] [↳]  3/17  ↑ ↓ ×`
-    /// and, with replace, `↳ text  [ Replace ] [ All ]`; at the bottom of
+    /// across the island, then `/ query  [Aa] [W] [.*] [↪]  3/17  ↑ ↓ ×`
+    /// and, with replace, `↪ text  [ Replace ] [ All ]`; at the bottom of
     /// the editor's body, which the bar is laid over.
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.global::<Theme>().clone();
@@ -1186,7 +1186,7 @@ impl FindBar {
             .into_iter()
             .chain(
                 (!self.detached)
-                    .then(|| [tui_gap(cell, 1), toggle("↳", self.replace_shown, None, 3)])
+                    .then(|| [tui_gap(cell, 1), toggle("↪", self.replace_shown, None, 3)])
                     .into_iter()
                     .flatten(),
             )
@@ -1215,7 +1215,7 @@ impl FindBar {
             let one = entity.clone();
             let all = entity.clone();
             tui_input_row(
-                "↳",
+                "↪",
                 replace_focused,
                 self.replace.clone(),
                 vec![

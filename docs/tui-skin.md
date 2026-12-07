@@ -20,9 +20,15 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
    stroke is one device pixel per zoom step (`skin::stroke`), snapped to device pixels
    (`skin::snap`).
 3. **Glyphs come from the mono font.** A mark is a char the mono font has (JetBrains Mono: arrows,
-   geometric shapes, block elements, box drawing, `◆ ▸ ▾ ● ○ ■ □ ✓ × ⋯ ↵ ⇥ ↑ ↓ ⌕ ±`). A char that
-   falls back to another font breaks the grid. Where no char fits (the toolbar's pictograms), paint a
-   one- or two-cell drawing in the line colour. No SVG icons in the tui skin.
+   geometric shapes, block elements, box drawing, `◆ ▸ ▾ ● ○ ■ □ ✓ × ⋯ ⏎ ↩ ↪ ⇥ ↑ ↓ ⊡ ⌸ ⋮ ±`). A char
+   that falls back to another font breaks the grid. Where no char fits (the toolbar's pictograms,
+   the search lens of a search field), paint a one- or two-cell drawing in the line colour. No SVG
+   icons in the tui skin. The bundled font lacks, among chars one reaches for: `↵` (the hints
+   use `⏎`), `↳` (the replace row and toggle and a quick fix's row use `↪`), `⌕` (the toolbar's
+   painted lens), `▣` (`⊡`), `▤` and `▦` (`⌸`), `⫶` (`⋮`), `⎇`, `ϟ`, `⠿`, `◷`, `☐`, `↻`; and
+   its `⊞` (U+229E) is drawn as `⊠`. `skin::glyph_tests` reads the font's `cmap` and fails on any
+   char beyond ASCII in the app's string or char literals (tests aside) that the Regular or the
+   Bold lacks (2026-12-07; before, `↵ ↳ ⌕ ▣ ▤ ▦ ⫶` were drawn from a fallback font).
 4. **State is colour and reverse video, not outlines.** Selected: the row's whole cells filled
    (`list_bg_selected`, `list_bg_focused` when focused). Hovered: `list_bg_hovered`. Primary
    buttons, the active segment and toggles that are on: filled cells. Focus moves the island's frame
@@ -81,11 +87,11 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - One row of cells, plus the rows the platform's caption needs (macOS traffic lights), with the
   content row centred. No background other than the window's.
 - Left: panel toggles as two-cell drawings of the layout (a box with its left, bottom or right
-  part filled when that panel shows) and the tool launcher `⠿`.
-- Centre: `▣ src  ⎇ tui-skin`, the workspace name and the branch tag (the branch tag is text with
-  `⎇`, and its menu is a box).
-- Right: the Smart Mode mark (`ϟ`, or a painted bolt if the font lacks it, in `smart_mode_*`
-  colours), `▷` run (Fleet's outlined triangle, the same while debugging), `⌕` search, the notification mark (`●` with a count when unread, `⊘` when muted) and `≡`
+  part filled when that panel shows) and the tool launcher `∷`.
+- Centre: `⊡ src  ⎇ tui-skin`, the workspace name and the branch tag (the branch tag is text
+  after a painted branch mark, the font having no `⎇`, and its menu is a box).
+- Right: the Smart Mode mark (`⚡`, the font having no `ϟ`, in `smart_mode_*`
+  colours), `▷` run (Fleet's outlined triangle, the same while debugging), search (a painted lens: the font has no `⌕`), the notification mark (`●` with a count when unread, `⊘` when muted) and `≡`
   settings. Each is one cell with a cell of gap, and a hover fills the cell.
 
 ### Tabs (the island's top edge)
@@ -105,7 +111,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   cell, in `text_tertiary` (Fleet fades that end; no scroll bar, the marks say it).
 - The `+` chooser (and the empty panel's `[ Open Tool ▾ ]`): a box 24 cells wide, its corner on
   the cell under the trigger's first one: `›` and the query (the hint "Search" in `input_hint`), a
-  rule, a row per tool, the selected one filled. Placed as the Fleet skin's
+  rule, a row per tool, the selected one filled. The tools in both skins' lists (this one and
+  Goto's Tools) go by name ignoring case, `Terminal`, `Tests`, `TODO` (`Tool::ALL`; 2026-12-07,
+  before bytewise, `TODO` first). Placed as the Fleet skin's
   (`menu_placement::dropdown_cells`): under the trigger when all its rows fit there, else on the
   side with more rows (over the trigger, its last row on the row above it), no taller than that
   side, and inside the grid's columns. With more tools than rows the list scrolls by rows: the
@@ -203,7 +211,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 ### Find / replace bar
 - A command line at the bottom of the editor's island: a rule across the frame (`├──┤`) and one
   row under it (two with replace): `/ query▏          [Aa] [W] [.*]  3/17  ↑ ↓ ×`. The replace row
-  reads `↳ text▏   [ Replace ] [ All ]`. Option toggles are filled when on. No match: the
+  reads `↪ text▏   [ Replace ] [ All ]` (`↪` and the toggle `[↪]` were `↳` until 2026-12-07,
+  which the font lacks; Goto's Text Search has the same row). Option toggles are filled when on. No match: the
   counter is `0/0` in `text_dangerous`.
 
 ### Goto (and every list popup: usages, declarations, recent files, run popup)
@@ -216,7 +225,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   filled. A right column with the secondary text or the chord.
 - The preview, when on, is a second box region on the right, split from the list by a vertical
   rule joining the frame (`┬ │ ┴`), showing the file's lines with line numbers on the grid.
-- The bottom edge carries key hints: ` ↵ open  ⇥ preview  esc close `. Empty: `Nothing found`
+- The bottom edge carries key hints: ` ⏎ open  ⇥ preview  esc close ` (every box's hints:
+  `⏎` since 2026-12-07, before `↵`, which the font lacks). Empty: `Nothing found`
   centred in `text_tertiary`. Text Search that found nothing: the box shrinks to its fields,
   the rule (no count in it) and `Nothing found`, with a filter set over Fleet's link on the next
   row in `link` (`Search in the whole project`, `Search without file mask`, `Search without
@@ -226,28 +236,31 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   rows, as Fleet's "Run ↩" and "Debug ⌥↩" buttons; the platform's chords off macOS); the
   bottom edge's hints ` ↩ run  ⌥↩ debug  esc close `.
 - `weep/insert-live-template` (M10, WEEP's own; Fleet has no snippet list): no tabs,
-  `Insert Live Template` in the top edge as `Recent Workspaces` has; rows `prefix  description`; the bottom edge's hints ` ↵ insert  esc close `.
+  `Insert Live Template` in the top edge as `Recent Workspaces` has; rows `prefix  description`; the bottom edge's hints ` ⏎ insert  esc close `.
 - M12, the Goto tab's other kinds: with a query, after `Found` the groups `Run Configurations`,
   `Branches`, `Snapshots`, `Snippets`, `Commits` as headings in the list; a run row marked as in
   the run popup (`$`, the language's glyph, `▶`), a branch `├` (the font has no `⎇`) in `text_secondary` with
   `current` at the right, a commit `●` in `text_tertiary` with `short id  date` at the right, a
   snapshot `◶` (the font has no `◷`) with its time. `weep/goto/git`: no tabs, `Branches and Commits` in the top edge,
-  hints ` ↵ open  esc close `. A branch that starts with the query leads, its heading in the top
+  hints ` ⏎ open  esc close `. A branch that starts with the query leads, its heading in the top
   rule. While one of these rows is selected the preview region is not drawn. The History tool
   washes the commit Goto chose, or a chosen branch's tip (`list_bg_selected`), and scrolls it
   into view.
 - `weep/recent-locations` (M12, WEEP's own): no tabs, `Recent Locations` in the top edge; row
   2 the one chip ` Changed `, filled when on. Each place is a list row (`◆ name  dim/folder`, the
-  enclosing symbol and how long ago in the right column) over its five lines of code, a row each: the number right-aligned
+  enclosing symbol and how long ago in the right column, at most half the row: the time always
+  whole, the symbol cut with `…` before it, and gone when fewer than two of its cells would be
+  left, `list_popup::fit_right`; the Fleet skin's column cuts the symbol alone too; 2026-12-07,
+  before the cut took the time) over its five lines of code, a row each: the number right-aligned
   in `line_number` (the place's own line in `line_number_current`), a cell, the code in the
   theme's syntax colours cut to the list's columns. The preview on the right as Goto's. The
-  bottom edge's hints ` ↵ open  del remove  esc close `.
+  bottom edge's hints ` ⏎ open  del remove  esc close `.
 
 ### Jump to (`goto/line`)
 - A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. After Enter on a bad value the box adds a rule and a
   row under it: `● doesn't match the (+/-)line:(+/-)column pattern` in `text_dangerous` (the
   dot and the text share the row, cut with `…` in a narrow window). The bottom edge:
-  ` ↵ jump  esc close `.
+  ` ⏎ jump  esc close `.
 
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no
@@ -271,7 +284,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `text_secondary`. Rules and the table's head rule: a `─` line through the cells' centres.
 - Code blocks: their rows on `background_primary` cells, one cell in, highlighted as the editor
   is. Tables: columns as wide as their longest cell plus two cells, no vertical lines.
-- Images: `▣ alt` in `text_secondary` (a grid shows no pictures). HTML: its source in
+- Images: `⊡ alt` (2026-12-07, before `▣`, which the font lacks) in `text_secondary` (a grid shows no pictures). HTML: its source in
   `text_tertiary`.
 - The Below layout puts it under the text behind a row with a line through its centre; Only
   fills the body with it. No layout button is drawn on the grid (Fleet's is a hover group of
@@ -287,7 +300,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   indented four cells, the match filled with `editor.interline.match.background`, a row too
   long for its cells dropping just enough of its start for the match to fit. The selected row
   filled.
-- The bottom edge: ` ↵ open  esc close ` at the left, the path at the right.
+- The bottom edge: ` ⏎ open  esc close ` at the left, the path at the right.
 
 ### Menus (context, main, branch)
 - A box with no title. Rows: `  Label            ⌘C ` with one cell of margin, the shortcut
@@ -352,7 +365,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   shown while open as two rows under the rule, `Filter    [x] Scope [ ] File Mask` and
   `Group By  [ ] Folder`.
 - Results as a tree with the Files tool's guides, two cells deeper per level: a folder row
-  (Group By: Folder) `▾ ▪ name  8`, a file row `▾ ◆ name  dim/dir  8`, then a row per match
+  (Group By: Folder) `▾ ▪ name  8`, a file row `▾ ◆ name  dim/dir  8` (a blank cell between the
+  chevron and the glyph, as the Bookmarks tool's; 2026-12-07, before `▾◆`), then a row per match
   `├─12│ text with the match filled`. Nothing typed, or nothing found, says Fleet's words
   centred in the space below.
 
@@ -404,7 +418,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   are ignored in the tui skin so it shares the grid), inside the panel frame; terminal tabs in the
   frame's top edge; the cursor drawn as the editor's caret.
 - Find: the editor's command line under the grid (the grid gives it its rows; the rule joins
-  the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↳`. Matches fill their cells
+  the frame `├──┤`): `/ query▏   [Aa] [W] [.*]  3/17  ↑ ↓ ×`, no `↪`. Matches fill their cells
   as the editor's do, the current one in the selection's colour.
 
 ### Run tool
@@ -439,7 +453,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - Boxes, as Goto.
 - `open` (Ctrl+O): ` Open ` in the top edge, the path as the `›` row (a long one shifted to show
   the caret), a rule, the folder's entries as rows, `! File not found` under the field for a
-  path not there, the bottom edge's hints ` ↵ open  ⇥ complete  esc cancel `.
+  path not there, the bottom edge's hints ` ⏎ open  ⇥ complete  esc cancel `.
 
 ### Startup page (M10, `start_page.rs`)
 - The window with no workspace: an empty bar row, then a box of whole cells titled `Workspaces`
@@ -485,11 +499,11 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   to the row under the box.
 - Quick evaluate (and the value on hover, which shows only a value, never an error, and only
   for code): a box on the row under the expression (above it without room): a row per value, `▸`/`▾` and `name = value` indented two cells a level, the
-  type right-aligned in `text_tertiary`; under a rule `[ Add to Watches ]`; ` ↵ expand  esc
+  type right-aligned in `text_tertiary`; under a rule `[ Add to Watches ]`; ` ⏎ expand  esc
   close ` in the bottom edge while it has the keyboard (its frame then `border_focused`).
 - Attach to process: a Goto box of fixed height, ` Attach to Process ` in the top edge, `› query`
   on row 1, a rule, the `LLDB` header in `text_secondary`, then ` pid name` rows with the
-  name's matched chars coloured; ` ↵ attach  esc close ` in the bottom edge.
+  name's matched chars coloured; ` ⏎ attach  esc close ` in the bottom edge.
 
 ### Debug, Breakpoints and Debugger Console tools (M8)
 - Debug tool: Fleet's column of three sections on whole rows, each under a section rule with
@@ -539,7 +553,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 Tests, Call Hierarchy, Cargo, Coverage, Memory, Disassembly and Parallel Stacks
 (`rust_tools.rs` and a file each) are, in the skeleton, the empty tool on the grid: the
-glyph (`✓ ≡ ◆ ▌ ▒ ≣ ╦`), a blank row, the title, the description wrapped at 28 cells. A
+glyph (`✓ ≡ ◆ ▌ ▒ ≣ ⋮`; Parallel Stacks' was `⫶`, which the font lacks), a blank row, the title, the description wrapped at 28 cells. A
 view's root comes from `ToolShell::root`, which sets the grid's font, measures the grid
 (`ToolShell::tui_grid`) and clears the frame's scroll bars (`ToolShell::tui_bars`, which a
 list fills with `FrameBars::add` and the island's frame draws on its right edge). The
@@ -629,7 +643,8 @@ Each lane adds its tool's own form here as it builds it.
 
 - **Snapshots tool** (`snapshots_tool.rs`): one row per snapshot, newest first: ` ● ` in
   `text_tertiary`, the changed files (`main.rs, lib.rs +3`, or `Before restore: …`) in
-  `list_text`, the time (`10:01 Dec 2, 2026`) in `list_text_secondary` at the right; the
+  `list_text`, cut with `…` a blank cell before the time (2026-12-07, before the `…` touched
+  it), the time (`10:01 Dec 2, 2026`) in `list_text_secondary` at the right; the
   selected row filled, with `[ Restore ]` after the time. A right click opens the row menu
   (Show Changes, Restore..., Delete...). Empty: the empty tool's rows (`◶`, "No snapshots",
   `[ Make Snapshot ]`).
@@ -661,7 +676,7 @@ its symbols", "This file type is not supported" or "No symbols in this file").
   Search tool's `[≡]` and the Problems tool's `[Sort]` (the font has no `↻`; 2026-12-07, before
   `[↻]`, drawn from a fallback font).
 - Then the Search tool's result rows (`search_tool::ResultList::tui_row`): a file row
-  `▾ ◆ name  dir` with its count at the right end, a match `├─ 12│ text` with the match
+  `▾ ◆ name  dir` (the blank cell after the chevron since 2026-12-07) with its count at the right end, a match `├─ 12│ text` with the match
   filled in `search.match.*`; scrolled by whole rows, the bar on the island's right edge.
 - Nothing found: the empty tool's rows (`□`, "No TODO items", `[ Refresh ]`; the font has no `☐`).
 - In the editor a comment's TODO to the comment's end on its line takes `comment.todo`'s
@@ -694,7 +709,7 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   underline as problems do. The connection is the last ` text ` segment of the status bar
   (` shop (manual): transaction open `). A click opens a Goto box titled ` Connections `, the
   count at its right end, rows ` ◆ shop  SQLite        this file's ` and
-  ` · Open Connections File `, the bottom edge's hints ` ↵ open  esc close `.
+  ` · Open Connections File `, the bottom edge's hints ` ⏎ open  esc close `.
 - **Query Output** (`query_output.rs`). Row 1 is the tabs: a cell, `Log`, then per result a
   painted line (`skin::vrule`, geometry, not the `│` glyph) between blank cells and the title,
   ` · ` (`*` when pinned) and ` × `. The shown title is filled with `tab_bg_selected_focused`

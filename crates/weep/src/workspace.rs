@@ -165,7 +165,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// Alphabetical, as Fleet's chooser lists them.
+    /// Alphabetical, as Fleet's chooser lists them, ignoring case
+    /// ("Terminal", "Tests", "TODO").
     pub const ALL: [Tool; 27] = [
         Tool::Bookmarks,
         Tool::Breakpoints,
@@ -192,9 +193,9 @@ impl Tool {
         Tool::Search,
         Tool::Snapshots,
         Tool::Structure,
-        Tool::Todo,
         Tool::Terminal,
         Tool::Tests,
+        Tool::Todo,
     ];
 
     pub fn label(self) -> &'static str {

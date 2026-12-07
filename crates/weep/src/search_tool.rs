@@ -1726,6 +1726,9 @@ impl ResultList<'_> {
             if collapsed { "▸" } else { "▾" },
             theme.icon_secondary,
         ))
+        // `▾ ◆ name`: a blank cell between the chevron and the glyph, as
+        // the Bookmarks and Symbols tools' rows have.
+        .child(div().w(px(cell.w)).flex_shrink_0())
         .child(mark(glyph, glyph_color))
         .child(div().w(px(cell.w)).flex_shrink_0())
         .child(
