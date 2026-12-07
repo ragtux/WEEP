@@ -383,6 +383,35 @@ fn statements(server: &Server) {
     assert!(session.run("select 1; select 2", 500).is_err());
     // The session goes on after each.
     assert_eq!(one(&mut session, "select count(*) from app.customers"), "2");
+
+    // A COPY through the client is refused before it is sent: the server
+    // would turn to the copy protocol, wait for rows that never come (or
+    // send rows nothing reads), and the connection would be of no more use.
+    for sql in [
+        "copy app.customers to stdout",
+        "copy (select 1) to stdout with csv",
+        "copy app.customers from stdin",
+    ] {
+        let error = session.run(sql, 500).unwrap_err();
+        assert!(error.message.starts_with("COPY ... "), "{error}");
+        assert_eq!(error.code, None);
+        assert!(session.lost().is_none());
+        assert_eq!(one(&mut session, "select count(*) from app.customers"), "2");
+    }
+    let error = session
+        .run_kept(7, "copy app.customers to stdout", 500)
+        .unwrap_err();
+    assert!(error.message.starts_with("COPY ... TO STDOUT"), "{error}");
+    assert_eq!(one(&mut session, "select count(*) from app.customers"), "2");
+    // In a startup script too.
+    let copying = Options {
+        startup_script: Some("copy app.customers from stdin".to_string()),
+        ..Options::default()
+    };
+    let error = Session::open(&Driver::Postgresql, &target(server), &copying, &password())
+        .err()
+        .expect("refused");
+    assert!(error.message.starts_with("COPY ... FROM STDIN"), "{error}");
 }
 
 fn origins(server: &Server) {
@@ -673,6 +702,47 @@ fn worker(server: &Server) {
     assert_eq!(worker.poll(), []);
     worker.close();
     assert_eq!(wait(&mut worker), Event::Closed(Closed::Asked));
+
+    // A connection the server ends is found lost by the request that meets
+    // it, not only by the keep-alive query: the worker ends, so the next
+    // request connects anew instead of failing on the dead session for ever.
+    let quiet = Open {
+        options: Options::default(),
+        ..open.clone()
+    };
+    let mut worker = Worker::spawn(quiet, || {});
+    assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
+    worker.run("select pg_backend_pid()", 500);
+    let Event::Ran {
+        result: Ok(Outcome::Rows(result)),
+        ..
+    } = wait(&mut worker)
+    else {
+        panic!("its pid");
+    };
+    let Value::Int(pid) = result.rows[0][0] else {
+        panic!("a pid");
+    };
+    let mut other = self::open(server, &Options::default());
+    assert_eq!(
+        one(&mut other, &format!("select pg_terminate_backend({pid})")),
+        "true"
+    );
+    let started = std::time::Instant::now();
+    let asked = worker.run_kept(3, "select 1", 500);
+    let Event::Ran {
+        id, result: Err(_), ..
+    } = wait(&mut worker)
+    else {
+        panic!("failed");
+    };
+    assert_eq!(id, asked);
+    let Event::Closed(Closed::Lost(error)) = wait(&mut worker) else {
+        panic!("lost");
+    };
+    assert!(!error.message.is_empty());
+    // Nothing waited for an answer the dead connection would never give.
+    assert!(started.elapsed() < Duration::from_secs(3), "{error}");
 
     // A wrong password ends the worker with the reason.
     let mut worker = Worker::spawn(

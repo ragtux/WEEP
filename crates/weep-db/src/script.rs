@@ -569,9 +569,96 @@ pub fn needs_transaction(sql: &str, driver: &Driver) -> bool {
     }
 }
 
+/// Which way a PostgreSQL `COPY` moves its data through the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientCopy {
+    /// `COPY ... FROM STDIN`: the server waits for the rows after the
+    /// statement.
+    In,
+    /// `COPY ... TO STDOUT`: the server answers with the rows as copy data.
+    Out,
+}
+
+/// Whether one of the text's statements is a PostgreSQL `COPY` to or from
+/// the client (`FROM STDIN`, `TO STDOUT`), the first that is. Such a
+/// statement turns the connection to the copy protocol, which a session that
+/// only sends statements cannot speak: the server would wait for rows that
+/// never come. A `COPY` to or from a file or a program on the server is not
+/// one, nor is `stdin` as a name inside a bracketed query.
+pub fn client_copy(sql: &str) -> Option<ClientCopy> {
+    let driver = Driver::Postgresql;
+    split(sql, &driver).iter().find_map(|statement| {
+        let chars: Vec<char> = statement.text(sql).chars().collect();
+        let mut tokens = tokens(&chars, dialect(&driver))
+            .into_iter()
+            .filter(|token| token.tok != Tok::Comment);
+        let first = tokens.next()?;
+        if first.tok != Tok::Word || upper(&chars, first) != "COPY" {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut before = String::new();
+        for token in tokens {
+            match token.tok {
+                Tok::Word if depth == 0 => {
+                    let word = upper(&chars, token);
+                    match (before.as_str(), word.as_str()) {
+                        ("FROM", "STDIN") => return Some(ClientCopy::In),
+                        ("TO", "STDOUT") => return Some(ClientCopy::Out),
+                        _ => before = word,
+                    }
+                }
+                Tok::Other => {
+                    match chars[token.start] {
+                        '(' => depth += 1,
+                        ')' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    before.clear();
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_through_the_client_is_told_from_one_on_the_server() {
+        assert_eq!(client_copy("copy t from stdin"), Some(ClientCopy::In));
+        assert_eq!(
+            client_copy("COPY shop.t (a, b) FROM STDIN WITH (FORMAT csv)"),
+            Some(ClientCopy::In)
+        );
+        assert_eq!(client_copy("copy t to stdout"), Some(ClientCopy::Out));
+        assert_eq!(
+            client_copy("/* dump */ copy (select a from t) TO\n  STDOUT with csv header;"),
+            Some(ClientCopy::Out)
+        );
+        // Among other statements.
+        assert_eq!(
+            client_copy("set search_path = shop; copy t to stdout; select 1"),
+            Some(ClientCopy::Out)
+        );
+        // A file or a program on the server is the server's own business.
+        assert_eq!(client_copy("copy t from '/tmp/stdin'"), None);
+        assert_eq!(client_copy("copy t to program 'gzip > stdout'"), None);
+        // Names and strings that only look like it.
+        assert_eq!(
+            client_copy("copy (select a from stdin) to '/tmp/out'"),
+            None
+        );
+        assert_eq!(client_copy("copy t from \"stdin\""), None);
+        assert_eq!(client_copy("select 'copy t from stdin'"), None);
+        assert_eq!(client_copy("select stdin from copy"), None);
+        assert_eq!(client_copy("do $$ begin copy t from stdin; end $$"), None);
+        assert_eq!(client_copy(""), None);
+        assert_eq!(client_copy("copy"), None);
+    }
 
     fn texts(text: &str, driver: &Driver) -> Vec<String> {
         split(text, driver)

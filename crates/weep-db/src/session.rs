@@ -524,6 +524,15 @@ impl Session {
         }
     }
 
+    /// Whether the connection to a server is gone, with the words why: a
+    /// database in the process is never lost.
+    pub fn lost(&self) -> Option<Error> {
+        match &self.inner {
+            Inner::Postgres(session) => session.lost(),
+            Inner::Sqlite(_) | Inner::DuckDb(_) => None,
+        }
+    }
+
     /// A keep-alive query, and how long its answer took.
     pub fn ping(&mut self) -> Result<Duration, Error> {
         let started = Instant::now();
@@ -1242,6 +1251,11 @@ fn serve(
     let mut last_alive = last_request;
     let mut transaction = (session.transactions(), session.transaction());
     let closed = loop {
+        // A request that found the connection gone has had its answer; the
+        // session is of no more use, and the next request connects anew.
+        if let Some(e) = session.lost() {
+            break Closed::Lost(e);
+        }
         let request = match next_timer(last_request, last_alive, keep_alive, disconnect) {
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some((at, _)) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),

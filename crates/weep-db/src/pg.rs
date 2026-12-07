@@ -16,6 +16,7 @@ use crate::catalog::{
     RoutineKind, Row, Schema, Table, TableKind, Trigger,
 };
 use crate::connections::{Auth, Isolation, Options, ServerInfo, ServerTarget, Target};
+use crate::script::ClientCopy;
 use crate::session::{Canceller, Credentials};
 use crate::value::{
     only_reads, Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value,
@@ -262,6 +263,9 @@ pub struct Postgres {
     /// The server's notices since they were last taken, put here by the
     /// connection's task.
     notices: Arc<Mutex<Vec<Notice>>>,
+    /// Why the connection's task ended, once it has: the error that broke
+    /// the connection, or the server closing it.
+    ended: Arc<Mutex<Option<String>>>,
     /// Whether a read is cancelled once its page is full. Inside a
     /// transaction the cancel would abort it, so the session turns this off
     /// there unless a savepoint is round the statement.
@@ -317,6 +321,25 @@ fn error(e: tokio_postgres::Error) -> Error {
         message,
         ..Error::default()
     }
+}
+
+/// Refuses a `COPY` to or from the client before it is sent. The session
+/// sends statements and reads their answers; after such a `COPY` the server
+/// speaks the copy protocol instead (it waits for rows, or sends them), the
+/// statement never ends and the connection is of no more use.
+fn refuse_client_copy(sql: &str) -> Result<(), Error> {
+    let words = match crate::script::client_copy(sql) {
+        None => return Ok(()),
+        Some(ClientCopy::In) => {
+            "COPY ... FROM STDIN reads its rows from the client, which WEEP does not send: \
+             copy from a file on the server, or run it in psql (\\copy)"
+        }
+        Some(ClientCopy::Out) => {
+            "COPY ... TO STDOUT sends its rows as copy data, which WEEP does not read: \
+             run the query itself, copy to a file on the server, or run it in psql (\\copy)"
+        }
+    };
+    Err(Error::new(words))
 }
 
 fn runtime() -> Result<Runtime, Error> {
@@ -534,8 +557,11 @@ impl Postgres {
         // on.
         let notices = Arc::new(Mutex::new(Vec::new()));
         let kept = notices.clone();
+        let ended = Arc::new(Mutex::new(None));
+        let end = ended.clone();
         let mut connection = connection;
         runtime.spawn(async move {
+            let mut why = "the server closed the connection".to_string();
             while let Some(message) =
                 futures::future::poll_fn(|cx| connection.poll_message(cx)).await
             {
@@ -546,8 +572,14 @@ impl Postgres {
                         }
                     }
                     Ok(_) => {}
-                    Err(_) => break,
+                    Err(e) => {
+                        why = error(e).to_string();
+                        break;
+                    }
                 }
+            }
+            if let Ok(mut end) = end.lock() {
+                *end = Some(why);
             }
         });
         let mut session = Postgres {
@@ -557,6 +589,7 @@ impl Postgres {
             wire,
             origins: HashMap::new(),
             notices,
+            ended,
             cut_reads: true,
         };
         let mut setup = Vec::new();
@@ -578,9 +611,12 @@ impl Postgres {
         if let Some(zone) = options.time_zone.as_deref().filter(|zone| !zone.is_empty()) {
             setup.push(format!("SET TIME ZONE {}", literal(zone)));
         }
-        setup.extend(options.startup_script.clone());
         for statement in setup {
             session.batch(&statement)?;
+        }
+        if let Some(statement) = &options.startup_script {
+            refuse_client_copy(statement)?;
+            session.batch(statement)?;
         }
         Ok(session)
     }
@@ -624,6 +660,19 @@ impl Postgres {
         self.batch("SELECT 1")
     }
 
+    /// Whether the connection is gone (the server closed it, the network
+    /// did, or an answer broke the protocol), with the words why. No
+    /// statement can be sent on it again.
+    pub fn lost(&self) -> Option<Error> {
+        if !self.client.is_closed() {
+            return None;
+        }
+        let why = self.ended.lock().ok().and_then(|why| why.clone());
+        Some(Error::new(why.unwrap_or_else(|| {
+            "the server closed the connection".to_string()
+        })))
+    }
+
     /// PostgreSQL cancels through a second connection carrying the first's
     /// key, so the request gets a thread and a runtime of its own.
     pub fn canceller(&self) -> Canceller {
@@ -642,10 +691,15 @@ impl Postgres {
     /// The transaction status the server gave with its last answer. An
     /// error reaches the caller before the server's ReadyForQuery behind
     /// it may have been read, so this waits (a little) until every message
-    /// sent has had its answer.
+    /// sent has had its answer. On a connection that is gone no answer comes
+    /// any more, and there is nothing to wait for.
     pub fn status(&mut self) -> Status {
         let wire = self.wire.clone();
-        let behind = || wire.asked.load(Ordering::SeqCst) > wire.answered.load(Ordering::SeqCst);
+        let client = &self.client;
+        let behind = || {
+            !client.is_closed()
+                && wire.asked.load(Ordering::SeqCst) > wire.answered.load(Ordering::SeqCst)
+        };
         if behind() {
             self.runtime.block_on(async {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1116,6 +1170,7 @@ impl Postgres {
     }
 
     pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
+        refuse_client_copy(sql)?;
         let reads = only_reads(sql);
         if !reads {
             // It may rename or drop what the names were learnt from.
