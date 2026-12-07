@@ -392,7 +392,8 @@ impl GotoPanel {
             // The tui font has no `⎇` (toolbar.rs paints its own): a trunk with a branch leaving it.
             GotoTarget::Branch(_) => ("├", theme.text_secondary),
             GotoTarget::Commit { .. } => ("●", theme.text_tertiary),
-            GotoTarget::Snapshot(_) => ("◷", theme.text_secondary),
+            // `◶`: the tui font has `◶` and not `◷` (rule 3).
+            GotoTarget::Snapshot(_) => ("◶", theme.text_secondary),
             _ => return None,
         })
     }

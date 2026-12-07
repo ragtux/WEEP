@@ -775,6 +775,9 @@ impl BookmarksTool {
                             if folded { "▸" } else { "▾" }.into(),
                             theme.icon_secondary,
                         ))
+                        // `▾ ◆ name`: a blank cell between the chevron and
+                        // the file's glyph, as the Symbols tool's rows have.
+                        .child(div().w(px(cell.w)).flex_shrink_0())
                         .child(mark(glyph.into(), color))
                         .child(div().w(px(cell.w)).flex_shrink_0())
                         .child(

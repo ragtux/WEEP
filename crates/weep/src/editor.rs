@@ -560,7 +560,10 @@ impl TextMetrics {
         self.folded_mark_radius = 0.;
         self.code_vision_height = cell.h;
         self.code_vision_font = cell.font_size;
-        self.code_vision_gap = w;
+        // Two entries a blank cell, a cell with the separator's line
+        // through its centre and a blank cell apart (Fleet's rule between
+        // two lenses, as the Query Output's tabs part theirs).
+        self.code_vision_gap = w * 3.;
         self.inlay_hint_gap_before = 0.;
         self.inlay_hint_gap_after = 0.;
         self.inlay_hint_gap_parameter = 0.;
@@ -8067,11 +8070,26 @@ fn paint_tui(
         });
     }
     // Code vision rows: a whole row of cells, the titles in the line's
-    // columns from its first non-blank one (`docs/tui-skin.md`).
+    // columns from its first non-blank one (`docs/tui-skin.md`); between
+    // two entries, a server's or the author's, a line through the centre
+    // of the middle one of the three cells that part them, the row's height
+    // (Fleet's rule between two lenses, in `editor.interline.separator`).
     window.with_content_mask(Some(text_mask), |window| {
         for lens in &prepaint.lenses {
             let y = bounds.origin.y + prepaint.map.top(lens.display) - prepaint.scroll_y;
-            for (x, shaped) in &lens.entries {
+            for (ix, (x, shaped)) in lens.entries.iter().enumerate() {
+                if ix > 0 {
+                    let cell_x = text_x + *x - w * 2.;
+                    skin::paint_vline(
+                        window,
+                        f32::from(cell_x),
+                        f32::from(y),
+                        f32::from(y + lh),
+                        cell,
+                        theme.interline_separator,
+                        &m,
+                    );
+                }
                 let _ = shaped.paint(point(text_x + *x, y), lh, TextAlign::Left, None, window, cx);
             }
         }

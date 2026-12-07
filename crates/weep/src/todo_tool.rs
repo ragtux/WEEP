@@ -20,7 +20,7 @@
 //!   the match, Shift in a split; a file row folds.
 //! - Nothing found: Fleet's empty tool with a Refresh button.
 //!
-//! The tui skin: a rule with the counter set in and `[↻]` at its right end,
+//! The tui skin: a rule with the counter set in and `[Refresh]` at its right end,
 //! the rows as the Search tool's tui rows, the empty state as rows.
 
 use crate::actions::{PopupConfirm, PopupDown, PopupUp};
@@ -146,7 +146,8 @@ fn nothing(cx: &mut Context<TodoTool>) -> EmptyState {
     let this = cx.weak_entity();
     EmptyState {
         icon: "expui/toolwindows/todo",
-        glyph: "☐",
+        // `□`: the tui font has no `☐` (rule 3).
+        glyph: "□",
         title: "No TODO items",
         description: "TODO and FIXME comments in the workspace's files are listed here",
         button: Some(EmptyButton {
@@ -520,7 +521,8 @@ impl TodoTool {
             .into_any_element()
     }
 
-    /// A rule with the counter set in and `[↻]` at its right end, then the
+    /// A rule with the counter set in and `[Refresh]` at its right end (the
+    /// Problems tool's `[Sort]`: the tui font has no `↻`, rule 3), then the
     /// rows that fit, moved by whole rows.
     fn render_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
@@ -541,7 +543,7 @@ impl TodoTool {
             .text_color(theme.icon_primary)
             .hover(|s| s.bg(theme.list_bg_hovered))
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-            .child("[↻]");
+            .child("[Refresh]");
         let heading = skin::section(
             cell,
             cols,

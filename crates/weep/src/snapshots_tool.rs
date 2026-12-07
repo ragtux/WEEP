@@ -90,7 +90,8 @@ fn nothing(cx: &mut Context<SnapshotsTool>) -> EmptyState {
     let this = cx.weak_entity();
     EmptyState {
         icon: "weep/snapshot",
-        glyph: "◷",
+        // `◶`: the tui font has `◶` and not `◷` (rule 3).
+        glyph: "◶",
         title: "No snapshots",
         description: "Make a local history snapshot to keep the workspace as it is now",
         button: Some(EmptyButton {

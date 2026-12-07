@@ -191,11 +191,14 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   file's snippets do (rows `key  description`). Several carets show `N carets` in the status
   bar.
 - **Code vision:** a whole row of cells above the declaration, the lens titles (`4 implementations`)
-  in the line's columns from its first non-blank one, a cell between two, in
-  `editor.interline.text.default` (`.hovered` under the pointer); the row scrolls like a line.
+  in the line's columns from its first non-blank one, in `editor.interline.text.default`
+  (`.hovered` under the pointer); the row scrolls like a line. Two titles are three cells apart,
+  a line through the middle one's centre the row's height in `editor.interline.separator`
+  (Fleet's rule between two lenses; `2 implementations │ Ada Quill +1`, the line painted, as
+  the Query Output's tabs part theirs; 2026-12-07, before only a blank cell).
   M12: the author (`weep.editor.showCodeAuthor`: `Ada Quill +1`, `new *`) is one more title in that
   row after the server's, or a row of its own over a declaration no server lens is on; the
-  same cells and colours, nothing of its own.
+  same cells, colours and separator, nothing of its own.
 
 ### Find / replace bar
 - A command line at the bottom of the editor's island: a rule across the frame (`├──┤`) and one
@@ -228,7 +231,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   `Branches`, `Snapshots`, `Snippets`, `Commits` as headings in the list; a run row marked as in
   the run popup (`$`, the language's glyph, `▶`), a branch `├` (the font has no `⎇`) in `text_secondary` with
   `current` at the right, a commit `●` in `text_tertiary` with `short id  date` at the right, a
-  snapshot `◷` with its time. `weep/goto/git`: no tabs, `Branches and Commits` in the top edge,
+  snapshot `◶` (the font has no `◷`) with its time. `weep/goto/git`: no tabs, `Branches and Commits` in the top edge,
   hints ` ↵ open  esc close `. A branch that starts with the query leads, its heading in the top
   rule. While one of these rows is selected the preview region is not drawn. The History tool
   washes the commit Goto chose, or a chosen branch's tip (`list_bg_selected`), and scrolls it
@@ -628,7 +631,7 @@ Each lane adds its tool's own form here as it builds it.
   `text_tertiary`, the changed files (`main.rs, lib.rs +3`, or `Before restore: …`) in
   `list_text`, the time (`10:01 Dec 2, 2026`) in `list_text_secondary` at the right; the
   selected row filled, with `[ Restore ]` after the time. A right click opens the row menu
-  (Show Changes, Restore..., Delete...). Empty: the empty tool's rows (`◷`, "No snapshots",
+  (Show Changes, Restore..., Delete...). Empty: the empty tool's rows (`◶`, "No snapshots",
   `[ Make Snapshot ]`).
 - **Banners** (`banner.rs`): a floating banner is a box framed in its style's
   `banner.border.*` on `banner.background.*`, the text wrapped in its rows after the icon's
@@ -654,12 +657,13 @@ its symbols", "This file type is not supported" or "No symbols in this file").
 ### TODO tool (M12, `todo_tool.rs`)
 
 - Row 1: a rule with the counter set in (the Search tool's words, `3 results in 2 files`, or a
-  bad pattern's error in `text_dangerous`) and `[↻]` (refresh) at its right end, as the
-  Search tool's `[≡]`.
+  bad pattern's error in `text_dangerous`) and `[Refresh]` at its right end, as the
+  Search tool's `[≡]` and the Problems tool's `[Sort]` (the font has no `↻`; 2026-12-07, before
+  `[↻]`, drawn from a fallback font).
 - Then the Search tool's result rows (`search_tool::ResultList::tui_row`): a file row
   `▾ ◆ name  dir` with its count at the right end, a match `├─ 12│ text` with the match
   filled in `search.match.*`; scrolled by whole rows, the bar on the island's right edge.
-- Nothing found: the empty tool's rows (`☐`, "No TODO items", `[ Refresh ]`).
+- Nothing found: the empty tool's rows (`□`, "No TODO items", `[ Refresh ]`; the font has no `☐`).
 - In the editor a comment's TODO to the comment's end on its line takes `comment.todo`'s
   colour, as in the Fleet skin.
 
@@ -749,13 +753,20 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
 - Gutter: `■` in `icon_yellow` in the fold cell; on a row whose fold cell shows `▾` or `▸`,
   in the first cell when that holds no breakpoint, run icon or gutter mark (the bookmark
   goes over the hint), else not shown. A click on it in the fold cell removes it.
-- Bookmarks tool: a file row `▾ ◆ name  dim/dir  2` (`▸` folded), then a row per bookmark
+- Bookmarks tool: a file row `▾ ◆ name  dim/dir  2` (`▸` folded; a blank cell between the
+  chevron and the glyph, 2026-12-07, before `▾◆`), then a row per bookmark
   `   ■ 12: text` or `   ■ 12: description`: two cells of indent, the glyph in `icon_yellow`,
   a cell, the words in `list_text`; a bookmark whose line was deleted all in `text_tertiary`
   with its line's old text. The selected row filled; while renaming, `12: ` then the field
   (`input_bg`). The empty state as rows (`■`, "Bookmarks"). The gutter's right-click menu
   (Add or Remove Bookmark) is a boxed menu at the cell, from the first cell or the fold cell
   (the number cells keep the editor's menu).
+- Seen under `xprobe.py` on a Rust fixture, 2026-12-07: next and previous bookmark, an invalid
+  row, the rename field; the author entry's click (the blame column), the gutter marks' clicks,
+  `go-to-sub`, `go-to-super` and the type hierarchy's notification; Goto's commit, run, snapshot
+  and snippet rows with Enter and `weep/goto/git`; a Cargo target run; Rerun Failed; the
+  Problems tool's click, Enter, filter and sort; TODO's `[Refresh]` and empty state; recent
+  locations' Delete and Changed chip; the Symbols tool's two switches.
 
 ## Checking it
 
