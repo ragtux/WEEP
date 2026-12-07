@@ -67,7 +67,7 @@ use std::time::SystemTime;
 use weep_db::catalog::{quote, Schema};
 use weep_db::grid::PAGE_ROWS;
 use weep_db::log::{self, Entry, Log, Sent, What};
-use weep_db::script::{self, Kind};
+use weep_db::script;
 use weep_db::session::TransactionState;
 use weep_db::{Driver, Outcome, ResultSet, Transactions};
 
@@ -1129,10 +1129,11 @@ impl Workspace {
             .ran(request.0, &pending.sent, result, took, SystemTime::now());
         self.show_log_entry(path.as_deref(), after, cx);
         let output = self.console.output.clone();
-        // What the database holds changed (whatever the statement gave:
+        // What the database holds changed, or an `ATTACH` or `USE` changed
+        // what the session sees (whatever the statement gave:
         // DuckDB answers a `CREATE TABLE AS` with a count's row).
         let defines = matches!(pending.purpose, Purpose::Statement { .. })
-            && script::kind(&pending.sent.sql) == Kind::Definition;
+            && script::reshapes(&pending.sent.sql);
         if result.is_ok() && defines {
             self.databases
                 .store

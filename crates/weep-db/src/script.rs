@@ -500,6 +500,15 @@ pub fn kind(sql: &str) -> Kind {
     }
 }
 
+/// Whether the catalog is to be read again after the statement: it changed
+/// what the database holds ([`Kind::Definition`]), which databases the
+/// session has (`ATTACH`, `DETACH`) or which one is current (`USE`).
+pub fn reshapes(sql: &str) -> bool {
+    let (words, _) = words(sql);
+    let first = words.first().map_or("", String::as_str);
+    kind(sql) == Kind::Definition || matches!(first, "ATTACH" | "DETACH" | "USE")
+}
+
 /// What a transaction statement does to the transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -800,6 +809,29 @@ mod tests {
         assert_eq!(kind("set search_path = app"), Kind::Other);
         assert_eq!(kind(""), Kind::Other);
         assert_eq!(kind("-- nothing"), Kind::Other);
+    }
+
+    #[test]
+    fn the_catalog_is_read_again_after_what_reshapes_it() {
+        for sql in [
+            "create table t (a int)",
+            "DROP VIEW v",
+            "alter table t add column b int",
+            "ATTACH 'other.duckdb' AS other",
+            "-- gone\ndetach other",
+            "use other.main",
+        ] {
+            assert!(reshapes(sql), "{sql}");
+        }
+        for sql in [
+            "select 'attach'",
+            "insert into t values (1)",
+            "set search_path = app",
+            "begin",
+            "",
+        ] {
+            assert!(!reshapes(sql), "{sql}");
+        }
     }
 
     #[test]
