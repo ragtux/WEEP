@@ -65,6 +65,11 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         // on the right, by the Debug tool.
         Tool::Tests | Tool::Memory | Tool::Disassembly => Side::Bottom,
         Tool::CallHierarchy | Tool::Cargo | Tool::Coverage | Tool::ParallelStacks => Side::Right,
+        // The databases pack (estimate, Fleet has no such tool): what
+        // describes a database on the right, the file tree staying in view.
+        Tool::Database => Side::Right,
+        // What a run gave, below with the run-time tools (estimate).
+        Tool::QueryOutput => Side::Bottom,
         // Not a tool (an editor tab dropped on a panel); never asked for.
         Tool::Docked => Side::Bottom,
     }
@@ -173,6 +178,8 @@ impl Workspace {
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // M10: a language's toolchain shows once a file of it is here.
                 this.toolchains_indexed(cx);
+                // The databases pack: its tool shows once a file of it is here.
+                this.databases_indexed(cx);
                 cx.notify();
             });
         })
@@ -2020,6 +2027,7 @@ impl Workspace {
             overrides: Self::overrides(cx),
             exclude,
             search_big_files,
+            hidden_actions: self.hidden_actions(),
         }
     }
 
@@ -2934,6 +2942,7 @@ impl Workspace {
         }
         out.extend(self.smart_overlays(theme, m, self_entity.clone()));
         out.extend(self.toolchain_overlays()); // M10: the toolchain list
+        out.extend(self.console_overlays()); // a SQL file's connection list
         if let Some(menu) = &self.menu {
             out.push(menu.clone().into_any_element());
         }

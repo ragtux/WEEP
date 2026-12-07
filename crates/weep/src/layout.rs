@@ -307,6 +307,8 @@ impl Layout {
             "exceptionBreakpoints",
             "cargoFeatures",
             "notificationsMuted",
+            "sqlConnections",
+            "databaseTree",
         ] {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
@@ -372,6 +374,32 @@ impl Layout {
 
     pub fn save_notifications_muted(root: &Path, muted: bool) {
         Self::save_key(root, "notificationsMuted", Value::Bool(muted));
+    }
+
+    /// The databases pack: the connection each SQL file of `root` runs on
+    /// (`workspace/console.rs` reads and writes the value's shape), kept
+    /// here and not in the workspace's shared files.
+    pub fn load_sql_connections(root: &Path) -> Option<Value> {
+        let all = Self::read_all();
+        all.get(&root.display().to_string())?
+            .get("sqlConnections")
+            .cloned()
+    }
+
+    pub fn save_sql_connections(root: &Path, value: Value) {
+        Self::save_key(root, "sqlConnections", value);
+    }
+
+    /// The Database tool's folds and selection (the databases pack).
+    pub fn load_database_tree(root: &Path) -> Option<Value> {
+        let all = Self::read_all();
+        all.get(&root.display().to_string())?
+            .get("databaseTree")
+            .cloned()
+    }
+
+    pub fn save_database_tree(root: &Path, value: Value) {
+        Self::save_key(root, "databaseTree", value);
     }
 
     fn save_key(root: &Path, name: &str, value: Value) {

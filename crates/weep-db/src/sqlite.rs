@@ -8,11 +8,81 @@ use crate::connections::{Options, ServerInfo, Target};
 use crate::session::Canceller;
 use crate::value::{changes_rows, Column, Error, ErrorKind, Origin, Outcome, ResultSet, Value};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Rows, Statement};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 pub struct Sqlite {
-    connection: Connection,
+    /// Leaked at the open and taken back in `drop`, so a [`Stream`] can
+    /// borrow it for as long as the session lives. Every stream is dropped
+    /// before it (`Session` drops its results first).
+    connection: &'static Connection,
+}
+
+impl Drop for Sqlite {
+    fn drop(&mut self) {
+        // SAFETY: leaked by `Sqlite::open`; no stream is left (each borrows
+        // the session mutably to read, and the session drops them first;
+        // a stream that outlived it would fail SQLite's own `close` check,
+        // which rusqlite reports and does not crash on).
+        unsafe {
+            drop(Box::from_raw(
+                self.connection as *const Connection as *mut Connection,
+            ))
+        }
+    }
+}
+
+/// A statement under way, its rows read as they are asked for. The
+/// statement is leaked and taken back in `drop`, after its rows.
+pub struct Stream {
+    rows: Option<Rows<'static>>,
+    statement: NonNull<Statement<'static>>,
+    count: usize,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // The rows reset the statement as they go, then the statement is
+        // finalized. SAFETY: `statement` came from `Box::leak` in
+        // `Sqlite::start` and nothing else borrows it once `rows` is gone.
+        self.rows = None;
+        unsafe { drop(Box::from_raw(self.statement.as_ptr())) }
+    }
+}
+
+impl Stream {
+    /// Up to `limit` more rows; fewer once the statement has none left.
+    pub fn next(&mut self, limit: usize) -> Result<Vec<Vec<crate::value::Value>>, Error> {
+        let mut out = Vec::new();
+        let Some(rows) = &mut self.rows else {
+            return Ok(out);
+        };
+        while out.len() < limit {
+            let Some(row) = rows.next().map_err(error)? else {
+                self.rows = None;
+                break;
+            };
+            let mut values = Vec::with_capacity(self.count);
+            for index in 0..self.count {
+                values.push(match row.get_ref(index).map_err(error)? {
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(value) => Value::Int(value),
+                    ValueRef::Real(value) => Value::Float(value),
+                    ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).into_owned()),
+                    ValueRef::Blob(bytes) => Value::Bytes(bytes.to_vec()),
+                });
+            }
+            out.push(values);
+        }
+        Ok(out)
+    }
+}
+
+/// What a statement started as: rows to read, or what it did.
+pub enum Started {
+    Rows(Vec<Column>, Stream),
+    Did(Outcome),
 }
 
 fn error(e: rusqlite::Error) -> Error {
@@ -63,6 +133,9 @@ impl Sqlite {
             Target::Server(_) => return Err(Error::new("SQLite is a file, not a server")),
         }
         .map_err(error)?;
+        let connection: &'static Connection = Box::leak(Box::new(connection));
+        // From here on a failure drops `Sqlite`, which takes it back.
+        let session = Sqlite { connection };
         if options.read_only {
             connection
                 .execute_batch("PRAGMA query_only = ON")
@@ -76,7 +149,7 @@ impl Sqlite {
         if let Some(script) = options.startup_script.as_deref() {
             connection.execute_batch(script).map_err(error)?;
         }
-        Ok(Sqlite { connection })
+        Ok(session)
     }
 
     pub fn info(&mut self) -> Result<ServerInfo, Error> {
@@ -92,23 +165,37 @@ impl Sqlite {
             .map_err(error)
     }
 
+    /// Statements run for their effect alone (`BEGIN`, `COMMIT`).
+    pub fn batch(&mut self, sql: &str) -> Result<(), Error> {
+        self.connection.execute_batch(sql).map_err(error)
+    }
+
+    /// Whether a transaction is open: SQLite's own answer.
+    pub fn in_transaction(&self) -> bool {
+        !self.connection.is_autocommit()
+    }
+
     pub fn canceller(&self) -> Canceller {
         let handle = self.connection.get_interrupt_handle();
         Canceller(Arc::new(move || handle.interrupt()))
     }
 
-    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
+    /// Starts a statement: one without columns runs to its end; one with
+    /// columns gives a [`Stream`]. A statement that writes (`INSERT ...
+    /// RETURNING`) holds SQLite's write lock until it is reset, so it is
+    /// read to its end here and its rows handed over whole.
+    pub fn start(&mut self, sql: &str) -> Result<Started, Error> {
         let mut statement = self.connection.prepare(sql).map_err(error)?;
         let count = statement.column_count();
         if count == 0 {
             let before = self.connection.total_changes();
             statement.raw_execute().map_err(error)?;
             let changed = self.connection.total_changes() - before;
-            return Ok(if changes_rows(sql) {
+            return Ok(Started::Did(if changes_rows(sql) {
                 Outcome::Changed(changed)
             } else {
                 Outcome::Done
-            });
+            }));
         }
         let columns: Vec<Column> = statement
             .columns()
@@ -126,29 +213,45 @@ impl Sqlite {
                 },
             })
             .collect();
-        let mut out = ResultSet {
-            columns,
-            ..ResultSet::default()
+        let whole = !statement.readonly();
+        // SAFETY: from `Box::into_raw`, freed only by `Stream::drop`; every
+        // borrow of it is derived from this pointer.
+        let pointer = NonNull::from(Box::leak(Box::new(statement)));
+        let statement: &'static mut Statement<'static> = unsafe { &mut *pointer.as_ptr() };
+        let mut stream = Stream {
+            rows: Some(statement.raw_query()),
+            statement: pointer,
+            count,
         };
-        let mut rows = statement.raw_query();
-        while let Some(row) = rows.next().map_err(error)? {
-            if out.rows.len() == limit {
-                out.more = true;
-                break;
-            }
-            let mut values = Vec::with_capacity(count);
-            for index in 0..count {
-                values.push(match row.get_ref(index).map_err(error)? {
-                    ValueRef::Null => Value::Null,
-                    ValueRef::Integer(value) => Value::Int(value),
-                    ValueRef::Real(value) => Value::Float(value),
-                    ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).into_owned()),
-                    ValueRef::Blob(bytes) => Value::Bytes(bytes.to_vec()),
-                });
-            }
-            out.rows.push(values);
+        if whole {
+            let rows = stream.next(usize::MAX)?;
+            return Ok(Started::Did(Outcome::Rows(ResultSet {
+                columns,
+                rows,
+                more: false,
+            })));
         }
-        Ok(Outcome::Rows(out))
+        Ok(Started::Rows(columns, stream))
+    }
+
+    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
+        let (mut stream, columns) = match self.start(sql)? {
+            Started::Did(Outcome::Rows(mut whole)) => {
+                whole.more = whole.rows.len() > limit;
+                whole.rows.truncate(limit);
+                return Ok(Outcome::Rows(whole));
+            }
+            Started::Did(outcome) => return Ok(outcome),
+            Started::Rows(columns, stream) => (stream, columns),
+        };
+        let mut rows = stream.next(limit.saturating_add(1))?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok(Outcome::Rows(ResultSet {
+            columns,
+            rows,
+            more,
+        }))
     }
 
     fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {

@@ -168,6 +168,9 @@ fn postgres_sessions() {
     from_a_connection_file(&server);
     worker(&server);
     catalog(&server);
+    transactions(&server);
+    notices(&server);
+    kept_results(&server);
 }
 
 fn connecting(server: &Server) {
@@ -926,4 +929,309 @@ fn catalog(server: &Server) {
         .table("big")
         .is_none());
     assert!(again.schema("postgres:far").unwrap().loaded);
+}
+
+fn transactions(server: &Server) {
+    use weep_db::{Ended, TransactionState as State, Transactions};
+    let manual = Options {
+        transactions: Transactions::Manual,
+        ..Options::default()
+    };
+    let mut session = open(server, &manual);
+    let mut other = open(server, &Options::default());
+    let seen = |other: &mut Session| {
+        one(
+            other,
+            "select count(*) from pg_catalog.pg_tables where tablename = 'tx'",
+        )
+    };
+    session
+        .run("create table tx (id int primary key)", 500)
+        .unwrap();
+    assert_eq!(session.transaction(), State::Open);
+    assert_eq!(seen(&mut other), "0", "not committed yet");
+    session.run("insert into tx values (1)", 500).unwrap();
+    // A failing statement is rolled back to its savepoint alone.
+    let error = session.run("insert into tx values (1)", 500).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("23505"));
+    assert_eq!(session.transaction(), State::Open);
+    // So is one that does not parse.
+    assert!(session.run("selec 1", 500).is_err());
+    assert_eq!(session.transaction(), State::Open);
+    assert_eq!(one(&mut session, "select count(*) from tx"), "1");
+    assert_eq!(session.commit().unwrap(), Ended::Committed);
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(seen(&mut other), "1");
+
+    // A read cut at a full page leaves the transaction as it was.
+    let page = rows_limited(
+        &mut session,
+        "select g from generate_series(1, 100000) g",
+        10,
+    );
+    assert!(page.more);
+    assert_eq!(session.transaction(), State::Open);
+    session.run("insert into tx values (2)", 500).unwrap();
+    assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+    assert_eq!(one(&mut session, "select count(*) from tx"), "1");
+    session.rollback().unwrap();
+    // A statement that cannot run in a transaction opens none.
+    session.run("vacuum tx", 500).unwrap();
+    assert_eq!(session.transaction(), State::Idle);
+
+    // Auto mode: the user's own BEGIN is followed, a read inside it is not
+    // cut by a cancel, and an error leaves it failed.
+    let mut session = open(server, &Options::default());
+    session.run("begin", 500).unwrap();
+    assert_eq!(session.transaction(), State::Open);
+    let page = rows_limited(
+        &mut session,
+        "select g from generate_series(1, 100000) g",
+        10,
+    );
+    assert!(page.more);
+    assert_eq!(session.transaction(), State::Open);
+    session.run("insert into tx values (3)", 500).unwrap();
+    assert!(session.run("insert into tx values (1)", 500).is_err());
+    assert_eq!(session.transaction(), State::Failed);
+    let error = session.run("select 1", 500).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("25P02"));
+    // The keep-alive query still finds the server there.
+    assert!(session.ping().is_ok());
+    assert!(session.set_transactions(Transactions::Manual).is_err());
+    // A commit of a failed transaction rolls it back.
+    assert_eq!(session.commit().unwrap(), Ended::RolledBack);
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(one(&mut session, "select count(*) from tx"), "1");
+    // ROLLBACK TO a savepoint of the user's mends a failed one.
+    session.run("begin", 500).unwrap();
+    session.run("savepoint s", 500).unwrap();
+    assert!(session.run("insert into tx values (1)", 500).is_err());
+    assert_eq!(session.transaction(), State::Failed);
+    session.run("rollback to savepoint s", 500).unwrap();
+    assert_eq!(session.transaction(), State::Open);
+    session.run("insert into tx values (4)", 500).unwrap();
+    session.run("commit", 500).unwrap();
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(one(&mut session, "select count(*) from tx"), "2");
+}
+
+fn rows_limited(session: &mut Session, sql: &str, limit: usize) -> ResultSet {
+    match session.run(sql, limit).unwrap() {
+        Outcome::Rows(rows) => rows,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn notices(server: &Server) {
+    let mut session = open(server, &Options::default());
+    session.notices();
+    session
+        .run("drop table if exists nothing_here", 500)
+        .unwrap();
+    let notices = session.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].severity, "NOTICE");
+    assert!(notices[0].message.contains("does not exist, skipping"));
+    session
+        .run(
+            "do $$ begin raise notice 'one'; raise warning 'two' using hint = 'three'; end $$",
+            500,
+        )
+        .unwrap();
+    let notices = session.notices();
+    let said: Vec<(&str, &str)> = notices
+        .iter()
+        .map(|n| (n.severity.as_str(), n.message.as_str()))
+        .collect();
+    assert_eq!(said, [("NOTICE", "one"), ("WARNING", "two")]);
+    assert_eq!(notices[1].hint.as_deref(), Some("three"));
+    assert_eq!(session.notices(), []);
+
+    // A worker sends them before the result they came with.
+    let mut worker = Worker::spawn(
+        Open {
+            driver: Driver::Postgresql,
+            target: target(server),
+            options: Options::default(),
+            auth: Auth::Password,
+            password: Some(PASSWORD.to_string()),
+        },
+        || {},
+    );
+    assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
+    let id = worker.run("do $$ begin raise notice 'here'; end $$", 500);
+    match wait(&mut worker) {
+        Event::Notice { id: of, notice } => {
+            assert_eq!((of, notice.message.as_str()), (id, "here"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(wait(&mut worker), Event::Ran { id: of, .. } if of == id));
+    worker.close();
+    assert_eq!(wait(&mut worker), Event::Closed(Closed::Asked));
+}
+
+fn kept(session: &mut Session, key: u64, sql: &str, limit: usize) -> ResultSet {
+    match session.run_kept(key, sql, limit).unwrap() {
+        Outcome::Rows(rows) => rows,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn firsts(result: &ResultSet) -> Vec<String> {
+    result.rows.iter().map(|row| row[0].to_string()).collect()
+}
+
+/// A result kept on a cursor: later pages read from it, not run again; the
+/// transaction round it in each mode; the state asked of the server.
+fn kept_results(server: &Server) {
+    use weep_db::{Ended, TransactionState as State, Transactions};
+    let mut session = open(server, &Options::default());
+    let mut other = open(server, &Options::default());
+    session
+        .run("create table kept (n int primary key, r float8)", 500)
+        .unwrap();
+    session
+        .run(
+            "insert into kept select g, random() from generate_series(1, 2500) g",
+            500,
+        )
+        .unwrap();
+    // Auto mode: the cursor's transaction is the session's, not the user's.
+    let sql = "select n, random() as r from kept order by n";
+    let first = kept(&mut session, 1, sql, 1000);
+    assert!(first.more);
+    assert_eq!(firsts(&first)[..2], ["1", "2"]);
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(session.kept(), [1]);
+    let second = session.fetch(1, 1000, 1000).unwrap();
+    assert_eq!(firsts(&second)[0], "1001");
+    // An earlier page again: the same random values, so not run again.
+    assert_eq!(session.fetch(1, 0, 1000).unwrap().rows, first.rows);
+    // The server counts; the last page follows.
+    assert_eq!(session.count(1).unwrap(), 2500);
+    let last = session.fetch(1, 2000, 1000).unwrap();
+    assert_eq!(last.rows.len(), 500);
+    assert!(!last.more);
+    // Another tab's result beside it, in the same transaction.
+    kept(&mut session, 2, "select n from kept order by n desc", 10);
+    assert_eq!(firsts(&session.fetch(2, 10, 1).unwrap()), ["2490"]);
+    // Another statement commits that transaction first; the server keeps
+    // both results (WITH HOLD), and the write is seen by others at once.
+    session
+        .run("insert into kept values (2501, 0)", 500)
+        .unwrap();
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(one(&mut other, "select count(*) from kept"), "2501");
+    assert_eq!(session.fetch(1, 1000, 1000).unwrap().rows, second.rows);
+    assert_eq!(firsts(&session.fetch(2, 0, 1).unwrap()), ["2500"]);
+    // Errors keep their place in the statement, not in the DECLARE.
+    let error = session
+        .run_kept(3, "select n from nowhere", 10)
+        .unwrap_err();
+    assert_eq!(error.position, Some(14));
+    // A query a cursor cannot hold runs to its end and is kept whole.
+    let with_write = kept(
+        &mut session,
+        4,
+        "with d as (delete from kept where n > 2490 returning n) select n from d order by n",
+        5,
+    );
+    assert_eq!(
+        firsts(&with_write),
+        ["2491", "2492", "2493", "2494", "2495"]
+    );
+    assert_eq!(session.count(4).unwrap(), 11);
+    // So is a write that gives rows.
+    let returned = kept(
+        &mut session,
+        5,
+        "update kept set r = 1 where n <= 30 returning n",
+        10,
+    );
+    assert!(returned.more);
+    assert_eq!(session.count(5).unwrap(), 30);
+    assert_eq!(session.fetch(5, 20, 10).unwrap().rows.len(), 10);
+    assert_eq!(
+        one(&mut other, "select count(*) from kept where r = 1"),
+        "30"
+    );
+    // A failing page closes its result alone.
+    kept(
+        &mut session,
+        6,
+        "select 1 / (n - 1500) from kept order by n",
+        10,
+    );
+    assert!(session.fetch(6, 1000, 1000).is_err());
+    assert_eq!(session.transaction(), State::Idle);
+    assert!(session.fetch(6, 0, 1).is_err());
+    assert_eq!(firsts(&session.fetch(2, 0, 1).unwrap()), ["2500"]);
+    for key in session.kept() {
+        session.discard(key);
+    }
+    assert!(session.kept().is_empty());
+
+    // The user's own transaction: the cursor lives in it, outlives its
+    // commit and not its rollback.
+    session.run("begin", 500).unwrap();
+    assert_eq!(session.transaction(), State::Open);
+    kept(&mut session, 1, "select n from kept order by n", 10);
+    session
+        .run("insert into kept values (9001, 0)", 500)
+        .unwrap();
+    assert_eq!(session.commit().unwrap(), Ended::Committed);
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(firsts(&session.fetch(1, 10, 1).unwrap()), ["11"]);
+    session.run("begin", 500).unwrap();
+    kept(&mut session, 2, "select n from kept order by n", 10);
+    assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+    assert_eq!(session.kept(), [1]);
+    assert!(session.fetch(2, 10, 1).is_err());
+    // A statement that ends the transaction although its words do not say
+    // so: a failed PREPARE TRANSACTION becomes a rollback (prepared
+    // transactions are off by default). Counting the statements run would
+    // call the transaction failed; the server says it is over.
+    session.run("begin", 500).unwrap();
+    session
+        .run("insert into kept values (9003, 0)", 500)
+        .unwrap();
+    assert!(session.run("prepare transaction 'weep'", 500).is_err());
+    assert_eq!(session.transaction(), State::Idle);
+    assert_eq!(
+        one(&mut other, "select count(*) from kept where n = 9003"),
+        "0"
+    );
+
+    // Manual mode: the cursor is declared in the user's transaction.
+    let manual = Options {
+        transactions: Transactions::Manual,
+        ..Options::default()
+    };
+    let mut session = open(server, &manual);
+    kept(&mut session, 1, "select n from kept order by n", 10);
+    assert_eq!(session.transaction(), State::Open);
+    // A failing page leaves the transaction as it was.
+    kept(
+        &mut session,
+        2,
+        "select 1 / (n - 50) from kept order by n",
+        10,
+    );
+    assert!(session.fetch(2, 10, 100).is_err());
+    assert_eq!(session.transaction(), State::Open);
+    assert_eq!(firsts(&session.fetch(1, 10, 1).unwrap()), ["11"]);
+    assert_eq!(session.commit().unwrap(), Ended::Committed);
+    assert_eq!(firsts(&session.fetch(1, 20, 1).unwrap()), ["21"]);
+    // Closing with the user's transaction open rolls it back and says so.
+    session
+        .run("insert into kept values (9002, 0)", 500)
+        .unwrap();
+    assert_eq!(session.transaction(), State::Open);
+    assert_eq!(session.close(), Some(Ok(())));
+    assert_eq!(
+        one(&mut other, "select count(*) from kept where n = 9002"),
+        "0"
+    );
 }

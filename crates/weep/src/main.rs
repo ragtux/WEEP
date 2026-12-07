@@ -21,6 +21,9 @@ mod breakpoints;
 mod breakpoints_tool;
 mod cargo_tool; // M9: the Cargo tool (the cargo lane)
 mod coverage; // M9: the Coverage tool (the cargo lane)
+mod data_grid; // the databases pack, step 6: the data grid
+mod database_store; // the databases pack: the workspace's connections, for the tool, the console and the grid
+mod database_tool; // the databases pack: the Database tool (the explorer tree)
 mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
@@ -53,6 +56,7 @@ mod notifications;
 mod open_path; // `open` (Ctrl+O) as a path prompt
 mod pack; // M11: what a language's row gives the common tools
 mod popup;
+mod query_output; // the databases pack: the Query Output tool (the console's log and results)
 mod resize_line; // Fleet's resize highlight in a hovered or dragged gap
 mod run_icons;
 mod run_popup;

@@ -144,9 +144,26 @@ impl ConfirmDialog {
             .map(|(_, input, _)| input.read(cx).focus_handle(cx))
     }
 
+    /// Paints the field's chars as bullets (a password's field).
+    pub fn mask_field(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, input, _)) = &self.field {
+            input.update(cx, |input, cx| {
+                input.masked = true;
+                cx.notify();
+            });
+        }
+    }
+
     /// Adds the check box row ("Do not ask again"), unticked.
     pub fn set_check(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.check = Some((label.into(), false));
+        cx.notify();
+    }
+
+    /// Adds the check box row already ticked (what the user's own setting
+    /// asks for: a password's "Save in the keyring").
+    pub fn set_ticked_check(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.check = Some((label.into(), true));
         cx.notify();
     }
 

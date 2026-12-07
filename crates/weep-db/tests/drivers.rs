@@ -1048,3 +1048,427 @@ fn a_worker_reads_the_catalog_between_statements() {
     worker.close();
     assert_eq!(wait(&mut worker), Event::Closed(Closed::Asked));
 }
+
+fn manual() -> Options {
+    Options {
+        transactions: weep_db::Transactions::Manual,
+        ..Options::default()
+    }
+}
+
+fn count(session: &mut Session, sql: &str) -> String {
+    texts(&rows(session, sql))[0][0].clone()
+}
+
+#[test]
+fn manual_transactions_wait_for_a_commit() {
+    use weep_db::{Ended, TransactionState as State, Transactions};
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = open(
+            driver.clone(),
+            &Target::File(dir.path().join("t.db")),
+            &manual(),
+        );
+        assert_eq!(session.transactions(), Transactions::Manual);
+        assert_eq!(session.transaction(), State::Idle);
+        assert_eq!(session.commit().unwrap(), Ended::Nothing, "{driver:?}");
+
+        // The first statement opens one; a rollback takes it all back.
+        session
+            .run("create table t (a integer primary key)", 500)
+            .unwrap();
+        assert_eq!(session.transaction(), State::Open, "{driver:?}");
+        session.run("insert into t values (1)", 500).unwrap();
+        assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+        assert_eq!(session.transaction(), State::Idle);
+        assert!(session.run("select * from t", 500).is_err(), "{driver:?}");
+        assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+
+        // A commit keeps it.
+        session
+            .run("create table t (a integer primary key)", 500)
+            .unwrap();
+        session.run("insert into t values (1)", 500).unwrap();
+        assert_eq!(session.commit().unwrap(), Ended::Committed);
+        assert_eq!(session.transaction(), State::Idle);
+        // The mode is not changed under an open transaction.
+        session.run("insert into t values (2)", 500).unwrap();
+        assert!(session.set_transactions(Transactions::Auto).is_err());
+        assert_eq!(session.transactions(), Transactions::Manual);
+
+        // A failing statement: SQLite takes back the statement alone,
+        // DuckDB aborts the transaction, and a commit then rolls back.
+        assert!(session.run("insert into t values (2)", 500).is_err());
+        match driver {
+            Driver::Sqlite => {
+                assert_eq!(session.transaction(), State::Open);
+                assert_eq!(session.commit().unwrap(), Ended::Committed);
+                assert_eq!(count(&mut session, "select count(*) from t"), "2");
+            }
+            _ => {
+                assert_eq!(session.transaction(), State::Failed);
+                assert_eq!(session.commit().unwrap(), Ended::RolledBack);
+                assert_eq!(count(&mut session, "select count(*) from t"), "1");
+            }
+        }
+        session.rollback().unwrap();
+
+        // A statement the database refuses inside a transaction opens none.
+        if driver == Driver::Sqlite {
+            session.run("vacuum", 500).unwrap();
+            assert_eq!(session.transaction(), State::Idle);
+        }
+
+        // The user's own BEGIN and COMMIT, in manual mode too.
+        session.run("begin", 500).unwrap();
+        assert_eq!(session.transaction(), State::Open);
+        session.run("insert into t values (3)", 500).unwrap();
+        session.run("commit", 500).unwrap();
+        assert_eq!(session.transaction(), State::Idle, "{driver:?}");
+        session.set_transactions(Transactions::Auto).unwrap();
+        let kept = if driver == Driver::Sqlite { "3" } else { "2" };
+        assert_eq!(count(&mut session, "select count(*) from t"), kept);
+        assert_eq!(session.transaction(), State::Idle);
+    }
+}
+
+#[test]
+fn a_users_own_transaction_works_in_auto_mode() {
+    use weep_db::{Ended, TransactionState as State};
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut session = open(driver.clone(), &Target::Memory, &Options::default());
+        session.run("create table t (a integer)", 500).unwrap();
+        assert_eq!(session.transaction(), State::Idle);
+        session.run("BEGIN TRANSACTION", 500).unwrap();
+        assert_eq!(session.transaction(), State::Open, "{driver:?}");
+        session.run("insert into t values (1)", 500).unwrap();
+        session.run("rollback", 500).unwrap();
+        assert_eq!(session.transaction(), State::Idle);
+        assert_eq!(count(&mut session, "select count(*) from t"), "0");
+        // One the user began is ended by the session's rollback too.
+        session.run("begin", 500).unwrap();
+        session.run("insert into t values (1)", 500).unwrap();
+        assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+        assert_eq!(count(&mut session, "select count(*) from t"), "0");
+        // A BEGIN inside one fails: SQLite leaves the transaction open,
+        // DuckDB aborts it.
+        session.run("begin", 500).unwrap();
+        assert!(session.run("begin", 500).is_err(), "{driver:?}");
+        let state = if driver == Driver::Sqlite {
+            State::Open
+        } else {
+            State::Failed
+        };
+        assert_eq!(session.transaction(), state, "{driver:?}");
+        assert_eq!(session.rollback().unwrap(), Ended::RolledBack);
+        assert_eq!(session.transaction(), State::Idle);
+        assert_eq!(session.notices(), []);
+    }
+}
+
+#[test]
+fn a_worker_commits_rolls_back_and_says_where_the_transaction_is() {
+    use weep_db::{Ended, TransactionState as State, Transactions};
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut worker = Worker::spawn(memory(driver.clone(), manual()), || {});
+        assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
+        let first = worker.run("create table t (a integer)", 500);
+        assert!(matches!(wait(&mut worker), Event::Ran { id, result: Ok(_), .. } if id == first));
+        let open = |state| Event::Transaction {
+            mode: Transactions::Manual,
+            state,
+        };
+        assert_eq!(wait(&mut worker), open(State::Open));
+        let commit = worker.commit();
+        match wait(&mut worker) {
+            Event::Ended { id, result, .. } => {
+                assert_eq!((id, result), (commit, Ok(Ended::Committed)));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(wait(&mut worker), open(State::Idle));
+
+        worker.set_transactions(Transactions::Auto);
+        let auto = |state| Event::Transaction {
+            mode: Transactions::Auto,
+            state,
+        };
+        assert_eq!(wait(&mut worker), auto(State::Idle));
+        worker.run("begin", 500);
+        assert!(matches!(
+            wait(&mut worker),
+            Event::Ran { result: Ok(_), .. }
+        ));
+        assert_eq!(wait(&mut worker), auto(State::Open));
+        // Refused while it is open: the mode stays.
+        worker.set_transactions(Transactions::Manual);
+        assert_eq!(wait(&mut worker), auto(State::Open));
+        let rollback = worker.rollback();
+        match wait(&mut worker) {
+            Event::Ended { id, result, .. } => {
+                assert_eq!((id, result), (rollback, Ok(Ended::RolledBack)));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(wait(&mut worker), auto(State::Idle));
+        worker.close();
+        assert_eq!(wait(&mut worker), Event::Closed(Closed::Asked));
+    }
+}
+
+/// The console's way through a file: the statement at the caret, run, and
+/// its error placed back in the file.
+#[test]
+fn a_console_runs_the_statement_at_the_caret() {
+    use weep_db::log::{line_column, Log, Sent};
+    use weep_db::script;
+    let file =
+        "create table t (a integer);\n\ninsert into t values (1), (2);\n\nselect a, nope from t;\n";
+    let driver = Driver::Sqlite;
+    let mut session = open(driver.clone(), &Target::Memory, &Options::default());
+    let statements = script::split(file, &driver);
+    let mut log = Log::default();
+    for (id, statement) in statements.iter().enumerate() {
+        let caret = statement.range.start + 2;
+        let at = script::at_caret(file, &statements, caret).unwrap();
+        assert_eq!(&statements[at], statement);
+        let sql = statement.text(file);
+        let started = Instant::now();
+        let result = session.run(sql, 500);
+        let sent = Sent {
+            connection: "mem".to_string(),
+            sql: sql.to_string(),
+            start: Some(statement.range.start),
+        };
+        log.ran(
+            id as u64,
+            &sent,
+            &result,
+            started.elapsed(),
+            std::time::SystemTime::now(),
+        );
+    }
+    let entries: Vec<_> = log.entries().collect();
+    assert_eq!(entries.len(), 3);
+    assert!(entries[1]
+        .words(Some(file))
+        .starts_with("2 rows changed in "));
+    let last = entries[2];
+    assert!(last.failed());
+    assert_eq!(
+        last.heading().as_deref(),
+        Some("mem> select a, nope from t")
+    );
+    let weep_db::log::What::Ran {
+        result: Err(failure),
+        ..
+    } = &last.what
+    else {
+        panic!("{last:?}");
+    };
+    // SQLite places a missing column's error at nothing; where it does
+    // place one, it is in the file's terms.
+    if let Some(at) = failure.at {
+        assert_eq!(line_column(file, at).0, 5);
+    }
+}
+
+fn kept(session: &mut Session, key: u64, sql: &str, limit: usize) -> ResultSet {
+    match session.run_kept(key, sql, limit).unwrap() {
+        Outcome::Rows(rows) => rows,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn numbers(result: &ResultSet) -> Vec<i64> {
+    result
+        .rows
+        .iter()
+        .map(|row| match &row[0] {
+            Value::Int(n) => *n,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_kept_result_gives_its_later_pages_without_running_again() {
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut session = open(driver.clone(), &Target::Memory, &Options::default());
+        session.run("create table n (v integer)", 500).unwrap();
+        session
+            .run(
+                "insert into n with recursive c(x) as \
+                 (select 1 union all select x + 1 from c where x < 2500) select x from c",
+                500,
+            )
+            .unwrap();
+        // A volatile column: run again, the statement would give other values.
+        let sql = "select v, random() as r from n order by v";
+        let first = kept(&mut session, 1, sql, 1000);
+        assert!(first.more, "{driver:?}");
+        assert_eq!(numbers(&first)[..3], [1, 2, 3]);
+        assert_eq!(session.kept(), [1]);
+        let second = session.fetch(1, 1000, 1000).unwrap();
+        assert_eq!(numbers(&second)[0], 1001, "{driver:?}");
+        assert!(second.more);
+        // An earlier page again: the same rows, the same random values.
+        let again = session.fetch(1, 0, 1000).unwrap();
+        assert_eq!(again.rows, first.rows, "{driver:?}");
+        // A count reads it to its end; the last page follows.
+        assert_eq!(session.count(1).unwrap(), 2500);
+        let last = session.fetch(1, 2000, 1000).unwrap();
+        assert_eq!(numbers(&last).len(), 500);
+        assert!(!last.more);
+        assert_eq!(numbers(&last)[499], 2500);
+        // Another statement meanwhile leaves it as it was (DuckDB reads
+        // it whole first: it runs nothing beside an open result).
+        assert_eq!(count(&mut session, "select count(*) from n"), "2500");
+        assert_eq!(session.fetch(1, 1000, 2).unwrap().rows, second.rows[..2]);
+        // A result that fits its first page is not kept.
+        kept(&mut session, 2, "select v from n where v < 10", 1000);
+        assert_eq!(session.kept(), [1]);
+        // Run again under its key: the old one is gone.
+        let fresh = kept(&mut session, 1, "select v from n order by v desc", 10);
+        assert_eq!(numbers(&fresh)[0], 2500);
+        assert_eq!(numbers(&session.fetch(1, 10, 1).unwrap()), [2490]);
+        session.discard(1);
+        assert!(session.kept().is_empty());
+        let closed = session.fetch(1, 0, 10).unwrap_err();
+        assert_eq!(closed.message, weep_db::session::CLOSED_RESULT);
+    }
+}
+
+#[test]
+fn two_kept_results_and_a_write_that_gives_rows() {
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut session = open(driver.clone(), &Target::Memory, &Options::default());
+        session
+            .run("create table t (id integer primary key, v integer)", 500)
+            .unwrap();
+        let values: Vec<String> = (1..=30).map(|i| format!("({i}, {i})")).collect();
+        // A write's every row is kept: it ran to its end at once.
+        let written = kept(
+            &mut session,
+            7,
+            &format!("insert into t values {} returning id", values.join(", ")),
+            10,
+        );
+        assert_eq!(written.rows.len(), 10, "{driver:?}");
+        assert!(written.more);
+        assert_eq!(session.count(7).unwrap(), 30);
+        assert_eq!(numbers(&session.fetch(7, 20, 10).unwrap()).len(), 10);
+        // It committed (auto mode), and nothing is left open.
+        assert_eq!(session.transaction(), weep_db::TransactionState::Idle);
+        // Two tabs' results side by side.
+        kept(&mut session, 1, "select id from t order by id", 5);
+        kept(&mut session, 2, "select id from t order by id desc", 5);
+        assert_eq!(numbers(&session.fetch(1, 5, 1).unwrap()), [6]);
+        assert_eq!(numbers(&session.fetch(2, 5, 1).unwrap()), [25]);
+        // A definition while one is open (SQLite would refuse to drop a
+        // table a statement still reads): the open ones are read first.
+        session.run("drop table t", 500).unwrap();
+        assert_eq!(numbers(&session.fetch(1, 29, 5).unwrap()), [30]);
+        assert_eq!(session.count(2).unwrap(), 30);
+    }
+}
+
+#[test]
+fn the_transaction_state_is_asked_of_the_database() {
+    use weep_db::TransactionState as State;
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut session = open(driver.clone(), &Target::Memory, &Options::default());
+        session
+            .run("create table t (a integer unique)", 500)
+            .unwrap();
+        // Where an error leaves a transaction is the database's to say:
+        // SQLite's `OR ROLLBACK` ends it, DuckDB's error aborts it.
+        session.run("begin", 500).unwrap();
+        session.run("insert into t values (1)", 500).unwrap();
+        let (sql, expected) = match driver {
+            Driver::Sqlite => ("insert or rollback into t values (1)", State::Idle),
+            _ => ("insert into t values (1)", State::Failed),
+        };
+        assert!(session.run(sql, 500).is_err(), "{driver:?}");
+        assert_eq!(session.transaction(), expected, "{driver:?}");
+        session.rollback().unwrap();
+        assert_eq!(session.transaction(), State::Idle);
+        // A kept result while a transaction is open keeps the state.
+        session.run("begin", 500).unwrap();
+        session
+            .run("insert into t values (2), (3), (4)", 500)
+            .unwrap();
+        kept(&mut session, 1, "select a from t", 1);
+        assert_eq!(session.transaction(), State::Open, "{driver:?}");
+        assert_eq!(numbers(&session.fetch(1, 1, 5).unwrap()).len(), 2);
+        session.commit().unwrap();
+        assert_eq!(session.transaction(), State::Idle);
+        // Closing with one open rolls it back, and says so.
+        session.run("begin", 500).unwrap();
+        assert!(session.close().is_some());
+    }
+}
+
+#[test]
+fn a_worker_pages_counts_and_says_a_transaction_was_rolled_back_at_the_close() {
+    for driver in [Driver::Sqlite, Driver::Duckdb] {
+        let mut worker = Worker::spawn(memory(driver.clone(), Options::default()), || {});
+        assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
+        let ran = worker.run_kept(
+            3,
+            "with recursive c(x) as (select 1 union all select x + 1 from c where x < 1200) \
+             select x from c",
+            500,
+        );
+        let fetch = worker.fetch(3, 1000, 500);
+        let count = worker.count(3);
+        worker.discard(3);
+        let gone = worker.fetch(3, 0, 1);
+        let mut seen = Vec::new();
+        while seen.len() < 4 {
+            match wait(&mut worker) {
+                Event::Ran { id, result, .. } => {
+                    assert_eq!(id, ran);
+                    let Ok(Outcome::Rows(page)) = result else {
+                        panic!("{result:?}")
+                    };
+                    assert!(page.more);
+                    seen.push("ran");
+                }
+                Event::Fetched { id, result, .. } if id == fetch => {
+                    let page = result.unwrap();
+                    assert_eq!(page.rows.len(), 200, "{driver:?}");
+                    assert!(!page.more);
+                    seen.push("fetched");
+                }
+                Event::Counted { id, result, .. } => {
+                    assert_eq!((id, result), (count, Ok(1200)));
+                    seen.push("counted");
+                }
+                Event::Fetched { id, result, .. } => {
+                    assert_eq!(id, gone);
+                    assert!(result.is_err());
+                    seen.push("gone");
+                }
+                Event::Transaction { .. } | Event::Notice { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(seen, ["ran", "fetched", "counted", "gone"]);
+        worker.run("begin", 500);
+        worker.close();
+        let mut events = Vec::new();
+        loop {
+            let event = wait(&mut worker);
+            let last = matches!(event, Event::Closed(_));
+            events.push(event);
+            if last {
+                break;
+            }
+        }
+        let n = events.len();
+        assert!(matches!(events[n - 2], Event::RolledBack), "{events:?}");
+        assert_eq!(events[n - 1], Event::Closed(Closed::Asked));
+    }
+}

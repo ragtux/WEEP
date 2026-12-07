@@ -5,15 +5,77 @@ use crate::catalog::{
     Row, Schema, Table, TableKind,
 };
 use crate::connections::{Options, ServerInfo, Target};
-use crate::session::Canceller;
+use crate::session::{Canceller, TransactionState};
 use crate::value::{self, changes_rows, Column, Error, ErrorKind, Outcome, ResultSet, Value};
 use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 use duckdb::types::{TimeUnit, Value as Duck};
-use duckdb::{AccessMode, Config, Connection};
+use duckdb::{AccessMode, Config, Connection, Rows, Statement};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
 pub struct DuckDb {
-    connection: Connection,
+    /// Leaked at the open and taken back in `drop`, so a [`Stream`] can
+    /// borrow it; the session drops every stream first.
+    connection: &'static Connection,
+}
+
+impl Drop for DuckDb {
+    fn drop(&mut self) {
+        // SAFETY: leaked by `DuckDb::open`; the session drops its streams
+        // before its engine.
+        unsafe {
+            drop(Box::from_raw(
+                self.connection as *const Connection as *mut Connection,
+            ))
+        }
+    }
+}
+
+/// A streamed result, its rows read as they are asked for. DuckDB runs no
+/// other statement on the connection while one is open ("connection has an
+/// open result"), so the session reads it to its end before any other.
+pub struct Stream {
+    rows: Option<Rows<'static>>,
+    statement: NonNull<Statement<'static>>,
+    zoned: Vec<bool>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: `statement` came from `Box::leak` in `DuckDb::start`, and
+        // nothing borrows it once `rows` is gone.
+        self.rows = None;
+        unsafe { drop(Box::from_raw(self.statement.as_ptr())) }
+    }
+}
+
+impl Stream {
+    /// Up to `limit` more rows; fewer once the result has none left.
+    pub fn next(&mut self, limit: usize) -> Result<Vec<Vec<Value>>, Error> {
+        let mut out = Vec::new();
+        let Some(rows) = &mut self.rows else {
+            return Ok(out);
+        };
+        while out.len() < limit {
+            let Some(row) = rows.next().map_err(error)? else {
+                self.rows = None;
+                break;
+            };
+            let mut values = Vec::with_capacity(self.zoned.len());
+            for (index, zoned) in self.zoned.iter().enumerate() {
+                let value = row.get_ref(index).map_err(error)?.to_owned();
+                values.push(convert(value, *zoned));
+            }
+            out.push(values);
+        }
+        Ok(out)
+    }
+}
+
+/// What a statement started as: rows to read, or what it did.
+pub enum Started {
+    Rows(Vec<Column>, Stream),
+    Did(Outcome),
 }
 
 fn error(e: duckdb::Error) -> Error {
@@ -173,10 +235,12 @@ impl DuckDb {
             Target::Server(_) => return Err(Error::new("DuckDB is a file, not a server")),
         }
         .map_err(error)?;
+        let connection: &'static Connection = Box::leak(Box::new(connection));
+        let session = DuckDb { connection };
         if let Some(script) = options.startup_script.as_deref() {
             connection.execute_batch(script).map_err(error)?;
         }
-        Ok(DuckDb { connection })
+        Ok(session)
     }
 
     pub fn info(&mut self) -> Result<ServerInfo, Error> {
@@ -192,61 +256,115 @@ impl DuckDb {
             .map_err(error)
     }
 
+    /// Statements run for their effect alone (`BEGIN`, `COMMIT`).
+    pub fn batch(&mut self, sql: &str) -> Result<(), Error> {
+        self.connection.execute_batch(sql).map_err(error)
+    }
+
+    /// Whether a transaction is open, asked of DuckDB: `txid_current()`
+    /// gives each statement outside a transaction an id of its own and every
+    /// statement inside one the same, and refuses to run in a failed one.
+    /// None where DuckDB said something else. (The crate's
+    /// `is_autocommit` always says yes, and the C API has no such call.)
+    pub fn transaction(&mut self) -> Option<TransactionState> {
+        let id = |connection: &Connection| {
+            connection.query_row("SELECT txid_current()", [], |row| row.get::<_, i64>(0))
+        };
+        match (id(self.connection), id(self.connection)) {
+            (Ok(a), Ok(b)) if a == b => Some(TransactionState::Open),
+            (Ok(_), Ok(_)) => Some(TransactionState::Idle),
+            (Err(e), _) | (_, Err(e)) => {
+                let aborted = error(e).message.contains("transaction is aborted");
+                aborted.then_some(TransactionState::Failed)
+            }
+        }
+    }
+
     pub fn canceller(&self) -> Canceller {
         let handle = self.connection.interrupt_handle();
         Canceller(Arc::new(move || handle.interrupt()))
     }
 
-    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
-        let mut statement = self.connection.prepare(sql).map_err(error)?;
-        // Streaming, so a statement with many rows is not held whole before
-        // the first `limit` of them are taken; `raw_query` then walks the
-        // result this started.
-        drop(statement.stream_arrow([]).map_err(error)?);
+    /// Starts a statement, streamed, so a statement with many rows is not
+    /// held whole before the first of them are read. A statement that is no
+    /// query (`asks`) is read here to its end: DuckDB answers it with a
+    /// `Count` column (one row for an INSERT, UPDATE or DELETE, none for the
+    /// rest), and one with `RETURNING` has changed its rows already.
+    pub fn start(&mut self, sql: &str) -> Result<Started, Error> {
+        let statement = self.connection.prepare(sql).map_err(error)?;
+        // SAFETY: from `Box::into_raw`, freed only by `Stream::drop`; every
+        // borrow of it is derived from this pointer.
+        let pointer = NonNull::from(Box::leak(Box::new(statement)));
+        let statement: &'static mut Statement<'static> = unsafe { &mut *pointer.as_ptr() };
+        // `raw_query` then walks the result this started.
+        let streamed = statement.stream_arrow([]).map(drop);
         let count = statement.column_count();
-        if count == 0 {
-            return Ok(Outcome::Done);
-        }
         let mut zoned = Vec::with_capacity(count);
         let mut columns = Vec::with_capacity(count);
-        for index in 0..count {
-            let handle = statement.column_logical_type(index);
-            zoned.push(handle.id() == LogicalTypeId::TimestampTZ);
-            columns.push(Column {
-                name: statement.column_name(index).cloned().unwrap_or_default(),
-                type_name: type_name(&handle),
-                origin: None,
-            });
+        if streamed.is_ok() {
+            for index in 0..count {
+                let handle = statement.column_logical_type(index);
+                zoned.push(handle.id() == LogicalTypeId::TimestampTZ);
+                columns.push(Column {
+                    name: statement.column_name(index).cloned().unwrap_or_default(),
+                    type_name: type_name(&handle),
+                    origin: None,
+                });
+            }
         }
-        let mut out = ResultSet {
-            columns,
-            ..ResultSet::default()
+        let mut stream = Stream {
+            rows: None,
+            statement: pointer,
+            zoned,
         };
-        let mut rows = statement.raw_query();
-        while let Some(row) = rows.next().map_err(error)? {
-            if out.rows.len() == limit {
-                out.more = true;
-                break;
-            }
-            let mut values = Vec::with_capacity(count);
-            for (index, zoned) in zoned.iter().enumerate() {
-                let value = row.get_ref(index).map_err(error)?.to_owned();
-                values.push(convert(value, *zoned));
-            }
-            out.rows.push(values);
+        streamed.map_err(error)?;
+        if count == 0 {
+            return Ok(Started::Did(Outcome::Done));
         }
-        // A statement that is no query answers with a `Count` column: one
-        // row for an INSERT, UPDATE or DELETE, none for the rest (CREATE).
-        if count == 1 && out.columns[0].name == "Count" && !asks(sql) {
-            return Ok(match out.rows.first().map(Vec::as_slice) {
+        // SAFETY: the statement lives until `stream` is dropped, which drops
+        // these rows first.
+        let statement: &'static Statement<'static> = unsafe { &*pointer.as_ptr() };
+        stream.rows = Some(statement.raw_query());
+        if asks(sql) {
+            return Ok(Started::Rows(columns, stream));
+        }
+        let rows = stream.next(usize::MAX)?;
+        if count == 1 && columns[0].name == "Count" {
+            match rows.first().map(Vec::as_slice) {
                 Some([Value::Int(changed)]) if changes_rows(sql) => {
-                    Outcome::Changed(u64::try_from(*changed).unwrap_or_default())
+                    let changed = u64::try_from(*changed).unwrap_or_default();
+                    return Ok(Started::Did(Outcome::Changed(changed)));
                 }
-                None => Outcome::Done,
-                Some(_) => Outcome::Rows(out),
-            });
+                None => return Ok(Started::Did(Outcome::Done)),
+                Some(_) => {}
+            }
         }
-        Ok(Outcome::Rows(out))
+        // What it gave back, whole.
+        Ok(Started::Did(Outcome::Rows(ResultSet {
+            columns,
+            rows,
+            more: false,
+        })))
+    }
+
+    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
+        let (mut stream, columns) = match self.start(sql)? {
+            Started::Did(Outcome::Rows(mut whole)) => {
+                whole.more = whole.rows.len() > limit;
+                whole.rows.truncate(limit);
+                return Ok(Outcome::Rows(whole));
+            }
+            Started::Did(outcome) => return Ok(outcome),
+            Started::Rows(columns, stream) => (stream, columns),
+        };
+        let mut rows = stream.next(limit.saturating_add(1))?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok(Outcome::Rows(ResultSet {
+            columns,
+            rows,
+            more,
+        }))
     }
 
     fn rows(&mut self, sql: &str) -> Result<Vec<Row>, Error> {

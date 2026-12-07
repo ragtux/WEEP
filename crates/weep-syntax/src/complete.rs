@@ -18,7 +18,10 @@
 //! lists whose items end `,` are arguments, parameters, arrays, objects,
 //! patterns, imports and exports and an enum's body; anything else ends `;`.
 //! A line inside JSX (an element begun on another line, or one the tree
-//! could not close) only opens the line below.
+//! could not close) only opens the line below. SQL closes strings and
+//! brackets (a `(` at the line's end opens an indented line inside it, with
+//! the `)` below) and adds no terminator: where a statement ends is the
+//! script's to say.
 //!
 //! A statement over several lines is read from where the tree says it
 //! starts (the item of the nearest block, or of the nearest list that closes
@@ -112,7 +115,8 @@ fn inside_string_or_comment(
     loop {
         let kind = node.kind();
         let (a, b) = (node.start_byte(), node.end_byte());
-        if kind.contains("comment") {
+        // SQL's `/* */` comment is its grammar's `marginalia`.
+        if kind.contains("comment") || kind == "marginalia" {
             let inside = a < caret && (caret < b || !text[a..b].trim_end().ends_with("*/"));
             let code_before = a >= start && !text[start..a].trim().is_empty();
             return inside && !code_before;
@@ -126,6 +130,7 @@ fn inside_string_or_comment(
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 matches!(kind, "string" | "template_string" | "regex")
             }
+            Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Markdown => false,
         };
         if string {
@@ -246,7 +251,7 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
         }
-        Language::Json | Language::Toml | Language::Markdown => return None,
+        Language::Json | Language::Toml | Language::Markdown | Language::Sql => return None,
     };
     let mut node = tree
         .tree()
@@ -293,7 +298,7 @@ fn statement_start(
                 WEB_ROOTS.contains(&kind),
                 WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
             ),
-            Language::Markdown => return None,
+            Language::Markdown | Language::Sql => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
             return Some(node.start_byte());
@@ -488,7 +493,7 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown => {}
+        Language::Toml | Language::Markdown | Language::Sql => {}
     }
     let caret = insert.len() + tail_len;
     Some(StatementEdit {
@@ -641,7 +646,7 @@ fn complete_line(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown => {}
+        Language::Toml | Language::Markdown | Language::Sql => {}
     }
     if insert.is_empty() {
         return below("");
@@ -676,13 +681,14 @@ fn closer(open: char) -> &'static str {
 
 /// Whether an opener at the line's end starts lines inside it: Rust's `{`
 /// (a `(` or `[` there is closed instead), JSON's `{` and `[`, TOML's in a
-/// value.
+/// value, SQL's `(` (a table's columns, a function's arguments).
 fn is_block_opener(language: Language, open: char, code: &str) -> bool {
     match language {
         Language::Rust => open == '{',
         Language::JavaScript | Language::TypeScript | Language::Tsx => open == '{',
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
+        Language::Sql => open == '(',
         Language::Markdown => false,
     }
 }
@@ -746,7 +752,7 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
                 tree.and_then(|t| container_around(language, t, first)) == Some("class_body");
             is_web_head(code, in_class)
         }
-        Language::Json | Language::Toml | Language::Markdown => false,
+        Language::Json | Language::Toml | Language::Markdown | Language::Sql => false,
     }
 }
 
@@ -883,13 +889,16 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::TypeScript
             | Language::Tsx => rest.starts_with("//"),
             Language::Toml => b == b'#',
+            Language::Sql => rest.starts_with("--"),
             Language::Markdown => false,
         };
         if comment {
             code_end = i;
             break;
         }
-        if (language == Language::Rust || is_web(language)) && rest.starts_with("/*") {
+        if (matches!(language, Language::Rust | Language::Sql) || is_web(language))
+            && rest.starts_with("/*")
+        {
             match rest[2..].find("*/") {
                 Some(e) => {
                     i += 2 + e + 2;
@@ -932,7 +941,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                     }
                 }
             }
-            (Language::Toml, b'\'') => Some((1, "'", false)),
+            // SQL doubles a quote inside a string (`'it''s'`): two strings
+            // here, which open and close alike.
+            (Language::Toml | Language::Sql, b'\'') => Some((1, "'", false)),
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'\'') => {
                 Some((1, "'", true))
             }
@@ -1099,6 +1110,32 @@ mod tests {
         // A tuple struct and a module declaration end with `;`.
         assert_eq!(rust("struct P(u8, u8|\n"), "struct P(u8, u8);|\n");
         assert_eq!(rust("mod tests|\n"), "mod tests;|\n");
+    }
+
+    #[test]
+    fn sql_closes_strings_and_brackets_and_adds_no_terminator() {
+        let sql = |text: &str| run(Language::Sql, text);
+        // A complete line: the line below.
+        assert_eq!(sql("SELECT 1|\n"), "SELECT 1\n|\n");
+        // A string and a bracket left open are closed.
+        assert_eq!(
+            sql("SELECT count(name, 'it''s|\n"),
+            "SELECT count(name, 'it''s')|\n"
+        );
+        // A `(` at the line's end opens a line inside it.
+        assert_eq!(sql("CREATE TABLE t (|\n"), "CREATE TABLE t (\n    |\n)\n");
+        // Comments are no code: a quote or bracket in one is left alone.
+        assert_eq!(sql("SELECT 1 -- it's (|\n"), "SELECT 1 -- it's (\n|\n");
+        assert_eq!(sql("SELECT 1 /* ( */ + (2|\n"), "SELECT 1 /* ( */ + (2)|\n");
+        // Inside a string or a comment nothing is done.
+        let text = "SELECT 'a b'\n-- note\n";
+        for at in [text.find("a b").unwrap() + 1, text.find("note").unwrap()] {
+            let tree = SyntaxTree::parse(Language::Sql, text);
+            assert_eq!(
+                complete_statement(Language::Sql, text, tree.as_ref(), at, "    "),
+                None
+            );
+        }
     }
 
     #[test]

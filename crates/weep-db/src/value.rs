@@ -124,6 +124,19 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A message the server sends beside a statement's result: PostgreSQL's
+/// `NOTICE` and `WARNING` (`RAISE NOTICE` among them).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notice {
+    /// The server's word for it (`NOTICE`, `WARNING`, `INFO`, `DEBUG`).
+    pub severity: String,
+    pub message: String,
+    /// PostgreSQL's SQLSTATE.
+    pub code: Option<String>,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+}
+
 /// The statement's first word in lower case, past white space and comments.
 pub fn first_word(sql: &str) -> String {
     let mut rest = sql;

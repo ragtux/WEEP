@@ -14,6 +14,7 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 pub mod complete;
 mod highlight;
 pub mod source;
+mod sql;
 pub mod structure;
 pub mod symbols;
 pub use complete::{complete_statement, StatementEdit};
@@ -34,6 +35,8 @@ pub enum Language {
     TypeScript,
     /// TypeScript with JSX.
     Tsx,
+    /// SQL, one grammar for PostgreSQL's, SQLite's and DuckDB's scripts.
+    Sql,
 }
 
 impl Language {
@@ -59,6 +62,7 @@ impl Language {
             Language::JavaScript => "javascript",
             Language::TypeScript => "typescript",
             Language::Tsx => "tsx",
+            Language::Sql => "sql",
         }
     }
 
@@ -96,7 +100,19 @@ impl Language {
         self.row().auto_pairs
     }
 
-    pub fn all() -> [Language; 7] {
+    /// Whether the grammar's syntax errors are problems. SQL's grammar
+    /// is one for every dialect and parses much valid SQL of each with
+    /// errors (SQLite's `PRAGMA` and `BEGIN … END` triggers, DuckDB's
+    /// `FROM`-first selects and `COPY … (FORMAT parquet)`, PostgreSQL's
+    /// `ON CONFLICT … DO UPDATE` and PL/pgSQL bodies; the tests' corpus
+    /// counts them), so an error underline there would more often be
+    /// wrong than right: the database says what is wrong when the
+    /// statement runs.
+    pub fn reports_syntax_errors(self) -> bool {
+        self != Language::Sql
+    }
+
+    pub fn all() -> [Language; 8] {
         [
             Language::Rust,
             Language::Json,
@@ -105,6 +121,7 @@ impl Language {
             Language::JavaScript,
             Language::TypeScript,
             Language::Tsx,
+            Language::Sql,
         ]
     }
 }
@@ -278,6 +295,16 @@ impl Highlighter {
                 "",
             ),
         );
+        add(
+            Language::Sql,
+            HighlightConfiguration::new(
+                tree_sitter_sequel::LANGUAGE.into(),
+                "sql",
+                &sql_highlights(),
+                "",
+                "",
+            ),
+        );
         Highlighter {
             configs,
             inner: TsHighlighter::new(),
@@ -343,9 +370,44 @@ fn injections(language: Language) -> &'static str {
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             tree_sitter_javascript::INJECTIONS_QUERY
         }
-        Language::Json | Language::Toml => "",
+        Language::Json | Language::Toml | Language::Sql => "",
     }
 }
+
+/// SQL's highlight query: the grammar's own, its capture names (Neovim's)
+/// renamed onto those [`CAPTURES`] knows, and WEEP's patterns after it,
+/// which win on the nodes they share. Every word of the language is a
+/// keyword: a clause's (`SELECT`), an operator's (`AND`, `IN`), a
+/// modifier's (`DESC`, `UNIQUE`, `TEMP`), `CASE`'s; a built-in type
+/// (`integer`, `text`) is a type, as a table's name is; `NULL` is a
+/// constant beside `TRUE` and `FALSE`; a column is a field, an alias a
+/// variable, `$1`, `?` and `:name` parameters.
+fn sql_highlights() -> String {
+    let mut query = tree_sitter_sequel::HIGHLIGHTS_QUERY.replace(" @spell", "");
+    for (theirs, ours) in [
+        ("@type.qualifier", "@keyword"),
+        ("@keyword.operator", "@keyword"),
+        ("@attribute", "@keyword"),
+        ("@storageclass", "@keyword"),
+        ("@conditional", "@keyword"),
+        ("@field", "@property"),
+        ("@parameter", "@variable.parameter"),
+        ("@float", "@number"),
+    ] {
+        query = query.replace(theirs, ours);
+    }
+    query.push_str(SQL_HIGHLIGHTS);
+    query
+}
+
+const SQL_HIGHLIGHTS: &str = r#"
+(keyword_null) @constant.builtin
+(column_definition name: (identifier) @property)
+(index_fields (field column: (identifier) @property))
+(create_index column: (identifier) @type)
+(function_argument (identifier) @variable.parameter)
+(dollar_quote) @string
+"#;
 
 /// A function's parameters, which the grammars' own highlight queries leave
 /// as plain names (JavaScript's ships them as a separate file, written for
@@ -456,6 +518,50 @@ mod tests {
             ),
             ["tagName.html"]
         );
+    }
+
+    #[test]
+    fn sql_is_coloured_by_its_grammar() {
+        let sql = "SELECT count(*) AS n, u.name, 'x' FROM s.users u WHERE u.id = $1 AND x IS NULL OR y > 2.5; -- end\n\
+                   /* note */ CREATE TABLE t (id integer PRIMARY KEY, ok boolean DEFAULT true);\n\
+                   CREATE FUNCTION add(a integer) RETURNS integer AS $$ SELECT a $$ LANGUAGE sql;\n\
+                   SELECT CASE WHEN a THEN 1 END, b::text FROM t ORDER BY b DESC;";
+        let at = |needle: &str| attrs_for(Language::Sql, sql, needle);
+        for keyword in [
+            "SELECT", "FROM", "WHERE", "AND", "IS", "CREATE", "PRIMARY", "DEFAULT", "CASE", "DESC",
+            "LANGUAGE",
+        ] {
+            assert_eq!(at(keyword), ["keyword"], "{keyword}");
+        }
+        assert_eq!(at("count"), ["identifier.function.call"]);
+        assert_eq!(at("users"), ["identifier.type"]);
+        assert_eq!(at("name,"), ["identifier.field"]);
+        assert_eq!(at("u WHERE"), ["identifier.variable"]);
+        assert_eq!(at("$1"), ["identifier.parameter"]);
+        assert_eq!(at("'x'"), ["string"]);
+        assert_eq!(at("2.5"), ["number"]);
+        assert_eq!(at("1 END"), ["number"]);
+        assert_eq!(at("NULL"), ["boolean"]);
+        assert_eq!(at("true"), ["boolean"]);
+        assert_eq!(at("-- end"), ["comment"]);
+        assert_eq!(at("/* note */"), ["comment"]);
+        assert_eq!(at("id integer"), ["identifier.field"]);
+        assert_eq!(at("integer PRIMARY"), ["identifier.type"]);
+        assert_eq!(at("text FROM"), ["identifier.type"]);
+        assert_eq!(at("a integer"), ["identifier.parameter"]);
+        assert_eq!(at("$$ SELECT"), ["string"]);
+        assert_eq!(at("> 2.5"), ["punctuation.operator"]);
+        assert_eq!(at("(*)"), ["punctuation"]);
+        // A `.sql` file is SQL, and its toggle writes `-- `.
+        assert_eq!(
+            Language::from_path(Path::new("db/schema.sql")),
+            Some(Language::Sql)
+        );
+        assert_eq!(Language::from_path(Path::new("rows.csv")), None);
+        assert_eq!(Language::Sql.display_name(), "SQL");
+        assert_eq!(Language::Sql.line_comment(), Some("-- "));
+        assert_eq!(Language::Sql.block_comment(), Some(("/*", "*/")));
+        assert!(Language::Sql.auto_pairs());
     }
 
     #[test]

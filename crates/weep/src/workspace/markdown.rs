@@ -186,8 +186,10 @@ impl Workspace {
     /// replace and occurrence keys do nothing then, as Fleet's Ctrl+F does
     /// nothing in "Show Preview Only".
     pub(super) fn active_text_hidden(&self, cx: &App) -> bool {
-        self.active_editor()
-            .is_some_and(|editor| self.text_hidden(editor, cx))
+        self.active_editor().is_some_and(|editor| {
+            // A CSV file's table hides its text the same way.
+            self.text_hidden(editor, cx) || self.table_hides_text(editor, cx)
+        })
     }
 
     /// Keys never reach text nobody can see: a hidden editor that gets the

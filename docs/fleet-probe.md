@@ -5108,3 +5108,36 @@ nothing here measured, every value an estimate.
   cursors), and the crosshair is drawn on all three.
 - **tui skin.** The same on cells: the junction is the one cell where two gap cells cross (no
   reach), and its gaps' double strokes show while it is hovered or dragged.
+
+## The database tools (WEEP's own, 2026-12-06)
+
+Fleet has none of this and no IDE's sizes, colours, words or pictures were taken
+(`docs/roadmap.md`, the databases pack), so nothing here is measured: every value is an
+estimate, and every size and colour that could be is an existing metric or token.
+
+| What | Value | From |
+|---|---|---|
+| Database tool's rows | the file tree's pitch, inset, indent and icon gap; the Breakpoints header; `run_tool_button`; a quick button's box `icon_size + 4` | existing metrics |
+| Its icons | `weep/database`, `weep/table`, `weep/column`, `weep/key` drawn for it (16 grid, 1 px strokes; expui's `nodes/*` are filled and paint as blobs); the rest existing expui and `weep/` icons; a glyph per row kind in the tui skin | WEEP's own |
+| `LONG_NOTE` | 24 chars, from which a row's note gets a tooltip | estimate |
+| `SKELETON_ROWS` | 8 rows in a connections file WEEP writes | estimate |
+| The files' poll | 2 s | estimate |
+| Grid row | the editor's line + 2 x `GRID_ROW_PAD` 1 (24 at zoom 1) | estimate |
+| `GRID_PAD_X` | 8 | estimate |
+| `GRID_EDGE_REACH` | 4 either side of a column's edge for a resize | estimate |
+| `GRID_DETAIL_LINES` | 5 wrapped lines for a cut cell's value | estimate |
+| `GRID_FOOTER_HEIGHT`, `GRID_FOOTER_BUTTON`, `GRID_FOOTER_PAD` | 28, 24, 8 | estimate |
+| Grid colours | `editor_text`, `text_disabled` (NULL), `line_number`, the header in `text_secondary`, `separator`, `selection`, `border_focused`, the scrollbar's | existing tokens; Fleet's themes have no table keys |
+| The grid's editing (step 7) | a changed cell in `diff_modified_bg`, an added row in `diff_added_bg`, a row to be deleted in `diff_deleted_bg` with its text struck through, their row numbers in `git_modified_text`, `git_added_text`, `git_deleted_text`; the cell editor in `input_bg` framed in `input_focus_border`; the count in `git_modified_text`; Submit a text button framed in `border_focused`; the footer's buttons `GRID_FOOTER_BUTTON` | existing tokens and metrics |
+| `GRID_PREVIEW_LINES` | 6 lines of the statements' preview before it scrolls; the notes under the grid 3 wrapped lines at most | estimate |
+| The grid's chords (step 7) | Enter and F2 edit, `secondary-alt-n` NULL, `secondary-alt-d` default, `alt-insert` add a row, `secondary-delete` and `secondary-backspace` delete rows, `secondary-alt-z` revert, `secondary-enter` submit | estimate (behaviour seen in DataGrip; the chords are WEEP's choice) |
+| Model (`weep-db::grid`) | `PAGE_ROWS` 500 (the roadmap's), `CELL_MAX_CHARS` 200, `BYTES_SHOWN` 16, a column 4 to 40 chars by content and 2 to 400 by a drag, `DETAIL_MAX_CHARS` 4000 | estimate |
+| CSV reader | the delimiter and header from the first 50 records within 64 KB; read in 64 KB chunks | estimate |
+| The table button on a CSV file | the Markdown layout button's place and box (`md_layout_*`) | existing metrics |
+| Query Output | the Breakpoints header's row for its strip, chips in the file tree's wash and radius, the Run tool's text for the log | existing metrics |
+| `TIME_COLUMNS`, `LONG_LINE`, `TITLE_CHARS` | 14 mono chars for a log entry's time (a char taken as 0.6 of the font size), 60 chars from which a line gets a tooltip, 24 chars of a result tab's title | estimate |
+| Marks in a SQL file | the running statement as an Info problem, an error's place as an Error problem one char wide | estimate |
+| SQL in the editor | the names "SQL", "CSV", "TSV", `.ddl`, which key each construct takes, the outline's kinds, `complete-statement`'s form | not probed against Fleet |
+| SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
+| SQL inspections (step 8) | `INSPECT_DELAY` 500 ms after the last edit; unknown table, unknown column and ambiguous column as Error problems, UPDATE or DELETE without WHERE as Weak | estimate |
+| Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |

@@ -75,6 +75,13 @@ bundle!(
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",
     "icons/weep/stacks.svg",
+    // The databases pack: the Database tool's marks (`database_tool.rs`).
+    "icons/weep/database.svg",
+    "icons/weep/table.svg",
+    "icons/weep/column.svg",
+    "icons/weep/key.svg",
+    // The data grid's last-page button (`data_grid.rs`).
+    "icons/weep/last-page.svg",
     // M9: the gutter's marks (`editor/annotate.rs`).
     "icons/weep/mark-implemented.svg",
     "icons/weep/mark-implementing.svg",
@@ -115,6 +122,7 @@ bundle!(
     "icons/expui/general/splitHorizontally.svg",
     "icons/weep/preview-only.svg",
     "icons/expui/general/copy.svg",
+    "icons/expui/general/export.svg", // the data grid's Export to CSV
     "icons/expui/general/edit.svg",
     "icons/expui/general/delete.svg",
     "icons/expui/general/filter.svg",

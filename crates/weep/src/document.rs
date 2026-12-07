@@ -987,6 +987,11 @@ impl Document {
         self.merge_diagnostics();
     }
 
+    /// Whether `source` has problems published for this file.
+    pub fn has_diagnostics_from(&self, source: &str) -> bool {
+        self.diagnostic_sources.iter().any(|s| s.0 == source)
+    }
+
     /// M11: the server `source` left; the other servers' problems stay
     /// (`false` when it was the last that had published).
     pub fn drop_diagnostics_from(&mut self, source: &'static str, cx: &mut Context<Self>) -> bool {

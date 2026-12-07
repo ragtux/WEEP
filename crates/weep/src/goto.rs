@@ -291,6 +291,10 @@ pub struct GotoSources {
     pub overrides: Overrides,
     pub exclude: Vec<String>,
     pub search_big_files: bool,
+    /// The actions left out of the Actions list, by the start of their ids:
+    /// those of a tool the workspace has nothing for yet (rule 4 of
+    /// admission; `weep/database/` before a database file is here).
+    pub hidden_actions: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -865,6 +869,10 @@ impl GotoPanel {
         ACTION_IDS
             .iter()
             .filter(|id| !is_plain_key(id))
+            .filter(|id| {
+                let hidden = &self.sources.hidden_actions;
+                !hidden.iter().any(|start| id.starts_with(start))
+            })
             .filter_map(|id| {
                 let title = action_title(id);
                 let m = fuzzy_match(query, &title)?;

@@ -364,6 +364,46 @@ mod tests {
         assert_eq!(id("src/app.mts"), Some("typescript"));
         assert_eq!(id("lib/index.cjs"), Some("javascript"));
         assert_eq!(id("lib/view.jsx"), Some("javascriptreact"));
+        assert_eq!(id("db/schema.sql"), Some("sql"));
+        assert_eq!(id("MIGRATE.SQL"), Some("sql"));
+        assert_eq!(id("schema.ddl"), Some("sql"));
+        assert_eq!(id("out/rows.csv"), Some("csv"));
+        assert_eq!(id("rows.tsv"), Some("tsv"));
+        // A database file is no text.
+        assert_eq!(id("app.sqlite"), None);
+        assert_eq!(id("app.db"), None);
+    }
+
+    /// The databases pack's language: comment marks for the toggle, the
+    /// grammar, and nothing above rung 0.
+    #[test]
+    fn sql_has_its_grammar_and_comments_and_no_tools() {
+        let sql = language("sql").unwrap();
+        assert_eq!(sql.name, "SQL");
+        assert_eq!(sql.grammar, Some("sql"));
+        assert_eq!(sql.line_comment, Some("-- "));
+        assert_eq!(sql.block_comment, Some(("/*", "*/")));
+        assert!(sql.auto_pairs);
+        assert_eq!(sql.servers().count(), 0);
+        assert_eq!(
+            (sql.toolchain, sql.adapter, sql.test_runner, sql.build_tool),
+            (None, None, None, None)
+        );
+        assert!(sql.manifests.is_empty() && sql.run_types.is_empty());
+        // CSV and TSV are known, with no grammar and no comment marks.
+        for id in ["csv", "tsv"] {
+            let row = language(id).unwrap();
+            assert_eq!(row.grammar, None, "{id}");
+            assert_eq!((row.line_comment, row.block_comment), (None, None), "{id}");
+            assert_eq!(row.servers().count(), 0, "{id}");
+        }
+        assert_eq!(
+            present(["q/report.sql", "out.csv"])
+                .iter()
+                .map(|l| l.id)
+                .collect::<Vec<_>>(),
+            ["sql", "csv"]
+        );
     }
 
     #[test]

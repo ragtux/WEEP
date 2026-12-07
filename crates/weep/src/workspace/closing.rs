@@ -451,6 +451,17 @@ impl Workspace {
     /// of an event (on X11 it would panic), so the question comes after it.
     pub(super) fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
         match close_request(self.has_unsaved(cx), self.asking) {
+            // The databases pack: a transaction is open, and closing rolls
+            // it back (`workspace/console.rs` asks).
+            // The same for a result grid's pending changes
+            // (`workspace/grid_edits.rs`).
+            CloseRequest::Close if self.transactions_hold(cx) || self.grid_edits_hold(cx) => {
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update(cx, |this, cx| this.request_close(cx));
+                })
+                .detach();
+                false
+            }
             CloseRequest::Close => true,
             CloseRequest::Nothing => false,
             CloseRequest::Ask => {
@@ -465,6 +476,14 @@ impl Workspace {
 
     /// Closes this window, asking first about its unsaved documents.
     fn request_close(&mut self, cx: &mut Context<Self>) {
+        // An open transaction is asked about first (in the place of any
+        // dialog that is up, as the unsaved question takes it); a yes comes
+        // back here.
+        if self.ask_about_transactions(cx, |this, cx| this.request_close(cx))
+            || self.ask_about_grid_edits(cx, |this, cx| this.request_close(cx))
+        {
+            return;
+        }
         match close_request(self.has_unsaved(cx), self.asking) {
             CloseRequest::Close => self.close_now(cx),
             CloseRequest::Ask => self.ask_close(cx),
@@ -912,6 +931,25 @@ fn window_closed(cx: &mut App, id: WindowId) {
 /// `warn.before.quitting` may ask.
 pub fn quit(from: Option<WindowId>, cx: &mut App) {
     let open = open_windows(cx);
+    // The databases pack: a window with a transaction open asks first
+    // (quitting rolls it back); its yes asks to quit again.
+    let holds = |(_, w): &&(AnyWindowHandle, Entity<Workspace>)| w.read(cx).transactions_hold(cx);
+    if let Some((window, workspace)) = open.iter().find(holds) {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        workspace.update(cx, |this, cx| {
+            this.ask_about_transactions(cx, |this, cx| this.request_quit(cx));
+        });
+        return;
+    }
+    // The same for a result grid's pending changes (`workspace/grid_edits.rs`).
+    let edits = |(_, w): &&(AnyWindowHandle, Entity<Workspace>)| w.read(cx).grid_edits_hold(cx);
+    if let Some((window, workspace)) = open.iter().find(edits) {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        workspace.update(cx, |this, cx| {
+            this.ask_about_grid_edits(cx, |this, cx| this.request_quit(cx));
+        });
+        return;
+    }
     let ids: Vec<WindowId> = open.iter().map(|(w, _)| w.window_id()).collect();
     let asked = cx.global::<OpenWindows>().quit.as_ref().map(|(w, _)| *w);
     let active = cx.active_window().map(|w| w.window_id());

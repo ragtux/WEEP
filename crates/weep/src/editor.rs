@@ -255,6 +255,20 @@ fn gutter_digits(line_count: usize, numbers: bool) -> usize {
 }
 
 /// `v` on a whole multiple of `pitch` (a row or a column).
+/// The run icons of a SQL text attached to a connection: the line each
+/// statement starts on with its index in `weep_db::script::split`, the
+/// first of a line's statements alone.
+fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    for (ix, statement) in weep_db::script::split(text, driver).iter().enumerate() {
+        let empty = statement.text(text).trim().is_empty();
+        if !empty && rows.last().is_none_or(|(row, _)| *row != statement.line) {
+            rows.push((statement.line, ix));
+        }
+    }
+    rows
+}
+
 fn snap_to(v: f32, pitch: f32) -> f32 {
     if pitch <= 0. {
         return v;
@@ -1089,6 +1103,10 @@ pub struct EditorView {
     /// M6: the rows of `.fleet/run.json`'s configurations (row, index) for
     /// the gutter's run icons, per buffer version.
     run_rows: Option<(u64, Vec<(usize, usize)>)>,
+    /// A SQL file attached to a connection of this driver: a run icon per
+    /// statement (`workspace/console.rs`), the index the statement's in
+    /// `weep_db::script::split`.
+    sql_driver: Option<weep_db::Driver>,
     /// The problems widget is open; the problem whose card is expanded.
     pub problems_open: bool,
     problem_expanded: Option<usize>,
@@ -1257,6 +1275,7 @@ impl EditorView {
             read_only: false,
             read_only_hint: None,
             run_rows: None,
+            sql_driver: None,
             problems_open: false,
             problem_expanded: None,
             problem_hovered: None,
@@ -1291,6 +1310,16 @@ impl EditorView {
 
     // ---- M6: run icons and problems ---------------------------------------------
 
+    /// A SQL file's connection driver (the databases pack): with one, the
+    /// gutter has a run icon per statement; `None` takes them away.
+    pub fn set_sql_driver(&mut self, driver: Option<weep_db::Driver>, cx: &mut Context<Self>) {
+        if self.sql_driver != driver {
+            self.sql_driver = driver;
+            self.run_rows = None;
+            cx.notify();
+        }
+    }
+
     /// The rows of the gutter's run icons with their index: those of
     /// `.fleet/run.json`'s configurations, or of a source file's runnables
     /// (M7; none in a bare view, a preview).
@@ -1302,6 +1331,17 @@ impl EditorView {
                     .and_then(|d| d.file_name())
                     .is_some_and(|n| n == ".fleet")
         });
+        if let (Some(driver), false, false) = (&self.sql_driver, is_run_file, self.bare) {
+            let version = doc.buffer.version();
+            if let Some((v, rows)) = &self.run_rows {
+                if *v == version {
+                    return rows.clone();
+                }
+            }
+            let rows = statement_rows(&doc.buffer.text(), driver);
+            self.run_rows = Some((version, rows.clone()));
+            return rows;
+        }
         if !is_run_file {
             return if self.bare {
                 Vec::new()
@@ -8084,6 +8124,21 @@ fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sql_statement_has_a_run_icon_on_its_first_line() {
+        let text =
+            "-- report\nselect 1;\n\nselect *\nfrom t; select 2;\n  \ninsert into t values (1)";
+        let rows = statement_rows(text, &weep_db::Driver::Sqlite);
+        // Each statement's first line, one starting where the last ends
+        // included.
+        assert_eq!(rows, [(1, 0), (3, 1), (4, 2), (6, 3)]);
+        // Two starting on one line give one icon, the first's.
+        let text = "select 1; select 2;\nselect 3";
+        let rows = statement_rows(text, &weep_db::Driver::Sqlite);
+        assert_eq!(rows, [(0, 0), (1, 2)]);
+        assert!(statement_rows("  \n-- nothing\n", &weep_db::Driver::Sqlite).is_empty());
+    }
 
     #[test]
     fn markdown_wraps_whatever_the_setting_says() {

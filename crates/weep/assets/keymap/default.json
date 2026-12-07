@@ -384,6 +384,11 @@
       "action": "editor/insert-new-line-below"
     },
     {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "weep/database/run"
+    },
+    {
       "mac": "alt-cmd-numpadenter",
       "key": "ctrl-alt-return",
       "action": "editor/insert-new-line-above"

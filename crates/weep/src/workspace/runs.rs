@@ -589,6 +589,10 @@ impl Workspace {
         alt: bool,
         cx: &mut Context<Self>,
     ) {
+        // A SQL file's statement (`workspace/console.rs`).
+        if self.run_statement_icon(editor, ix, cx) {
+            return;
+        }
         let source = editor.read(cx).document.read(cx).run_icon(ix).cloned();
         let (target, name, debug) = match source {
             Some(g) => {

@@ -13,12 +13,27 @@
 //!   the thread it lives on. [`value`] is what a statement gives back.
 //! - [`catalog`]: what a database holds, read from its own catalog through
 //!   a session, and [`cache`], the file that keeps it between runs.
+//! - [`script`]: a `.sql` text as statements, the one at the caret and what
+//!   kind each is; [`log`], the console's output log.
+//! - [`edit`]: editing a result's rows: whether it can be, the changes
+//!   pending, the statements they become and their submit.
+//! - [`complete`]: completion at a caret from the catalog: what the caret
+//!   is in, the tables in scope with their aliases, the items.
+//! - [`inspect`]: the first inspections, only what the scope and the
+//!   catalog are sure of.
 
 pub mod cache;
 pub mod catalog;
+pub mod complete;
 pub mod connections;
+pub mod csv;
 mod duck;
+pub mod edit;
+pub mod grid;
+pub mod inspect;
+pub mod log;
 mod pg;
+pub mod script;
 pub mod secrets;
 pub mod session;
 mod sqlite;
@@ -32,5 +47,7 @@ pub use connections::{
     ServerInfo, ServerTarget, SharedFile, Ssh, Ssl, SslMode, SwitchSchema, Target, Transactions,
 };
 pub use secrets::{Keep, Keyring, Memory, SavePassword, Step};
-pub use session::{Canceller, Closed, Credentials, Event, Open, Session, Worker};
-pub use value::{Column, Error, ErrorKind, Origin, Outcome, ResultSet, Value};
+pub use session::{
+    Canceller, Closed, Credentials, Ended, Event, Open, Session, TransactionState, Worker,
+};
+pub use value::{Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value};

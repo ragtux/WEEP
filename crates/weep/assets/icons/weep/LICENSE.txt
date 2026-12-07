@@ -9,7 +9,8 @@ painted in two colours), and the M9 tools' marks (the tests' check, the call
 hierarchy's tree, cargo's crate, the coverage stripe, the memory chip, the
 disassembly's rows, the parallel stacks' boxes) and gutter marks (an arrow down from a ring, an
 arrow up from one, a loop), and M10's outlined sliders and folder of the Search
-tool and the Notifications popup's crossed bell. Drawn on the same 16-unit grid with 1 px strokes as the
+tool and the Notifications popup's crossed bell, and the Database tool's marks (a
+database's cylinder, a table, a column, a key), and the data grid's last-page chevron with its bar). Drawn on the same 16-unit grid with 1 px strokes as the
 expui set beside them, so the two mix in one toolbar.
 
 Not WEEP's own: `weep.ico`, `weep.icns` and `weep.png`, the application icons, are

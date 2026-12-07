@@ -44,7 +44,7 @@ impl std::fmt::Debug for SyntaxTree {
     }
 }
 
-fn grammar(language: Language) -> tree_sitter::Language {
+pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
     match language {
         Language::Rust => tree_sitter_rust::LANGUAGE.into(),
         Language::Json => tree_sitter_json::LANGUAGE.into(),
@@ -53,6 +53,7 @@ fn grammar(language: Language) -> tree_sitter::Language {
         Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        Language::Sql => tree_sitter_sequel::LANGUAGE.into(),
     }
 }
 
@@ -270,6 +271,18 @@ impl SyntaxTree {
         folds.dedup_by(|a, b| {
             (a.start_row, a.end_row, &a.inner) == (b.start_row, b.end_row, &b.inner)
         });
+        if language == Language::Sql {
+            // A statement whose rows are a bracket's (`CREATE TABLE t (`
+            // to `);`) folds once, at the bracket: of two folds on the
+            // same rows the narrower stays.
+            folds.dedup_by(|a, b| {
+                let same = (a.start_row, a.end_row) == (b.start_row, b.end_row);
+                if same && a.inner.len() < b.inner.len() {
+                    std::mem::swap(a, b);
+                }
+                same
+            });
+        }
         folds
     }
 
@@ -312,10 +325,11 @@ impl SyntaxTree {
     }
 
     /// Syntax error ranges: `ERROR` nodes and the zero-width `MISSING` tokens
-    /// the parser inserted to recover.
+    /// the parser inserted to recover. None for a grammar whose errors are
+    /// not problems ([`Language::reports_syntax_errors`]).
     pub fn errors(&self) -> Vec<Range<usize>> {
         let root = self.tree.root_node();
-        if !root.has_error() {
+        if !root.has_error() || !self.language.reports_syntax_errors() {
             return Vec::new();
         }
         let mut errors = Vec::new();
@@ -331,10 +345,11 @@ impl SyntaxTree {
 
     /// The syntax errors with a message each (M6): an `ERROR` node is a
     /// "Syntax error", a zero-width `MISSING` token names what the parser
-    /// inserted. Byte ranges, in document order.
+    /// inserted. Byte ranges, in document order. None for a grammar whose
+    /// errors are not problems ([`Language::reports_syntax_errors`]).
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let root = self.tree.root_node();
-        if !root.has_error() {
+        if !root.has_error() || !self.language.reports_syntax_errors() {
             return Vec::new();
         }
         let mut problems = Vec::new();
@@ -396,19 +411,7 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
     match (language, node.kind()) {
         (Language::Rust, "block_comment")
         | (Language::JavaScript | Language::TypeScript | Language::Tsx, "comment") => {
-            let range = byte_range(node);
-            let body = text.get(range.clone())?;
-            if !body.starts_with("/*") || !body.ends_with("*/") || body.len() < 4 {
-                return None;
-            }
-            let start_row = node.start_position().row;
-            let end_row = node.end_position().row;
-            (end_row > start_row).then(|| Fold {
-                start_row,
-                end_row,
-                inner: range.start + 2..range.end - 2,
-                ends: range.clone(),
-            })
+            block_comment_fold(node, text)
         }
         (Language::Markdown, "section") => {
             let heading = node.named_child(0)?;
@@ -418,8 +421,47 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             line_region_fold(node, text)
         }
         (Language::Toml, "table" | "table_array_element") => line_region_fold(node, text),
+        // A `/* */` comment; a statement over several lines, from the end
+        // of its first; a body between dollar quotes (`AS $$ … $$`).
+        (Language::Sql, "marginalia") => block_comment_fold(node, text),
+        (Language::Sql, "statement") if node.parent().is_some_and(|p| p.kind() == "program") => {
+            line_region_fold(node, text)
+        }
+        (Language::Sql, "function_body" | "procedure_body") => {
+            let mut cursor = node.walk();
+            let quotes: Vec<Node> = node
+                .children(&mut cursor)
+                .filter(|c| c.kind() == "dollar_quote")
+                .collect();
+            let (open, close) = (quotes.first()?, quotes.last()?);
+            let start_row = open.start_position().row;
+            let end_row = close.start_position().row;
+            (open.id() != close.id() && end_row > start_row).then(|| Fold {
+                start_row,
+                end_row,
+                inner: open.end_byte()..close.start_byte(),
+                ends: open.start_byte()..close.start_byte(),
+            })
+        }
         _ => None,
     }
+}
+
+/// A `/* */` comment over several rows, folded between its marks.
+fn block_comment_fold(node: Node<'_>, text: &str) -> Option<Fold> {
+    let range = byte_range(node);
+    let body = text.get(range.clone())?;
+    if !body.starts_with("/*") || !body.ends_with("*/") || body.len() < 4 {
+        return None;
+    }
+    let start_row = node.start_position().row;
+    let end_row = node.end_position().row;
+    (end_row > start_row).then(|| Fold {
+        start_row,
+        end_row,
+        inner: range.start + 2..range.end - 2,
+        ends: range.clone(),
+    })
 }
 
 /// A fold from the end of the node's first line to the end of its last
@@ -497,6 +539,7 @@ mod tests {
         parse(Language::Json, JSON);
         parse(Language::Markdown, MARKDOWN);
         parse(Language::Toml, TOML);
+        parse(Language::Sql, SQL);
     }
 
     #[test]
@@ -621,6 +664,61 @@ mod tests {
                 (3, 4, at(TOML, "[b]") + 3..TOML.trim_end().len()),
             ]
         );
+    }
+
+    const SQL: &str = "/* a\n   b */\nCREATE TABLE users (\n  id integer,\n  name text\n);\nSELECT id\n  FROM users\n  WHERE id = (1);\nCREATE FUNCTION f()\n  RETURNS int\n  AS $$\n  SELECT 1;\n$$ LANGUAGE sql;\n";
+
+    #[test]
+    fn sql_folds_comments_statements_lists_and_bodies() {
+        let tree = parse(Language::Sql, SQL);
+        assert!(!tree.tree().root_node().has_error());
+        let folds = tree.folds(SQL);
+        let line_end = |needle: &str| at(SQL, needle) + SQL[at(SQL, needle)..].find('\n').unwrap();
+        assert_eq!(
+            rows(&folds),
+            vec![
+                // The comment, between its marks.
+                (0, 1, 2..at(SQL, "*/")),
+                // The table's columns: the statement's rows are the
+                // bracket's, so it folds once.
+                (2, 5, at(SQL, "(\n  id") + 1..at(SQL, ");")),
+                // A statement over several rows, from its first's end to
+                // before its `;`.
+                (6, 8, line_end("SELECT id")..at(SQL, "(1);") + 3),
+                (9, 13, line_end("CREATE FUNCTION")..SQL.trim_end().len() - 1),
+                // The body between the dollar quotes.
+                (11, 13, at(SQL, "$$\n") + 2..at(SQL, "$$ LANGUAGE")),
+            ]
+        );
+        // The function's head is the sticky line over its body.
+        assert_eq!(enclosing_heads(&folds, 12), vec![9, 11]);
+    }
+
+    #[test]
+    fn sql_brackets_match_and_selections_grow() {
+        let tree = parse(Language::Sql, SQL);
+        let open = at(SQL, "(1)");
+        assert_eq!(tree.matching_bracket(open), Some((open, open + 2)));
+        let columns = at(SQL, "(\n  id");
+        assert_eq!(
+            tree.matching_bracket(at(SQL, ");")),
+            Some((columns, at(SQL, ");")))
+        );
+        // From a column's name out to its definition, the list, the
+        // statement.
+        let id = at(SQL, "id integer");
+        let mut range = tree.expand(id..id).unwrap();
+        assert_eq!(range, span(SQL, "id"));
+        range = tree.expand(range).unwrap();
+        assert_eq!(range, span(SQL, "id integer"));
+        range = tree.expand(range).unwrap();
+        assert_eq!(range, columns..at(SQL, ");") + 1);
+        let table = at(SQL, "CREATE TABLE");
+        while range.start > table {
+            range = tree.expand(range).unwrap();
+        }
+        assert_eq!(range.start, table);
+        assert!(SQL[range].starts_with("CREATE TABLE users"));
     }
 
     #[test]

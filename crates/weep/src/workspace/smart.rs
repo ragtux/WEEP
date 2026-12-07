@@ -1343,6 +1343,10 @@ impl Workspace {
         if self.manifest_editor_created(editor, cx) {
             return;
         }
+        // The databases pack: a SQL file's view completes from the catalog.
+        if self.sql_editor_created(editor, cx) {
+            return;
+        }
         // The servers of the file's language, also before it is opened in
         // them: of several, the first that completes gives the triggers.
         let servers = match editor.read(cx).path(cx) {
@@ -1950,6 +1954,9 @@ impl Workspace {
             // (`workspace/manifest.rs`), no server's.
             EditorEvent::Completion { explicit }
                 if self.manifest_completion(editor, *explicit, cx) => {}
+            // The databases pack: a SQL file's completion is the catalog's
+            // (`workspace/sql_complete.rs`), no server's.
+            EditorEvent::Completion { explicit } if self.sql_completion(editor, *explicit, cx) => {}
             // M9: a manifest's view has no server; its accepted and
             // resolved completions and its problems' fixes are answered by
             // the crates lane's own subscription (`manifest_editor_event`),
@@ -1960,6 +1967,15 @@ impl Workspace {
             | EditorEvent::ApplyProblemFix { .. }
             | EditorEvent::QuickFixPreview { .. }
                 if self.manifest_owns(editor) => {}
+            EditorEvent::Accepted { .. }
+            | EditorEvent::ResolveCompletion(_)
+            | EditorEvent::ProblemFixes(_)
+            | EditorEvent::ApplyProblemFix { .. }
+            | EditorEvent::QuickFixPreview { .. }
+                if self.sql_owns(editor, cx) =>
+            {
+                self.sql_editor_event(editor, event, cx)
+            }
             EditorEvent::Completion { explicit } => self.request_completion(editor, *explicit, cx),
             EditorEvent::SignatureHelp => self.request_signature(editor, cx),
             // M8: while a debug session is stopped, the pointer's hover is the
@@ -2033,6 +2049,16 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
+        // The databases pack: Ctrl+Space in a SQL file (`workspace/sql_complete.rs`).
+        if self.sql_completion(editor, explicit, cx) {
+            return;
+        }
+        // M9: the same key in a manifest asks the crates lane, which has no
+        // server (`workspace/manifest.rs`).
+        if self.manifest_owns(editor) {
+            self.manifest_complete(editor, explicit, cx);
+            return;
+        }
         let Some(located) = self.locate(editor, None, method::<CompletionRequest>(), cx) else {
             // M10: no server: the file's snippets alone (`editor/snippet.rs`).
             editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));

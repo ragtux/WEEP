@@ -97,6 +97,36 @@ pub static LANGUAGES: &[Language] = &[
         block_comment: Some(("<!--", "-->")),
         ..TEXT
     },
+    // The databases pack's language (`docs/roadmap.md`): a script's
+    // highlighting, folds and outline, for `.sql` files and the database
+    // console. One grammar for every dialect; the console's connection,
+    // not the file, says which database runs it. `.ddl` is a schema
+    // script. No server, toolchain or adapter yet.
+    Language {
+        id: "sql",
+        name: "SQL",
+        extensions: &["sql", "ddl"],
+        grammar: Some("sql"),
+        line_comment: Some("-- "),
+        block_comment: Some(("/*", "*/")),
+        ..TEXT
+    },
+    // Tables as text: known by language so a result exported from the
+    // database tools, or a file a query reads (DuckDB's `FROM 'x.csv'`), is
+    // told from plain text. No grammar: the editor treats them as plain
+    // text.
+    Language {
+        id: "csv",
+        name: "CSV",
+        extensions: &["csv"],
+        ..TEXT
+    },
+    Language {
+        id: "tsv",
+        name: "TSV",
+        extensions: &["tsv"],
+        ..TEXT
+    },
 ];
 
 /// What the four web languages share: the comment marks, a type server

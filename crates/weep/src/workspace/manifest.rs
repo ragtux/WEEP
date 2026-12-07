@@ -499,7 +499,7 @@ impl Workspace {
 
     /// Completion at the caret of a manifest's view: the items for what the
     /// caret is in, with what they need looked up in the background.
-    fn manifest_complete(
+    pub(super) fn manifest_complete(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,

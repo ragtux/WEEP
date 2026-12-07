@@ -81,6 +81,9 @@ impl Workspace {
             // M10: the Snapshots and Gallery tools.
             Tool::Snapshots => self.history.snapshots.read(cx).focus_handle(cx),
             Tool::Gallery => self.history.gallery.read(cx).focus_handle(cx),
+            // The databases pack: the Database tool's tree.
+            Tool::Database => self.databases.tool.read(cx).focus_handle(cx),
+            Tool::QueryOutput => self.console.output.read(cx).focus_handle(cx),
             // An editor tab dropped on a panel: what it shows.
             Tool::Docked => self.docked_tab(tab.instance)?.focus_handle(cx),
             // M9's tools take the keys themselves too; the rest have no view.

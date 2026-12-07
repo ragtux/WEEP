@@ -48,6 +48,10 @@ pub enum PromptKind {
     /// (`open_path.rs`); a relative path starts at `base`. Fleet opens its
     /// own file dialog, WEEP has none.
     OpenPath { base: PathBuf },
+    /// `weep/grid/export-csv`: the file a data grid's CSV text is written
+    /// to (`workspace/tables.rs`, which holds the text); a relative path
+    /// starts at `base`. The prompt stays open over a file that exists.
+    ExportPath { base: PathBuf },
 }
 
 /// Fleet's branch prompt (branch-04, branch-09), in the prompt's own box
@@ -76,6 +80,7 @@ impl PromptKind {
             PromptKind::NewBranch { .. } => "Create branch and checkout",
             PromptKind::ToolchainFolder { .. } => "Add Toolchain",
             PromptKind::OpenPath { .. } => "Open",
+            PromptKind::ExportPath { .. } => "Export to CSV",
         }
     }
 
@@ -87,6 +92,7 @@ impl PromptKind {
             PromptKind::NewBranch { .. } => "Enter branch name",
             PromptKind::ToolchainFolder { .. } => "The toolchain's folder",
             PromptKind::OpenPath { .. } => "Path to a folder or a file",
+            PromptKind::ExportPath { .. } => "File name or path",
             _ => "",
         }
     }
@@ -100,6 +106,7 @@ impl PromptKind {
                 | PromptKind::NewBranch { .. }
                 | PromptKind::ToolchainFolder { .. }
                 | PromptKind::OpenPath { .. }
+                | PromptKind::ExportPath { .. }
         )
     }
 }

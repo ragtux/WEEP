@@ -1,6 +1,7 @@
 //! The symbols a file declares, for `goto/symbol` and `show-file-symbols`:
 //! read off the tree-sitter tree without a language server. Rust items,
-//! JSON keys, TOML tables and keys, Markdown headings. Fleet's own list
+//! JSON keys, TOML tables and keys, Markdown headings, the objects a SQL
+//! script creates (`crate::sql`). Fleet's own list
 //! comes from its backend; which rows it shows for these four languages
 //! without Smart Mode is not observable, so this is the stated set. Fleet's
 //! Symbols in File list shows each item's signature (`new(id: u32, name:
@@ -518,6 +519,7 @@ impl SyntaxTree {
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 walk_script(root, text, 0, None, &mut out)
             }
+            Language::Sql => crate::sql::walk(root, text, true, &mut out),
         }
         out
     }
@@ -612,6 +614,88 @@ mod tests {
             .symbols(text);
         let main = symbols.iter().find(|s| s.name == "main").unwrap();
         assert_eq!(main.signature, "main(args: string[]): void");
+    }
+
+    #[test]
+    fn sql_objects_with_a_tables_columns() {
+        let text = "CREATE TABLE s.users (\n  id integer PRIMARY KEY,\n  name text\n);\n\
+                    CREATE OR REPLACE VIEW active AS SELECT * FROM s.users;\n\
+                    CREATE MATERIALIZED VIEW mv AS SELECT 1;\n\
+                    CREATE UNIQUE INDEX IF NOT EXISTS users_name ON s.users (name);\n\
+                    CREATE FUNCTION add(a integer, b integer) RETURNS integer AS $$ SELECT a + b; $$ LANGUAGE sql;\n\
+                    CREATE TRIGGER stamp BEFORE UPDATE ON s.users FOR EACH ROW EXECUTE FUNCTION f();\n\
+                    CREATE TYPE mood AS ENUM ('sad', 'ok');\n\
+                    CREATE SCHEMA app;\n\
+                    CREATE SEQUENCE ids START 1;\n\
+                    SELECT 1;\n";
+        let got = names(Language::Sql, text);
+        let want = [
+            ("s.users", SymbolKind::Struct, 0),
+            ("id", SymbolKind::Field, 1),
+            ("name", SymbolKind::Field, 1),
+            ("active", SymbolKind::Type, 0),
+            ("mv", SymbolKind::Type, 0),
+            ("users_name", SymbolKind::Key, 0),
+            ("add", SymbolKind::Function, 0),
+            ("stamp", SymbolKind::Function, 0),
+            ("mood", SymbolKind::Type, 0),
+            ("app", SymbolKind::Module, 0),
+            ("ids", SymbolKind::Constant, 0),
+        ];
+        let want: Vec<_> = want
+            .iter()
+            .map(|(n, k, d)| (n.to_string(), *k, *d))
+            .collect();
+        assert_eq!(got, want);
+        let symbols = SyntaxTree::parse(Language::Sql, text)
+            .unwrap()
+            .symbols(text);
+        assert_eq!(&text[symbols[0].range.clone()], "s.users");
+        assert_eq!(symbols[1].signature, "id integer");
+        assert_eq!(symbols[1].container.as_deref(), Some("s.users"));
+        assert_eq!(symbols[6].signature, "add(a integer, b integer)");
+        let rows: Vec<usize> = symbols.iter().map(|s| s.row).collect();
+        assert_eq!(rows, [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    /// The dialects' statements the grammar fails on neither hide their
+    /// own name nor the objects after them.
+    #[test]
+    fn sql_objects_survive_the_grammars_errors() {
+        let text = "PRAGMA foreign_keys = ON;\n\
+                    CREATE TABLE users (id integer);\n\
+                    COPY users TO 'out.parquet' (FORMAT parquet);\n\
+                    CREATE VIEW recent AS SELECT 1;\n\
+                    FROM users;\n\
+                    CREATE TRIGGER t_upd AFTER UPDATE ON users\nBEGIN\n  UPDATE log SET n = n + 1 WHERE id = NEW.id;\nEND;\n\
+                    CREATE VIRTUAL TABLE docs USING fts5(body);\n\
+                    CREATE TEMP TABLE scratch (a);\n\
+                    CREATE OR REPLACE FUNCTION touch() RETURNS trigger AS $body$\nBEGIN\n  NEW.at := now();\n  RETURN NEW;\nEND;\n$body$ LANGUAGE plpgsql;\n\
+                    CREATE INDEX users_id ON users (id);\n";
+        let tree = SyntaxTree::parse(Language::Sql, text).unwrap();
+        assert!(tree.tree().root_node().has_error());
+        let symbols = tree.symbols(text);
+        let got: Vec<(&str, SymbolKind, usize)> = symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind, s.row))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("users", SymbolKind::Struct, 1),
+                ("id", SymbolKind::Field, 1),
+                ("recent", SymbolKind::Type, 3),
+                ("t_upd", SymbolKind::Function, 5),
+                ("docs", SymbolKind::Struct, 9),
+                ("scratch", SymbolKind::Struct, 10),
+                ("a", SymbolKind::Field, 10),
+                ("touch", SymbolKind::Function, 11),
+                ("users_id", SymbolKind::Key, 17),
+            ]
+        );
+        for s in &symbols {
+            assert_eq!(&text[s.range.clone()], s.name);
+        }
     }
 
     #[test]

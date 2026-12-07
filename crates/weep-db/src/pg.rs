@@ -3,6 +3,13 @@
 //! each comes from), then run in the simple protocol, whose values arrive in
 //! the server's own text form for every type and as a stream that can be
 //! left after a page.
+//!
+//! The socket is WEEP's own (`dial`), read through [`Sniff`], which keeps the
+//! transaction status every ReadyForQuery message carries: `I` idle, `T` in
+//! a transaction, `E` in a failed one. The session asks that, not the
+//! statements it ran. A result kept for its later pages is a cursor
+//! (`DECLARE ... SCROLL CURSOR WITH HOLD`), read a page at a time with
+//! `MOVE ABSOLUTE` and `FETCH`; the session decides the transaction round it.
 
 use crate::catalog::{
     self, action, chosen, flag, name, text, Catalog, Check, ForeignKey, Index, Key, Routine,
@@ -10,22 +17,265 @@ use crate::catalog::{
 };
 use crate::connections::{Auth, Isolation, Options, ServerInfo, ServerTarget, Target};
 use crate::session::{Canceller, Credentials};
-use crate::value::{only_reads, Column, Error, ErrorKind, Origin, Outcome, ResultSet, Value};
+use crate::value::{
+    only_reads, Column, Error, ErrorKind, Notice, Origin, Outcome, ResultSet, Value,
+};
 use futures::TryStreamExt;
 use std::collections::HashMap;
 use std::error::Error as _;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::runtime::{Builder, Runtime};
 use tokio_postgres::error::ErrorPosition;
-use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage};
+use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, NoTls, SimpleQueryMessage};
+
+/// A socket to the server, TCP or Unix.
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// How long a connect may take before it is given up.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Where the server listens, for the connect and for a cancel request
+/// (which goes over a socket of its own).
+#[derive(Clone, Debug)]
+struct Place {
+    host: String,
+    port: u16,
+}
+
+impl Place {
+    /// A Unix socket where the host is a folder, as libpq has it.
+    async fn dial(&self) -> std::io::Result<Box<dyn Io>> {
+        #[cfg(unix)]
+        if self.host.starts_with('/') {
+            let path = format!("{}/.s.PGSQL.{}", self.host, self.port);
+            return Ok(Box::new(tokio::net::UnixStream::connect(path).await?));
+        }
+        let stream = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
+        stream.set_nodelay(true)?;
+        Ok(Box::new(stream))
+    }
+
+    async fn dial_in_time(&self) -> Result<Box<dyn Io>, Error> {
+        let fail = |cause: String| Error {
+            message: format!(
+                "error connecting to server at {}:{}: {cause}",
+                self.host, self.port
+            ),
+            ..Error::default()
+        };
+        match tokio::time::timeout(CONNECT_TIMEOUT, self.dial()).await {
+            Ok(Ok(socket)) => Ok(socket),
+            Ok(Err(e)) => Err(fail(e.to_string())),
+            Err(_) => Err(fail("timed out".to_string())),
+        }
+    }
+
+    /// Asks the server to stop what the connection of `token` runs.
+    async fn cancel(&self, token: &CancelToken) {
+        if let Ok(socket) = self.dial_in_time().await {
+            let _ = token.cancel_query_raw(socket, NoTls).await;
+        }
+    }
+}
+
+/// The protocol's messages as frames (a type byte, a length that counts
+/// itself, the body), followed only far enough to see their types: the
+/// backend's ReadyForQuery (`Z`) with its status byte, the frontend's Query
+/// (`Q`) and Sync (`S`), each of which the server answers with one
+/// ReadyForQuery. The frontend's first message (the startup) has no type
+/// byte.
+#[derive(Debug, Default)]
+pub struct Frames {
+    header: [u8; 5],
+    have: usize,
+    left: usize,
+    ready: bool,
+    started: bool,
+    backend: bool,
+}
+
+/// What a stretch of bytes held.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// Messages a ReadyForQuery answers (frontend) or ReadyForQuerys
+    /// (backend).
+    pub cycles: u64,
+    /// The last ReadyForQuery's status byte.
+    pub status: Option<u8>,
+}
+
+impl Frames {
+    /// The frontend's side: its first message is the untyped startup.
+    pub fn frontend() -> Frames {
+        Frames::default()
+    }
+
+    /// The backend's side.
+    pub fn backend() -> Frames {
+        Frames {
+            started: true,
+            backend: true,
+            ..Frames::default()
+        }
+    }
+
+    /// Follows `bytes`.
+    pub fn feed(&mut self, bytes: &[u8]) -> Seen {
+        let mut seen = Seen::default();
+        let mut at = 0;
+        while at < bytes.len() {
+            if self.left == 0 {
+                // The startup message: a length and no type.
+                let size = if self.started { 5 } else { 4 };
+                self.header[5 - size + self.have] = bytes[at];
+                self.have += 1;
+                at += 1;
+                if self.have == size {
+                    let length = u32::from_be_bytes([
+                        self.header[1],
+                        self.header[2],
+                        self.header[3],
+                        self.header[4],
+                    ]);
+                    self.left = (length as usize).saturating_sub(4);
+                    let startup = !self.started;
+                    let tag = if self.started { self.header[0] } else { 0 };
+                    self.started = true;
+                    self.ready = tag == b'Z';
+                    let cycle = match self.backend {
+                        true => tag == b'Z',
+                        // The startup is answered by one too, after the
+                        // authentication.
+                        false => startup || matches!(tag, b'Q' | b'S'),
+                    };
+                    if cycle {
+                        seen.cycles += 1;
+                    }
+                    self.have = 0;
+                }
+            } else {
+                if self.ready {
+                    seen.status = Some(bytes[at]);
+                    self.ready = false;
+                }
+                let take = self.left.min(bytes.len() - at);
+                self.left -= take;
+                at += take;
+            }
+        }
+        seen
+    }
+}
+
+/// What the sniffed socket has seen, shared with the session.
+#[derive(Debug, Default)]
+struct Wire {
+    /// The last ReadyForQuery's status byte (`I` before the first).
+    status: AtomicU8,
+    /// Query and Sync messages sent.
+    asked: AtomicU64,
+    /// ReadyForQuery messages received.
+    answered: AtomicU64,
+}
+
+/// The socket, both ways through [`Frames`].
+struct Sniff {
+    inner: Box<dyn Io>,
+    read: Frames,
+    written: Frames,
+    wire: Arc<Wire>,
+}
+
+impl AsyncRead for Sniff {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &poll {
+            let seen = this.read.feed(&buf.filled()[before..]);
+            if let Some(status) = seen.status {
+                this.wire.status.store(status, Ordering::SeqCst);
+            }
+            this.wire.answered.fetch_add(seen.cycles, Ordering::SeqCst);
+        }
+        poll
+    }
+}
+
+impl AsyncWrite for Sniff {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let poll = Pin::new(&mut this.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(written)) = &poll {
+            let seen = this.written.feed(&buf[..*written]);
+            this.wire.asked.fetch_add(seen.cycles, Ordering::SeqCst);
+        }
+        poll
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// The transaction status of the last ReadyForQuery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    InTransaction,
+    Failed,
+}
+
+/// A cursor kept for a result's later pages: its name and the type each
+/// column's text is read as.
+pub struct Cursor {
+    pub name: String,
+    bases: Vec<String>,
+}
 
 pub struct Postgres {
     runtime: Runtime,
     client: Client,
+    place: Place,
+    wire: Arc<Wire>,
     /// A table's OID and a column's number to their names (`None`: not a
     /// table's own column), until a statement that may have changed them.
     origins: HashMap<(u32, i16), Option<Origin>>,
+    /// The server's notices since they were last taken, put here by the
+    /// connection's task.
+    notices: Arc<Mutex<Vec<Notice>>>,
+    /// Whether a read is cancelled once its page is full. Inside a
+    /// transaction the cancel would abort it, so the session turns this off
+    /// there unless a savepoint is round the statement.
+    pub cut_reads: bool,
+}
+
+fn notice(db: &tokio_postgres::error::DbError) -> Notice {
+    Notice {
+        severity: db.severity().to_string(),
+        message: db.message().to_string(),
+        code: Some(db.code().code().to_string()),
+        detail: db.detail().map(str::to_string),
+        hint: db.hint().map(str::to_string),
+    }
 }
 
 fn error(e: tokio_postgres::Error) -> Error {
@@ -260,16 +510,54 @@ impl Postgres {
         };
         let config = config(server, &user, password.as_deref())?;
         let runtime = runtime()?;
-        let (client, connection) = runtime.block_on(config.connect(NoTls)).map_err(error)?;
+        let place = Place {
+            host: server.host.clone(),
+            port: server.port,
+        };
+        let wire = Arc::new(Wire {
+            status: AtomicU8::new(b'I'),
+            ..Wire::default()
+        });
+        let (client, connection) = runtime.block_on(async {
+            let socket = place.dial_in_time().await?;
+            let socket = Sniff {
+                inner: socket,
+                read: Frames::backend(),
+                written: Frames::frontend(),
+                wire: wire.clone(),
+            };
+            config.connect_raw(socket, NoTls).await.map_err(error)
+        })?;
         // The connection's own task: it moves whenever a call below blocks
-        // on this runtime.
+        // on this runtime. A notice comes in order with the statement's
+        // messages, so it is kept before the statement's result is handed
+        // on.
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let kept = notices.clone();
+        let mut connection = connection;
         runtime.spawn(async move {
-            let _ = connection.await;
+            while let Some(message) =
+                futures::future::poll_fn(|cx| connection.poll_message(cx)).await
+            {
+                match message {
+                    Ok(AsyncMessage::Notice(db)) => {
+                        if let Ok(mut kept) = kept.lock() {
+                            kept.push(notice(&db));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
         });
         let mut session = Postgres {
             runtime,
             client,
+            place,
+            wire,
             origins: HashMap::new(),
+            notices,
+            cut_reads: true,
         };
         let mut setup = Vec::new();
         if options.read_only {
@@ -297,10 +585,18 @@ impl Postgres {
         Ok(session)
     }
 
-    fn batch(&mut self, sql: &str) -> Result<(), Error> {
+    pub fn batch(&mut self, sql: &str) -> Result<(), Error> {
         self.runtime
             .block_on(self.client.batch_execute(sql))
             .map_err(error)
+    }
+
+    /// The notices since the last call, in the order they came.
+    pub fn notices(&mut self) -> Vec<Notice> {
+        self.notices
+            .lock()
+            .map(|mut kept| std::mem::take(&mut *kept))
+            .unwrap_or_default()
     }
 
     pub fn info(&mut self) -> Result<ServerInfo, Error> {
@@ -332,14 +628,37 @@ impl Postgres {
     /// key, so the request gets a thread and a runtime of its own.
     pub fn canceller(&self) -> Canceller {
         let token = self.client.cancel_token();
+        let place = self.place.clone();
         Canceller(Arc::new(move || {
-            let token = token.clone();
+            let (token, place) = (token.clone(), place.clone());
             std::thread::spawn(move || {
                 if let Ok(runtime) = runtime() {
-                    let _ = runtime.block_on(token.cancel_query(NoTls));
+                    runtime.block_on(place.cancel(&token));
                 }
             });
         }))
+    }
+
+    /// The transaction status the server gave with its last answer. An
+    /// error reaches the caller before the server's ReadyForQuery behind
+    /// it may have been read, so this waits (a little) until every message
+    /// sent has had its answer.
+    pub fn status(&mut self) -> Status {
+        let wire = self.wire.clone();
+        let behind = || wire.asked.load(Ordering::SeqCst) > wire.answered.load(Ordering::SeqCst);
+        if behind() {
+            self.runtime.block_on(async {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while behind() && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            });
+        }
+        match self.wire.status.load(Ordering::SeqCst) {
+            b'T' => Status::InTransaction,
+            b'E' => Status::Failed,
+            _ => Status::Idle,
+        }
     }
 
     /// The names behind the table OIDs and column numbers not yet known.
@@ -680,12 +999,9 @@ impl Postgres {
         Ok(Catalog { schemas })
     }
 
-    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
-        let reads = only_reads(sql);
-        if !reads {
-            // It may rename or drop what the names were learnt from.
-            self.origins.clear();
-        }
+    /// A statement's columns, described by the server without running it,
+    /// with the tables they come from.
+    fn describe(&mut self, sql: &str) -> Result<Vec<Described>, Error> {
         let statement = self
             .runtime
             .block_on(self.client.prepare(sql))
@@ -702,8 +1018,114 @@ impl Postgres {
             .collect();
         drop(statement);
         self.learn_origins(&described);
+        Ok(described)
+    }
+
+    fn columns(&self, described: Vec<Described>) -> Vec<Column> {
+        described
+            .into_iter()
+            .map(|column| Column {
+                origin: column
+                    .source
+                    .and_then(|source| self.origins.get(&source).cloned().flatten()),
+                name: column.name,
+                type_name: column.shown,
+            })
+            .collect()
+    }
+
+    /// The rows of a simple query's answer, typed by `bases`, and the count
+    /// of its last command (`MOVE`'s rows passed).
+    fn fetch_rows(&mut self, sql: &str, bases: &[String]) -> Result<(Vec<Vec<Value>>, u64), Error> {
+        let messages = self
+            .runtime
+            .block_on(self.client.simple_query(sql))
+            .map_err(error)?;
+        let mut rows = Vec::new();
+        let mut count = 0;
+        for message in messages {
+            match message {
+                SimpleQueryMessage::Row(row) => rows.push(
+                    bases
+                        .iter()
+                        .enumerate()
+                        .map(|(index, base)| value(row.get(index), base))
+                        .collect(),
+                ),
+                SimpleQueryMessage::CommandComplete(n) => count = n,
+                _ => {}
+            }
+        }
+        Ok((rows, count))
+    }
+
+    /// Declares a cursor over a query and reads its first `limit` rows. The
+    /// cursor is `SCROLL`, so any page can be read again, and `WITH HOLD`,
+    /// so it outlives the transaction it was declared in once that commits
+    /// (the server then keeps the rest of the result itself). It needs a
+    /// transaction to be declared in; the session sees to that. An error's
+    /// place is in the statement, not in the `DECLARE` round it.
+    pub fn declare(
+        &mut self,
+        name: &str,
+        sql: &str,
+        limit: usize,
+    ) -> Result<(Cursor, Vec<Column>, Vec<Vec<Value>>), Error> {
+        let described = self.describe(sql)?;
+        let head = format!("DECLARE {name} SCROLL CURSOR WITH HOLD FOR ");
+        self.batch(&format!("{head}{sql}")).map_err(|mut e| {
+            let before = head.chars().count();
+            e.position = e.position.and_then(|at| at.checked_sub(before));
+            e
+        })?;
+        let cursor = Cursor {
+            name: name.to_string(),
+            bases: described.iter().map(|d| d.base.clone()).collect(),
+        };
+        let (rows, _) =
+            self.fetch_rows(&format!("FETCH FORWARD {limit} FROM {name}"), &cursor.bases)?;
+        Ok((cursor, self.columns(described), rows))
+    }
+
+    /// Rows `from..from + limit` of a cursor's result (from 0).
+    pub fn fetch(
+        &mut self,
+        cursor: &Cursor,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<Vec<Value>>, Error> {
+        let name = &cursor.name;
+        let sql = format!("MOVE ABSOLUTE {from} IN {name}; FETCH FORWARD {limit} FROM {name}");
+        Ok(self.fetch_rows(&sql, &cursor.bases)?.0)
+    }
+
+    /// The number of rows in a cursor's result, counted by the server.
+    pub fn count(&mut self, cursor: &Cursor) -> Result<u64, Error> {
+        let name = &cursor.name;
+        let sql = format!("MOVE ABSOLUTE 0 IN {name}; MOVE FORWARD ALL IN {name}");
+        Ok(self.fetch_rows(&sql, &[])?.1)
+    }
+
+    /// The cursors the server has open for this session, by name.
+    pub fn cursors(&mut self) -> Result<Vec<String>, Error> {
+        Ok(self
+            .rows("SELECT name FROM pg_catalog.pg_cursors")?
+            .into_iter()
+            .filter_map(|row| row.into_iter().next().flatten())
+            .collect())
+    }
+
+    pub fn run(&mut self, sql: &str, limit: usize) -> Result<Outcome, Error> {
+        let reads = only_reads(sql);
+        if !reads {
+            // It may rename or drop what the names were learnt from.
+            self.origins.clear();
+        }
+        let described = self.describe(sql)?;
 
         let client = &self.client;
+        let place = &self.place;
+        let cut_reads = reads && self.cut_reads;
         let (rows, more, changed) = self.runtime.block_on(async {
             let stream = client.simple_query_raw(sql).await.map_err(error)?;
             futures::pin_mut!(stream);
@@ -725,9 +1147,9 @@ impl Postgres {
                             // The page is full. A statement that only reads
                             // is stopped; any other runs to its end, its
                             // further rows dropped as they come.
-                            if reads {
+                            if cut_reads {
                                 cut = true;
-                                let _ = client.cancel_token().cancel_query(NoTls).await;
+                                place.cancel(&client.cancel_token()).await;
                             }
                         }
                     }
@@ -753,16 +1175,7 @@ impl Postgres {
                 Outcome::Done
             });
         }
-        let columns = described
-            .into_iter()
-            .map(|column| Column {
-                origin: column
-                    .source
-                    .and_then(|source| self.origins.get(&source).cloned().flatten()),
-                name: column.name,
-                type_name: column.shown,
-            })
-            .collect();
+        let columns = self.columns(described);
         Ok(Outcome::Rows(ResultSet {
             columns,
             rows,
@@ -774,6 +1187,40 @@ impl Postgres {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_find_each_ready_for_query_and_what_asks_for_one() {
+        // ReadyForQuery `T`, cut anywhere between reads.
+        let mut backend = Vec::new();
+        // A ParameterStatus is the backend's `S`, no Sync.
+        backend.extend(b"S\0\0\0\x06ab");
+        backend.extend(b"C\0\0\0\x0aBEGIN\0");
+        backend.extend(b"Z\0\0\0\x05T");
+        backend.extend(b"E\0\0\0\x06xx");
+        backend.extend(b"Z\0\0\0\x05E");
+        for cut in 0..backend.len() {
+            let mut frames = Frames::backend();
+            let first = frames.feed(&backend[..cut]);
+            let second = frames.feed(&backend[cut..]);
+            assert_eq!(first.cycles + second.cycles, 2, "{cut}");
+            assert_eq!(second.status.or(first.status), Some(b'E'), "{cut}");
+        }
+        // The frontend: the untyped startup, a password, a query, then the
+        // extended protocol's parse, describe and sync.
+        let mut frontend = Vec::new();
+        frontend.extend(b"\0\0\0\x0a\0\x03\0\0xy");
+        frontend.extend(b"p\0\0\0\x06pw");
+        frontend.extend(b"Q\0\0\0\x0dselect 1\0");
+        frontend.extend(b"P\0\0\0\x05x");
+        frontend.extend(b"D\0\0\0\x05x");
+        frontend.extend(b"S\0\0\0\x04");
+        let mut frames = Frames::frontend();
+        let seen: u64 = frontend
+            .iter()
+            .map(|byte| frames.feed(std::slice::from_ref(byte)).cycles)
+            .sum();
+        assert_eq!(seen, 3);
+    }
 
     #[test]
     fn pgpass_takes_the_first_line_that_matches() {

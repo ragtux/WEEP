@@ -381,3 +381,63 @@ actions!(
 // `go-to-next-history-item` (Alt+Up, Alt+Down), the Search tool's query
 // history its placeholder names ("Search (Alt+Up for history)").
 actions!(search, [GoToPrevHistoryItem, GoToNextHistoryItem]);
+
+// The databases pack, step 6 (`data_grid.rs`, `workspace/tables.rs`): the
+// data grid's own actions under `weep/grid/` (answered by the focused
+// grid; default chords in `data_grid::bind_keys_once`) and a CSV file's
+// table under `weep/csv/` (answered by the workspace). Fleet has no grid.
+actions!(
+    grid,
+    [
+        GridCopy,
+        GridSelectAll,
+        GridSelectRow,
+        GridSelectColumn,
+        GridSort,
+        GridExportCsv,
+        GridNextPage,
+        GridPreviousPage,
+        GridFirstPage,
+        GridLastPage,
+        // Step 7, the grid's editing.
+        GridEditCell,
+        GridSetNull,
+        GridSetDefault,
+        GridAddRow,
+        GridDeleteRows,
+        GridRevert,
+        GridRevertAll,
+        GridSubmit,
+        GridPreview,
+        CsvToggleTable,
+        CsvToggleHeader,
+    ]
+);
+
+// The databases pack, step 4 (`workspace/databases.rs`): WEEP's own ids
+// under `weep/database/` (Fleet has no database tool). The six after the
+// first act on the Database tool's selected row.
+actions!(
+    database,
+    [
+        DatabaseJumpToTool,
+        DatabaseConnect,
+        DatabaseDisconnect,
+        DatabaseRefresh,
+        DatabaseCancel,
+        DatabaseTestConnection,
+        DatabaseCopyName,
+        DatabaseCopyQualifiedName,
+        DatabaseOpenConnections,
+        // Step 5, the SQL console (`workspace/console.rs`).
+        DatabaseRun,
+        DatabaseRunFile,
+        DatabaseAttach,
+        DatabaseCommit,
+        DatabaseRollback,
+        DatabaseToggleTransactionMode,
+        QueryOutputJumpToTool,
+        // The Query Output tool's own: the selected log entry.
+        QueryOutputCopy,
+    ]
+);

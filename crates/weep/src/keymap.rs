@@ -31,6 +31,8 @@ const SEARCH_TOOL: Option<&str> = Some("SearchTool");
 const QUICK_FIXES: Option<&str> = Some("QuickFixes");
 /// The startup page (`start_page.rs`): `open` there too.
 const START_PAGE: Option<&str> = Some("StartPage");
+/// The databases pack, step 6: a focused data grid (`data_grid.rs`).
+const DATA_GRID: Option<&str> = Some("DataGrid");
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -275,8 +277,55 @@ action_table! {
     "weep/coverage/run" => CoverageRun, WORKSPACE;
     "weep/coverage/clear" => CoverageClear, WORKSPACE;
     "weep/run/apply-fix" => RunApplyFix, WORKSPACE;
+    // The databases pack, step 4: WEEP's own, no chord. All but the first
+    // act on the Database tool's selected row.
+    "weep/database/jump-to-tool" => DatabaseJumpToTool, WORKSPACE;
+    "weep/database/connect" => DatabaseConnect, WORKSPACE;
+    "weep/database/disconnect" => DatabaseDisconnect, WORKSPACE;
+    "weep/database/refresh" => DatabaseRefresh, WORKSPACE;
+    "weep/database/cancel" => DatabaseCancel, WORKSPACE;
+    "weep/database/test-connection" => DatabaseTestConnection, WORKSPACE;
+    "weep/database/copy-name" => DatabaseCopyName, WORKSPACE;
+    "weep/database/copy-qualified-name" => DatabaseCopyQualifiedName, WORKSPACE;
+    "weep/database/open-connections" => DatabaseOpenConnections, WORKSPACE;
+    // Step 5, the SQL console. `run` is Ctrl+Enter in the bundled keymap,
+    // bound in the editor's context so it goes before Fleet's
+    // `editor/insert-new-line-below` there; outside a SQL file the
+    // workspace lets the chord fall through to it.
+    "weep/database/run" => DatabaseRun, EDITOR;
+    "weep/database/run-file" => DatabaseRunFile, WORKSPACE;
+    "weep/database/attach" => DatabaseAttach, WORKSPACE;
+    "weep/database/commit" => DatabaseCommit, WORKSPACE;
+    "weep/database/rollback" => DatabaseRollback, WORKSPACE;
+    "weep/database/toggle-transaction-mode" => DatabaseToggleTransactionMode, WORKSPACE;
+    "weep/database/output/jump-to-tool" => QueryOutputJumpToTool, WORKSPACE;
     // M10: Fleet's own id, unbound in Fleet's keymaps as in WEEP's.
     "select-toolchain" => SelectToolchain, WORKSPACE;
+    // The databases pack, step 6: the data grid's own (`data_grid.rs`,
+    // which binds their default chords in its context) and a CSV file's
+    // table (`workspace/tables.rs`), WEEP's own: Fleet has no grid.
+    "weep/grid/copy" => GridCopy, DATA_GRID;
+    "weep/grid/select-all" => GridSelectAll, DATA_GRID;
+    "weep/grid/select-row" => GridSelectRow, DATA_GRID;
+    "weep/grid/select-column" => GridSelectColumn, DATA_GRID;
+    "weep/grid/sort" => GridSort, DATA_GRID;
+    "weep/grid/export-csv" => GridExportCsv, DATA_GRID;
+    "weep/grid/next-page" => GridNextPage, DATA_GRID;
+    "weep/grid/previous-page" => GridPreviousPage, DATA_GRID;
+    "weep/grid/first-page" => GridFirstPage, DATA_GRID;
+    "weep/grid/last-page" => GridLastPage, DATA_GRID;
+    // Step 7, the grid's editing (`data_grid.rs`).
+    "weep/grid/edit-cell" => GridEditCell, DATA_GRID;
+    "weep/grid/set-null" => GridSetNull, DATA_GRID;
+    "weep/grid/set-default" => GridSetDefault, DATA_GRID;
+    "weep/grid/add-row" => GridAddRow, DATA_GRID;
+    "weep/grid/delete-rows" => GridDeleteRows, DATA_GRID;
+    "weep/grid/revert" => GridRevert, DATA_GRID;
+    "weep/grid/revert-all" => GridRevertAll, DATA_GRID;
+    "weep/grid/submit" => GridSubmit, DATA_GRID;
+    "weep/grid/preview" => GridPreview, DATA_GRID;
+    "weep/csv/toggle-table" => CsvToggleTable, WORKSPACE;
+    "weep/csv/toggle-header" => CsvToggleHeader, WORKSPACE;
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
@@ -538,6 +587,43 @@ pub fn action_title(id: &str) -> String {
         "weep/coverage/run" => Some("Run with Coverage"),
         "weep/coverage/clear" => Some("Clear Coverage"),
         "weep/run/apply-fix" => Some("Apply Suggested Fix"),
+        "weep/database/jump-to-tool" => Some("Jump to Database Tool"),
+        "weep/database/connect" => Some("Connect to Database"),
+        "weep/database/disconnect" => Some("Disconnect from Database"),
+        "weep/database/refresh" => Some("Refresh Database"),
+        "weep/database/cancel" => Some("Cancel Running Statement"),
+        "weep/database/test-connection" => Some("Test Connection"),
+        "weep/database/copy-name" => Some("Copy Database Object's Name"),
+        "weep/database/copy-qualified-name" => Some("Copy Database Object's Qualified Name"),
+        "weep/database/open-connections" => Some("Open Connections File"),
+        "weep/database/run" => Some("Run Statement"),
+        "weep/database/run-file" => Some("Run SQL File"),
+        "weep/database/attach" => Some("Choose Connection for SQL File"),
+        "weep/database/commit" => Some("Commit Transaction"),
+        "weep/database/rollback" => Some("Roll Back Transaction"),
+        "weep/database/toggle-transaction-mode" => Some("Toggle Manual Transactions"),
+        "weep/database/output/jump-to-tool" => Some("Jump to Query Output Tool"),
+        "weep/grid/copy" => Some("Copy Cells"),
+        "weep/grid/select-all" => Some("Select All Cells"),
+        "weep/grid/select-row" => Some("Select Row"),
+        "weep/grid/select-column" => Some("Select Column"),
+        "weep/grid/sort" => Some("Sort Loaded Rows by Column"),
+        "weep/grid/export-csv" => Some("Export to CSV..."),
+        "weep/grid/next-page" => Some("Next Page"),
+        "weep/grid/previous-page" => Some("Previous Page"),
+        "weep/grid/first-page" => Some("First Page"),
+        "weep/grid/last-page" => Some("Last Page"),
+        "weep/grid/edit-cell" => Some("Edit Cell"),
+        "weep/grid/set-null" => Some("Set NULL"),
+        "weep/grid/set-default" => Some("Set Default"),
+        "weep/grid/add-row" => Some("Add Row"),
+        "weep/grid/delete-rows" => Some("Delete Rows"),
+        "weep/grid/revert" => Some("Revert Selected Changes"),
+        "weep/grid/revert-all" => Some("Revert All Changes"),
+        "weep/grid/submit" => Some("Submit Changes"),
+        "weep/grid/preview" => Some("Preview Pending Statements"),
+        "weep/csv/toggle-table" => Some("Show as Table"),
+        "weep/csv/toggle-header" => Some("First Row Is Header"),
         "confirm" => Some("Enter"),
         "arrow-up" => Some("Up"),
         "arrow-down" => Some("Down"),
@@ -856,8 +942,10 @@ mod tests {
             .copied()
             .filter(|id| id.starts_with("weep/"))
             .collect();
-        // M9's 21 and M10's `weep/insert-live-template`.
-        assert_eq!(own.len(), 22);
+        // M9's 21, M10's `weep/insert-live-template`, and the databases
+        // pack's: 16 under `weep/database/` and 12 of the grid and CSV
+        // (`weep/grid/`, `weep/csv/`), and the grid's editing's 9 (step 7).
+        assert_eq!(own.len(), 59);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

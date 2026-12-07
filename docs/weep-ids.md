@@ -76,7 +76,7 @@ prefix are the server's, passed through as they are.
 | `weep.eslint.*` | settings, a prefix | ESLint's server's settings over WEEP's defaults for them (the VS Code extension's keys without their `eslint.`: `weep.eslint.run`, `weep.eslint.nodePath`, `weep.eslint.workingDirectory`) |
 | `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP |
 
-## Databases (the pack's steps 1 to 3)
+## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file
 (`docs/roadmap.md`, the databases pack), so all of it is WEEP's own. The keys inside the
@@ -91,4 +91,42 @@ by name.
 | `connections.json`, `connections.local.json` in WEEP's config folder | file location | The same pair for connections of no workspace |
 | `weep://connection/<id>` | the keyring's name for a password | Where a connection's password is kept in the system's keyring, by the connection's id |
 | `db-cache/` in WEEP's config folder | file location | What each connection's database holds, as last read from its catalog: `db-cache/<the workspace's path, flattened>/<the connection's id or name>.json`. Shown before a connect and written after each read; never in the workspace, and deleting it loses nothing |
+
+### The Database tool, the console, the grid and a CSV file as a table (steps 4 to 6)
+
+The tool and every `weep/database/` action show only once the workspace has a `.sql` file, a
+database file (`.sqlite`, `.sqlite3`, `.db`, `.duckdb`) or its own connections file; a
+connection in WEEP's config folder alone does not make them show. No chord unless one is named.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep/database/jump-to-tool` | action | Opens the Database tool (the right panel): connections, schemas, tables and their parts |
+| `weep/database/connect` | action | Connects the tool's selected connection (the only one when nothing is selected), reads its catalog |
+| `weep/database/disconnect` | action | Closes it |
+| `weep/database/refresh` | action | Reads the connection's catalog again, or the selected schema alone |
+| `weep/database/cancel` | action | Cancels what the active SQL file's connection is running; else the statement or the read of the tool's selected connection |
+| `weep/database/test-connection` | action | Connects on the side and says in a notification what answered, and how fast |
+| `weep/database/copy-name` | action | Copies the selected object's name |
+| `weep/database/copy-qualified-name` | action | Copies the selected object's name as a statement writes it: quoted, after its schema (and DuckDB's database), a column after its table |
+| `weep/database/open-connections` | action | Opens `.fleet/weep.connections.json` in the editor; where the workspace has none it writes one first, a row per database file found (eight at most), or one in-memory SQLite row |
+| `weep/database/run` | action, `ctrl-return` (`cmd-return`) in a SQL file's editor | Runs the statement at the caret, or the selection's statements in order up to the first error, on the file's connection. Outside a SQL file the chord stays Fleet's `editor/insert-new-line-below` |
+| `weep/database/run-file` | action | Runs every statement of the SQL file, up to the first error |
+| `weep/database/attach` | action | Chooses the connection the active SQL file runs on (the status bar item's list) |
+| `weep/database/commit`, `weep/database/rollback` | actions | End the connection's open transaction |
+| `weep/database/toggle-transaction-mode` | action | Manual transactions on or off for the connection, until WEEP quits (the file's `transactions` is the start) |
+| `weep/database/output/jump-to-tool` | action | Opens the Query Output tool (the bottom panel): the log and the result tabs. Offered from the first run on |
+| `sqlConnections` in `layout.json` | key | The connection each SQL file runs on, by the file's path in the workspace: `{ "scope": "workspace" or "user", "key": ... }` |
+| `weep/grid/copy` | action, `secondary-c` in a grid | Copies the selection: one cell as it is, several as tab-separated rows |
+| `weep/grid/select-all`, `weep/grid/select-row`, `weep/grid/select-column` | actions, `secondary-a`, `shift-space`, `ctrl-space` in a grid | Select all, the current row, the current column |
+| `weep/grid/sort` | action | Sorts the loaded page by the current column: ascending, descending, off |
+| `weep/grid/export-csv` | action | Writes the selection, or the loaded page, as CSV (RFC 4180) to a file named in a prompt; never over an existing file |
+| `weep/grid/next-page`, `weep/grid/previous-page`, `weep/grid/first-page`, `weep/grid/last-page` | actions, `alt-pagedown`, `alt-pageup`, `alt-home`, `alt-end` in a grid | The pages of 500 rows |
+| `weep/grid/edit-cell` | action, `enter`, `f2` in a grid | Edits the current cell in place (a double click and typing on a cell do too); Enter or Tab keep the value, Escape drops it |
+| `weep/grid/set-null`, `weep/grid/set-default` | actions, `secondary-alt-n`, `secondary-alt-d` in a grid | Sets the selection's editable cells to `NULL`, or to their column's default |
+| `weep/grid/add-row`, `weep/grid/delete-rows` | actions, `alt-insert`, `secondary-delete` (and `secondary-backspace`) in a grid | Adds a row after the others; marks the selection's rows to be deleted (an added row goes at once) |
+| `weep/grid/revert`, `weep/grid/revert-all` | actions, `secondary-alt-z` for the first in a grid | Takes back the selection's pending changes, or all of them |
+| `weep/grid/submit` | action, `secondary-enter` in a grid | Runs the pending changes as statements in one transaction: committed with `transactions: auto`, left open with `manual`; any failure takes all back and the changes stay pending |
+| `weep/grid/preview` | action | Shows, under the grid, the statements the pending changes become, as they will run |
+| `weep/csv/toggle-table` | action | Shows a `.csv`, `.tsv` or `.tab` file as a table in the text's place, and the text again |
+| `weep/csv/toggle-header` | action | Whether the file's first record is its header (guessed at first) |
 

@@ -17,18 +17,23 @@ use crate::popup::{Prompt, PromptEvent, PromptKind};
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
 mod cargo; // M9: the cargo lane
 pub mod closing;
+mod console; // the databases pack: the SQL console (a .sql file run on a connection)
+mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
 mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
+mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
 mod runs;
 mod smart;
 mod snapshots; // M10: the history lane (local history, the Gallery tool)
-mod snippets; // M10: `insert-snippet`
+mod snippets;
+mod sql_complete; // the databases pack: completion in a .sql file from the catalog
+mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
 mod tests; // M9: the tests lane
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
@@ -115,6 +120,8 @@ pub enum Tool {
     CallHierarchy,
     Cargo,
     Coverage,
+    /// The databases pack's explorer tree (`database_tool.rs`); WEEP's own.
+    Database,
     Debug,
     DebuggerConsole,
     Disassembly,
@@ -127,6 +134,9 @@ pub enum Tool {
     ParallelStacks,
     Preview,
     Problems,
+    /// The databases pack: what the SQL console's runs gave, the log and
+    /// the results (`query_output.rs`); WEEP's own.
+    QueryOutput,
     Run,
     Search,
     Snapshots,
@@ -140,12 +150,13 @@ pub enum Tool {
 
 impl Tool {
     /// Alphabetical, as Fleet's chooser lists them.
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 24] = [
         Tool::Breakpoints,
         Tool::BuildOutput,
         Tool::CallHierarchy,
         Tool::Cargo,
         Tool::Coverage,
+        Tool::Database,
         Tool::Debug,
         Tool::DebuggerConsole,
         Tool::Disassembly,
@@ -158,6 +169,7 @@ impl Tool {
         Tool::ParallelStacks,
         Tool::Preview,
         Tool::Problems,
+        Tool::QueryOutput,
         Tool::Run,
         Tool::Search,
         Tool::Snapshots,
@@ -172,6 +184,7 @@ impl Tool {
             Tool::CallHierarchy => "Call Hierarchy",
             Tool::Cargo => "Cargo",
             Tool::Coverage => "Coverage",
+            Tool::Database => "Database",
             Tool::Debug => "Debug",
             Tool::DebuggerConsole => "Debugger Console",
             Tool::Disassembly => "Disassembly",
@@ -184,6 +197,7 @@ impl Tool {
             Tool::ParallelStacks => "Parallel Stacks",
             Tool::Preview => "Preview",
             Tool::Problems => "Problems",
+            Tool::QueryOutput => "Query Output",
             Tool::Run => "Run",
             Tool::Search => "Search",
             Tool::Snapshots => "Snapshots",
@@ -201,6 +215,7 @@ impl Tool {
             Tool::CallHierarchy => "weep/hierarchy",
             Tool::Cargo => "weep/cargo",
             Tool::Coverage => "weep/coverage",
+            Tool::Database => "weep/database",
             Tool::Debug => "expui/run/debug",
             Tool::DebuggerConsole => "weep/console",
             Tool::Disassembly => "weep/disassembly",
@@ -213,6 +228,7 @@ impl Tool {
             Tool::ParallelStacks => "weep/stacks",
             Tool::Preview => "weep/preview",
             Tool::Problems => "expui/toolwindows/problems",
+            Tool::QueryOutput => "weep/console",
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
             Tool::Snapshots => "weep/snapshot",
@@ -994,6 +1010,8 @@ pub struct Workspace {
     goto_preview_hidden: bool,
     /// The Markdown previews beside Markdown files' editors.
     markdown: markdown::Previews,
+    /// The tables in CSV files' tabs, and a grid's export being named.
+    tables: tables::Tables,
     /// The workspace's files for `goto/file`, rebuilt when the disk changes.
     file_index: Arc<FileIndex>,
     /// The Notifications popup under the toolbar's bell is open.
@@ -1030,6 +1048,8 @@ pub struct Workspace {
     tests: tests::TestsState,
     cargo: cargo::CargoState,
     manifest: manifest::ManifestState,
+    /// The databases pack: the SQL files inspected (`workspace/sql_complete.rs`).
+    sql: sql_complete::SqlState,
     /// M11: the languages the workspace holds a file of (`pack.rs`), from
     /// the file index.
     present: crate::pack::Present,
@@ -1037,6 +1057,12 @@ pub struct Workspace {
     toolchains: toolchains::ToolchainsState,
     /// M10: the Snapshots and Gallery tools' views (`workspace/snapshots.rs`).
     history: snapshots::HistoryState,
+    /// The databases pack: the connections' store and the Database tool
+    /// (`workspace/databases.rs`).
+    databases: databases::DatabasesState,
+    /// The databases pack: the SQL console's runs and the Query Output
+    /// tool (`workspace/console.rs`).
+    console: console::ConsoleState,
     /// This workspace's window, for deferred focus changes.
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
@@ -1150,6 +1176,8 @@ impl Workspace {
             });
         }
         let history = snapshots::HistoryState::new(cx);
+        let databases = databases::DatabasesState::new(root.clone(), cx);
+        let console = console::ConsoleState::new(&root, cx);
         // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
         let first_pane = Pane::new(cx);
@@ -1200,6 +1228,7 @@ impl Workspace {
             recent: layout.recent.clone(),
             goto_preview_hidden: layout.goto_preview_hidden,
             markdown: Default::default(),
+            tables: Default::default(),
             file_index: Arc::new(FileIndex::default()),
             notifications_open: false,
             notifications_opened: 0,
@@ -1220,9 +1249,12 @@ impl Workspace {
             tests: Default::default(),
             cargo: Default::default(),
             manifest: Default::default(),
+            sql: Default::default(),
             present,
             toolchains: Default::default(),
             history,
+            databases,
+            console,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
@@ -1240,6 +1272,10 @@ impl Workspace {
         this.init_toolchains(cx);
         // M10: local history.
         this.init_history(window, cx);
+        // The databases pack: the store's events, whether the tool shows.
+        this.init_databases(window, cx);
+        this.init_console(window, cx);
+        this.init_grid_edits(cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
         // `launchTerminalOnOpen`: a shell in the bottom panel, the editor keeping the focus.
@@ -1369,6 +1405,8 @@ impl Workspace {
         self.smart_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
+        // The databases pack: a SQL file's inspections.
+        self.sql_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1460,6 +1498,7 @@ impl Workspace {
         .detach();
         self.smart_editor_created(&editor, cx);
         self.markdown_editor_created(&editor, cx);
+        self.console_editor_created(&editor, cx);
         editor
     }
 
@@ -2037,6 +2076,18 @@ impl Workspace {
                     }
                     // `open`: a path that is not there keeps the prompt,
                     // with Fleet's words under the field.
+                    // A grid's export: a name that cannot be written
+                    // keeps the prompt, with the reason under the field.
+                    if let PromptKind::ExportPath { base } = &kind {
+                        if let Err(error) = this.export_entered(base, text, cx) {
+                            prompt.update(cx, |p, cx| p.set_error(error, cx));
+                            return;
+                        }
+                        this.prompt = None;
+                        this.focus_active_editor(cx);
+                        cx.notify();
+                        return;
+                    }
                     if let PromptKind::OpenPath { base } = &kind {
                         if !this.open_entered_path(&base.clone(), text, cx) {
                             prompt.update(cx, |p, cx| p.set_error(crate::open_path::NOT_FOUND, cx));
@@ -2139,7 +2190,7 @@ impl Workspace {
             // M10: "Add Rust Toolchain..." (`workspace/toolchains.rs`).
             PromptKind::ToolchainFolder { kind } => self.add_toolchain_folder(kind, &text, cx),
             // Handled as it is entered (`open_entered_path`).
-            PromptKind::OpenPath { .. } => {}
+            PromptKind::OpenPath { .. } | PromptKind::ExportPath { .. } => {}
             PromptKind::PasteHistory => {
                 if let (Some(text), Some(editor)) = (
                     self.clipboard_history.get(index).cloned(),
@@ -2882,6 +2933,10 @@ impl Workspace {
             .iter()
             .copied()
             .filter(|t| self.present.offers(*t))
+            // The Database tool waits for something of a database.
+            .filter(|t| *t != Tool::Database || self.offers_databases())
+            // The console's output is offered once something ran.
+            .filter(|t| *t != Tool::QueryOutput || self.offers_query_output())
             .collect()
     }
 
@@ -3438,7 +3493,12 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .child(self.editor_with_preview(editor, bar, under, theme, m, window, cx))
+                    .child({
+                        let text =
+                            self.editor_with_preview(editor, bar, under, theme, m, window, cx);
+                        // A CSV file's table in the text's place.
+                        self.editor_or_table(editor, text, theme, m, cx)
+                    })
                     .when(conflict, |d| {
                         d.child(self.render_banner(editor.clone(), theme, m))
                     })
@@ -4083,6 +4143,8 @@ impl Workspace {
             // M10: the history lane.
             Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
             Tool::Gallery => self.history.gallery.clone().into_any_element(),
+            Tool::Database => self.databases.tool.clone().into_any_element(),
+            Tool::QueryOutput => self.console.output.clone().into_any_element(),
             Tool::Notifications => self.notifications_view().into_any_element(),
             Tool::Terminal => match self.terminal_view(tab.instance) {
                 Some(view) => view.clone().into_any_element(),
@@ -4516,6 +4578,8 @@ impl Workspace {
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
             Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
             Some(Tool::Gallery) => Some(self.history.gallery.read(cx).shell().tui_bars()),
+            Some(Tool::Database) => Some(self.databases.tool.read(cx).shell().tui_bars()),
+            Some(Tool::QueryOutput) => Some(self.console.output.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
                 .map(|v| v.read(cx).tui_bars()),
@@ -5478,6 +5542,21 @@ impl Workspace {
                                 })
                             })
                             .child(status.text)
+                    }))
+                    // The databases pack: a SQL file's connection, the last
+                    // item (`workspace/console.rs`); a click chooses it.
+                    .children(self.console_status(cx).map(|status| {
+                        let entity = entity.clone();
+                        div()
+                            .id("status-connection")
+                            .cursor_pointer()
+                            .when(status.bad, |d| d.text_color(theme.text_dangerous))
+                            .tooltip(Tooltip::text(status.tooltip))
+                            .on_click(move |_, window, cx| {
+                                entity
+                                    .update(cx, |this, cx| this.console_status_clicked(window, cx))
+                            })
+                            .child(status.text)
                     })),
             )
             .into_any_element()
@@ -5608,6 +5687,22 @@ impl Workspace {
                 }
                 parts.push(item.into_any_element());
                 parts
+            }))
+            // The databases pack: a SQL file's connection as the last
+            // segment (`workspace/console.rs`).
+            .children(self.console_status(cx).into_iter().flat_map(|status| {
+                let entity = entity.clone();
+                let item = div()
+                    .id("status-connection")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_bg_hovered))
+                    .when(status.bad, |d| d.text_color(theme.text_dangerous))
+                    .on_click(move |_, window, cx| {
+                        entity.update(cx, |this, cx| this.console_status_clicked(window, cx))
+                    })
+                    .child(seg(format!(" {} ", status.text)));
+                [rule("│").into_any_element(), item.into_any_element()]
             }))
     }
     /// The content area in the Fleet skin: the left panel, the editor splits
@@ -5781,6 +5876,7 @@ impl Render for Workspace {
             self.last_title = title;
         }
         self.keep_focus_off_hidden_text(window, cx);
+        self.keep_focus_off_table_text(window, cx);
         let entity = cx.entity();
         let (smart, _) = self.smart_indicator();
         let smart_card_open = self.smart.card_open;
@@ -5929,6 +6025,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .map(|d| Self::markdown_actions(d, cx))
+            .map(|d| Self::table_actions(d, cx))
             .on_action(cx.listener(Self::reset_zoom))
             .on_action(cx.listener(Self::toggle_full_screen))
             .on_action(cx.listener(Self::minimize_window))
@@ -5999,6 +6096,9 @@ impl Render for Workspace {
             .map(|d| toolchains::actions(d, cx))
             // M10: the history lane.
             .map(|d| snapshots::actions(d, cx))
+            // The databases pack.
+            .map(|d| databases::actions(d, cx))
+            .map(|d| console::actions(d, cx))
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<SplitterDrag>, window, cx| {
                     let side = e.drag(cx).side;

@@ -141,6 +141,27 @@ pub struct TextInput {
     /// The tui skin: keep the cell before the text for the `›` shown while
     /// focused (true by default; a field with its own prompt turns it off).
     pub tui_prompt: bool,
+    /// A password's field: every char is painted as `•` and nothing is
+    /// copied or cut out of it (the Database tool's password dialog).
+    pub masked: bool,
+}
+
+/// What a masked field paints for each char.
+const MASK: char = '•';
+
+/// The byte offset in a masked field's painted text of the byte offset
+/// `offset` in `content`.
+pub fn masked_offset(content: &str, offset: usize) -> usize {
+    content[..offset.min(content.len())].chars().count() * MASK.len_utf8()
+}
+
+/// The byte offset in `content` of the byte offset `shown` in its masked
+/// painting.
+pub fn unmasked_offset(content: &str, shown: usize) -> usize {
+    content
+        .char_indices()
+        .nth(shown / MASK.len_utf8())
+        .map_or(content.len(), |(at, _)| at)
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -170,6 +191,25 @@ impl TextInput {
             is_selecting: false,
             mono: false,
             tui_prompt: true,
+            masked: false,
+        }
+    }
+
+    /// An offset in `content` as one in the painted text.
+    fn shown(&self, offset: usize) -> usize {
+        if self.masked {
+            masked_offset(&self.content, offset)
+        } else {
+            offset
+        }
+    }
+
+    /// An offset in the painted text as one in `content`.
+    fn unshown(&self, offset: usize) -> usize {
+        if self.masked {
+            unmasked_offset(&self.content, offset)
+        } else {
+            offset
         }
     }
 
@@ -349,7 +389,7 @@ impl TextInput {
         else {
             return 0;
         };
-        line.closest_index_for_x(position.x - bounds.left())
+        self.unshown(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     // ---- actions --------------------------------------------------------
@@ -457,14 +497,14 @@ impl TextInput {
         self.select_all(cx);
     }
     fn copy(&mut self, _: &InputCopy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
     }
     fn cut(&mut self, _: &InputCut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -621,11 +661,11 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + layout.x_for_index(range.start),
+                bounds.left() + layout.x_for_index(self.shown(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + layout.x_for_index(range.end),
+                bounds.left() + layout.x_for_index(self.shown(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -640,7 +680,7 @@ impl EntityInputHandler for TextInput {
         let bounds = self.last_bounds?;
         let layout = self.last_layout.as_ref()?;
         let index = layout.index_for_x(point.x - bounds.left())?;
-        Some(self.offset_to_utf16(index))
+        Some(self.offset_to_utf16(self.unshown(index)))
     }
 }
 
@@ -776,6 +816,10 @@ impl Element for InputElement {
         let placeholder = input.content.is_empty();
         let text: SharedString = if placeholder {
             input.placeholder.clone()
+        } else if input.masked {
+            MASK.to_string()
+                .repeat(input.content.chars().count())
+                .into()
         } else {
             input.content.clone().into()
         };
@@ -818,9 +862,10 @@ impl Element for InputElement {
         } else {
             let range = input.selected_range.clone();
             let head = input.cursor_offset();
-            let sel = (!range.is_empty())
-                .then(|| line.x_for_index(range.start)..line.x_for_index(range.end));
-            (focused.then(|| line.x_for_index(head)), sel)
+            let sel = (!range.is_empty()).then(|| {
+                line.x_for_index(input.shown(range.start))..line.x_for_index(input.shown(range.end))
+            });
+            (focused.then(|| line.x_for_index(input.shown(head))), sel)
         };
         // Keep the caret in view: the text shifts left once it is longer
         // than the field (whole cells in the tui skin).
@@ -832,7 +877,7 @@ impl Element for InputElement {
         let head_x = if placeholder {
             0.
         } else {
-            f32::from(line.x_for_index(input.cursor_offset()))
+            f32::from(line.x_for_index(input.shown(input.cursor_offset())))
         };
         let margin = tui.map(|c| c.w).unwrap_or(m.caret_width.max(2.));
         let mut shift = scroll_to_show(
@@ -878,7 +923,10 @@ impl Element for InputElement {
                     if placeholder {
                         input.placeholder.chars().next()
                     } else {
-                        input.content[input.cursor_offset()..].chars().next()
+                        input.content[input.cursor_offset()..]
+                            .chars()
+                            .next()
+                            .map(|c| if input.masked { MASK } else { c })
                     }
                 })
                 .flatten()
@@ -1096,7 +1144,22 @@ impl InputElement {
 
 #[cfg(test)]
 mod tests {
-    use super::scroll_to_show;
+    use super::{masked_offset, scroll_to_show, unmasked_offset};
+
+    #[test]
+    fn a_masked_field_maps_offsets_by_chars() {
+        // "pä§" is 1 + 2 + 2 bytes; each paints as a 3-byte bullet.
+        let text = "pä§";
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, 1), 3);
+        assert_eq!(masked_offset(text, 3), 6);
+        assert_eq!(masked_offset(text, 5), 9);
+        assert_eq!(unmasked_offset(text, 0), 0);
+        assert_eq!(unmasked_offset(text, 3), 1);
+        assert_eq!(unmasked_offset(text, 6), 3);
+        assert_eq!(unmasked_offset(text, 9), 5);
+        assert_eq!(unmasked_offset(text, 30), 5);
+    }
 
     #[test]
     fn the_caret_stays_in_the_field() {
