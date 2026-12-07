@@ -1541,18 +1541,36 @@ typed (the same program, a new subcommand; not narrowed to its call).
 
 **Left.**
 
-- Seen in the closing look and not fixed: with Symbols and Bookmarks both
-  opening on the left, that panel's tab row clips its active tab and the
-  `+` (the row clipped before M12 too, with enough tools); the Symbols
-  tool's kind icons are one grey disc in the fleet skin, and an `impl`
-  reads as its type's name alone; after Rerun Failed the Tests tree drops
-  the passed row while the header still counts it; in the tui skin the
-  author entry follows a lens with no separator; the tools' list sorts
-  "TODO" before "Terminal" (bytewise, which a test asks for); for some 35 s
-  after a save a warning of the open file was missing from the editor and
-  the Problems tool, not explained. Older than M12 and seen again: keys go
-  dead after a restart that restores empty open panels; the tui `+`
-  chooser runs off the window.
+- **The gaps closed after the closing look** (2026-12-07, each seen on a
+  screen in both skins; `docs/fleet-probe.md` and `docs/tui-skin.md` have
+  the forms). A panel's tab row too narrow for its tabs scrolls under its
+  `+` as Fleet's does (measured in Fleet: nothing shrinks, a cut end
+  fades, a clicked or opened tab is brought in whole; `tiling::RowScroll`,
+  `workspace/tab_strip.rs`). The focus rests on something on screen after
+  a restart, so keys answer with the file tree not shown. The tui `+`
+  chooser stays inside the window and scrolls. A warning that went
+  missing after a save was WEEP's doing since M11: rust-analyzer publishes
+  and also answers a pull, without the check's diagnostics, and the
+  answer replaced the published list; the two are now two lists. The
+  Symbols tool, its popup and Goto's symbol rows draw Fleet's badge for a
+  kind and Fleet's label for an impl. The Tests tool's tui toolbar fits a
+  narrow panel. The tui code vision row separates its entries; glyphs the
+  tui font lacks are gone from the TODO tool and the snapshot row. WEEP's
+  own chords in the `intellij` preset come one way
+  (`intellij-weep.json`, `weep_keymap::Keymap::merge_preset`). The
+  closing look's "Tests tree drops the passed row after Rerun Failed" was
+  no defect: the row was below the fold of a stacked tool.
+- Still open from those passes: in the tui skin the TODO and Search
+  tools' file rows have no blank cell after the chevron
+  (`search_tool::ResultList`), a recent location's "how long ago" is cut
+  when its enclosing symbol is long, and `docs/tui-skin.md` names `↵` and
+  `⌕` as the font's while the bundled JetBrains Mono has neither (`↵` is
+  in every hint row); the tools' list sorts "TODO" before "Terminal"
+  (bytewise, which a test asks for); in the fleet skin a narrow Tests
+  panel's totals run under its first button; the crumbs show an impl's
+  whole head where Fleet showed the method alone; the Symbols tool lists
+  no TypeScript namespace or enum member and does list top-level consts,
+  `macro_rules!` and TOML keys, against Fleet.
 - The second user is still to come: each seam has one real implementation
   and one in tests. `rust_tools.rs`, `cargo_tool.rs`, `CargoState` and the
   crate `weep-cargo` keep their names though what they hold is common; the
@@ -1561,9 +1579,6 @@ typed (the same program, a new subcommand; not narrowed to its call).
   `weep/cargo/jump-to-tool`, `weep/cargo/refresh`,
   `weep.cargo.registryLookups`, `weep/linter/use-check`,
   `weep/linter/use-clippy`, `layout.json`'s `cargoFeatures`.
-- Two ways now give WEEP's own actions IntelliJ's chords in the `intellij`
-  preset (`keymap.rs`'s `INTELLIJ_OWN`, from the recent locations lane,
-  and `intellij-weep.json`, from the bookmarks lane); one should stay.
 - Tests: Show Passed and Show Ignored, export, gutter icons taking a
   test's status; a test that is also a container (Go's subtests). Of
   several projects of one build tool only the first keeps its choices.
