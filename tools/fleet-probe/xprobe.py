@@ -41,7 +41,8 @@ WEEP draws through Mesa's software Vulkan (lavapipe) and gets a fresh WEEP_CONFI
 XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_CACHE_HOME per launch, and a runtime folder of its own
 (XDG_RUNTIME_DIR) with no session bus in it (DBUS_SESSION_BUS_ADDRESS names a socket that does not
 exist): gpui hands a URL to the desktop portal over D-Bus when `xdg-open` fails, and that must
-reach nothing outside. XPROBE_NO_OPENER=1 (for every step, not only `open`) leaves the
+reach nothing outside. XPROBE_BUS=<address> gives WEEP a session bus the caller started for the
+run instead (a scratch Secret Service on it, to see the keyring); the user's own is refused. XPROBE_NO_OPENER=1 (for every step, not only `open`) leaves the
 stand-ins for the six openers (OPENERS) out and hides the system's, to see what WEEP does with no
 opener. Run the driver inside the repo's nix-shell, which
 supplies the libraries gpui dlopens.
@@ -450,8 +451,14 @@ def weep_command(run, workspace, extra):
     # desktop portal over D-Bus when xdg-open fails, which must not reach the user's session.
     runtime = os.path.join(run.root, "weep-run")
     os.makedirs(runtime, mode=0o700, exist_ok=True)
+    # XPROBE_BUS names a session bus the caller made for the run (a scratch Secret Service on
+    # it, for the keyring); never the user's own.
+    bus = os.environ.get("XPROBE_BUS") or f"unix:path={os.path.join(runtime, 'no-bus')}"
+    own = (os.environ.get("DBUS_SESSION_BUS_ADDRESS"), f"unix:path=/run/user/{os.getuid()}/bus")
+    if bus in own or f"/run/user/{os.getuid()}/" in bus:
+        die("XPROBE_BUS is the user's own session bus: make one for the run")
     env = run.env(XDG_RUNTIME_DIR=runtime,
-                  DBUS_SESSION_BUS_ADDRESS=f"unix:path={os.path.join(runtime, 'no-bus')}",
+                  DBUS_SESSION_BUS_ADDRESS=bus,
                   WEEP_CONFIG_DIR=made(os.path.join(run.root, "weep-config")),
                   XDG_CONFIG_HOME=made(os.path.join(run.root, "weep-xdg", "config")),
                   XDG_DATA_HOME=made(os.path.join(run.root, "weep-xdg", "data")),
