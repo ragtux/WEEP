@@ -795,6 +795,8 @@ impl QueryOutput {
         let (cols, grid_rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let m = *cx.global::<Metrics>();
+        let within = self.shell.focus_handle().contains_focused(window, cx);
         let gap = || div().w(px(cell.w)).flex_shrink_0();
         let label = |selected: bool| {
             div()
@@ -807,6 +809,17 @@ impl QueryOutput {
                 })
                 .hover(|s| s.bg(theme.list_bg_hovered))
         };
+        // The shown tab's title: filled as a selected tab is (rule 4).
+        let shown = |selected: bool| {
+            label(selected).when(selected, |d| {
+                d.bg(if within {
+                    theme.tab_bg_selected_focused
+                } else {
+                    theme.tab_bg_selected
+                })
+                .text_color(theme.tab_text_selected)
+            })
+        };
         let mut strip = div()
             .h(px(cell.h))
             .w(cell.cols(cols))
@@ -816,7 +829,7 @@ impl QueryOutput {
             .overflow_hidden()
             .child(gap())
             .child(
-                label(self.active.is_none())
+                shown(self.active.is_none())
                     .id("query-output-log")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_log(cx);
@@ -828,10 +841,11 @@ impl QueryOutput {
             let named = |name: &'static str| ElementId::NamedInteger(name.into(), ix as u64);
             strip = strip
                 .child(gap())
-                .child(div().text_color(theme.text_tertiary).child("│"))
+                // Lines are geometry (rule 2): a painted `│`, not the glyph.
+                .child(skin::vrule(cell, 1, theme.separator, m))
                 .child(gap())
                 .child(
-                    label(self.active == Some(ix))
+                    shown(self.active == Some(ix))
                         .id(named("query-output-tab"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.active = Some(ix);

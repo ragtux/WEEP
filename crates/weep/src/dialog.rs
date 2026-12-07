@@ -435,7 +435,9 @@ impl ConfirmDialog {
         });
         let left = cell.cols(win_cols.saturating_sub(cols) / 2);
         let top = cell.rows(win_rows.saturating_sub(rows) / 2);
-        let buttons = self.buttons.iter().enumerate().map(|(ix, b)| {
+        // Cancel first, the action last, as the Fleet skin's row (and the
+        // arrows' direction) has them: the callers' list reversed.
+        let buttons = self.buttons.iter().enumerate().rev().map(|(ix, b)| {
             let entity = entity.clone();
             tui_button(
                 ElementId::NamedInteger("dialog-button".into(), ix as u64),

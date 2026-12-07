@@ -1119,6 +1119,30 @@ impl DataGrid {
         let width = f32::from(self.scroll.bounds().size.width);
         let cols = (((width - 2. * pad) / geo.char_w).floor() as usize).max(8);
         let lines = detail_lines(&text, cols, GRID_DETAIL_LINES);
+        if geo.tui {
+            return Some(tui_area(
+                geo,
+                width,
+                theme,
+                m,
+                lines
+                    .into_iter()
+                    .map(|line| {
+                        div()
+                            .h(px(geo.row_h))
+                            .whitespace_nowrap()
+                            .text_color(theme.editor_text)
+                            // An empty line keeps its row.
+                            .child(SharedString::from(if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line
+                            }))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ));
+        }
         Some(
             div()
                 .flex_shrink_0()
@@ -1197,88 +1221,119 @@ impl DataGrid {
             true => geo.char_w,
             false => GRID_FOOTER_PAD * m.zoom,
         };
+        let pages = div()
+            .flex()
+            .flex_shrink_0()
+            .child(button(
+                "grid-previous",
+                "<",
+                "expui/general/chevronLeft",
+                "Previous Page",
+                paging.has_previous(),
+                |this, _, cx| this.request(PageRequest::Previous, cx),
+            ))
+            .child(button(
+                "grid-next",
+                ">",
+                "expui/general/chevronRight",
+                "Next Page",
+                paging.has_next(),
+                |this, _, cx| this.request(PageRequest::Next, cx),
+            ))
+            .child(button(
+                "grid-last",
+                ">|",
+                "weep/last-page",
+                "Last Page",
+                paging.has_next(),
+                |this, _, cx| this.request(PageRequest::Last, cx),
+            ));
+        let count = {
+            // `1–500+`: a click counts the rows (the total only on asking).
+            let counts = paging.more && paging.total.is_none();
+            let entity = entity.clone();
+            div()
+                .id("grid-count")
+                .flex_shrink_0()
+                .child(label)
+                .when(counts, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(theme.text_primary))
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| this.request(PageRequest::Count, cx))
+                        })
+                        .tooltip(Tooltip::text("Count Rows"))
+                })
+        };
+        let note = note.map(|note| {
+            div()
+                .flex_shrink_0()
+                .text_color(theme.text_tertiary)
+                .child(note)
+        });
+        let edit = self.edit_buttons(geo, theme, m, cx);
+        let export = button(
+            "grid-export",
+            "export",
+            "expui/general/export",
+            "Export to CSV...",
+            self.grid.column_count() > 0,
+            |this, window, cx| this.export(&GridExportCsv, window, cx),
+        );
+        if geo.tui {
+            // Two groups on whole rows: the paging at the left, the edits
+            // and Export at the right; a footer too narrow for both on
+            // one row puts the right group on a row of its own.
+            return div()
+                .flex_shrink_0()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(gap))
+                .text_color(theme.text_secondary)
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(geo.row_h))
+                        .items_center()
+                        .gap_x(px(gap))
+                        .child(pages)
+                        .child(count)
+                        .children(note),
+                )
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(geo.row_h))
+                        .items_center()
+                        .children(edit)
+                        .child(export),
+                );
+        }
         div()
             .flex_shrink_0()
             .w_full()
-            .h(px(match geo.tui {
-                true => geo.row_h,
-                false => GRID_FOOTER_HEIGHT * m.zoom,
-            }))
-            .px(px(match geo.tui {
-                true => 0.,
-                false => GRID_FOOTER_PAD * m.zoom / 2.,
-            }))
+            .h(px(GRID_FOOTER_HEIGHT * m.zoom))
+            .px(px(GRID_FOOTER_PAD * m.zoom / 2.))
             .flex()
             .items_center()
             .gap(px(gap))
-            .when(!geo.tui, |d| {
-                d.border_t(px(m.zoom.max(1.))).border_color(theme.separator)
-            })
+            .border_t(px(m.zoom.max(1.)))
+            .border_color(theme.separator)
             .text_color(theme.text_secondary)
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .child(button(
-                        "grid-previous",
-                        "<",
-                        "expui/general/chevronLeft",
-                        "Previous Page",
-                        paging.has_previous(),
-                        |this, _, cx| this.request(PageRequest::Previous, cx),
-                    ))
-                    .child(button(
-                        "grid-next",
-                        ">",
-                        "expui/general/chevronRight",
-                        "Next Page",
-                        paging.has_next(),
-                        |this, _, cx| this.request(PageRequest::Next, cx),
-                    ))
-                    .child(button(
-                        "grid-last",
-                        ">|",
-                        "weep/last-page",
-                        "Last Page",
-                        paging.has_next(),
-                        |this, _, cx| this.request(PageRequest::Last, cx),
-                    )),
-            )
-            .child({
-                // `1–500+`: a click counts the rows (the total only on asking).
-                let counts = paging.more && paging.total.is_none();
-                let entity = entity.clone();
-                div()
-                    .id("grid-count")
-                    .flex_shrink_0()
-                    .child(label)
-                    .when(counts, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(theme.text_primary))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| this.request(PageRequest::Count, cx))
-                            })
-                            .tooltip(Tooltip::text("Count Rows"))
-                    })
-            })
-            .children(note.map(|note| {
-                div()
-                    .flex_shrink_0()
-                    .text_color(theme.text_tertiary)
-                    .child(note)
-            }))
+            .child(pages)
+            .child(count)
+            .children(note)
             .child(div().flex_1())
-            .children(self.edit_buttons(geo, theme, m, cx))
-            .child(button(
-                "grid-export",
-                "export",
-                "expui/general/export",
-                "Export to CSV...",
-                self.grid.column_count() > 0,
-                |this, window, cx| this.export(&GridExportCsv, window, cx),
-            ))
+            .children(edit)
+            .child(export)
     }
 }
 
@@ -1893,9 +1948,14 @@ impl DataGrid {
                     .justify_center()
                     .text_color(color);
                 let base = match tui {
+                    // A cell either side, as the paging buttons have, so the
+                    // word stays on the grid; a toggle that is on is filled.
                     true => base
                         .h(px(geo.row_h))
-                        .w(px(geo.char_w * (glyph.chars().count() + 1) as f32))
+                        .w(px(geo.char_w * (glyph.chars().count() + 2) as f32))
+                        .when(on && enabled, |d| {
+                            d.bg(theme.toggle_on_bg).text_color(theme.toggle_on_text)
+                        })
                         .child(SharedString::from(glyph)),
                     false => base
                         .size(px(GRID_FOOTER_BUTTON * m.zoom))
@@ -1991,6 +2051,33 @@ impl DataGrid {
             |this, window, cx| this.preview(&GridPreview, window, cx),
         ));
         let enabled = pending > 0 && !busy;
+        if tui {
+            // The skin's button, `[ Submit ]`, filled while there is
+            // something to submit.
+            let cell = skin::Cell {
+                w: geo.char_w,
+                h: geo.row_h,
+                font_size: geo.font_size,
+            };
+            let submit = skin::button("grid-submit", "Submit", enabled, theme, cell)
+                .tooltip(Tooltip::text("Submit the Changes (Ctrl+Enter)"));
+            let submit = match enabled {
+                true => {
+                    let entity = entity.clone();
+                    submit.on_click(move |_, window, cx| {
+                        entity.update(cx, |this, cx| this.submit(&GridSubmit, window, cx));
+                    })
+                }
+                false => submit
+                    .cursor_default()
+                    .text_color(theme.text_disabled)
+                    .hover(|s| s),
+            };
+            // A blank cell keeps it apart from a filled preview toggle.
+            out.push(div().w(px(geo.char_w)).flex_shrink_0().into_any_element());
+            out.push(submit.into_any_element());
+            return out;
+        }
         let hovered = theme.ghost_hovered;
         let submit = div()
             .id("grid-submit")
@@ -2094,6 +2181,9 @@ impl DataGrid {
                     .into_any_element(),
             );
         }
+        if geo.tui {
+            return Some(tui_area(geo, width, theme, m, lines));
+        }
         Some(
             div()
                 .flex_shrink_0()
@@ -2122,7 +2212,9 @@ impl DataGrid {
                 .flex()
                 .items_center()
                 .px(px(match geo.tui {
-                    true => geo.char_w,
+                    // The input's own `›` takes the column's first cell, so
+                    // its text sits where the cell's text was.
+                    true => 0.,
                     false => geo.pad_l - m.zoom.max(1.),
                 }))
                 .bg(theme.input_bg)
@@ -2141,6 +2233,31 @@ impl DataGrid {
                 .into_any_element(),
         )
     }
+}
+
+/// An area under the grid in the tui skin (the cut cell's value, the edit's
+/// words and preview): a rule through the centre of its first row, as the
+/// run tool parts its command line from the output, then its rows a cell
+/// in; no border on a row's edge, so the rows under it stay on the grid.
+fn tui_area(
+    geo: Geo,
+    width: f32,
+    theme: &Theme,
+    m: &Metrics,
+    lines: Vec<gpui::AnyElement>,
+) -> gpui::Div {
+    let cell = skin::Cell {
+        w: geo.char_w,
+        h: geo.row_h,
+        font_size: geo.font_size,
+    };
+    let cols = (width / geo.char_w).floor().max(0.) as usize;
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .overflow_hidden()
+        .child(skin::rule(cell, cols, theme.separator, *m))
+        .child(div().px(px(geo.char_w)).children(lines))
 }
 
 struct Header {
@@ -2442,8 +2559,15 @@ impl Frame {
                 ),
                 false => (top + geo.header_h - t, left + self.laid.number_w - t),
             };
-            let across = (self.laid.number_w + self.laid.cells_width() - self.sx)
+            let mut across = (self.laid.number_w + self.laid.cells_width() - self.sx)
                 .min(self.laid.number_w + room_w);
+            if geo.tui && self.cols.end == self.laid.offsets.len().saturating_sub(1) {
+                // The last column's line is in view: the rule ends on it
+                // (`┤`), not half a cell past it.
+                if let Some(x) = lines.last() {
+                    across = across.min(*x + t - left);
+                }
+            }
             window.paint_quad(gpui::fill(area(left, hy, across, t), self.colors.line));
             window.paint_quad(gpui::fill(
                 area(nx, top, t, rows_bottom - top),
