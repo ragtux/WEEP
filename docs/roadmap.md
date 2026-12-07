@@ -1500,7 +1500,16 @@ each lane took what both do and looked at Fleet first for a form. Ids are in
   **No server in the table answers a type hierarchy on this machine**
   (rust-analyzer has none; vtsls 0.3.0 says so and refuses, against the
   WebStorm report's note): the protocol is tested against the real gopls
-  and the app's side was seen through a stand-in before vtsls.
+  and the app's side was seen through a stand-in before vtsls. Checked
+  again on 2026-12-07 over stdio, each server's `initialize` and a real
+  prepare request: vtsls 0.3.0, typescript-language-server 5.3.0 and
+  6.1.0 (over TypeScript 5.9.3) and TypeScript 7.0.2's own server
+  (`tsgo --lsp`) all refuse it, and the 7.1 release candidate's server
+  registers call hierarchy alone. It will not come through `tsserver`
+  (microsoft/TypeScript#63052 was refused for the JavaScript
+  implementation), so the one to watch is the TypeScript 7 server
+  (microsoft/TypeScript#45877): a TypeScript server's `initialize` saying
+  `typeHierarchyProvider` is the sign, and WEEP asks by that alone.
 - **The author as code vision** (`weep_git::blame::code_author`,
   `code_author.rs`, `workspace/authors.rs`). An entry in the code vision
   row over a declaration the outline knows: the owner of most lines, `+N`,
@@ -1560,17 +1569,49 @@ typed (the same program, a new subcommand; not narrowed to its call).
   (`intellij-weep.json`, `weep_keymap::Keymap::merge_preset`). The
   closing look's "Tests tree drops the passed row after Rerun Failed" was
   no defect: the row was below the fold of a stacked tool.
-- Still open from those passes: in the tui skin the TODO and Search
-  tools' file rows have no blank cell after the chevron
-  (`search_tool::ResultList`), a recent location's "how long ago" is cut
-  when its enclosing symbol is long, and `docs/tui-skin.md` names `↵` and
-  `⌕` as the font's while the bundled JetBrains Mono has neither (`↵` is
-  in every hint row); the tools' list sorts "TODO" before "Terminal"
-  (bytewise, which a test asks for); in the fleet skin a narrow Tests
-  panel's totals run under its first button; the crumbs show an impl's
-  whole head where Fleet showed the method alone; the Symbols tool lists
-  no TypeScript namespace or enum member and does list top-level consts,
-  `macro_rules!` and TOML keys, against Fleet.
+- **A second round and the final look** (2026-12-07). Closed: only
+  glyphs the bundled JetBrains Mono has are drawn, seven it lacks
+  replaced (`↵` in every hint row by `⏎`; `skin::glyph_tests` reads the
+  fonts and fails on a literal they lack); a recent location's time kept
+  whole and its symbol cut; the Search, TODO and Snapshots rows' blank
+  cells; the tools ordered by name ignoring case; a narrow Tests header
+  giving way before its buttons; the Symbols tool listing what Fleet's
+  lists for Rust, TypeScript, JavaScript, TSX, TOML, JSON and Markdown,
+  each seen in Fleet first, with Goto's symbol search still finding what
+  the tool leaves out and the Symbols in File popup listing the tool's
+  rows as Fleet's does; the crumbs Fleet's one name, the innermost symbol
+  holding the caret, where WEEP showed the chain to it
+  (`docs/fleet-probe.md`, "The Symbols tool against Fleet's, per
+  language"). The final tree's release build was then looked at in both
+  skins, every fix above and M12's own surfaces again. Found there and
+  fixed: WEEP stopped on a file renamed, created or deleted while the
+  Search tool held results (the TODO tool's fault of the closing look,
+  in the Search tool and Goto's Text Search since before M12; their
+  rescans are deferred too). The quiet test again, this build against
+  `main`: 45 scenes, 325 shots, `compare.py`'s verdict equal on every
+  one, 210 the same to the pixel; of the 115 others 64 are the crumbs now
+  one name, the rest the Settings rows, the new tools' rows, badges in
+  Goto, the focus now kept after Goto closes, and noise. Both builds
+  start the same programs; the new one alone runs `git for-each-ref`, in
+  the 11 scenes that type into Goto.
+- Still open from the final look: a syntax error is listed twice after a
+  save, once as rust-analyzer's own and once as the check's from rustc,
+  with the editor's badge counting 2 (two true reports the pull's answer
+  used to wipe one of; whether to fold them is not settled, and Fleet was
+  not seen on it); once, not again, a closed file's check warning was
+  missing from the Problems tool for some seconds; in a narrow panel the
+  tui headers of the TODO, Search and Problems tools and the Snapshots
+  row run their button into the words, the fleet skin's Tests header
+  shows a bare `…` for each count and at the narrowest lets the buttons
+  past the edge, and the fleet skin's Problems row drops its message and
+  cuts its place; the Settings search field's tui prompt has no blank
+  cell. Older than M12: in the tui skin an island's frame line runs
+  through the active tab's text; a keymap preset is applied at startup
+  only; the recent files list keeps a renamed file's old name; which
+  tools a panel held is not kept across a restart. Still different from
+  Fleet in the Symbols tool: a TypeScript type alias keeps its name
+  (Fleet's row reads `interface`), the popup keeps Goto's indent, a JSX
+  badge's `<>` is the font's ligature.
 - The second user is still to come: each seam has one real implementation
   and one in tests. `rust_tools.rs`, `cargo_tool.rs`, `CargoState` and the
   crate `weep-cargo` keep their names though what they hold is common; the
