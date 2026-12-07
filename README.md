@@ -10,7 +10,7 @@
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
   <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
   <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
-  <img alt="Pre-release, v0.3.0" src="https://img.shields.io/badge/status-pre--release%20·%20v0.3.0-EC5D6F?style=flat-square">
+  <img alt="Pre-release, v0.3.1" src="https://img.shields.io/badge/status-pre--release%20·%20v0.3.1-EC5D6F?style=flat-square">
 </p>
 
 <p align="center">
@@ -68,7 +68,7 @@ JavaScript: highlighting, a TypeScript server and ESLint on the same file. M10 w
 and M11 built on Linux; on macOS and Windows WEEP builds and passes its tests, with nothing
 measured there again since.
 
-> **Keep your work in version control.** WEEP is v0.3.0, a pre-release. It saves
+> **Keep your work in version control.** WEEP is v0.3.1, a pre-release. It saves
 > files in place and autosaves by default, as Fleet does; many sizes on the newest surfaces
 > are still estimates until their probe scenes run against Fleet.
 
