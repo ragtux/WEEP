@@ -32,6 +32,7 @@ pub fn is_declaration(kind: SymbolKind) -> bool {
         SymbolKind::Function
             | SymbolKind::Method
             | SymbolKind::Struct
+            | SymbolKind::Class
             | SymbolKind::Enum
             | SymbolKind::Trait
             | SymbolKind::Impl

@@ -22,7 +22,7 @@ pub mod symbols;
 pub use complete::{complete_statement, StatementEdit};
 pub use source::Source;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
-pub use symbols::{symbol_chain, Symbol, SymbolKind};
+pub use symbols::{symbol_chain, Badge, BadgeColor, BadgeShape, Symbol, SymbolKind};
 pub use tree_sitter::{InputEdit, Point};
 
 /// The languages WEEP ships grammars for.

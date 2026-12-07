@@ -5156,9 +5156,10 @@ struct, an impl, an enum, a module and a function, then on a `.txt` file. WEEP's
   "This file type is not supported" on a `.txt` file. A grammar's file with no symbols was
   not seen ("No symbols in this file" is an estimate).
 - Rows: every node open at first, in source order, no sorting control; a chevron box on
-  every row, empty on a leaf; the kind's icon (Fleet's letter badges; WEEP keeps the
-  popup's expui `nodes/*`); the signature as `show-file-symbols` shows it (`new(id: u32,
-  name: &str) -> Self`, `id: u32`); an impl named by its type. Pitch the file tree's (26).
+  every row, empty on a leaf; the kind's letter badge ("The Symbols tool's badges and impl
+  rows", below); the signature as `show-file-symbols` shows it (`new(id: u32,
+  name: &str) -> Self`, `id: u32`); an inherent impl named by its type, a trait's impl
+  `Trait for Type` (below). Pitch the file tree's (26).
 - Measured at scale 2: chevron glyph from 25 to 30.5, icon from 41.5, text from 60.5
   logical px past the island's left edge at depth 0, matching the file tree's pad (5),
   icon box (16) and gap (5) with the chevron box first; a member's icon 48 device px right
@@ -5175,7 +5176,7 @@ struct, an impl, an enum, a module and a function, then on a `.txt` file. WEEP's
 |---|---|---|
 | `SYMBOLS_TREE_INDENT` | 24 | measured (above) |
 | Row pieces | `tree_row_height`, `tree_row_inset`, `tree_row_radius`, `tree_pad_left`, `icon_size`, `tree_icon_gap`, `panel_pad_x` | existing metrics, laid as seen |
-| Colours | `list_bg_focused`, `list_bg_selected`, `list_bg_hovered`, `list_text`, `list_text_focused`, `icon_secondary` | existing tokens |
+| Colours | `list_bg_focused`, `list_bg_selected`, `list_bg_hovered`, `list_text`, `list_text_focused`, `icon_secondary` (the chevrons); the badges' below | existing tokens |
 | "No symbols in this file" | the empty tool's words for a grammar's file with no symbols | estimate (unseen) |
 | Side | the left panel (Fleet split it, Files above) | seen; WEEP opens it in the left panel as a tab |
 | tui `TUI_INDENT` | 2 cells a level, the hierarchy tool's | estimate |
@@ -5194,6 +5195,70 @@ node, a click and Down moving the caret with the focus kept, Left out and closed
 closing `inner` and handing the focus over, a function typed at the end appearing and selected,
 the sort switch, a `.txt` file's "This file type is not supported" (tui) and a Markdown file's
 headings nested by level (tui).
+
+### The Symbols tool's badges and impl rows (`xprobe.py` display 135, scale 2, 2026-12-07)
+
+Fleet 1.48 in Preview (no Smart Mode), dark and light themes, on a Rust file (const, static,
+type alias, macro, trait, struct, three impls, enum, mod, union, fn; then generic impls), a
+TypeScript one (type alias, interface, enum, class, abstract class, namespace, functions,
+consts) and a TOML, a JSON and a Markdown file. Every kind has a lettered badge in the 16 px
+icon box, the letter white in both themes; the fills are exactly the `icon.background.*` keys'
+values (`#E1465E`, `#E59408`, `#2A7DEB`, `#169068` sampled in the badges), except the key's.
+
+| Kind (WEEP's `SymbolKind`) | Fleet's badge | Fill |
+|---|---|---|
+| fn, Rust method or associated fn (`Function`) | disc `f` | `icon.background.red` |
+| TS method, constructor (`Method`) | disc `m` | `icon.background.red` |
+| field, TS property (`Field`); a TS enum member (WEEP lists none) | disc `f` | `icon.background.yellow` |
+| struct, union, type alias, TOML table (`Struct`, `Type`, `Table`) | disc `T` | `icon.background.blue` |
+| TS class, abstract class (`Class`, new) | disc `C` | `icon.background.blue` |
+| enum, Rust variant (`Enum`, `Variant`) | disc `E` | `icon.background.blue` |
+| trait, TS interface, every impl (`Trait`, `Impl`) | disc `I` | `icon.background.green` |
+| mod, TS namespace (`Module`) | rounded square, no letter | `icon.background.blue` |
+| const, static (`Constant`, `Static`) | diamond `C` | `icon.background.yellow` |
+| JSON key with a scalar (`Key`; WEEP's TOML keys too) | disc `p` | `#A660D4`, palette `Purple_100`, read by no key |
+| Markdown heading (`Heading`) | disc `α` | `icon.background.green` |
+
+Not shown by Fleet, kept by WEEP with an estimated badge: `macro_rules!` (the function's), TS
+top-level `const`/`let`/`var` (the constant's diamond), TOML keys (the JSON key's). Fleet's
+JSON rows also draw a blue `{}` for an object (the root named `object`) and a green `[ ]` for
+an array, and its labels quote JSON keys and keep a heading's `#`s; WEEP's `Key` and
+`Heading` rows keep their own words (not this pass).
+
+Impl rows read (the struct's row `Wrap<T>`, with the struct's generics):
+
+| Source | Fleet's row |
+|---|---|
+| `impl Square` | `Square` |
+| `impl<T> Wrap<T>` | `Wrap<T>` |
+| `impl<'a> Wrap<&'a str>` | `Wrap<&'a str>` |
+| `impl dyn std::any::Any` | `dyn std::any::Any` |
+| `impl Shape for Square` | `Shape for Square` |
+| `impl<T: Clone> Clone for Wrap<T>` | `Clone<T: Clone> for Wrap<T>` |
+| `unsafe impl<T> Send for Wrap<T>` | `Send<T> for Wrap<T>` |
+| `impl<T: Clone> From<T> for Square where T: Into<f64>` | `From<T><T: Clone> for Square` |
+| `impl std::fmt::Display for Wrap<u8>` | `std::fmt::Display for Wrap<u8>` |
+
+So a struct and its inherent impl read alike and the badge (`T` blue, `I` green) tells them
+apart. WEEP's rows are `Symbol::signature` (`weep_syntax::symbols::impl_label`), which the
+tool and `show-file-symbols` both show; `Symbol::name` (Goto's symbol search, the crumbs)
+keeps `impl Shape for Square`. Fleet's `show-file-symbols` needs Smart Mode (Preview's Goto
+`@` says "enable Smart Mode") and was not compared; its crumbs show names without badges.
+WEEP's Rust walker now gives an associated fn `Function` (Fleet's `f`, not `m`).
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOL_BADGE_DISC` | 13 | measured: 26 device px |
+| `SYMBOL_BADGE_SQUARE`, `SYMBOL_BADGE_SQUARE_RADIUS` | 12, 2 | measured 24 device px; the radius an estimate (about 4 device px) |
+| Diamond | the whole 16 px box, WEEP's own `weep/badge-diamond.svg` | measured: 32 device px across |
+| `SYMBOL_BADGE_LETTER` | JetBrains Mono at 11, semibold, centred | cap height measured (16 device px); face (the `I`'s serifs) and weight estimates |
+| Letter colour | `#FFFFFF` (`structure_tool::BADGE_LETTER`) | seen white in both themes; no key (`text.bright` is black in light) |
+| Key's fill | `#A660D4` (`structure_tool::BADGE_PURPLE`) | sampled; Fleet's `Purple_100`, no key reads it |
+| Other fills | `icon_red`, `icon_yellow`, `icon_blue`, `icon_green` | `icon.background.*` keys, equal to the sampled pixels |
+
+The badges are drawn (`structure_tool::badge`) for the tool, Goto's `goto/symbol` rows and
+`show-file-symbols`: gpui paints an SVG as a one-colour mask, so the expui `nodes/*` discs had
+all come out as one grey disc. The tui skin keeps its glyphs (`list_popup::icon_glyph`).
 
 
 ## M12: the author as code vision (Linux, `xprobe.py` display 110, scale 2, 2026-12-07)

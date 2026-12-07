@@ -643,8 +643,10 @@ Each lane adds its tool's own form here as it builds it.
 
 The outline of the active editor's file on whole rows, as the hierarchy tool's: one cell,
 two per level of indent, `▾`/`▸` in two cells for a node with members (two blanks on a
-leaf), the kind's glyph in two cells in its colour (`list_popup::icon_glyph`, Goto's),
-the signature in `list_text` (`list_text_focused` on the selected row while the tool has
+leaf), the kind's glyph in two cells in its colour (`list_popup::icon_glyph`, Goto's:
+`◇` in `icon_green` for a trait, an interface or an impl, in `icon_blue` for the other
+types, so a struct and its impl, whose rows read alike, differ as Fleet's `T` and `I` badges
+do), the signature in `list_text` (`list_text_focused` on the selected row while the tool has
 the focus) cut with `…`; the selected row filled. Scrolled by rows with the bar on the
 island's frame. Empty: the empty tool's rows (`≡`, "Symbols", then "Open a file to see
 its symbols", "This file type is not supported" or "No symbols in this file").

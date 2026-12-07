@@ -337,6 +337,14 @@ pub mod metrics {
     /// M12: the Symbols tool's indent per level (`structure_tool.rs`), measured off
     /// Fleet's Symbols tool at scale 2 (48 device px from a member's icon to its item's).
     pub const SYMBOLS_TREE_INDENT: f32 = 24.;
+    /// The kind badges in the 16 px icon box of a symbol row (`structure_tool::badge`),
+    /// measured off Fleet's Symbols tool at scale 2: a disc 26 device px across, a
+    /// module's square 24 with corners about 4 round, a letter 16 device px tall (cap
+    /// height 8, so JetBrains Mono at 11).
+    pub const SYMBOL_BADGE_DISC: f32 = 13.;
+    pub const SYMBOL_BADGE_SQUARE: f32 = 12.;
+    pub const SYMBOL_BADGE_SQUARE_RADIUS: f32 = 2.;
+    pub const SYMBOL_BADGE_LETTER: f32 = 11.;
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
@@ -1835,6 +1843,10 @@ scaled_metrics!(
     tree_indent = TREE_INDENT,
     tree_icon_gap = TREE_ICON_GAP,
     symbols_tree_indent = SYMBOLS_TREE_INDENT,
+    symbol_badge_disc = SYMBOL_BADGE_DISC,
+    symbol_badge_square = SYMBOL_BADGE_SQUARE,
+    symbol_badge_square_radius = SYMBOL_BADGE_SQUARE_RADIUS,
+    symbol_badge_letter = SYMBOL_BADGE_LETTER,
     editor_tab_bar_height = EDITOR_TAB_BAR_HEIGHT,
     editor_tab_height = EDITOR_TAB_HEIGHT,
     editor_tab_radius = EDITOR_TAB_RADIUS,

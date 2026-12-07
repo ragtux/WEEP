@@ -267,13 +267,15 @@ impl TuiRow {
 }
 
 /// The one-cell mark for an icon path (rule 3: no SVG in the tui skin):
-/// `ƒ` callables, `◇` types, `▪` fields and constants, a file's glyph by
-/// its type, `·` the rest.
+/// `ƒ` callables, `◇` types (green for a trait, an interface or an impl, as
+/// Fleet's badges have them, so an impl and its type differ), `▪` fields
+/// and constants, a file's glyph by its type, `·` the rest.
 pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
         "function" | "method" => ("ƒ", theme.icon_red),
-        "class" | "enum" | "interface" | "module" | "package" => ("◇", theme.icon_blue),
+        "interface" => ("◇", theme.icon_green),
+        "class" | "enum" | "module" | "package" => ("◇", theme.icon_blue),
         "field" | "property" | "constant" | "variable" | "parameter" => ("▪", theme.icon_green),
         "file-rust" => skin::file_glyph("a.rs", theme),
         "file-toml" => skin::file_glyph("a.toml", theme),

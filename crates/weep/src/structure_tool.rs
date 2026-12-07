@@ -34,7 +34,7 @@
 //!
 //! Rows are the file tree's pieces (`tree_*` metrics) laid as Fleet's
 //! Symbols rows are: a chevron box on every row (empty on a leaf), the
-//! kind's icon (`SymbolKind::icon`, as in the popup) in another, the
+//! kind's badge (`badge`, Fleet's lettered discs, as in the popup) in another, the
 //! popup's signature as the text, 24 px a level (`symbols_tree_indent`,
 //! measured). The tui skin
 //! draws the hierarchy tool's rows: `▾`/`▸`, the kind's glyph
@@ -50,12 +50,13 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EntityId, FocusHandle,
-    Focusable, KeyBinding, Render, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    Focusable, FontWeight, Hsla, KeyBinding, Render, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weep_syntax::outline::{Key, Move, Outline, Row};
-use weep_syntax::{Fold, Symbol};
+use weep_syntax::{BadgeColor, BadgeShape, Fold, Symbol, SymbolKind};
 
 gpui::actions!(structure_tool, [StructureHome, StructureEnd]);
 
@@ -119,6 +120,65 @@ const NO_FILE: &str = "Open a file to see its symbols";
 const NOT_SUPPORTED: &str = "This file type is not supported";
 /// A file with a grammar and nothing the walkers name (estimate: unseen).
 const NO_SYMBOLS: &str = "No symbols in this file";
+
+/// The key badge's fill: Fleet's palette `Purple_100`, which no theme key
+/// reads (seen the same in the dark and light themes).
+const BADGE_PURPLE: u32 = 0xA660D4;
+/// The badge's letter: white in Fleet's dark and light themes alike (seen;
+/// `text.bright` is black in the light one).
+const BADGE_LETTER: u32 = 0xFFFFFF;
+
+/// The badge a symbol row draws for `kind` in the 16 px icon box: Fleet's
+/// Symbols tool's (`SymbolKind::badge`), shared by the tool, Goto's symbol
+/// rows and `show-file-symbols` so the three agree. Drawn, not an expui
+/// icon: gpui paints an SVG as a one-colour mask, so the expui `nodes/*`
+/// discs with their letters came out as plain grey discs.
+pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
+    let b = kind.badge();
+    let fill: Hsla = match b.color {
+        BadgeColor::Red => theme.icon_red,
+        BadgeColor::Yellow => theme.icon_yellow,
+        BadgeColor::Blue => theme.icon_blue,
+        BadgeColor::Green => theme.icon_green,
+        BadgeColor::Purple => gpui::rgb(BADGE_PURPLE).into(),
+    };
+    let letter = b.letter.map(|l| {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(theme.mono_font.clone())
+            .text_size(px(m.symbol_badge_letter))
+            .line_height(px(m.icon_size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(gpui::rgb(BADGE_LETTER))
+            .child(l)
+    });
+    let shape = match b.shape {
+        BadgeShape::Disc => div()
+            .size(px(m.symbol_badge_disc))
+            .rounded_full()
+            .bg(fill)
+            .into_any_element(),
+        BadgeShape::Square => div()
+            .size(px(m.symbol_badge_square))
+            .rounded(px(m.symbol_badge_square_radius))
+            .bg(fill)
+            .into_any_element(),
+        BadgeShape::Diamond => icon("weep/badge-diamond", m.icon_size, fill).into_any_element(),
+    };
+    div()
+        .relative()
+        .size(px(m.icon_size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(shape)
+        .children(letter)
+}
 
 /// The tool's keys (bound once, from the first tool made).
 fn bind_keys(cx: &mut App) {
@@ -471,20 +531,7 @@ impl StructureTool {
                             .when(is_selected && !focused, |d| d.bg(theme.list_bg_selected))
                             .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                             .child(chevron)
-                            .child(
-                                div()
-                                    .size(px(m.icon_size))
-                                    .flex_shrink_0()
-                                    .mr(px(m.tree_icon_gap))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(
-                                        symbol.kind.icon(),
-                                        m.icon_size,
-                                        theme.icon_secondary,
-                                    )),
-                            )
+                            .child(badge(symbol.kind, &m, &theme).mr(px(m.tree_icon_gap)))
                             .child(
                                 div()
                                     .min_w_0()

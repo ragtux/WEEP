@@ -17,8 +17,13 @@ use tree_sitter::Node;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
     Function,
+    /// A JavaScript or TypeScript method (Fleet's Rust rows give an
+    /// associated function the function's badge, so Rust has none).
     Method,
     Struct,
+    /// A JavaScript or TypeScript class (Fleet badges it `C`, a Rust
+    /// struct `T`).
+    Class,
     Enum,
     Trait,
     Impl,
@@ -40,10 +45,11 @@ impl SymbolKind {
         match self {
             SymbolKind::Function => "expui/nodes/function",
             SymbolKind::Method => "expui/nodes/method",
-            SymbolKind::Struct => "expui/nodes/class",
+            SymbolKind::Struct | SymbolKind::Class => "expui/nodes/class",
             SymbolKind::Enum => "expui/nodes/enum",
             SymbolKind::Trait => "expui/nodes/interface",
-            SymbolKind::Impl => "expui/nodes/class",
+            // Fleet badges an impl as it does a trait (`I`).
+            SymbolKind::Impl => "expui/nodes/interface",
             SymbolKind::Module => "expui/nodes/module",
             SymbolKind::Constant | SymbolKind::Static => "expui/nodes/constant",
             SymbolKind::Type => "expui/nodes/class",
@@ -56,11 +62,39 @@ impl SymbolKind {
         }
     }
 
+    /// The badge Fleet's Symbols tool draws before a row of this kind
+    /// (seen in Fleet 1.48, `docs/fleet-probe.md`, "The Symbols tool's
+    /// badges"): a disc, a diamond or a square in one of the theme's icon
+    /// colours with a white letter.
+    pub fn badge(self) -> Badge {
+        use BadgeColor::*;
+        use BadgeShape::*;
+        let (shape, letter, color) = match self {
+            SymbolKind::Function | SymbolKind::Macro => (Disc, Some("f"), Red),
+            SymbolKind::Method => (Disc, Some("m"), Red),
+            SymbolKind::Field => (Disc, Some("f"), Yellow),
+            SymbolKind::Struct | SymbolKind::Type | SymbolKind::Table => (Disc, Some("T"), Blue),
+            SymbolKind::Class => (Disc, Some("C"), Blue),
+            SymbolKind::Enum | SymbolKind::Variant => (Disc, Some("E"), Blue),
+            SymbolKind::Trait | SymbolKind::Impl => (Disc, Some("I"), Green),
+            SymbolKind::Module => (Square, None, Blue),
+            SymbolKind::Constant | SymbolKind::Static => (Diamond, Some("C"), Yellow),
+            SymbolKind::Key => (Disc, Some("p"), Purple),
+            SymbolKind::Heading => (Disc, Some("α"), Green),
+        };
+        Badge {
+            shape,
+            letter,
+            color,
+        }
+    }
+
     /// Whether items of this kind hold members (the outline draws a chevron).
     pub fn is_container(self) -> bool {
         matches!(
             self,
             SymbolKind::Struct
+                | SymbolKind::Class
                 | SymbolKind::Enum
                 | SymbolKind::Trait
                 | SymbolKind::Impl
@@ -68,6 +102,36 @@ impl SymbolKind {
                 | SymbolKind::Table
         )
     }
+}
+
+/// The outline of a [`Badge`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeShape {
+    /// A disc filling 13 of the 16 px icon box.
+    Disc,
+    /// A square standing on a corner, the whole box across.
+    Diamond,
+    /// A rounded square 12 across with no letter (a module).
+    Square,
+}
+
+/// The fill of a [`Badge`]: Fleet's `icon.background.*` key of that name,
+/// `Purple` the one colour no key reads (palette `Purple_100`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeColor {
+    Red,
+    Yellow,
+    Blue,
+    Green,
+    Purple,
+}
+
+/// What a symbol row shows for its kind (`SymbolKind::badge`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub shape: BadgeShape,
+    pub letter: Option<&'static str>,
+    pub color: BadgeColor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,8 +261,31 @@ fn rust_signature(item: Node<'_>, name: &str, kind: SymbolKind, text: &str) -> O
         SymbolKind::Constant | SymbolKind::Static => item
             .child_by_field_name("type")
             .map(|t| format!("{name}: {}", squeeze(text_of(t, text)))),
+        // Fleet: `Wrap<T>` for `struct Wrap<T>`.
+        SymbolKind::Struct => item
+            .child_by_field_name("type_parameters")
+            .map(|g| format!("{name}{}", squeeze(text_of(g, text)))),
+        SymbolKind::Impl => impl_label(item, text),
         _ => None,
     }
+}
+
+/// What Fleet's Symbols tool names an `impl` block: its type alone for an
+/// inherent impl (`Wrap<T>`, `dyn std::any::Any`; the impl's own generics
+/// left out), and for a trait's the trait, then the impl's generics, then
+/// ` for ` and the type (`Shape for Square`, `Clone<T: Clone> for
+/// Wrap<T>`), `unsafe` and the `where` clause left out (seen).
+fn impl_label(item: Node<'_>, text: &str) -> Option<String> {
+    let squeeze = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ty = squeeze(text_of(item.child_by_field_name("type")?, text));
+    let Some(tr) = item.child_by_field_name("trait") else {
+        return Some(ty);
+    };
+    let generics = item
+        .child_by_field_name("type_parameters")
+        .map(|g| squeeze(text_of(g, text)))
+        .unwrap_or_default();
+    Some(format!("{}{generics} for {ty}", squeeze(text_of(tr, text))))
 }
 
 fn walk_rust(
@@ -238,12 +325,7 @@ fn walk_rust(
                 None => continue,
             },
         };
-        let kind = if kind == SymbolKind::Function && container.is_some() {
-            SymbolKind::Method
-        } else {
-            kind
-        };
-        // Fleet's outline names an impl block by its type alone.
+        // An impl's members are named after its type.
         let shown = match kind {
             SymbolKind::Impl => child
                 .child_by_field_name("type")
@@ -409,7 +491,7 @@ fn script_kind(kind: &str) -> Option<SymbolKind> {
         "method_definition" | "method_signature" | "abstract_method_signature" => {
             SymbolKind::Method
         }
-        "class_declaration" | "abstract_class_declaration" => SymbolKind::Struct,
+        "class_declaration" | "abstract_class_declaration" => SymbolKind::Class,
         "interface_declaration" => SymbolKind::Trait,
         "enum_declaration" => SymbolKind::Enum,
         "type_alias_declaration" => SymbolKind::Type,
@@ -552,11 +634,11 @@ mod tests {
         assert_eq!(got[0], ("Record".into(), SymbolKind::Struct, 0));
         assert_eq!(got[1], ("id".into(), SymbolKind::Field, 1));
         assert_eq!(got[2], ("impl Record".into(), SymbolKind::Impl, 0));
-        assert_eq!(got[3], ("new".into(), SymbolKind::Method, 1));
+        assert_eq!(got[3], ("new".into(), SymbolKind::Function, 1));
         assert_eq!(got[4], ("E".into(), SymbolKind::Enum, 0));
         assert_eq!(got[5], ("A".into(), SymbolKind::Variant, 1));
         assert!(got.contains(&("N".into(), SymbolKind::Constant, 0)));
-        assert!(got.contains(&("inner".into(), SymbolKind::Method, 1)));
+        assert!(got.contains(&("inner".into(), SymbolKind::Function, 1)));
         let symbols = SyntaxTree::parse(Language::Rust, text)
             .unwrap()
             .symbols(text);
@@ -568,6 +650,74 @@ mod tests {
         assert_eq!(symbols[2].signature, "Record");
         let n = symbols.iter().find(|s| s.name == "N").unwrap();
         assert_eq!(n.signature, "N: u32");
+    }
+
+    /// The rows Fleet 1.48's Symbols tool showed for these items (seen).
+    #[test]
+    fn rust_impls_and_generic_structs_read_as_fleets_rows() {
+        let text = "pub struct Wrap<T> { inner: T }\n\
+                    impl<T> Wrap<T> { fn get(&self) -> &T { &self.inner } }\n\
+                    impl<T: Clone> Clone for Wrap<T> { fn clone(&self) -> Self { todo!() } }\n\
+                    unsafe impl<T> Send for Wrap<T> {}\n\
+                    impl std::fmt::Display for Wrap<u8> {}\n\
+                    impl dyn std::any::Any {}\n\
+                    impl<'a> Wrap<&'a str> {}\n\
+                    impl<T: Clone> From<T> for Square where T: Into<f64> {}\n";
+        let symbols = SyntaxTree::parse(Language::Rust, text)
+            .unwrap()
+            .symbols(text);
+        let rows: Vec<(&str, SymbolKind)> = symbols
+            .iter()
+            .map(|s| (s.signature.as_str(), s.kind))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Wrap<T>", SymbolKind::Struct),
+                ("inner: T", SymbolKind::Field),
+                ("Wrap<T>", SymbolKind::Impl),
+                ("get(&self) -> &T", SymbolKind::Function),
+                ("Clone<T: Clone> for Wrap<T>", SymbolKind::Impl),
+                ("clone(&self) -> Self", SymbolKind::Function),
+                ("Send<T> for Wrap<T>", SymbolKind::Impl),
+                ("std::fmt::Display for Wrap<u8>", SymbolKind::Impl),
+                ("dyn std::any::Any", SymbolKind::Impl),
+                ("Wrap<&'a str>", SymbolKind::Impl),
+                ("From<T><T: Clone> for Square", SymbolKind::Impl),
+            ]
+        );
+        // The struct and its inherent impl read alike; the badge tells them apart.
+        assert_ne!(symbols[0].kind.badge(), symbols[2].kind.badge());
+        // Members still name their impl's type.
+        assert_eq!(symbols[5].container.as_deref(), Some("Wrap<T>"));
+    }
+
+    /// Fleet's badges per kind (seen on Rust, TypeScript, TOML, JSON and
+    /// Markdown files).
+    #[test]
+    fn badges_follow_fleets_rows() {
+        use BadgeColor::*;
+        use BadgeShape::*;
+        let b = |k: SymbolKind| {
+            let b = k.badge();
+            (b.shape, b.letter, b.color)
+        };
+        assert_eq!(b(SymbolKind::Function), (Disc, Some("f"), Red));
+        assert_eq!(b(SymbolKind::Method), (Disc, Some("m"), Red));
+        assert_eq!(b(SymbolKind::Field), (Disc, Some("f"), Yellow));
+        assert_eq!(b(SymbolKind::Struct), (Disc, Some("T"), Blue));
+        assert_eq!(b(SymbolKind::Type), (Disc, Some("T"), Blue));
+        assert_eq!(b(SymbolKind::Table), (Disc, Some("T"), Blue));
+        assert_eq!(b(SymbolKind::Class), (Disc, Some("C"), Blue));
+        assert_eq!(b(SymbolKind::Enum), (Disc, Some("E"), Blue));
+        assert_eq!(b(SymbolKind::Variant), (Disc, Some("E"), Blue));
+        assert_eq!(b(SymbolKind::Trait), (Disc, Some("I"), Green));
+        assert_eq!(b(SymbolKind::Impl), (Disc, Some("I"), Green));
+        assert_eq!(b(SymbolKind::Module), (Square, None, Blue));
+        assert_eq!(b(SymbolKind::Constant), (Diamond, Some("C"), Yellow));
+        assert_eq!(b(SymbolKind::Static), (Diamond, Some("C"), Yellow));
+        assert_eq!(b(SymbolKind::Key), (Disc, Some("p"), Purple));
+        assert_eq!(b(SymbolKind::Heading), (Disc, Some("α"), Green));
     }
 
     #[test]
@@ -601,7 +751,7 @@ mod tests {
             ("Shape", SymbolKind::Trait, 0),
             ("area", SymbolKind::Method, 1),
             ("name", SymbolKind::Field, 1),
-            ("Circle", SymbolKind::Struct, 0),
+            ("Circle", SymbolKind::Class, 0),
             ("name", SymbolKind::Field, 1),
             ("constructor", SymbolKind::Method, 1),
             ("area", SymbolKind::Method, 1),
@@ -711,7 +861,7 @@ mod tests {
         let got = names(Language::JavaScript, text);
         let want = [
             ("a", SymbolKind::Function, 0),
-            ("B", SymbolKind::Struct, 0),
+            ("B", SymbolKind::Class, 0),
             ("m", SymbolKind::Method, 1),
             ("c", SymbolKind::Function, 0),
             ("d", SymbolKind::Constant, 0),

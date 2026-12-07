@@ -44,7 +44,7 @@ use weep_search::position::line_suffix;
 use weep_search::{
     fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery, Results,
 };
-use weep_syntax::Symbol;
+use weep_syntax::{Symbol, SymbolKind};
 
 // M12 (lane 8): run configurations, Git's branches and commits, snapshots
 // and snippets in Goto.
@@ -300,6 +300,9 @@ pub struct GotoItem {
     /// shortcut, a match's `file:line`, a workspace's path).
     pub right: Option<SharedString>,
     pub icon: Option<&'static str>,
+    /// A symbol's kind: its row draws the kind's badge in the icon's place
+    /// (`structure_tool::badge`, as the Symbols tool does).
+    pub kind: Option<SymbolKind>,
     pub target: GotoTarget,
     score: i32,
     /// Highlighted byte ranges in `title`.
@@ -814,6 +817,7 @@ impl GotoPanel {
             detail: None,
             right: None,
             icon: None,
+            kind: None,
             target,
             score: m.score,
             highlights,
@@ -895,6 +899,7 @@ impl GotoPanel {
                     },
                 );
                 item.icon = Some(s.kind.icon());
+                item.kind = Some(s.kind);
                 item.right = Some(file.clone().into());
                 // The active file's symbols come first on a tie.
                 item.score -= file_ix as i32;
@@ -925,6 +930,7 @@ impl GotoPanel {
                 },
             );
             item.icon = Some(s.kind.icon());
+            item.kind = Some(s.kind);
             item.depth = s.depth;
             item.container = has_members || s.kind.is_container();
             // Source order, not score order.
@@ -1043,6 +1049,7 @@ impl GotoPanel {
                                     },
                                 );
                                 item.icon = Some(s.kind.icon());
+                                item.kind = Some(s.kind);
                                 item.right = Some(file_name(path).into());
                                 item
                             }));
@@ -1249,6 +1256,7 @@ impl GotoPanel {
                         detail: None,
                         right: Some(format!("{name}:{}", line.row + 1).into()),
                         icon: None,
+                        kind: None,
                         target: GotoTarget::TextMatch {
                             path: file.path.clone(),
                             row: line.row,
@@ -1518,10 +1526,14 @@ impl GotoPanel {
                                     },
                                 ))
                             })
-                            .children(
-                                item.icon
-                                    .map(|path| icon(path, m.icon_size, theme.icon_secondary)),
-                            )
+                            .children(match item.kind {
+                                Some(kind) => Some(
+                                    crate::structure_tool::badge(kind, m, theme).into_any_element(),
+                                ),
+                                None => item.icon.map(|path| {
+                                    icon(path, m.icon_size, theme.icon_secondary).into_any_element()
+                                }),
+                            })
                             .child(div().flex_shrink_0().child(styled))
                             .children(item.detail.clone().map(|d| {
                                 div()

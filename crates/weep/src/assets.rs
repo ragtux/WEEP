@@ -121,6 +121,7 @@ bundle!(
     // The Markdown preview's layouts (`workspace/markdown.rs`).
     "icons/expui/general/splitHorizontally.svg",
     "icons/weep/preview-only.svg",
+    "icons/weep/badge-diamond.svg", // a constant's badge in the symbol rows
     "icons/expui/general/copy.svg",
     "icons/expui/general/export.svg", // the data grid's Export to CSV
     "icons/expui/general/edit.svg",
