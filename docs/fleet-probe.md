@@ -203,7 +203,7 @@ the resolved theme files. "Estimate" marks a value the shots do not pin down.
 | Left panel minimum | 200 (reopened at 200 after a drag to 0) | `PANEL_MIN_WIDTH` 200 |
 | Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | |
 | Bottom panel after a drag to y=250 | island 254–772 (518 tall) | the gap follows the pointer |
-| Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical` |
+| Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical`. Measured since ("A panel's tab row too narrow for its tabs", 2026-12-07): there is no glyph, the row scrolls and its cut end fades; what read as a glyph was the faded label |
 
 Empty panel (bottom and right open with no tool): a 24 px panel icon, 20
 px gap, the title ("Bottom Panel", 16 px semibold, `text.primary`, line
@@ -5433,3 +5433,37 @@ existing metrics and tokens.
 | A bookmark's row | `line: text` or `line: description` (both IDEs' form), 1-based; an invalid one (its line deleted) in `text_tertiary` with `icon_secondary` | existing tokens |
 | Its words | "Bookmarks", "Toggle Bookmark in the editor marks the caret's line", "Rename Bookmark", "Delete Bookmark", "Add Bookmark" and "Remove Bookmark" (the gutter's right-click menu), "Description", "Bookmark" (a mark's tooltip without a description) | WEEP's own |
 | The `intellij` preset's chords | F11 toggle, Shift+F11 the tool (macOS F3, Cmd+F3) | IntelliJ's defaults (RustRover's help), free in Fleet's `intellij.json` |
+
+## A panel's tab row too narrow for its tabs (Linux, `xprobe.py` display 131, scale 2, 2026-12-07)
+
+Fleet 1.48 on the probe fixture (Preview mode), the left panel at its 360 px: Breakpoints,
+Docker and Debug chosen from its `+` after Files, Search, Git and History, so seven tabs that
+need 465.5 px; then the panel dragged to 200. Shots (scratch, not kept in the repository):
+`f3` to `f7` (the row after each tool and wheel), `f11`/`f12` (a cut tab clicked), `f13`/`f14`
+(the 200 px panel at both ends). WEEP's row is `workspace/tab_strip.rs` on
+`tiling::RowScroll`.
+
+| What | Fleet | WEEP |
+|---|---|---|
+| Tabs that do not fit | no tab shrinks, none is hidden, no label is cut to an ellipsis, no chevron or overflow glyph: the row scrolls sideways under the `+` | the same |
+| The `+` | follows the last tab while they fit; once they do not, its 28 px box stays 4 px inside the island's right edge (336-364 in the island 8-368; 192-220 in the 200 px one) | `PANEL_TAB_PLUS_RIGHT` 4, measured (box 336-364) |
+| Where the tabs show | from the island's left edge to the `+` box (8-336, 328 px); the row keeps its paddings inside: the first tab's box starts 6 in at the start, the last one's ends 6.5 before the `+` box at the end (329.5; scroll range 137.5 for the seven) | the same view; the last tab's box ends at 330 (`PANEL_TAB_MARGIN_RIGHT` 3 + `PANEL_TAB_PLUS_GAP` 4, as without overflow) |
+| A cut end | fades into the island's colour over 12 px, a straight ramp (a selected tab's `#142F4D` to `#18191B` over device px 360-384 before a `+` box from 384), on the left from the island's edge, on the right up to the `+` box; an end with nothing beyond it has no fade | `PANEL_TAB_FADE` 12, measured; WEEP's ramp reads within one step of Fleet's on every pixel |
+| The wheel over the row | a notch moves it 30 px (the vertical wheel; up brings the start back), stopping at the ends | `PANEL_TAB_WHEEL_LINE` 10 a line, gpui's notch being 3 lines: 30 px, measured |
+| A tool opened, or a tab clicked | the row moves the least that shows the tab whole with the row's 6 px beyond it (a cut Docker clicked: its box's end to 329.5; a new last tab: the row's end); a click on a tab that shows whole moves nothing | the same (`RowScroll::reveal`; a clicked cut Symbols: its box's end to 330) |
+| The panel resized | the row stays where it is: after the drag to 200 the active Docker was left cut by the fade | the same: only a tab that becomes active or is clicked is brought in |
+| The row's scroll bar | a thumb 2 px thick on the island's top edge (device rows 72-75 of an island from 72), `#363739` on the island's `#18191B`, there 0.3 s after a notch, `#262728` at 0.7 s after a single one, gone at 1.7 s; never on hover alone. The seven tabs' thumb is 259.5 long and runs from 15 (7 inside the island) at the start to the island's right edge at the end, 0.683 px a scrolled px | `PANEL_TAB_BAR` 2 and `PANEL_TAB_BAR_INSET` 7 measured, the colour `scrollbar_thumb` (`#363739` in the shot); shown `PANEL_TAB_BAR_MS` 700 ms without dimming (estimate). WEEP's thumb is the view's share of that track (509 device px for WEEP's seven tabs against Fleet's 519 for its own seven, other tools: Fleet's length did not follow from the widths measured, so the proportion is an estimate). Dragging Fleet's thumb was not tried; WEEP's is not draggable |
+
+The tui skin's form of it is in `docs/tui-skin.md`, "Tabs". Not measured: the same in Fleet's
+bottom and right panels and in a half (taken to be the same row), a tab cut on the left
+clicked (taken as the mirror image), and whether Fleet's row follows a tab dragged along it.
+
+**Keys dead after a restart (WEEP's own defect, fixed 2026-12-07).** With no tab open the focus
+went to the file tree's handle at startup and after a popup closed, whether or not a panel
+showed the tree. A restored layout with the left panel closed, empty or on another tool leaves
+that handle tracked by no element, so the keys reached the window's root only and no chord
+answered until a click. Now the focus rests on the tree only while it is on screen, else on
+the empty split (`focus_rest`, tested). Seen before and after on display 131 with
+`XPROBE_KEEP_CONFIG=1`: bottom and right panels opened empty and the left one closed, WEEP
+closed and started again, then Ctrl+K and Alt+1: no change in the window before, Goto and the
+left panel after.

@@ -155,6 +155,23 @@ pub mod metrics {
     pub const PANEL_TAB_GAP: f32 = 2.;
     /// The `+` box sits 4 after the last tab (its glyph is 21.3 past History's text).
     pub const PANEL_TAB_PLUS_GAP: f32 = 4.;
+    /// A row with more tabs than fit (`docs/fleet-probe.md`, "A panel's tab
+    /// row too narrow for its tabs", Linux at scale 2): the `+` box keeps
+    /// its place 4 inside the island's right edge (336-364 in the island to
+    /// 368), the tabs scroll from the island's left edge to the `+` box, and
+    /// an end with tabs beyond it fades to the island's colour over 12 px
+    /// (a straight ramp, 180-192 before a `+` box from 192).
+    pub const PANEL_TAB_PLUS_RIGHT: f32 = 4.;
+    pub const PANEL_TAB_FADE: f32 = 12.;
+    /// A wheel notch moves the row 30 px; gpui's notch is three lines.
+    pub const PANEL_TAB_WHEEL_LINE: f32 = 10.;
+    /// The row's scroll bar: a thumb 2 px thick on the island's top edge
+    /// from 7 px inside its left one, seen for a while after the wheel
+    /// (Fleet's is there 0.7 s after a notch, dimmer, and gone at 1.7 s:
+    /// the time here is an estimate, and WEEP's goes without dimming).
+    pub const PANEL_TAB_BAR: f32 = 2.;
+    pub const PANEL_TAB_BAR_INSET: f32 = 7.;
+    pub const PANEL_TAB_BAR_MS: u64 = 700;
     pub const PANEL_HEADER_PAD_TOP: f32 = 6.;
     pub const PANEL_HEADER_PAD_BOTTOM: f32 = 5.;
     pub const PANEL_PAD_X: f32 = 6.;
@@ -1776,6 +1793,10 @@ scaled_metrics!(
     panel_tab_min_width = PANEL_TAB_MIN_WIDTH,
     panel_tab_gap = PANEL_TAB_GAP,
     panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
+    panel_tab_plus_right = PANEL_TAB_PLUS_RIGHT,
+    panel_tab_fade = PANEL_TAB_FADE,
+    panel_tab_bar = PANEL_TAB_BAR,
+    panel_tab_bar_inset = PANEL_TAB_BAR_INSET,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
     panel_header_pad_bottom = PANEL_HEADER_PAD_BOTTOM,
     panel_pad_x = PANEL_PAD_X,

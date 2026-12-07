@@ -1,6 +1,7 @@
 //! Where a dropdown or a context menu goes when the room under its trigger
 //! or beside its parent runs out: plain functions of bounds, tested here.
-//! The Fleet skin uses them; the tui skin keeps its own placement on cells.
+//! The Fleet skin uses them; the tui skin keeps its own placement on cells
+//! (`dropdown_cells` is `dropdown` there).
 
 use gpui::{
     canvas, deferred, point, size, AvailableSpace, Bounds, IntoElement, Pixels, Point, Size, Styled,
@@ -74,6 +75,32 @@ pub(crate) fn dropdown(
     Bounds::new(point(left, top), size(width, height))
 }
 
+/// The tui skin's dropdown on a grid of `grid` (columns, rows) cells, by
+/// `dropdown`'s rule: a box of `desired` (columns, rows) whose corner is on
+/// the trigger's first column, in the row under the trigger (`trigger`: its
+/// column, its first row and the row after its last) when it fits there,
+/// else on the side with more room (above: its last row over the trigger's
+/// first), no taller than that side, and kept inside the grid's columns.
+/// Returns the box's column, row and rows; its list scrolls in what it got.
+pub(crate) fn dropdown_cells(
+    trigger: (usize, usize, usize),
+    desired: (usize, usize),
+    grid: (usize, usize),
+) -> (usize, usize, usize) {
+    let (col, top, under) = trigger;
+    let (cols, rows) = desired;
+    let col = col.min(grid.0.saturating_sub(cols));
+    let under = under.min(grid.1);
+    let top = top.min(grid.1);
+    let (room_below, room_above) = (grid.1 - under, top);
+    if rows <= room_below || room_below >= room_above {
+        (col, under, rows.min(room_below))
+    } else {
+        let rows = rows.min(room_above);
+        (col, top - rows, rows)
+    }
+}
+
 /// A context menu's box inside a window of `viewport`, `margin` clear of
 /// its edges, no taller than the window allows (the rows scroll). A root
 /// menu starts at `pointer` and is pushed back inside; a submenu (`parent`:
@@ -119,6 +146,39 @@ pub(crate) fn context_menu(
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[test]
+    fn a_tui_dropdown_stays_on_the_grid_and_keeps_the_rows_that_fit() {
+        // A 24 x 30 box on a 100 x 40 grid.
+        // Under a `+` in the top row: all of it.
+        assert_eq!(dropdown_cells((30, 1, 2), (24, 30), (100, 40)), (30, 2, 30));
+        // From the bottom panel's `+` (row 28): 11 rows under it, 28 over
+        // it, so above, ending on the row over the `+`, cut to the room.
+        assert_eq!(
+            dropdown_cells((30, 28, 29), (24, 30), (100, 40)),
+            (30, 0, 28)
+        );
+        // A short list fits above whole.
+        assert_eq!(
+            dropdown_cells((30, 28, 29), (24, 12), (100, 40)),
+            (30, 16, 12)
+        );
+        // And under it when it fits there, however little room is left.
+        assert_eq!(
+            dropdown_cells((30, 28, 29), (24, 11), (100, 40)),
+            (30, 29, 11)
+        );
+        // More room under than above: under, cut to it.
+        assert_eq!(
+            dropdown_cells((30, 10, 11), (24, 60), (100, 40)),
+            (30, 11, 29)
+        );
+        // Kept inside the right edge, and inside a grid narrower than it.
+        assert_eq!(dropdown_cells((90, 1, 2), (24, 5), (100, 40)), (76, 2, 5));
+        assert_eq!(dropdown_cells((3, 1, 2), (24, 5), (20, 40)), (0, 2, 5));
+        // A trigger off the grid's end leaves the box on it.
+        assert_eq!(dropdown_cells((0, 45, 46), (24, 5), (100, 40)), (0, 35, 5));
+    }
 
     #[test]
     fn dropdown_fits_on_the_available_side_and_inside_the_right_edge() {

@@ -95,6 +95,22 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - `●` dirty; `×` replaces it on hover (one cell, not two: no reserved gap when clean). Preview tabs
   are italic.
 - The panel's tool tabs (Files, Search, Git, History, `+`) use the same form.
+- A panel's tabs that do not fit (`workspace/tab_strip.rs`, Fleet's row in
+  `docs/fleet-probe.md`, "A panel's tab row too narrow for its tabs"): every tab stays in the
+  strip and the strip scrolls by whole cells in the room before the ` + `, which keeps its place
+  at the strip's end (the top edge less two cells at either end and the `+`'s three). The wheel
+  over the strip moves it a cell a line (three cells a notch on Linux). A tab that becomes the
+  active one, or is clicked, is brought into view whole, one cell clear of the room's end; a
+  resize leaves the strip where it is. An end with tabs beyond it shows `‹` or `›` in its outer
+  cell, in `text_tertiary` (Fleet fades that end; no scroll bar, the marks say it).
+- The `+` chooser (and the empty panel's `[ Open Tool ▾ ]`): a box 24 cells wide, its corner on
+  the cell under the trigger's first one: `›` and the query (the hint "Search" in `input_hint`), a
+  rule, a row per tool, the selected one filled. Placed as the Fleet skin's
+  (`menu_placement::dropdown_cells`): under the trigger when all its rows fit there, else on the
+  side with more rows (over the trigger, its last row on the row above it), no taller than that
+  side, and inside the grid's columns. With more tools than rows the list scrolls by rows: the
+  wheel, and the selection as Up and Down move it; its scroll bar is on the frame's right edge
+  beside the rows.
 
 ### Editor
 - **Rows on the grid:** line height = `cell.h`, text at `cell.font_size`, so column `n` of a line
