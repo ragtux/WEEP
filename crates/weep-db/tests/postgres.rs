@@ -639,6 +639,7 @@ fn worker(server: &Server) {
         },
         auth: Auth::Password,
         password: Some(PASSWORD.to_string()),
+        home: None,
     };
     let mut worker = Worker::spawn(open.clone(), || {});
     let Event::Opened(Ok((info, _))) = wait(&mut worker) else {
@@ -677,6 +678,7 @@ fn worker(server: &Server) {
     let mut worker = Worker::spawn(
         Open {
             password: Some("wrong".to_string()),
+            home: None,
             ..open
         },
         || {},
@@ -1056,6 +1058,7 @@ fn notices(server: &Server) {
             options: Options::default(),
             auth: Auth::Password,
             password: Some(PASSWORD.to_string()),
+            home: None,
         },
         || {},
     );

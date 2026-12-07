@@ -48,6 +48,7 @@ use crate::script::{self, Control, Kind};
 use crate::sqlite::{self, Sqlite};
 use crate::value::{Column, Error, Notice, Outcome, ResultSet, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -279,9 +280,21 @@ impl Session {
         options: &Options,
         credentials: &Credentials,
     ) -> Result<Session, Error> {
+        Session::open_in(driver, target, options, credentials, None)
+    }
+
+    /// [`Session::open`] with the folder relative paths in a statement are
+    /// also looked for in ([`Open::home`]).
+    pub fn open_in(
+        driver: &Driver,
+        target: &Target,
+        options: &Options,
+        credentials: &Credentials,
+        home: Option<&Path>,
+    ) -> Result<Session, Error> {
         let inner = match driver {
             Driver::Sqlite => Inner::Sqlite(Sqlite::open(target, options)?),
-            Driver::Duckdb => Inner::DuckDb(DuckDb::open(target, options)?),
+            Driver::Duckdb => Inner::DuckDb(DuckDb::open(target, options, home)?),
             Driver::Postgresql => Inner::Postgres(Postgres::open(target, options, credentials)?),
             Driver::Other(id) => return Err(Error::new(format!("WEEP has no driver for `{id}`"))),
         };
@@ -839,6 +852,11 @@ pub struct Open {
     pub options: Options,
     pub auth: Auth,
     pub password: Option<String>,
+    /// The folder the connection's own relative `file` was resolved in (the
+    /// workspace): where DuckDB also looks for a relative path a statement
+    /// reads (`read_csv('data/a.csv')`), which is otherwise looked for in
+    /// the folder WEEP was started from alone.
+    pub home: Option<PathBuf>,
 }
 
 /// The password is not printed.
@@ -1186,13 +1204,18 @@ fn serve(
         auth: open.auth,
         password: open.password.as_deref(),
     };
-    let opened = Session::open(&open.driver, &open.target, &open.options, &credentials).and_then(
-        |mut session| {
-            let info = session.info()?;
-            let took = session.ping()?;
-            Ok((session, info, took))
-        },
-    );
+    let opened = Session::open_in(
+        &open.driver,
+        &open.target,
+        &open.options,
+        &credentials,
+        open.home.as_deref(),
+    )
+    .and_then(|mut session| {
+        let info = session.info()?;
+        let took = session.ping()?;
+        Ok((session, info, took))
+    });
     let mut session = match opened {
         Ok((mut session, info, took)) => {
             if let Ok(mut slot) = canceller.lock() {
@@ -1404,6 +1427,7 @@ mod tests {
             options: Options::default(),
             auth: Auth::Password,
             password: Some("hunter2".to_string()),
+            home: None,
         };
         assert!(!format!("{open:?}").contains("hunter2"));
     }

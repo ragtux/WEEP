@@ -509,6 +509,181 @@ fn duckdb_fetches_no_extension_by_itself() {
         "select current_setting('autoinstall_known_extensions') as auto",
     );
     assert_eq!(result.rows, [[Value::Bool(false)]]);
+    // Nor a read-only one in memory, which DuckDB opens as any other.
+    let read_only = Options {
+        read_only: true,
+        ..Options::default()
+    };
+    let mut session = open(Driver::Duckdb, &Target::Memory, &read_only);
+    let result = rows(
+        &mut session,
+        "select current_setting('autoinstall_known_extensions') as auto",
+    );
+    assert_eq!(result.rows, [[Value::Bool(false)]]);
+}
+
+#[test]
+fn duckdb_reads_a_relative_path_in_the_connections_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("da'ta");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("people.csv"), "id,name\n1,Ann\n2,Bob\n").unwrap();
+    {
+        let mut other = open(
+            Driver::Duckdb,
+            &Target::File(data.join("other.duckdb")),
+            &Options::default(),
+        );
+        other.run("create table things (id integer)", 500).unwrap();
+        other.run("insert into things values (7)", 500).unwrap();
+        let parquet = data.join("things.parquet");
+        let copy = format!(
+            "copy things to '{}' (format parquet)",
+            parquet.display().to_string().replace('\'', "''")
+        );
+        other.run(&copy, 500).unwrap();
+        other.close();
+    }
+    // Without the folder DuckDB looks in the one the tests run from.
+    let mut alone = open(Driver::Duckdb, &Target::Memory, &Options::default());
+    assert!(alone
+        .run("select * from read_csv('people.csv')", 500)
+        .is_err());
+    let mut session = Session::open_in(
+        &Driver::Duckdb,
+        &Target::Memory,
+        &Options::default(),
+        &Credentials::default(),
+        Some(&data),
+    )
+    .unwrap();
+    let result = rows(
+        &mut session,
+        "select * from read_csv('people.csv') order by id",
+    );
+    assert_eq!(texts(&result), [["1", "Ann"], ["2", "Bob"]]);
+    let result = rows(&mut session, "select * from 'things.parquet'");
+    assert_eq!(texts(&result), [["7"]]);
+    // An absolute path is read as before.
+    let absolute = data.join("people.csv").display().to_string();
+    let result = rows(
+        &mut session,
+        &format!(
+            "select count(*) from read_csv('{}')",
+            absolute.replace('\'', "''")
+        ),
+    );
+    assert_eq!(texts(&result), [["2"]]);
+}
+
+#[test]
+fn two_sessions_on_one_duckdb_file_share_its_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shop.duckdb");
+    let options = Options::default();
+    let mut first = open(Driver::Duckdb, &Target::File(path.clone()), &options);
+    // The same file spelled another way.
+    let again = dir.path().join(".").join("shop.duckdb");
+    let mut second = open(Driver::Duckdb, &Target::File(again), &options);
+    first.run("create table t (a integer)", 500).unwrap();
+    first.run("insert into t values (1)", 500).unwrap();
+    // What one wrote the other reads, and the other way round.
+    assert_eq!(texts(&rows(&mut second, "select a from t")), [["1"]]);
+    second.run("insert into t values (2)", 500).unwrap();
+    assert_eq!(
+        texts(&rows(&mut first, "select a from t order by a")),
+        [["1"], ["2"]]
+    );
+    // Each has its own transaction.
+    first.run("begin", 500).unwrap();
+    first.run("insert into t values (3)", 500).unwrap();
+    assert_eq!(texts(&rows(&mut second, "select count(*) from t")), [["2"]]);
+    first.run("commit", 500).unwrap();
+    assert_eq!(texts(&rows(&mut second, "select count(*) from t")), [["3"]]);
+    // DuckDB opens a file one way at a time: said, not tried.
+    let read_only = Options {
+        read_only: true,
+        ..Options::default()
+    };
+    let target = Target::File(path.clone());
+    let error = Session::open(
+        &Driver::Duckdb,
+        &target,
+        &read_only,
+        &Credentials::default(),
+    )
+    .err()
+    .expect("refused");
+    assert!(
+        error.message.contains("already open for writing"),
+        "{error}"
+    );
+    // One going leaves the other its database; both gone, the file is free.
+    first.close();
+    assert_eq!(texts(&rows(&mut second, "select count(*) from t")), [["3"]]);
+    second.close();
+    let mut reader = open(Driver::Duckdb, &target, &read_only);
+    assert_eq!(texts(&rows(&mut reader, "select count(*) from t")), [["3"]]);
+    assert!(reader.run("insert into t values (4)", 500).is_err());
+}
+
+#[test]
+fn duckdb_attaches_and_detaches_without_a_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.duckdb");
+    let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
+    // DuckDB answers these with an empty `Success` column: no result to show.
+    let attach = format!("attach '{}' as other", path.display());
+    assert_eq!(session.run(&attach, 500).unwrap(), Outcome::Done);
+    assert_eq!(
+        session
+            .run("create table other.t (a integer)", 500)
+            .unwrap(),
+        Outcome::Done
+    );
+    assert_eq!(session.run("use other", 500).unwrap(), Outcome::Done);
+    assert_eq!(session.run("use memory", 500).unwrap(), Outcome::Done);
+    assert_eq!(session.run("detach other", 500).unwrap(), Outcome::Done);
+    // A query's own `Success` column is rows all the same.
+    let result = rows(&mut session, "select true as \"Success\" where false");
+    assert!(result.rows.is_empty());
+}
+
+#[test]
+fn duckdb_bits_and_quoted_index_columns_read_as_written() {
+    let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
+    let result = rows(
+        &mut session,
+        "select '101'::bit as a, '0000000011110000'::bit as b, null::bit as c",
+    );
+    assert_eq!(texts(&result), [["101", "0000000011110000", ""]]);
+    assert_eq!(result.columns[0].type_name, "BIT");
+    session
+        .run(
+            "create table t (\"name\" varchar, \"we ird\" integer, b integer)",
+            500,
+        )
+        .unwrap();
+    session
+        .run("create index by_name on t (\"name\", b)", 500)
+        .unwrap();
+    session
+        .run(
+            "create index by_sum on t ((b + \"we ird\"), \"we ird\")",
+            500,
+        )
+        .unwrap();
+    let catalog = session.introspect(&[]).unwrap();
+    let schema = catalog
+        .schemas
+        .iter()
+        .find(|schema| schema.name == "main" && schema.loaded)
+        .unwrap();
+    let indexes = &table(schema, "t").indexes;
+    assert_eq!(names(indexes, |index| &index.name), ["by_name", "by_sum"]);
+    assert_eq!(indexes[0].columns, ["name", "b"]);
+    assert_eq!(indexes[1].columns.len(), 2, "{:?}", indexes[1].columns);
+    assert_eq!(indexes[1].columns[1], "we ird");
 }
 
 fn wait(worker: &mut Worker) -> Event {
@@ -521,6 +696,7 @@ fn memory(driver: Driver, options: Options) -> Open {
         target: Target::Memory,
         options,
         auth: Auth::default(),
+        home: None,
         password: None,
     }
 }
@@ -585,6 +761,7 @@ fn a_worker_that_cannot_connect_says_so_and_ends() {
         options: Options::default(),
         auth: Auth::default(),
         password: None,
+        home: None,
     };
     let mut worker = Worker::spawn(open, || {});
     let Event::Opened(Err(error)) = wait(&mut worker) else {
@@ -1026,6 +1203,7 @@ fn a_worker_reads_the_catalog_between_statements() {
             options: Options::default(),
             auth: Auth::None,
             password: None,
+            home: None,
         },
         || {},
     );

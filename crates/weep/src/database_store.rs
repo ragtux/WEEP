@@ -941,6 +941,7 @@ impl DatabaseStore {
             options,
             auth: effective_auth(&entry.connection.driver, &entry.local),
             password: password.clone(),
+            home: Some(files.root.clone()),
         };
         let (tx, rx) = unbounded::<()>();
         let worker = Worker::spawn(open, move || {

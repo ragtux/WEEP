@@ -10,13 +10,83 @@ use crate::value::{self, changes_rows, Column, Error, ErrorKind, Outcome, Result
 use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 use duckdb::types::{TimeUnit, Value as Duck};
 use duckdb::{AccessMode, Config, Connection, Rows, Statement};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 pub struct DuckDb {
     /// Leaked at the open and taken back in `drop`, so a [`Stream`] can
     /// borrow it; the session drops every stream first.
     connection: &'static Connection,
+    /// The file's database, which every session on the file shares
+    /// ([`shared`]); dropped after the session's own connection.
+    _database: Option<Database>,
+}
+
+/// A file's database: the connection that opened it, never used for a
+/// statement, only to make each session's own.
+type Database = Arc<Mutex<Connection>>;
+
+/// A file this process has open: its path, whether read-only, and the
+/// database while a session holds it.
+type OpenFile = (PathBuf, bool, Weak<Mutex<Connection>>);
+
+/// The DuckDB files this process has open.
+static OPEN: Mutex<Vec<OpenFile>> = Mutex::new(Vec::new());
+
+/// The path a file is known by in [`OPEN`] however it was spelled; a file
+/// that is not there yet by its folder's.
+fn file_key(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => match parent.canonicalize() {
+            Ok(parent) => parent.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+/// A connection of its own to the file's database, opened once a process.
+/// A second `Connection::open` of the same file would be a second database
+/// on it, each blind to what the other wrote and both writing the file
+/// (DuckDB's lock is the process's, so it does not keep them apart): two
+/// connections of a workspace naming one file, the same workspace in two
+/// windows, Test Connection beside an open connection.
+fn shared(path: &Path, read_only: bool, config: Config) -> Result<(Connection, Database), Error> {
+    let key = file_key(path);
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    open.retain(|(_, _, database)| database.strong_count() > 0);
+    let known = open
+        .iter()
+        .find(|(known, _, _)| *known == key)
+        .and_then(|(_, how, database)| Some((*how, database.upgrade()?)));
+    let database = match known {
+        Some((how, _)) if how != read_only => {
+            return Err(Error::new(format!(
+                "`{}` is already open {} by another connection, and DuckDB opens a file one \
+                 way at a time",
+                path.display(),
+                if how { "read-only" } else { "for writing" }
+            )));
+        }
+        Some((_, database)) => database,
+        None => {
+            let root = Connection::open_with_flags(path, config).map_err(error)?;
+            let database = Arc::new(Mutex::new(root));
+            // Under the path it has now that the file is there.
+            open.push((file_key(path), read_only, Arc::downgrade(&database)));
+            database
+        }
+    };
+    let connection = database
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .try_clone()
+        .map_err(error)?;
+    Ok((connection, database))
 }
 
 impl Drop for DuckDb {
@@ -37,7 +107,7 @@ impl Drop for DuckDb {
 pub struct Stream {
     rows: Option<Rows<'static>>,
     statement: NonNull<Statement<'static>>,
-    zoned: Vec<bool>,
+    kinds: Vec<Kind>,
 }
 
 impl Drop for Stream {
@@ -61,10 +131,10 @@ impl Stream {
                 self.rows = None;
                 break;
             };
-            let mut values = Vec::with_capacity(self.zoned.len());
-            for (index, zoned) in self.zoned.iter().enumerate() {
+            let mut values = Vec::with_capacity(self.kinds.len());
+            for (index, kind) in self.kinds.iter().enumerate() {
                 let value = row.get_ref(index).map_err(error)?.to_owned();
-                values.push(convert(value, *zoned));
+                values.push(kind.convert(value));
             }
             out.push(values);
         }
@@ -135,6 +205,45 @@ fn per_second(unit: &TimeUnit) -> i64 {
         TimeUnit::Microsecond => 1_000_000,
         TimeUnit::Nanosecond => 1_000_000_000,
     }
+}
+
+/// What a result column's type asks of its values beyond what a value says
+/// of itself: a `TIMESTAMPTZ` comes as a plain timestamp, a `BIT` as a blob.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Zoned,
+    Bit,
+}
+
+impl Kind {
+    fn of(id: LogicalTypeId) -> Kind {
+        match id {
+            LogicalTypeId::TimestampTZ => Kind::Zoned,
+            LogicalTypeId::Bit => Kind::Bit,
+            _ => Kind::Plain,
+        }
+    }
+
+    fn convert(self, value: Duck) -> Value {
+        match (self, value) {
+            (Kind::Bit, Duck::Blob(bytes)) => Value::Other(bit_string(&bytes)),
+            (kind, value) => convert(value, kind == Kind::Zoned),
+        }
+    }
+}
+
+/// A `BIT` value's digits from DuckDB's bytes for it: the first byte counts
+/// the padding bits at the start of the second, the rest are the bits.
+fn bit_string(bytes: &[u8]) -> String {
+    let Some((padding, bits)) = bytes.split_first() else {
+        return String::new();
+    };
+    bits.iter()
+        .flat_map(|byte| (0..8).rev().map(move |bit| byte >> bit & 1))
+        .skip(usize::from(*padding))
+        .map(|bit| if bit == 1 { '1' } else { '0' })
+        .collect()
 }
 
 /// A value inside a list, struct or map, as DuckDB writes it there.
@@ -214,7 +323,11 @@ fn convert(value: Duck, zoned: bool) -> Value {
 }
 
 impl DuckDb {
-    pub fn open(target: &Target, options: &Options) -> Result<DuckDb, Error> {
+    /// Opens the database. `home` is the folder a relative path in a
+    /// statement is also looked for in (DuckDB's `file_search_path`): alone,
+    /// DuckDB reads `read_csv('data/a.csv')` against the folder WEEP was
+    /// started from, which is nobody's workspace.
+    pub fn open(target: &Target, options: &Options, home: Option<&Path>) -> Result<DuckDb, Error> {
         // DuckDB fetches an extension it knows by itself the first time a
         // statement needs one (`httpfs` for a URL, a scanner for ATTACH).
         // WEEP downloads nothing unasked: off, and an `INSTALL` the user
@@ -222,21 +335,30 @@ impl DuckDb {
         let mut config = Config::default()
             .with("autoinstall_known_extensions", "false")
             .map_err(error)?;
-        if options.read_only {
+        // DuckDB refuses a read-only database in memory.
+        if options.read_only && matches!(target, Target::File(_)) {
             config = config.access_mode(AccessMode::ReadOnly).map_err(error)?;
         }
-        let connection = match target {
-            Target::File(path) => Connection::open_with_flags(path, config),
-            Target::Memory if options.read_only => {
-                // DuckDB refuses a read-only database in memory.
-                Connection::open_in_memory()
+        let (connection, database) = match target {
+            Target::File(path) => {
+                let (connection, database) = shared(path, options.read_only, config)?;
+                (connection, Some(database))
             }
-            Target::Memory => Connection::open_in_memory_with_flags(config),
+            Target::Memory => (
+                Connection::open_in_memory_with_flags(config).map_err(error)?,
+                None,
+            ),
             Target::Server(_) => return Err(Error::new("DuckDB is a file, not a server")),
-        }
-        .map_err(error)?;
+        };
         let connection: &'static Connection = Box::leak(Box::new(connection));
-        let session = DuckDb { connection };
+        let session = DuckDb {
+            connection,
+            _database: database,
+        };
+        if let Some(home) = home.and_then(Path::to_str) {
+            let set = format!("SET file_search_path = '{}'", home.replace('\'', "''"));
+            connection.execute_batch(&set).map_err(error)?;
+        }
         if let Some(script) = options.startup_script.as_deref() {
             connection.execute_batch(script).map_err(error)?;
         }
@@ -289,7 +411,8 @@ impl DuckDb {
     /// held whole before the first of them are read. A statement that is no
     /// query (`asks`) is read here to its end: DuckDB answers it with a
     /// `Count` column (one row for an INSERT, UPDATE or DELETE, none for the
-    /// rest), and one with `RETURNING` has changed its rows already.
+    /// rest) or an empty `Success` one, and one with `RETURNING` has changed
+    /// its rows already.
     pub fn start(&mut self, sql: &str) -> Result<Started, Error> {
         let statement = self.connection.prepare(sql).map_err(error)?;
         // SAFETY: from `Box::into_raw`, freed only by `Stream::drop`; every
@@ -299,12 +422,12 @@ impl DuckDb {
         // `raw_query` then walks the result this started.
         let streamed = statement.stream_arrow([]).map(drop);
         let count = statement.column_count();
-        let mut zoned = Vec::with_capacity(count);
+        let mut kinds = Vec::with_capacity(count);
         let mut columns = Vec::with_capacity(count);
         if streamed.is_ok() {
             for index in 0..count {
                 let handle = statement.column_logical_type(index);
-                zoned.push(handle.id() == LogicalTypeId::TimestampTZ);
+                kinds.push(Kind::of(handle.id()));
                 columns.push(Column {
                     name: statement.column_name(index).cloned().unwrap_or_default(),
                     type_name: type_name(&handle),
@@ -315,7 +438,7 @@ impl DuckDb {
         let mut stream = Stream {
             rows: None,
             statement: pointer,
-            zoned,
+            kinds,
         };
         streamed.map_err(error)?;
         if count == 0 {
@@ -329,6 +452,10 @@ impl DuckDb {
             return Ok(Started::Rows(columns, stream));
         }
         let rows = stream.next(usize::MAX)?;
+        // `ATTACH`, `DETACH` and `USE` answer with an empty `Success` column.
+        if count == 1 && columns[0].name == "Success" && rows.is_empty() {
+            return Ok(Started::Did(Outcome::Done));
+        }
         if count == 1 && columns[0].name == "Count" {
             match rows.first().map(Vec::as_slice) {
                 Some([Value::Int(changed)]) if changes_rows(sql) => {
@@ -511,16 +638,10 @@ impl DuckDb {
              sql FROM duckdb_indexes() WHERE NOT is_primary ORDER BY index_name",
         )? {
             if let Some(table) = table(&mut schemas, &row) {
-                // `[a, (b + 1)]`: DuckDB's print of the list, good for showing.
-                let printed = name(&row, 5);
-                let inner = printed
-                    .strip_prefix('[')
-                    .and_then(|rest| rest.strip_suffix(']'))
-                    .unwrap_or(&printed);
                 table.indexes.push(Index {
                     name: name(&row, 3),
                     unique: flag(&row, 4),
-                    columns: inner.split(", ").map(str::to_string).collect(),
+                    columns: printed_list(&name(&row, 5)),
                     source: text(&row, 6),
                 });
             }
@@ -553,5 +674,90 @@ impl DuckDb {
             }
         }
         Ok(Catalog { schemas })
+    }
+}
+
+/// The items of a list of texts as DuckDB prints it into a `VARCHAR`, which
+/// is what `duckdb_indexes().expressions` is: `[a, '"name"', '((b + 1))']`.
+/// An item with more than a plain word in it comes in single quotes, with
+/// `\'` for one inside, and a column whose name DuckDB quotes comes quoted
+/// within that. A column is given as its name, an expression as printed.
+fn printed_list(printed: &str) -> Vec<String> {
+    let printed = printed.trim();
+    let inner = printed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(printed);
+    let mut items = Vec::new();
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.next_if_eq(&' ').is_some() {}
+        let mut item = String::new();
+        if chars.next_if_eq(&'\'').is_some() {
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => item.extend(chars.next()),
+                    '\'' => break,
+                    c => item.push(c),
+                }
+            }
+            while chars.next_if(|c| *c != ',').is_some() {}
+        } else {
+            while let Some(c) = chars.next_if(|c| *c != ',') {
+                item.push(c);
+            }
+            item.truncate(item.trim_end().len());
+        }
+        if !item.is_empty() {
+            items.push(unquoted_name(&item).unwrap_or(item));
+        }
+        if chars.next().is_none() {
+            return items;
+        }
+    }
+}
+
+/// `"we ird"` as `we ird`, where the text is one quoted name and no more.
+fn unquoted_name(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let name = inner.replace("\"\"", "\u{0}");
+    (!name.contains('"')).then(|| name.replace('\u{0}', "\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bit_string, printed_list};
+
+    #[test]
+    fn a_bit_value_is_its_digits() {
+        // '101'::BIT: five padding bits, then 11111 101.
+        assert_eq!(bit_string(&[5, 0xFD]), "101");
+        assert_eq!(bit_string(&[0, 0xA5]), "10100101");
+        assert_eq!(bit_string(&[4, 0xF0, 0x0F]), "000000001111");
+        assert_eq!(bit_string(&[]), "");
+    }
+
+    #[test]
+    fn an_index_prints_its_columns_as_a_list_in_a_text() {
+        assert_eq!(
+            printed_list("[customer_id, total]"),
+            ["customer_id", "total"]
+        );
+        // A name DuckDB quotes comes quoted twice over.
+        assert_eq!(printed_list(r#"['"name"', b]"#), ["name", "b"]);
+        assert_eq!(printed_list(r#"['"it\'s"', b]"#), ["it's", "b"]);
+        assert_eq!(printed_list(r#"['"a ""b"" c"']"#), [r#"a "b" c"#]);
+        // An expression stays as printed, its commas its own.
+        assert_eq!(
+            printed_list(r#"['((b + 1))', '"we ird"']"#),
+            ["((b + 1))", "we ird"]
+        );
+        assert_eq!(
+            printed_list(r#"['COALESCE("name", \'a, b\')', id]"#),
+            [r#"COALESCE("name", 'a, b')"#, "id"]
+        );
+        assert_eq!(printed_list(r#"['("a" || "b")']"#), [r#"("a" || "b")"#]);
+        assert_eq!(printed_list("[]"), Vec::<String>::new());
+        assert_eq!(printed_list("a"), ["a"]);
     }
 }
