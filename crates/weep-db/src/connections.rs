@@ -394,6 +394,15 @@ impl Connection {
         out
     }
 
+    /// Takes the driver its URL's scheme names, for a row written without
+    /// a `driver`; any other URL leaves the driver as it is.
+    pub fn driver_from_url(&mut self) {
+        let parts = self.url.as_deref().and_then(|text| url::parse(text).ok());
+        if let Some(driver) = parts.and_then(|parts| Driver::of_scheme(&parts.scheme)) {
+            self.driver = driver;
+        }
+    }
+
     /// What a driver connects to. `root` is the workspace (or WEEP's config
     /// folder), `local` the user's part of the connection.
     pub fn target(&self, root: &Path, local: Option<&Local>) -> Result<Target, String> {
@@ -562,9 +571,18 @@ fn to_text<T: Serialize>(value: &T) -> String {
 }
 
 impl SharedFile {
-    /// Parses the file's text; the error is serde's message.
+    /// Parses the file's text; the error is serde's message. A row that is
+    /// a URL and names no driver takes the driver of the URL's scheme.
     pub fn parse(text: &str) -> Result<SharedFile, String> {
-        serde_json::from_str(text).map_err(|e| e.to_string())
+        let mut file: SharedFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let rows: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let rows = rows.get("connections").and_then(Value::as_array);
+        for (connection, row) in file.connections.iter_mut().zip(rows.into_iter().flatten()) {
+            if row.get("driver").is_none() {
+                connection.driver_from_url();
+            }
+        }
+        Ok(file)
     }
 
     /// The file's text with 2-space indentation, without any password.
@@ -1098,6 +1116,36 @@ mod tests {
         assert_eq!(
             duck.target(root, None),
             Ok(Target::File(PathBuf::from("/work/shop/lake.duckdb")))
+        );
+    }
+
+    #[test]
+    fn a_url_alone_names_the_driver() {
+        let file = SharedFile::parse(
+            r#"{"connections": [
+                {"name": "lake", "url": "duckdb:data/lake.duckdb"},
+                {"name": "jdbc", "url": "jdbc:duckdb:"},
+                {"name": "app", "url": "postgresql://localhost/app"},
+                {"name": "wrong", "driver": "sqlite", "url": "duckdb:lake.duckdb"},
+                {"name": "plain", "file": "a.db"}
+            ]}"#,
+        )
+        .unwrap();
+        let root = Path::new("/w");
+        let drivers: Vec<&str> = file.connections.iter().map(|c| c.driver.id()).collect();
+        assert_eq!(
+            drivers,
+            ["duckdb", "duckdb", "postgresql", "sqlite", "sqlite"]
+        );
+        assert_eq!(
+            file.connections[0].target(root, None),
+            Ok(Target::File(PathBuf::from("/w/data/lake.duckdb")))
+        );
+        assert_eq!(file.connections[1].target(root, None), Ok(Target::Memory));
+        // A driver that is written is never overruled.
+        assert_eq!(
+            file.connections[3].target(root, None).unwrap_err(),
+            "the URL is `duckdb:`, the driver SQLite"
         );
     }
 
