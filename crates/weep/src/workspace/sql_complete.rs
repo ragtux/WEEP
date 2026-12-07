@@ -152,6 +152,22 @@ impl Workspace {
         self.sql_inspect(doc, Duration::ZERO, cx);
     }
 
+    /// A file was given another connection: what its names mean has
+    /// changed with the catalog they are looked up in, so it is inspected
+    /// again now and not only at its next edit.
+    pub(super) fn sql_connection_chosen(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let docs: Vec<Entity<Document>> = self
+            .sql
+            .docs
+            .iter()
+            .filter_map(|(d, _)| d.upgrade())
+            .filter(|d| d.read(cx).path.as_deref() == Some(path))
+            .collect();
+        for doc in docs {
+            self.sql_inspect(&doc, Duration::ZERO, cx);
+        }
+    }
+
     /// Inspects a SQL file after `delay`, unless it was edited meanwhile
     /// (that edit's own turn comes after it).
     fn sql_inspect(&mut self, doc: &Entity<Document>, delay: Duration, cx: &mut Context<Self>) {

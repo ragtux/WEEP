@@ -535,6 +535,7 @@ impl Workspace {
                 Some(id) => {
                     this.console.attached.insert(path.clone(), id.clone());
                     this.sync_sql_editors(cx);
+                    this.sql_connection_chosen(&path, cx);
                     Layout::save_sql_connections(
                         &this.root,
                         attachments_to_json(&this.root, &this.console.attached),
