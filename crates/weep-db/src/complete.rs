@@ -1972,8 +1972,9 @@ fn member(out: &mut Items, quals: &[Ident], scope: &[InScope], table_place: bool
 /// The pairs of columns a foreign key joins `a` and `b` by, `a`'s first.
 fn key_pairs(a: (&Schema, &Table), b: (&Schema, &Table)) -> Vec<Vec<(String, String)>> {
     let mut out = Vec::new();
-    let refers = |fk: &crate::catalog::ForeignKey, to: (&Schema, &Table)| {
-        fk.table == to.1.name && fk.schema.as_ref().is_none_or(|s| *s == to.0.name)
+    // A foreign key with no schema refers to a table of its own table's.
+    let refers = |fk: &crate::catalog::ForeignKey, from: &Schema, to: (&Schema, &Table)| {
+        fk.table == to.1.name && *fk.schema.as_ref().unwrap_or(&from.name) == to.0.name
     };
     let targets = |fk: &crate::catalog::ForeignKey, to: &Table| -> Vec<String> {
         if fk.to.is_empty() {
@@ -1984,13 +1985,13 @@ fn key_pairs(a: (&Schema, &Table), b: (&Schema, &Table)) -> Vec<Vec<(String, Str
             fk.to.clone()
         }
     };
-    for fk in a.1.foreign_keys.iter().filter(|fk| refers(fk, b)) {
+    for fk in a.1.foreign_keys.iter().filter(|fk| refers(fk, a.0, b)) {
         let to = targets(fk, b.1);
         if to.len() == fk.columns.len() {
             out.push(fk.columns.iter().cloned().zip(to).collect());
         }
     }
-    for fk in b.1.foreign_keys.iter().filter(|fk| refers(fk, a)) {
+    for fk in b.1.foreign_keys.iter().filter(|fk| refers(fk, b.0, a)) {
         let to = targets(fk, a.1);
         if to.len() == fk.columns.len() {
             out.push(to.into_iter().zip(fk.columns.iter().cloned()).collect());
@@ -2055,7 +2056,9 @@ fn join_conditions(out: &mut Items, scope: &[InScope], pos: usize, _cx: Context)
 }
 
 /// After `JOIN`: the tables a foreign key ties to one already in scope,
-/// with their condition.
+/// with their condition. A table of a schema that is not a current one is
+/// written with its schema, as a statement has to name it (PostgreSQL's
+/// tables outside the search path).
 fn join_tables(out: &mut Items, _st: &Stmt, scope: &[InScope], pos: usize, cx: Context) {
     let Some(catalog) = cx.catalog else { return };
     let on = if out.lower { "on" } else { "ON" };
@@ -2066,9 +2069,13 @@ fn join_tables(out: &mut Items, _st: &Stmt, scope: &[InScope], pos: usize, cx: C
         let Some(sname) = s.source.called().map(|c| out.name(&c.folded(out.driver))) else {
             continue;
         };
-        for schema in offered_schemas(catalog).iter().filter(|x| x.current) {
+        for schema in offered_schemas(catalog) {
             for t in schema.tables.iter().filter(|t| !t.system) {
-                let tname = out.name(&t.name);
+                let tname = if schema.current {
+                    out.name(&t.name)
+                } else {
+                    format!("{}.{}", out.name(&schema.name), out.name(&t.name))
+                };
                 for pairs in key_pairs((schema, t), (ss, st)) {
                     let text = format!("{tname} {on} {}", condition(out, &tname, &sname, &pairs));
                     out.push(Item {
@@ -2466,6 +2473,47 @@ mod tests {
         assert_eq!(
             c.items[0].insert,
             "orders on orders.customer_id = customers.id"
+        );
+    }
+
+    #[test]
+    fn a_join_offers_a_table_outside_the_search_path_with_its_schema() {
+        // PostgreSQL: `shop` is loaded and not on the search path.
+        let mut cat = shop();
+        cat.schemas[0].name = "shop".into();
+        cat.schemas[0].current = false;
+        for fk in &mut cat.schemas[0].tables[1].foreign_keys {
+            fk.schema = Some("shop".into());
+        }
+        cat.schemas.push(Schema {
+            name: "public".into(),
+            current: true,
+            loaded: true,
+            ..Schema::default()
+        });
+        let pg = Driver::Postgresql;
+        let c = at("select * from shop.orders o join |", &pg, Some(&cat));
+        assert_eq!(
+            of_kind(&c, ItemKind::Join),
+            ["shop.customers on shop.customers.id = o.customer_id"]
+        );
+        let c = at("select * from shop.customers c join ord|", &pg, Some(&cat));
+        assert_eq!(
+            c.items[0].insert,
+            "shop.orders on shop.orders.customer_id = c.id"
+        );
+        // A table of another schema that only shares the name is not tied:
+        // a key that names no schema means its own table's.
+        cat.schemas[0].tables[1].foreign_keys[0].schema = None;
+        cat.schemas[1].tables.push(Table {
+            name: "customers".into(),
+            columns: vec![col("id", "INTEGER")],
+            ..Table::default()
+        });
+        let c = at("select * from shop.orders o join |", &pg, Some(&cat));
+        assert_eq!(
+            of_kind(&c, ItemKind::Join),
+            ["shop.customers on shop.customers.id = o.customer_id"]
         );
     }
 
