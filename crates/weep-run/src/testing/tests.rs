@@ -838,3 +838,49 @@ fn nextest_reports_and_reruns_where_it_is_installed() {
     assert_eq!(ran, ["tests::nested::inner"]);
     assert_eq!(rows(&tree), expected);
 }
+
+/// The steps of a report (2026-12-07) that Rerun Failed left the tree
+/// with the failed test alone while the header counted the passed one: a
+/// package with one passing and one failing test, the whole run, the
+/// listing after it, then the failed test again. The tree keeps the test
+/// that did not run again with its last result, and counts it.
+#[cfg(unix)]
+#[test]
+fn rerun_failed_keeps_the_passed_test_of_a_package_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = real(dir.path());
+    std::fs::write(root.join("Cargo.toml"), manifest("tfx", "2021")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn passes() {}\n    #[test]\n    fn fails() {\n        panic!(\"no\");\n    }\n}\n",
+    )
+    .unwrap();
+    let source = cargo(&root, &["test"]);
+    let plan = TestPlan::new(&source, &setup(&root, &source)).unwrap();
+    let mut tree = TestTree::new(command::DIALECT);
+    tree.begin_run(Rerun::All);
+    run(&plan, &mut tree);
+    tree.finish_run(true);
+    run(&plan.list().unwrap(), &mut tree);
+    let rows_before = rows(&tree);
+    let again = plan.rerun_failed(&failed_of(&tree)).unwrap();
+    tree.begin_run(Rerun::Failed);
+    let (events, _) = run(&again, &mut tree);
+    tree.finish_run(true);
+    assert_eq!(finished(&events), ["tests::fails"]);
+    assert_eq!(rows(&tree), rows_before);
+    assert_eq!(
+        rows(&tree),
+        [
+            "tfx Failed",
+            "  tfx Failed",
+            "    tests Failed",
+            "      fails Failed",
+            "      passes Passed",
+            "  tfx (doc-tests) Passed",
+        ]
+    );
+    let counts = tree.counts();
+    assert_eq!((counts.passed, counts.failed, counts.total()), (1, 1, 2));
+}

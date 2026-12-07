@@ -965,6 +965,38 @@ impl TestTool {
     }
 }
 
+/// How the tui skin's buttons show on row 1: with their labels
+/// (`[ ▶ Rerun ]`), as their glyphs in brackets (`[ ▶ ]`), or as bare
+/// glyphs (`▶`), whichever is the widest that fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TuiButtons {
+    Labels,
+    Glyphs,
+    Bare,
+}
+
+/// The cells `buttons` take in `form`, a blank cell before each.
+fn tui_buttons_cols(buttons: &[Button], form: TuiButtons) -> usize {
+    buttons
+        .iter()
+        .map(|b| 1 + Cell::text_cols(&b.tui_text(form)))
+        .sum()
+}
+
+/// The form of row 1's buttons in a row `cols` cells wide that starts with
+/// a blank cell and `totals_cols` cells of totals: the labels while the
+/// totals keep their room, else the bracketed glyphs while they fit (the
+/// totals cut), else the bare glyphs.
+fn tui_buttons_form(cols: usize, totals_cols: usize, buttons: &[Button]) -> TuiButtons {
+    if 1 + totals_cols + tui_buttons_cols(buttons, TuiButtons::Labels) <= cols {
+        TuiButtons::Labels
+    } else if tui_buttons_cols(buttons, TuiButtons::Glyphs) < cols {
+        TuiButtons::Glyphs
+    } else {
+        TuiButtons::Bare
+    }
+}
+
 /// The toolbar's buttons, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Button {
@@ -1033,6 +1065,27 @@ impl Button {
             Button::Next => ("weep/arrow-down", theme.icon_primary),
             Button::Compare => ("weep/diff", theme.icon_primary),
             Button::Debug => ("expui/run/debug", theme.icon_primary),
+        }
+    }
+
+    /// The tui skin's glyph, the label's first char.
+    fn glyph(self) -> &'static str {
+        match self {
+            Button::Rerun | Button::RerunFailed => "▶",
+            Button::Stop => "■",
+            Button::Previous => "↑",
+            Button::Next => "↓",
+            Button::Compare => "±",
+            Button::Debug => "●",
+        }
+    }
+
+    /// What the tui skin's button shows in `form`.
+    fn tui_text(self, form: TuiButtons) -> String {
+        match form {
+            TuiButtons::Labels => format!("[ {} ]", self.label()),
+            TuiButtons::Glyphs => format!("[ {} ]", self.glyph()),
+            TuiButtons::Bare => self.glyph().to_string(),
         }
     }
 
@@ -1497,7 +1550,13 @@ impl TestTool {
         let counts = self.tree.counts();
         let gap = || div().w(px(cell.w)).flex_shrink_0();
 
-        // Row 1: the tests done and the time, the buttons at its right.
+        // Row 1: the tests done and the time, the buttons at its right,
+        // as glyphs where their labels would not fit.
+        let totals_text = totals(&counts, self.announced, running, self.time());
+        let buttons = self.buttons();
+        let form = tui_buttons_form(cols, Cell::text_cols(&totals_text), &buttons);
+        let totals_room = cols.saturating_sub(1 + tui_buttons_cols(&buttons, form));
+        let totals_text = skin::fit_text(&totals_text, totals_room);
         let mut header = div()
             .h(px(cell.h))
             .w(cell.cols(cols))
@@ -1511,19 +1570,32 @@ impl TestTool {
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.text_secondary)
-                    .child(SharedString::from(totals(
-                        &counts,
-                        self.announced,
-                        running,
-                        self.time(),
-                    ))),
+                    .child(SharedString::from(totals_text)),
             );
-        for button in self.buttons() {
+        for button in buttons {
             let on = self.enabled(button);
             let press = entity.clone();
+            let text = button.tui_text(form);
+            // Without its word, Rerun Failed's `▶` is told from Rerun's by
+            // its colour, as the Fleet skin's icon.
+            let red = on && form != TuiButtons::Labels && button == Button::RerunFailed;
             header = header.child(gap()).child(
-                skin::button(button.id(), button.label(), false, &theme, cell)
-                    .when(!on, |d| d.text_color(theme.text_disabled))
+                div()
+                    .id(button.id())
+                    .flex_shrink_0()
+                    .w(cell.cols(Cell::text_cols(&text)))
+                    .h(px(cell.h))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .text_color(if !on {
+                        theme.text_disabled
+                    } else if red {
+                        theme.text_dangerous
+                    } else {
+                        theme.button_secondary_text
+                    })
+                    .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+                    .child(SharedString::from(text))
                     .on_click(move |_, _, cx| {
                         press.update(cx, |this, cx| this.press(button, cx));
                     }),
@@ -2122,6 +2194,25 @@ mod tests {
         // Rust's runner filters.
         let libtest = weep_run::testing::runner("libtest").unwrap();
         assert!(libtest.reruns_failed);
+    }
+
+    #[test]
+    fn a_narrow_tui_row_drops_the_labels_then_the_brackets() {
+        let all = Button::ALL;
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Labels), 71);
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Glyphs), 42);
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Bare), 14);
+        assert_eq!(Button::RerunFailed.tui_text(TuiButtons::Glyphs), "[ ▶ ]");
+        assert_eq!(Button::Debug.tui_text(TuiButtons::Bare), "●");
+        // `2 of 2 tests, 0.4 s` is 19 cells.
+        assert_eq!(tui_buttons_form(91, 19, &all), TuiButtons::Labels);
+        assert_eq!(tui_buttons_form(90, 19, &all), TuiButtons::Glyphs);
+        assert_eq!(tui_buttons_form(43, 19, &all), TuiButtons::Glyphs);
+        assert_eq!(tui_buttons_form(42, 19, &all), TuiButtons::Bare);
+        assert_eq!(tui_buttons_form(10, 19, &all), TuiButtons::Bare);
+        // Without Rerun Failed, labels fit sooner.
+        let six = Button::shown(false);
+        assert_eq!(tui_buttons_form(78, 19, &six), TuiButtons::Labels);
     }
 
     #[test]

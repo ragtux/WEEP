@@ -539,7 +539,11 @@ Each lane adds its tool's own form here as it builds it.
   overriding member `↑`, told apart by the tooltip's words.
 - **Tests** (`test_tool.rs`). Row 1: the tests done and the time in `text_secondary`
   (`17 of 18 tests, 3.0 s`), then `[ ▶ Rerun ] [ ▶ Failed ] [ ■ Stop ] [ ↑ ] [ ↓ ] [ ± Diff ]
-  [ ● Debug ]` right-aligned, one that cannot act in `text_disabled`. Row 2: a rule with the
+  [ ● Debug ]` right-aligned, one that cannot act in `text_disabled`. A row too narrow for the
+  totals and the labelled buttons (71 cells, 58 without Rerun Failed) drops the labels:
+  `[ ▶ ] [ ▶ ] [ ■ ] [ ↑ ] [ ↓ ] [ ± ] [ ● ]`, the totals cut with `…` before them; under 43
+  columns the brackets go too (`▶ ▶ ■ ↑ ↓ ± ●`). Without its word Rerun Failed's `▶` is
+  `text_dangerous` while it can act (`test_tool::tui_buttons_form`, tested). Row 2: a rule with the
   run's state set in (`running`, `passed`, `failed`, `stopped`) and the counts after it, each in
   its colour (`10 failed` in `text_dangerous`, `5 passed` in `text_positive`, the rest in
   `text_secondary`). Then two lists with a line between them (`skin::vrule`): the tree on two
