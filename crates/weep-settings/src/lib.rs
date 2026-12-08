@@ -337,6 +337,13 @@ impl Settings {
         self.bool("weep.editor.showGutterMarks").unwrap_or(true)
     }
 
+    /// `weep.editor.showCodeAuthor` (M12): the author from git's blame as a
+    /// code vision entry over each declaration. Off by default: Fleet shows
+    /// no author in its code vision rows.
+    pub fn weep_editor_show_code_author(&self) -> bool {
+        self.bool("weep.editor.showCodeAuthor").unwrap_or(false)
+    }
+
     /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
     /// gutter. On by default (there are none until a run is asked for).
     pub fn weep_coverage_show_in_gutter(&self) -> bool {
@@ -350,6 +357,22 @@ impl Settings {
         match self.str("weep.tests.runner") {
             Some("nextest") => TestRunner::Nextest,
             _ => TestRunner::Cargo,
+        }
+    }
+
+    /// `weep.todo.patterns` (M12): the TODO tool's patterns, regexes matched
+    /// without regard to case. `None` without the key (or with a value that
+    /// is not a list), for the tool's default (`\btodo\b.*`, `\bfixme\b.*`);
+    /// items that are not strings are left out.
+    pub fn weep_todo_patterns(&self) -> Option<Vec<String>> {
+        match self.get("weep.todo.patterns") {
+            Some(Value::Array(items)) => Some(
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            _ => None,
         }
     }
 
@@ -1203,6 +1226,7 @@ mod tests {
         assert!(!s.weep_cargo_registry_lookups());
         assert!(s.weep_editor_show_inline_problems());
         assert!(s.weep_editor_show_gutter_marks());
+        assert!(!s.weep_editor_show_code_author());
         assert!(s.weep_coverage_show_in_gutter());
         assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
         assert!(!s.weep_debugger_skip_stdlib_in_stepping());
@@ -1242,6 +1266,18 @@ mod tests {
         assert_eq!(s.rust_analyzer_cargo_features(), CargoFeatures::All);
         assert_eq!(s.weep_tests_runner(), TestRunner::Cargo);
         assert_eq!(s.rust_analyzer_check_command(), "check");
+    }
+
+    #[test]
+    fn todo_patterns_are_a_list_or_the_default() {
+        assert_eq!(Settings::parse("{}").unwrap().weep_todo_patterns(), None);
+        let s = Settings::parse(r#"{"weep.todo.patterns": ["\\bHACK\\b", 3, "XXX"]}"#).unwrap();
+        assert_eq!(
+            s.weep_todo_patterns(),
+            Some(vec!["\\bHACK\\b".to_string(), "XXX".to_string()])
+        );
+        let s = Settings::parse(r#"{"weep.todo.patterns": "TODO"}"#).unwrap();
+        assert_eq!(s.weep_todo_patterns(), None);
     }
 
     #[test]

@@ -222,6 +222,13 @@ pub const SECTIONS: &[Section] = &[
                         "true",
                         "Mark items that have implementations, items that implement a trait's, and recursive calls",
                     ),
+                    // M12, WEEP's own: Fleet's code vision names no author.
+                    described(
+                        "Show the code author",
+                        "weep.editor.showCodeAuthor",
+                        "false",
+                        "Name the author of most of a declaration's lines, from Git, in its code interline",
+                    ),
                     check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
                     item("Line numbers", "editor.lineNumbers", Kind::Dropdown(LINE_NUMBERS), "\"On\""),
                     check("Show visual guides", "editor.showVisualGuides", "true"),
@@ -338,6 +345,11 @@ pub const SECTIONS: &[Section] = &[
                     item("Expand folder on", "files.toggleFolderMode", Kind::Dropdown(CLICKS), "\"Double\""),
                     link("Exclude", "files.exclude"),
                 ],
+            },
+            // M12, WEEP's own (`weep.todo.patterns`): the TODO tool's patterns.
+            Group {
+                title: Some("TODO"),
+                items: &[link("Patterns", "weep.todo.patterns")],
             },
             Group {
                 title: Some("Run and Debug"),
@@ -458,7 +470,41 @@ pub const SECTIONS: &[Section] = &[
 /// "Exclude folders from workspace" (`excluded`, which WEEP does not read),
 /// Tools' "On reformat" (Prettier, ESLint, StyleLint: JavaScript tools) and
 /// "Run and Debug" ("Reload classes after compilation": the JVM's).
-pub const WORKSPACE_SECTIONS: &[Section] = &[
+pub fn workspace_sections() -> &'static [Section] {
+    static SECTIONS: std::sync::OnceLock<Vec<Section>> = std::sync::OnceLock::new();
+    SECTIONS.get_or_init(|| {
+        let mut sections = WORKSPACE_FIXED.to_vec();
+        sections.insert(1, toolchains_section(&crate::pack::toolchain_kinds()));
+        sections
+    })
+}
+
+/// M12: the workspace scope's Toolchains section: the "Add toolchain"
+/// link, then a titled row per toolchain kind the language table's rows
+/// name (each shown only while a file of the kind is in the workspace).
+/// Built once and kept for the program's life.
+fn toolchains_section(kinds: &[&'static weep_toolchain::Kind]) -> Section {
+    const ADD: &[Item] = &[link("Add toolchain", "toolchains")];
+    let mut groups = vec![Group {
+        title: None,
+        items: ADD,
+    }];
+    for kind in kinds {
+        let row = item(kind.name, "toolchains", Kind::Toolchain(kind.id), "null");
+        groups.push(Group {
+            title: Some(kind.name),
+            items: Box::leak(Box::new([row])),
+        });
+    }
+    Section {
+        title: "Toolchains",
+        groups: Box::leak(groups.into_boxed_slice()),
+    }
+}
+
+/// The workspace scope's sections but Toolchains, which
+/// [`workspace_sections`] puts second.
+const WORKSPACE_FIXED: &[Section] = &[
     Section {
         title: "General",
         groups: &[Group {
@@ -470,19 +516,6 @@ pub const WORKSPACE_SECTIONS: &[Section] = &[
                 "\"OnFocus\"",
             )],
         }],
-    },
-    Section {
-        title: "Toolchains",
-        groups: &[
-            Group {
-                title: None,
-                items: &[link("Add toolchain", "toolchains")],
-            },
-            Group {
-                title: Some("Rust"),
-                items: &[item("Rust", "toolchains", Kind::Toolchain("rust"), "null")],
-            },
-        ],
     },
     Section {
         title: "Editor",
@@ -584,7 +617,7 @@ mod tests {
             .iter()
             .flat_map(|s| s.groups.iter().flat_map(|g| g.items.iter().map(|i| i.key)))
             .collect();
-        for s in WORKSPACE_SECTIONS {
+        for s in workspace_sections() {
             for g in s.groups {
                 for i in g.items {
                     assert!(
@@ -596,7 +629,7 @@ mod tests {
             }
         }
         // Fleet's order of sections in the workspace scope.
-        let titles: Vec<&str> = WORKSPACE_SECTIONS.iter().map(|s| s.title).collect();
+        let titles: Vec<&str> = workspace_sections().iter().map(|s| s.title).collect();
         assert_eq!(titles, ["General", "Toolchains", "Editor", "Tools"]);
     }
 }

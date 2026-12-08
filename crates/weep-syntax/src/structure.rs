@@ -343,6 +343,43 @@ impl SyntaxTree {
         errors
     }
 
+    /// The comments of `text` (the text this tree was parsed from), as byte
+    /// ranges in document order (M12, the TODO tool): every node whose kind
+    /// names a comment (SQL's `/* */` is `marginalia`), and a node that is
+    /// the language's block comment whole where the grammar has no comment
+    /// node for it (Markdown's `<!-- -->`, an `html_block`).
+    pub fn comments(&self, text: &str) -> Vec<Range<usize>> {
+        let block = self.language.block_comment();
+        let mut out = Vec::new();
+        walk(self.tree.root_node(), |node| {
+            let kind = node.kind();
+            let range = byte_range(node);
+            let whole_block = || {
+                block.is_some_and(|(open, close)| {
+                    node.is_named()
+                        && text
+                            .get(range.clone())
+                            .map(str::trim)
+                            .is_some_and(|t| t.starts_with(open) && t.ends_with(close))
+                })
+            };
+            if kind.contains("comment") || kind == "marginalia" {
+                out.push(range);
+                return false;
+            }
+            // A string's text is never a comment, whatever it holds.
+            if kind.contains("string") || kind.contains("literal") {
+                return false;
+            }
+            if whole_block() {
+                out.push(range);
+                return false;
+            }
+            true
+        });
+        out
+    }
+
     /// The syntax errors with a message each (M6): an `ERROR` node is a
     /// "Syntax error", a zero-width `MISSING` token names what the parser
     /// inserted. Byte ranges, in document order. None for a grammar whose
@@ -767,6 +804,38 @@ mod tests {
         assert_eq!(enclosing_heads(&folds, 3), vec![0]);
         assert_eq!(enclosing_heads(&folds, 0), Vec::<usize>::new());
         assert_eq!(enclosing_heads(&folds, 7), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn comments_of_each_grammar() {
+        let texts = |language, text: &str| -> Vec<String> {
+            let tree = SyntaxTree::parse(language, text).unwrap();
+            tree.comments(text)
+                .into_iter()
+                .map(|r| text[r].trim().to_string())
+                .collect()
+        };
+        assert_eq!(
+            texts(
+                Language::Rust,
+                "// a\nfn f() { let s = \"// no\"; /* b */ }\n/// c\n"
+            ),
+            ["// a", "/* b */", "/// c"]
+        );
+        assert_eq!(
+            texts(Language::JavaScript, "const s = '/* no */'; // a\n"),
+            ["// a"]
+        );
+        assert_eq!(texts(Language::Toml, "a = \"# no\" # b\n"), ["# b"]);
+        assert_eq!(
+            texts(Language::Sql, "select '-- no' -- a\n/* b */ from t;\n"),
+            ["-- a", "/* b */"]
+        );
+        assert_eq!(
+            texts(Language::Markdown, "# Title\n\n<!-- TODO -->\n\ntext\n"),
+            ["<!-- TODO -->"]
+        );
+        assert!(texts(Language::Json, "{\"a\": \"// no\"}").is_empty());
     }
 
     #[test]

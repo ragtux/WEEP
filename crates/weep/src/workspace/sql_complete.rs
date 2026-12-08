@@ -46,7 +46,7 @@ const TRIGGERS: [char; 1] = ['.'];
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// The document's diagnostic source the inspections write.
-const INSPECTIONS: &str = "weep-sql-inspections";
+pub(super) const INSPECTIONS: &str = "weep-sql-inspections";
 /// How long after the last edit a SQL file is inspected again.
 const INSPECT_DELAY: Duration = Duration::from_millis(500);
 

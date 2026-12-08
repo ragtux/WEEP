@@ -225,10 +225,13 @@ mod tests {
             .filter(|t| RustTools::has(*t))
             .collect();
         assert_eq!(ours.len(), 7);
-        // The chooser lists tools by name.
+        // The chooser lists tools by name, ignoring case, as a reader
+        // expects: "Terminal", "Tests", "TODO".
         let labels: Vec<&str> = Tool::ALL.iter().map(|t| t.label()).collect();
         let mut sorted = labels.clone();
-        sorted.sort_unstable();
+        sorted.sort_by_key(|l| l.to_lowercase());
         assert_eq!(labels, sorted);
+        let at = |name| labels.iter().position(|l| *l == name).unwrap();
+        assert!(at("Terminal") < at("Tests") && at("Tests") < at("TODO"));
     }
 }

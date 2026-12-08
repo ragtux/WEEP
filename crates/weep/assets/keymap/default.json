@@ -1047,6 +1047,11 @@
       "action": "go-to-type-declaration"
     },
     {
+      "mac": "cmd-alt-b",
+      "key": "alt-shift-b",
+      "action": "go-to-sub"
+    },
+    {
       "mac": "cmd-alt-o",
       "key": "alt-shift-o",
       "action": "optimize-imports"

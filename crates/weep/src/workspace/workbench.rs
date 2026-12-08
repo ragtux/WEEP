@@ -52,6 +52,8 @@ pub(super) fn toggle_hints(cx: &App) -> [Option<SharedString>; 3] {
 pub(super) fn tool_side(tool: Tool) -> Side {
     match tool {
         Tool::Files | Tool::Search | Tool::Git | Tool::History | Tool::Snapshots => Side::Left,
+        // M12: with the Files, as the IDEs keep it (estimate).
+        Tool::Bookmarks => Side::Left,
         Tool::Terminal | Tool::Run | Tool::DebuggerConsole | Tool::BuildOutput | Tool::Problems => {
             Side::Bottom
         }
@@ -70,6 +72,12 @@ pub(super) fn tool_side(tool: Tool) -> Side {
         Tool::Database => Side::Right,
         // What a run gave, below with the run-time tools (estimate).
         Tool::QueryOutput => Side::Bottom,
+        // M12: on the left, by Files, as RustRover's Structure opens
+        // (estimate: Fleet's place unseen).
+        Tool::Structure => Side::Left,
+        // M12: below, as the IDEs keep their TODO tool (`../jetbrains-probe`,
+        // RustRover's tool windows).
+        Tool::Todo => Side::Bottom,
         // Not a tool (an editor tab dropped on a panel); never asked for.
         Tool::Docked => Side::Bottom,
     }
@@ -82,7 +90,7 @@ impl Workspace {
     /// search runs (the Search tool's and the Goto panel's Text Search tab).
     /// Weak: the workspace holds the Search tool, which holds this, and a
     /// closed window is let go of.
-    fn overrides(cx: &mut Context<Self>) -> crate::search_tool::Overrides {
+    pub(super) fn overrides(cx: &mut Context<Self>) -> crate::search_tool::Overrides {
         let ws = cx.weak_entity();
         Rc::new(move |cx| {
             let Some(ws) = ws.upgrade() else {
@@ -178,6 +186,8 @@ impl Workspace {
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // M10: a language's toolchain shows once a file of it is here.
                 this.toolchains_indexed(cx);
+                // M12: the build tools' manifests below the root are known now.
+                this.build_tools_indexed(cx);
                 // The databases pack: its tool shows once a file of it is here.
                 this.databases_indexed(cx);
                 cx.notify();
@@ -189,13 +199,24 @@ impl Workspace {
     /// After a file was created, renamed, moved or deleted: the tree, the
     /// file index, the Search tool and an open Text Search follow.
     pub(super) fn files_changed(&mut self, cx: &mut Context<Self>) {
+        // M12: the Problems tool forgets the files that are gone.
+        self.problems_files_changed(cx);
         self.file_tree.update(cx, |tree, cx| tree.reload(cx));
         self.refresh_git(cx);
         self.reindex(cx);
-        self.search_tool.update(cx, |tool, cx| tool.refresh(cx));
-        if let Some(goto) = self.goto.clone() {
-            goto.update(cx, |g, cx| g.refresh(cx));
-        }
+        // A search reads the open documents' unsaved text through the
+        // workspace (`Workspace::overrides`), which cannot be read while it
+        // is being updated, as it is here: both searches run again once
+        // this update is over.
+        let search_tool = self.search_tool.clone();
+        let goto = self.goto.clone();
+        cx.defer(move |cx| {
+            search_tool.update(cx, |tool, cx| tool.refresh(cx));
+            if let Some(goto) = goto {
+                goto.update(cx, |g, cx| g.refresh(cx));
+            }
+        });
+        self.todo_files_changed(cx); // M12
     }
 
     pub(super) fn notify(
@@ -1041,6 +1062,12 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
+        self.toggle_blame(editor, cx);
+    }
+
+    /// The blame column on or off on `editor` (`git/toggle-blame`, and
+    /// M12's author entry in code vision).
+    pub(super) fn toggle_blame(&mut self, editor: Entity<EditorView>, cx: &mut Context<Self>) {
         if editor.read(cx).blame_shown() {
             editor.update(cx, |e, cx| e.set_blame(None, cx));
             return;
@@ -1495,6 +1522,7 @@ impl Workspace {
             self.refresh_git(cx);
         }
         self.auto_fetch(cx);
+        self.refresh_authors(cx); // M12
         let mut changed = false;
         for doc in self.documents.clone() {
             // M10: gone from disk or back, writable or not (`file_states.rs`).
@@ -1984,6 +2012,10 @@ impl Workspace {
             docs.retain(|d| d != active);
             docs.insert(0, active.clone());
         }
+        let outline = active
+            .as_ref()
+            .map(|d| d.update(cx, |d, _| d.outline_symbols().to_vec()))
+            .unwrap_or_default();
         let symbols = docs
             .iter()
             .filter_map(|d| {
@@ -2017,17 +2049,26 @@ impl Workspace {
             recent: self.recent.clone(),
             file_carets,
             symbols,
+            outline,
             tools: self.offered_tools(),
             active_tools,
             workspaces: Layout::recent_workspaces(),
             snippets: self.snippet_sources(cx),
+            has_editor: self.active_editor().is_some(),
+            runs: self.goto_run_rows(cx),
+            repo: self.repo.clone(),
+            snapshots: self.goto_snapshots(cx),
             preview_hidden: self.goto_preview_hidden,
             show_shortcuts,
             symbols_first,
             overrides: Self::overrides(cx),
             exclude,
             search_big_files,
-            hidden_actions: self.hidden_actions(),
+            hidden_actions: [self.goto_hidden_actions(), self.hidden_test_actions()].concat(),
+            // M12: filled by `open_recent_locations` for its list alone.
+            locations: Vec::new(),
+            changed_only: false,
+            here: None,
         }
     }
 
@@ -2058,7 +2099,10 @@ impl Workspace {
         }
         let use_selection = Self::settings(cx).editor_use_selection_for_search();
         // A snippet takes the selection as `TM_SELECTED_TEXT`, not as a query.
-        let initial = if use_selection && mode != GotoMode::Workspaces && mode != GotoMode::Snippets
+        let initial = if use_selection
+            && mode != GotoMode::Workspaces
+            && mode != GotoMode::Snippets
+            && mode != GotoMode::RecentLocations
         {
             self.active_editor()
                 .cloned()
@@ -2142,6 +2186,7 @@ impl Workspace {
                 self.goto = None;
                 self.focus_editor_now(window, cx);
             }
+            GotoEvent::RemoveLocation { path, line } => self.forget_location(path, *line),
             GotoEvent::PreviewToggled(hidden) => {
                 self.goto_preview_hidden = *hidden;
                 self.save_layout();
@@ -2182,7 +2227,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_goto_target(
+    pub(super) fn open_goto_target(
         &mut self,
         target: GotoTarget,
         split: bool,
@@ -2241,6 +2286,14 @@ impl Workspace {
                 crate::open_workspace_window(root, Vec::new(), false, (1280., 800.), cx);
             }
             GotoTarget::Snippet(snippet) => self.insert_chosen_snippet(&snippet, window, cx),
+            // M12 (`workspace/goto_kinds.rs`).
+            GotoTarget::Run { name, debug, .. } => {
+                self.focus_editor_now(window, cx);
+                self.goto_run(&name, debug, cx);
+            }
+            GotoTarget::Branch(name) => self.goto_branch(name, window, cx),
+            GotoTarget::Commit { id, index } => self.goto_commit(id, index, window, cx),
+            GotoTarget::Snapshot(id) => self.goto_snapshot(id, window, cx),
         }
     }
 

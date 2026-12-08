@@ -327,6 +327,8 @@ actions!(
         // Fleet's `editor/*-placeholder` ids, which move through a session.
         InsertSnippet,
         InsertLiveTemplate,
+        // M12 (lane 8): WEEP's own `weep/goto/git`, Goto's branches and commits.
+        GotoGit,
         NextPlaceholder,
         PreviousPlaceholder,
         DropPlaceholder,
@@ -339,6 +341,10 @@ actions!(
         CallHierarchyJumpToTool,
         ExpandMacro,
         GoToImplementations,
+        // M12: the type hierarchy in the Hierarchy tool, Fleet's
+        // `go-to-super`.
+        TypeHierarchy,
+        GoToSuper,
         LinterRun,
         LinterCancel,
         LinterUseCheck,
@@ -359,7 +365,10 @@ actions!(
     ]
 );
 
-// M10: Fleet's `select-toolchain` ("Show a selector for the toolchain in the
+// M12: the TODO tool (`workspace/todo.rs`), WEEP's own: Fleet has none.
+actions!(todo, [TodoJumpToTool, TodoRefresh]);
+
+// M10: Fleet's `select-toolchain`("Show a selector for the toolchain in the
 // current context"), answered in `workspace/toolchains.rs`.
 actions!(toolchain, [SelectToolchain]);
 
@@ -376,6 +385,23 @@ actions!(
         NewGalleryTool,
     ]
 );
+
+// M12, the structure lane (`workspace/structure.rs`): Fleet's ids for its
+// Symbols in File tool (`documentation.yaml`).
+actions!(
+    symbols_tree,
+    [
+        SymbolsTreeJumpToTool,
+        NewSymbolsTreeTool,
+        // WEEP's own: the IDEs' Structure switches Fleet's tool lacks.
+        SymbolsTreeSortAlphabetically,
+        SymbolsTreeFollowCaret,
+    ]
+);
+
+// M12, the Problems tool (`workspace/problems.rs`): WEEP's own id, Fleet
+// has no workspace Problems tool.
+actions!(problems, [ProblemsJumpToTool]);
 
 // M10, the search-forms lane: Fleet's `go-to-prev-history-item` and
 // `go-to-next-history-item` (Alt+Up, Alt+Down), the Search tool's query
@@ -439,5 +465,23 @@ actions!(
         QueryOutputJumpToTool,
         // The Query Output tool's own: the selected log entry.
         QueryOutputCopy,
+    ]
+);
+
+// M12, the locations lane: WEEP's own `weep/recent-locations` and
+// `weep/recent-changed-locations` (`workspace/recent_locations.rs`).
+actions!(locations, [RecentLocations, RecentChangedLocations]);
+
+// M12, the Bookmarks lane (`bookmarks.rs`, `workspace/bookmarks.rs`): Fleet
+// has no bookmarks, so the ids are WEEP's own (`weep/toggle-bookmark`,
+// `weep/next-bookmark`, `weep/previous-bookmark`,
+// `weep/bookmarks/jump-to-tool`).
+actions!(
+    bookmarks,
+    [
+        ToggleBookmark,
+        NextBookmark,
+        PreviousBookmark,
+        BookmarksJumpToTool,
     ]
 );

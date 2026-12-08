@@ -38,6 +38,7 @@
 //! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
 //!   preview lays it out (M10).
 
+pub mod checker;
 pub mod client;
 pub mod editing;
 pub mod edits;
@@ -79,7 +80,25 @@ pub fn uri(path: &Path) -> Option<lsp_types::Url> {
     } else {
         std::env::current_dir().ok()?.join(path)
     };
-    lsp_types::Url::from_file_path(absolute).ok()
+    let mut url = lsp_types::Url::from_file_path(absolute).ok()?;
+    if let Some(lowered) = lower_drive(url.path()) {
+        url.set_path(&lowered);
+    }
+    Some(url)
+}
+
+/// A URI path that starts with an upper case Windows drive (`/C:/…`) with
+/// the letter in lower case, `None` for any other. That is how VS Code
+/// writes a drive and how rust-analyzer answers whatever it was sent, so
+/// only a URI made this way equals the one a server names the same file by.
+fn lower_drive(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_uppercase()
+        && bytes[2] == b':'
+        && matches!(bytes.get(3), None | Some(b'/'));
+    drive.then(|| format!("/{}{}", bytes[1].to_ascii_lowercase() as char, &path[2..]))
 }
 
 /// The path of a `file:` URI, or `None` for any other scheme.
@@ -105,5 +124,27 @@ mod tests {
         let url = uri(&dir).expect("a file uri");
         assert!(url.as_str().starts_with("file://"));
         assert_eq!(path(&url).as_deref(), Some(dir.as_path()));
+    }
+
+    #[test]
+    fn a_drive_letter_is_written_in_lower_case() {
+        assert_eq!(
+            lower_drive("/C:/Users/me/a.rs").as_deref(),
+            Some("/c:/Users/me/a.rs")
+        );
+        assert_eq!(lower_drive("/Z:").as_deref(), Some("/z:"));
+        assert_eq!(lower_drive("/c:/Users/me/a.rs"), None);
+        // Not a drive: a folder named so, a longer name, a path without one.
+        assert_eq!(lower_drive("/C:x/a.rs"), None);
+        assert_eq!(lower_drive("/CD:/a.rs"), None);
+        assert_eq!(lower_drive("/home/me/a.rs"), None);
+        assert_eq!(lower_drive(""), None);
+        // The same file still, whichever way its drive is written.
+        #[cfg(windows)]
+        {
+            let url = uri(Path::new(r"C:\Users\me\a.rs")).unwrap();
+            assert_eq!(url.as_str(), "file:///c:/Users/me/a.rs");
+            assert_eq!(path(&url).as_deref(), Some(Path::new(r"C:\Users\me\a.rs")));
+        }
     }
 }

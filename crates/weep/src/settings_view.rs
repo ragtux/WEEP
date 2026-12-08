@@ -14,9 +14,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
 use crate::settings::{self, AppSettings};
-use crate::settings_schema::{
-    option_label, values_equal, Item, Kind, Section, SECTIONS, WORKSPACE_SECTIONS,
-};
+use crate::settings_schema::{option_label, values_equal, Item, Kind, Section, SECTIONS};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
@@ -175,7 +173,7 @@ impl SettingsView {
     fn sections(&self) -> &'static [Section] {
         match self.scope {
             Scope::Global => SECTIONS,
-            Scope::Workspace => WORKSPACE_SECTIONS,
+            Scope::Workspace => crate::settings_schema::workspace_sections(),
         }
     }
 
@@ -1448,7 +1446,7 @@ impl SettingsView {
         let tree = self.render_tui_tree(tree_cols, visible, cell, theme, cx);
         let content = self.render_tui_content(width, visible, cell, theme, m, cx);
         // Row 0: one cell in, the search field (its first cell the mark:
-        // `⌕`, or the input's `›` while focused), then the scope: `Global`
+        // a painted lens, or the input's `›` while focused), then the scope: `Global`
         // filled, the workspace, Plugins, ending one cell in.
         let global = match count.filter(|_| self.scope == Scope::Global) {
             Some(n) => format!(" Global {n} "),
@@ -1490,8 +1488,9 @@ impl SettingsView {
                                 .top_0()
                                 .left_0()
                                 .w(cell.cols(1))
-                                .text_color(theme.text_tertiary)
-                                .child("⌕"),
+                                // The toolbar's painted lens: the font has
+                                // no `⌕` (rule 3).
+                                .child(crate::toolbar::paint_search(cell, theme.text_tertiary)),
                         )
                     }),
             )

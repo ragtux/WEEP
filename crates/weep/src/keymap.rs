@@ -261,7 +261,13 @@ action_table! {
     "weep/call-hierarchy" => CallHierarchy, EDITOR;
     "weep/call-hierarchy/jump-to-tool" => CallHierarchyJumpToTool, WORKSPACE;
     "weep/expand-macro" => ExpandMacro, EDITOR;
-    "weep/go-to-implementations" => GoToImplementations, EDITOR;
+    // M12: Fleet's ids for a symbol's implementations and for what it
+    // implements or overrides (`go-to-sub` replaces M9's
+    // `weep/go-to-implementations`: Fleet had the id all along), and the
+    // type hierarchy, which Fleet has no id for.
+    "go-to-sub" => GoToImplementations, EDITOR;
+    "go-to-super" => GoToSuper, EDITOR;
+    "weep/type-hierarchy" => TypeHierarchy, EDITOR;
     "weep/linter/run" => LinterRun, WORKSPACE;
     "weep/linter/cancel" => LinterCancel, WORKSPACE;
     "weep/linter/use-check" => LinterUseCheck, WORKSPACE;
@@ -329,8 +335,19 @@ action_table! {
     // M10, the history lane: Fleet's ids, no chord in Fleet's keymap.
     "jump-to-snapshots-tool" => SnapshotsJumpToTool, WORKSPACE;
     "new-snapshots-tool" => NewSnapshotsTool, WORKSPACE;
+    // M12: the TODO tool, WEEP's own (Fleet has none).
+    "weep/todo/jump-to-tool" => TodoJumpToTool, WORKSPACE;
+    "weep/todo/refresh" => TodoRefresh, WORKSPACE;
     "jump-to-gallery-tool" => GalleryJumpToTool, WORKSPACE;
     "new-gallery-tool" => NewGalleryTool, WORKSPACE;
+    // M12, the structure lane: Fleet's ids, no chord in Fleet's keymap.
+    "jump-to-symbols-tree-tool" => SymbolsTreeJumpToTool, WORKSPACE;
+    "new-symbols-tree-tool" => NewSymbolsTreeTool, WORKSPACE;
+    // M12: the IDEs' two Structure switches, WEEP's own ids.
+    "weep/symbols-tree/sort-alphabetically" => SymbolsTreeSortAlphabetically, WORKSPACE;
+    "weep/symbols-tree/follow-caret" => SymbolsTreeFollowCaret, WORKSPACE;
+    // M12: the Problems tool (`workspace/problems.rs`); no chord.
+    "weep/problems/jump-to-tool" => ProblemsJumpToTool, WORKSPACE;
     // M10: snippets. `insert-snippet` expands the snippet whose prefix ends
     // at the caret, as Tab does (the forms probe). It is Ctrl+N in Fleet's
     // keymap, as `new-file` is; bound in the editor's context it goes first
@@ -341,6 +358,18 @@ action_table! {
     // WEEP's own: a list of the file's snippets to pick from (the IDEs'
     // Insert Live Template); Fleet has no such list. No chord.
     "weep/insert-live-template" => InsertLiveTemplate, WORKSPACE;
+    "weep/goto/git" => GotoGit, WORKSPACE;
+    // M12, WEEP's own: the IDEs' Recent Locations in the Goto frame (Fleet
+    // has none); Ctrl+Shift+E in the `intellij` preset
+    // (`assets/keymap/intellij-weep.json`).
+    "weep/recent-locations" => RecentLocations, WORKSPACE;
+    "weep/recent-changed-locations" => RecentChangedLocations, WORKSPACE;
+    // M12: bookmarks, WEEP's own (Fleet has none); chords only in the
+    // `intellij` preset (`assets/keymap/intellij-weep.json`).
+    "weep/toggle-bookmark" => ToggleBookmark, EDITOR;
+    "weep/next-bookmark" => NextBookmark, WORKSPACE;
+    "weep/previous-bookmark" => PreviousBookmark, WORKSPACE;
+    "weep/bookmarks/jump-to-tool" => BookmarksJumpToTool, WORKSPACE;
     "editor/next-placeholder" => NextPlaceholder, EDITOR;
     "editor/previous-placeholder" => PreviousPlaceholder, EDITOR;
     "editor/drop-placeholder" => DropPlaceholder, EDITOR;
@@ -447,6 +476,7 @@ pub fn action_title(id: &str) -> String {
         "goto/tool" => Some("Go to Tool"),
         "goto/line" => Some("Go to Line:Column"),
         "goto/recent-file" => Some("Go to Recent File"),
+        "weep/goto/git" => Some("Go to Branch or Commit"),
         "goto/go-to-next-tab" => Some("Next Tab"),
         "goto/go-to-previous-tab" => Some("Previous Tab"),
         "find-in-path" => Some("Find in Files"),
@@ -569,9 +599,14 @@ pub fn action_title(id: &str) -> String {
         // Estimate: IntelliJ's title (Fleet's unprobed).
         "run/test/show-comparison-failure" => Some("Show Comparison Failure"),
         "weep/call-hierarchy" => Some("Call Hierarchy"),
-        "weep/call-hierarchy/jump-to-tool" => Some("Jump to Call Hierarchy Tool"),
+        "weep/call-hierarchy/jump-to-tool" => Some("Jump to Hierarchy Tool"),
+        // M12: the Symbols tool's two switches.
+        "weep/symbols-tree/sort-alphabetically" => Some("Symbols: Sort Alphabetically"),
+        "weep/symbols-tree/follow-caret" => Some("Symbols: Follow Caret"),
         "weep/expand-macro" => Some("Expand Macro"),
-        "weep/go-to-implementations" => Some("Go to Implementations"),
+        "go-to-sub" => Some("Go to Implementations"),
+        "go-to-super" => Some("Go to Super"),
+        "weep/type-hierarchy" => Some("Type Hierarchy"),
         "weep/linter/run" => Some("Run Linter"),
         "weep/linter/cancel" => Some("Cancel Linter"),
         "weep/linter/use-check" => Some("Lint with cargo check"),
@@ -586,7 +621,15 @@ pub fn action_title(id: &str) -> String {
         "weep/coverage/jump-to-tool" => Some("Jump to Coverage Tool"),
         "weep/coverage/run" => Some("Run with Coverage"),
         "weep/coverage/clear" => Some("Clear Coverage"),
+        "weep/todo/jump-to-tool" => Some("Jump to TODO Tool"),
+        "weep/todo/refresh" => Some("Refresh TODO"),
         "weep/run/apply-fix" => Some("Apply Suggested Fix"),
+        // M12: WEEP's words (estimate, Fleet has no bookmarks), the tool's
+        // row in the form "Jump to X Tool".
+        "weep/toggle-bookmark" => Some("Toggle Bookmark"),
+        "weep/next-bookmark" => Some("Next Bookmark"),
+        "weep/previous-bookmark" => Some("Previous Bookmark"),
+        "weep/bookmarks/jump-to-tool" => Some("Jump to Bookmarks Tool"),
         "weep/database/jump-to-tool" => Some("Jump to Database Tool"),
         "weep/database/connect" => Some("Connect to Database"),
         "weep/database/disconnect" => Some("Disconnect from Database"),
@@ -603,6 +646,7 @@ pub fn action_title(id: &str) -> String {
         "weep/database/rollback" => Some("Roll Back Transaction"),
         "weep/database/toggle-transaction-mode" => Some("Toggle Manual Transactions"),
         "weep/database/output/jump-to-tool" => Some("Jump to Query Output Tool"),
+        "weep/problems/jump-to-tool" => Some("Jump to Problems Tool"),
         "weep/grid/copy" => Some("Copy Cells"),
         "weep/grid/select-all" => Some("Select All Cells"),
         "weep/grid/select-row" => Some("Select Row"),
@@ -651,6 +695,20 @@ pub fn action_title(id: &str) -> String {
         .join(" ")
 }
 
+/// Fleet's preset file named `preset` (parsed) over `keymap`: a preset
+/// replaces Fleet's chords for the actions it names. WEEP's own actions take
+/// their chords for that preset (`assets::preset_extras`: the IDE's
+/// defaults, in Fleet's keymap format) where it leaves them free on
+/// `platform` (`weep_keymap::Keymap::merge_preset`).
+pub fn merge_preset(keymap: &mut Keymap, preset: &str, file: Keymap, platform: Platform) {
+    let own = crate::assets::preset_extras(preset).and_then(|text| {
+        Keymap::parse(text)
+            .map_err(|e| eprintln!("weep: WEEP's chords for {preset}: {e:#}"))
+            .ok()
+    });
+    keymap.merge_preset(file, own, platform);
+}
+
 /// The keymap in effect: the preset the `keymap` setting names (a file in
 /// `~/.config/weep/keymaps/`, else the bundled Fleet defaults) under the
 /// user's own file.
@@ -667,8 +725,7 @@ pub fn load(preset: &str) -> Keymap {
             .map(|d| d.join("keymaps").join(format!("{preset}.json")));
         match file.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
             Some(text) => match Keymap::parse(&text) {
-                // A preset replaces Fleet's chords for the actions it names.
-                Ok(p) => keymap.merge(p),
+                Ok(p) => merge_preset(&mut keymap, preset, p, Platform::current()),
                 Err(e) => eprintln!("weep: keymap preset {preset}: {e:#}"),
             },
             None => eprintln!(
@@ -944,8 +1001,12 @@ mod tests {
             .collect();
         // M9's 21, M10's `weep/insert-live-template`, and the databases
         // pack's: 16 under `weep/database/` and 12 of the grid and CSV
-        // (`weep/grid/`, `weep/csv/`), and the grid's editing's 9 (step 7).
-        assert_eq!(own.len(), 59);
+        // (`weep/grid/`, `weep/csv/`), and the grid's editing's 9 (step 7);
+        // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
+        // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
+        // `weep/recent-locations`, `weep/recent-changed-locations` and the
+        // bookmarks' 4.
+        assert_eq!(own.len(), 71);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");
@@ -959,8 +1020,127 @@ mod tests {
         // The three that read the caret need an editor focused.
         assert!(is_editor_action("weep/call-hierarchy"));
         assert!(is_editor_action("weep/expand-macro"));
-        assert!(is_editor_action("weep/go-to-implementations"));
+        assert!(is_editor_action("go-to-sub"));
+        assert!(is_editor_action("go-to-super"));
+        assert!(is_editor_action("weep/type-hierarchy"));
         assert!(!is_editor_action("weep/cargo/jump-to-tool"));
+        assert!(is_editor_action("weep/toggle-bookmark"));
+    }
+
+    /// The bindings of WEEP's own actions under the bundled keymap with
+    /// `preset` (Fleet's `intellij.json` or a part of it), per platform.
+    fn intellij_own_bindings(preset: &str) -> Vec<(Platform, String, String)> {
+        let mut out = Vec::new();
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+            let file = Keymap::parse(preset).unwrap();
+            merge_preset(&mut keymap, "intellij", file, platform);
+            for r in keymap.resolved(platform) {
+                if r.action.starts_with("weep/") {
+                    out.push((platform, r.chord, r.action));
+                }
+            }
+        }
+        out
+    }
+
+    /// What WEEP's own actions are bound to in the `intellij` preset, on
+    /// each platform: the list before M12's two mechanisms became one.
+    fn intellij_own_expected() -> Vec<(Platform, String, String)> {
+        let mut out = Vec::new();
+        for (platform, ret, recent, toggle, tool) in [
+            (
+                Platform::Linux,
+                "ctrl-return",
+                "ctrl-shift-e",
+                "f11",
+                "shift-f11",
+            ),
+            (
+                Platform::Windows,
+                "ctrl-return",
+                "ctrl-shift-e",
+                "f11",
+                "shift-f11",
+            ),
+            (Platform::Mac, "cmd-return", "cmd-shift-e", "f3", "cmd-f3"),
+        ] {
+            for (chord, action) in [
+                // Fleet's own keymap's, in a SQL file's editor: every preset.
+                (ret, "weep/database/run"),
+                (recent, "weep/recent-locations"),
+                (toggle, "weep/toggle-bookmark"),
+                (tool, "weep/bookmarks/jump-to-tool"),
+            ] {
+                out.push((platform, chord.to_string(), action.to_string()));
+            }
+        }
+        out
+    }
+
+    /// M12: WEEP's own actions take IntelliJ's chords in the `intellij`
+    /// preset (`intellij-weep.json`) where Fleet's `intellij.json` leaves
+    /// them free, and the bindings that preset moves away go. The preset
+    /// here is the part of Fleet's file that decides it: it moves Fleet's
+    /// Ctrl+Shift+E, F11 and Shift+F11 elsewhere and binds Ctrl+Return.
+    #[test]
+    fn own_chords_go_where_the_intellij_preset_leaves_them_free() {
+        let preset = r#"{"keymap": [
+            {"key": "shift-f2", "action": "editor/go-to-previous-problem"},
+            {"key": "f7", "action": "debug/step-into"},
+            {"key": "shift-f8", "action": "debug/step-out"},
+            {"mac": "cmd-return", "key": "ctrl-return", "action": "split-line"}
+        ]}"#;
+        assert_eq!(intellij_own_bindings(preset), intellij_own_expected());
+        for platform in [Platform::Linux, Platform::Mac] {
+            let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+            merge_preset(
+                &mut keymap,
+                "intellij",
+                Keymap::parse(preset).unwrap(),
+                platform,
+            );
+            let on = |chord: &str| -> Vec<String> {
+                keymap
+                    .resolved(platform)
+                    .into_iter()
+                    .filter(|r| r.chord == chord)
+                    .map(|r| r.action)
+                    .collect()
+            };
+            if platform == Platform::Mac {
+                assert_eq!(on("cmd-shift-e"), ["weep/recent-locations"]);
+                assert_eq!(on("f3"), ["weep/toggle-bookmark"]);
+            } else {
+                // Fleet's step into and out, moved by the preset, are gone.
+                assert_eq!(on("ctrl-shift-e"), ["weep/recent-locations"]);
+                assert_eq!(on("f11"), ["weep/toggle-bookmark"]);
+                assert_eq!(on("shift-f11"), ["weep/bookmarks/jump-to-tool"]);
+            }
+        }
+        // Fleet's own keymap takes none of them.
+        let mut fleet = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let before = fleet.bindings.len();
+        merge_preset(&mut fleet, "fleet", Keymap::default(), Platform::Linux);
+        assert_eq!(fleet.bindings.len(), before);
+    }
+
+    /// The same list against Fleet's own `intellij.json`, which is not in
+    /// the repository: `WEEP_FLEET_KEYMAPS` names its folder, else
+    /// `tools/fleet-probe/out/keymaps` (the inventory script's output).
+    #[test]
+    fn own_chords_in_fleets_intellij_preset() {
+        let dir = std::env::var("WEEP_FLEET_KEYMAPS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tools/fleet-probe/out/keymaps")
+            });
+        let Ok(text) = std::fs::read_to_string(dir.join("intellij.json")) else {
+            eprintln!("skipped: no intellij.json in {}", dir.display());
+            return;
+        };
+        assert_eq!(intellij_own_bindings(&text), intellij_own_expected());
     }
 
     #[test]
@@ -1054,5 +1234,38 @@ mod tests {
             assert_eq!(last.as_deref(), Some("complete-statement"), "{platform:?}");
         }
         assert!(is_editor_action("complete-statement"));
+    }
+
+    /// M12: WEEP's own chords for the `intellij` preset name only WEEP's
+    /// own actions, each one WEEP answers to; Fleet's preset gets none.
+    #[test]
+    fn preset_extras_bind_only_weeps_own_actions() {
+        assert!(crate::assets::preset_extras("fleet").is_none());
+        let extra = Keymap::parse(crate::assets::preset_extras("intellij").unwrap()).unwrap();
+        let resolved = extra.resolved(Platform::Linux);
+        assert!(!resolved.is_empty());
+        for r in &resolved {
+            assert!(r.action.starts_with("weep/"), "{}", r.action);
+            assert!(action_for(&r.action).is_some(), "{}", r.action);
+        }
+        let chord = |platform, action: &str| {
+            extra
+                .resolved(platform)
+                .into_iter()
+                .find(|r| r.action == action)
+                .map(|r| r.chord)
+        };
+        assert_eq!(
+            chord(Platform::Linux, "weep/toggle-bookmark").as_deref(),
+            Some("f11")
+        );
+        assert_eq!(
+            chord(Platform::Mac, "weep/toggle-bookmark").as_deref(),
+            Some("f3")
+        );
+        assert_eq!(
+            chord(Platform::Linux, "weep/bookmarks/jump-to-tool").as_deref(),
+            Some("shift-f11")
+        );
     }
 }

@@ -51,10 +51,17 @@ pub struct Language {
     pub servers: &'static [&'static str],
     /// The toolchain kind its tools run under (`weep_toolchain::kind`).
     pub toolchain: Option<&'static str>,
+    /// The checker whose state the status bar shows (`weep_lsp::checker`):
+    /// what a server runs over the project beside its own analysis (a
+    /// check on save, a linter).
+    pub checker: Option<&'static str>,
     /// The debug adapter (`weep_dap::adapters`).
     pub adapter: Option<&'static str>,
-    /// The test runner whose output the Tests tool reads.
-    pub test_runner: Option<&'static str>,
+    /// The test runners whose output the Tests tool reads, each with the
+    /// `run.json` type whose rows it runs (one of [`Language::run_types`]):
+    /// a language may have several (`jest`, `vitest`, `mocha`), each a
+    /// type of its own.
+    pub test_runners: &'static [(&'static str, &'static str)],
     /// The build tool behind the build tool's tool.
     pub build_tool: Option<&'static str>,
     /// The file names of the build tool's manifests.
@@ -192,6 +199,17 @@ pub fn server(id: &str) -> Option<&'static Server> {
 /// (`command`).
 pub fn of_run_type(kind: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|l| l.run_types.contains(&kind))
+}
+
+/// The name of the test runner of `.fleet/run.json` rows of this `"type"`
+/// ([`Language::test_runners`]). `None` for a type no runner is named
+/// for: a language's type that runs no tests, or no language's (`command`).
+pub fn test_runner_of_run_type(kind: &str) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .flat_map(|l| l.test_runners.iter())
+        .find(|(of, _)| *of == kind)
+        .map(|(_, runner)| *runner)
 }
 
 /// The language whose build tool reads the file at `path` as its manifest
@@ -386,9 +404,10 @@ mod tests {
         assert!(sql.auto_pairs);
         assert_eq!(sql.servers().count(), 0);
         assert_eq!(
-            (sql.toolchain, sql.adapter, sql.test_runner, sql.build_tool),
-            (None, None, None, None)
+            (sql.toolchain, sql.adapter, sql.build_tool),
+            (None, None, None)
         );
+        assert!(sql.test_runners.is_empty());
         assert!(sql.manifests.is_empty() && sql.run_types.is_empty());
         // CSV and TSV are known, with no grammar and no comment marks.
         for id in ["csv", "tsv"] {
@@ -415,7 +434,7 @@ mod tests {
         assert_eq!(servers, ["rust-analyzer"]);
         assert_eq!(rust.toolchain, Some("rust"));
         assert_eq!(rust.adapter, Some("lldb-dap"));
-        assert_eq!(rust.test_runner, Some("libtest"));
+        assert_eq!(rust.test_runners, [("cargo", "libtest")]);
         assert_eq!(rust.build_tool, Some("cargo"));
         assert!(rust.is_manifest(Path::new("/w/a/Cargo.toml")));
         assert!(!rust.is_manifest(Path::new("/w/a/Cargo.lock")));
@@ -437,6 +456,16 @@ mod tests {
         assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/Cargo.lock"), None);
         assert_eq!(manifest("/w/package.json"), None);
+        // A runner hangs on a run type of its own language, one a type.
+        assert_eq!(test_runner_of_run_type("cargo"), Some("libtest"));
+        assert_eq!(test_runner_of_run_type("command"), None);
+        assert_eq!(test_runner_of_run_type("jest"), None);
+        for l in LANGUAGES {
+            for (i, (kind, _)) in l.test_runners.iter().enumerate() {
+                assert!(l.run_types.contains(kind), "{}: {kind}", l.id);
+                assert!(l.test_runners[..i].iter().all(|(k, _)| k != kind), "{kind}");
+            }
+        }
         // No run type is two languages'.
         let mut seen = std::collections::HashSet::new();
         for l in LANGUAGES {

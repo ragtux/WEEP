@@ -44,7 +44,16 @@ use weep_search::position::line_suffix;
 use weep_search::{
     fuzzy_match, match_chars, FileIndex, FileMatches, FuzzyMatch, GrepOptions, GrepQuery, Results,
 };
-use weep_syntax::Symbol;
+use weep_syntax::{Symbol, SymbolKind};
+
+// M12 (lane 8): run configurations, Git's branches and commits, snapshots
+// and snippets in Goto.
+mod kinds;
+pub use kinds::{bind_keys, RunRow};
+
+// M12: the Recent Locations list (the locations lane).
+mod locations;
+pub use locations::LocationRow;
 
 /// Fleet's result limit (its Search tool stores 100).
 const MAX_ROWS: usize = 100;
@@ -66,6 +75,11 @@ pub enum GotoMode {
     Workspaces,
     /// M10, WEEP's own `weep/insert-live-template`: the file's snippets, titled.
     Snippets,
+    /// M12, WEEP's own `weep/goto/git`: the branches and commits, titled.
+    Git,
+    /// M12, WEEP's own `weep/recent-locations`: the places the caret has
+    /// been, titled, with their code (`goto/locations.rs`).
+    RecentLocations,
 }
 
 /// What a `goto/*` chord does to the open panel. Batch 13: Go to Action's
@@ -145,7 +159,9 @@ impl GotoMode {
             | GotoMode::Symbols
             | GotoMode::SymbolsInFile
             | GotoMode::Workspaces
-            | GotoMode::Snippets => Tab::Goto,
+            | GotoMode::Snippets
+            | GotoMode::Git
+            | GotoMode::RecentLocations => Tab::Goto,
             GotoMode::Actions => Tab::Actions,
             GotoMode::Tools => Tab::Tools,
             GotoMode::TextSearch => Tab::TextSearch,
@@ -174,6 +190,10 @@ impl GotoMode {
             GotoMode::Workspaces => "Search workspaces",
             // Estimate: Fleet's snippet list was never shot.
             GotoMode::Snippets => "Search snippets",
+            // WEEP's own list (Fleet has none).
+            GotoMode::Git => "Search branches and commit hashes",
+            // Estimate: WEEP's own list.
+            GotoMode::RecentLocations => "Search files and code",
         }
     }
 
@@ -184,6 +204,8 @@ impl GotoMode {
             GotoMode::Workspaces => Some("Recent Workspaces"),
             // WEEP's own list (Fleet has none): its action's title.
             GotoMode::Snippets => Some("Insert Live Template"),
+            GotoMode::Git => Some("Branches and Commits"),
+            GotoMode::RecentLocations => Some("Recent Locations"),
             _ => None,
         }
     }
@@ -206,13 +228,18 @@ impl GotoMode {
                 | GotoMode::Symbols
                 | GotoMode::SymbolsInFile
                 | GotoMode::TextSearch
+                | GotoMode::RecentLocations
         )
     }
 
     fn has_preview(self) -> bool {
         matches!(
             self,
-            GotoMode::Everything | GotoMode::Files | GotoMode::Symbols | GotoMode::TextSearch
+            GotoMode::Everything
+                | GotoMode::Files
+                | GotoMode::Symbols
+                | GotoMode::TextSearch
+                | GotoMode::RecentLocations
         )
     }
 }
@@ -231,6 +258,21 @@ pub enum GotoTarget {
     Workspace(PathBuf),
     /// M10: a snippet to insert at the active editor's carets.
     Snippet(Box<weep_settings::SnippetDef>),
+    /// M12: a run.json row by name, run (or debugged, Alt+Enter).
+    Run {
+        name: String,
+        kind: String,
+        debug: bool,
+    },
+    /// M12: a branch (`main`, `origin/feature`), shown in History.
+    Branch(String),
+    /// M12: a commit, with its place in HEAD's log as Goto read it.
+    Commit {
+        id: String,
+        index: usize,
+    },
+    /// M12: a snapshot of the Snapshots tool, by id.
+    Snapshot(String),
     /// A text match: the file, its 0-based row, the byte range in the line.
     TextMatch {
         path: PathBuf,
@@ -245,6 +287,8 @@ enum Row {
     Header(SharedString),
     Separator,
     Item(GotoItem),
+    /// M12: a line of code under a recent location's row.
+    Code(locations::CodeRow),
 }
 
 #[derive(Clone)]
@@ -255,7 +299,14 @@ pub struct GotoItem {
     /// Shown right-aligned in `text.secondary` (a symbol's file, an action's
     /// shortcut, a match's `file:line`, a workspace's path).
     pub right: Option<SharedString>,
+    /// Shown after `right`, two blanks apart, and kept whole when the
+    /// column is cut: `right` gives way first (a recent location's time
+    /// after its enclosing symbol).
+    pub right_tail: Option<SharedString>,
     pub icon: Option<&'static str>,
+    /// A symbol's kind: its row draws the kind's badge in the icon's place
+    /// (`structure_tool::badge`, as the Symbols tool does).
+    pub kind: Option<SymbolKind>,
     pub target: GotoTarget,
     score: i32,
     /// Highlighted byte ranges in `title`.
@@ -274,14 +325,26 @@ pub struct GotoSources {
     /// The caret of each open file (the active tab's where a file is open
     /// in several): a file's preview shows it there.
     pub file_carets: HashMap<PathBuf, weep_text::Point>,
-    /// The open documents' symbols, the active file first.
+    /// The open documents' symbols as Goto searches them, the active file
+    /// first.
     pub symbols: Vec<(PathBuf, Vec<Symbol>)>,
+    /// The active file's rows in the Symbols tool, which `show-file-symbols`
+    /// lists too (Fleet's popup is its tool's tree; seen in Smart Mode).
+    pub outline: Vec<Symbol>,
     pub tools: Vec<Tool>,
     /// The tools in a panel right now, in panel order (the Tools tab's "Active").
     pub active_tools: Vec<Tool>,
     pub workspaces: Vec<PathBuf>,
     /// M10: the active file's snippets (`weep/insert-live-template`).
     pub snippets: Vec<weep_settings::SnippetDef>,
+    /// M12: whether an editor is active (the snippet rows need one).
+    pub has_editor: bool,
+    /// M12: run.json's rows.
+    pub runs: Vec<RunRow>,
+    /// M12: the workspace's repository; read only once a query asks.
+    pub repo: Option<weep_git::Repo>,
+    /// M12: the Snapshots tool's snapshots, newest first.
+    pub snapshots: Vec<weep_history::Snapshot>,
     pub preview_hidden: bool,
     /// `goto_panel.showShortcuts`: the Actions tab's shortcut column.
     pub show_shortcuts: bool,
@@ -295,6 +358,11 @@ pub struct GotoSources {
     /// those of a tool the workspace has nothing for yet (rule 4 of
     /// admission; `weep/database/` before a database file is here).
     pub hidden_actions: Vec<&'static str>,
+    /// M12: the recent locations, newest first, and whether the list
+    /// shows only the changed ones; where the caret is (file, line).
+    pub locations: Vec<LocationRow>,
+    pub changed_only: bool,
+    pub here: Option<(PathBuf, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -321,6 +389,11 @@ pub enum GotoEvent {
         row: usize,
         range: Range<usize>,
         replacement: String,
+    },
+    /// M12: Delete on a recent location's row: the workspace forgets it.
+    RemoveLocation {
+        path: PathBuf,
+        line: usize,
     },
 }
 
@@ -429,6 +502,8 @@ pub struct GotoPanel {
     search: TextSearch,
     /// The tui skin's list, scrolled in whole rows.
     tui_scroll: RowScroll,
+    /// M12: the branches and commits, read once a query asks.
+    git: kinds::GitObjects,
 }
 
 impl EventEmitter<GotoEvent> for GotoPanel {}
@@ -515,6 +590,7 @@ impl GotoPanel {
             preview: None,
             preview_place: PreviewPlace::default(),
             tui_scroll: RowScroll::default(),
+            git: Default::default(),
             open_document,
             search: TextSearch {
                 replace,
@@ -721,6 +797,10 @@ impl GotoPanel {
             .unwrap_or(0);
         let next = (pos + delta).clamp(0, items.len() as isize - 1) as usize;
         self.select(items[next], cx);
+        // A recent location's code under its row comes into view with it.
+        if self.mode == GotoMode::RecentLocations && delta > 0 {
+            self.scroll.scroll_to_item(self.location_end(items[next]));
+        }
     }
 
     fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -744,7 +824,9 @@ impl GotoPanel {
             title: title.into(),
             detail: None,
             right: None,
+            right_tail: None,
             icon: None,
+            kind: None,
             target,
             score: m.score,
             highlights,
@@ -826,6 +908,7 @@ impl GotoPanel {
                     },
                 );
                 item.icon = Some(s.kind.icon());
+                item.kind = Some(s.kind);
                 item.right = Some(file.clone().into());
                 // The active file's symbols come first on a tie.
                 item.score -= file_ix as i32;
@@ -835,12 +918,13 @@ impl GotoPanel {
         out
     }
 
-    /// The active file's outline: every symbol in source order with its
-    /// signature, indented by depth; a query filters it.
+    /// The active file's outline: the Symbols tool's rows in source order
+    /// with their signatures, indented by depth; a query filters it.
     fn outline_items(&self, query: &str) -> Vec<GotoItem> {
-        let Some((path, symbols)) = self.sources.symbols.first() else {
+        let Some((path, _)) = self.sources.symbols.first() else {
             return Vec::new();
         };
+        let symbols = &self.sources.outline;
         let mut out = Vec::new();
         for (ix, s) in symbols.iter().enumerate() {
             let Some(m) = fuzzy_match(query, &s.signature) else {
@@ -856,8 +940,11 @@ impl GotoPanel {
                 },
             );
             item.icon = Some(s.kind.icon());
+            item.kind = Some(s.kind);
             item.depth = s.depth;
-            item.container = has_members || s.kind.is_container();
+            // A chevron only where rows follow (Fleet's popup: none on a
+            // struct with no fields; seen).
+            item.container = has_members;
             // Source order, not score order.
             item.score = -(ix as i32);
             out.push(item);
@@ -945,6 +1032,8 @@ impl GotoPanel {
             _ => query.trim(),
         };
         let mut rows: Vec<Row> = Vec::new();
+        // The row to start on when not the first (M12, Recent Locations).
+        let mut start: Option<usize> = None;
         let push_items = |rows: &mut Vec<Row>, items: Vec<GotoItem>| {
             rows.extend(items.into_iter().map(Row::Item));
         };
@@ -972,6 +1061,7 @@ impl GotoPanel {
                                     },
                                 );
                                 item.icon = Some(s.kind.icon());
+                                item.kind = Some(s.kind);
                                 item.right = Some(file_name(path).into());
                                 item
                             }));
@@ -993,10 +1083,19 @@ impl GotoPanel {
                         items.extend(self.symbol_items(q));
                     }
                     let items = Self::sorted(items);
+                    // M12: a branch starting with the query leads; the
+                    // other kinds follow "Found".
+                    let (lead, after) = if self.mode == GotoMode::Everything {
+                        self.kind_rows(q, cx)
+                    } else {
+                        Default::default()
+                    };
+                    rows.extend(lead);
                     if !items.is_empty() {
                         rows.push(Row::Header("Found".into()));
                         push_items(&mut rows, items);
                     }
+                    rows.extend(after);
                 }
             }
             GotoMode::SymbolsInFile => {
@@ -1039,6 +1138,7 @@ impl GotoPanel {
                 }
                 push_items(&mut rows, items);
             }
+            GotoMode::Git => rows.extend(self.git_rows(q, cx)),
             GotoMode::TextSearch => {
                 self.rows.clear();
                 self.selected = 0;
@@ -1046,9 +1146,17 @@ impl GotoPanel {
                 cx.notify();
                 return;
             }
+            GotoMode::RecentLocations => {
+                let (list, from) = self.location_rows(q);
+                rows = list;
+                start = from;
+            }
         }
         self.rows = rows;
         self.selected = self.item_indices().first().copied().unwrap_or(0);
+        if let Some(start) = start {
+            self.selected = start;
+        }
         self.preview_place.chosen();
         self.scroll.scroll_to_item(0);
         self.tui_scroll.reset();
@@ -1159,7 +1267,9 @@ impl GotoPanel {
                         title: text.clone().into(),
                         detail: None,
                         right: Some(format!("{name}:{}", line.row + 1).into()),
+                        right_tail: None,
                         icon: None,
+                        kind: None,
                         target: GotoTarget::TextMatch {
                             path: file.path.clone(),
                             row: line.row,
@@ -1357,6 +1467,7 @@ impl GotoPanel {
                 .flex_shrink_0()
                 .bg(theme.popup_separator)
                 .into_any_element(),
+            Row::Code(code) => self.render_code_row(ix, code, theme, m, cx),
             Row::Item(item) => {
                 let selected = ix == self.selected;
                 let entity = cx.entity();
@@ -1428,10 +1539,14 @@ impl GotoPanel {
                                     },
                                 ))
                             })
-                            .children(
-                                item.icon
-                                    .map(|path| icon(path, m.icon_size, theme.icon_secondary)),
-                            )
+                            .children(match item.kind {
+                                Some(kind) => Some(
+                                    crate::structure_tool::badge(kind, m, theme).into_any_element(),
+                                ),
+                                None => item.icon.map(|path| {
+                                    icon(path, m.icon_size, theme.icon_secondary).into_any_element()
+                                }),
+                            })
                             .child(div().flex_shrink_0().child(styled))
                             .children(item.detail.clone().map(|d| {
                                 div()
@@ -1442,14 +1557,32 @@ impl GotoPanel {
                                     .child(crate::label::fitted(d))
                             }))
                             .child(div().flex_1())
-                            .children(item.right.clone().map(|r| {
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(m.goto_width * 0.6))
-                                    .overflow_hidden()
-                                    .text_color(theme.text_secondary)
-                                    .child(crate::label::fitted(r))
-                            })),
+                            .when(item.right.is_some() || item.right_tail.is_some(), |d| {
+                                // The tail (a recent location's time) stays
+                                // whole; `right` takes the ellipsis.
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(px(m.goto_width * 0.6))
+                                        .flex()
+                                        .overflow_hidden()
+                                        .text_color(theme.text_secondary)
+                                        .children(item.right.clone().map(|r| {
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .child(crate::label::fitted(r))
+                                        }))
+                                        .children(item.right_tail.clone().map(|t| {
+                                            let t = if item.right.is_some() {
+                                                format!("  {t}")
+                                            } else {
+                                                t.to_string()
+                                            };
+                                            div().flex_shrink_0().child(SharedString::from(t))
+                                        })),
+                                )
+                            }),
                     )
                     .into_any_element()
             }
@@ -1809,7 +1942,8 @@ impl GotoPanel {
             GotoMode::Everything
             | GotoMode::Files
             | GotoMode::Symbols
-            | GotoMode::SymbolsInFile => {
+            | GotoMode::SymbolsInFile
+            | GotoMode::RecentLocations => {
                 y += m.goto_chip_top_gap + m.focus_outline + m.goto_chip_height + m.goto_block_gap;
             }
             GotoMode::TextSearch => {
@@ -1828,7 +1962,7 @@ impl GotoPanel {
             GotoMode::Tools => {
                 y += m.goto_chip_top_gap + m.focus_outline;
             }
-            GotoMode::Actions | GotoMode::Workspaces | GotoMode::Snippets => {
+            GotoMode::Actions | GotoMode::Workspaces | GotoMode::Snippets | GotoMode::Git => {
                 y += m.goto_list_field_gap + m.focus_outline;
             }
         }
@@ -1842,6 +1976,7 @@ impl GotoPanel {
                 Row::Header(_) => m.goto_header_height,
                 Row::Separator => m.goto_separator_above - 2. + 1. + m.goto_separator_below,
                 Row::Item(_) => m.goto_row_pitch,
+                Row::Code(_) => m.goto_code_row_pitch,
             })
             .sum()
     }
@@ -1878,7 +2013,10 @@ impl Render for GotoPanel {
             };
             px(list_top + rows_height + bottom + 2.).min(max_height)
         };
-        let show_preview = full && !self.sources.preview_hidden && self.mode.has_preview();
+        let show_preview = full
+            && !self.sources.preview_hidden
+            && self.mode.has_preview()
+            && !self.selected_is_kind();
         let replace_buttons = self.mode == GotoMode::TextSearch && self.search.replace_mode;
         // Under the list: the preview box and, in replace mode, the buttons.
         let inner_height = f32::from(height) - 2.;
@@ -1912,6 +2050,8 @@ impl Render for GotoPanel {
         let empty = self.rows.is_empty();
         let empty_text: SharedString = match self.mode {
             GotoMode::TextSearch => "".into(),
+            // M12: the Git rows are still being read (WEEP's words).
+            _ if self.git_reading() => "Reading branches and commits…".into(),
             _ => "Nothing found".into(),
         };
         // Text Search that found nothing: the words, and with a filter set
@@ -1954,12 +2094,15 @@ impl Render for GotoPanel {
         deferred(
             div()
                 .id("goto-panel")
-                .key_context("Popup")
+                .key_context("Popup Goto")
                 .track_focus(&self.focus_handle)
                 .on_action(cx.listener(Self::up))
                 .on_action(cx.listener(Self::down))
                 .on_action(cx.listener(Self::page_up))
                 .on_action(cx.listener(Self::page_down))
+                .on_action(cx.listener(Self::debug_selected))
+                .capture_action(cx.listener(Self::location_delete))
+                .capture_action(cx.listener(Self::location_backspace))
                 .on_mouse_down_out(move |_, _, cx| {
                     close.update(cx, |_, cx| cx.emit(GotoEvent::Cancel));
                 })
@@ -2008,6 +2151,9 @@ impl Render for GotoPanel {
                     self.mode.tab() == Tab::Goto && self.mode.title().is_none(),
                     |d| d.child(self.render_filters(&theme, &m, cx)),
                 )
+                .when(self.mode == GotoMode::RecentLocations, |d| {
+                    d.child(self.render_location_chips(&theme, &m, cx))
+                })
                 .when(self.mode == GotoMode::TextSearch, |d| {
                     d.children(self.render_search_fields(window, &theme, &m, cx))
                 })
@@ -2016,9 +2162,10 @@ impl Render for GotoPanel {
                         .mt(px(match self.mode {
                             GotoMode::TextSearch => 0.,
                             GotoMode::Tools => m.goto_chip_top_gap + m.focus_outline,
-                            GotoMode::Actions | GotoMode::Workspaces | GotoMode::Snippets => {
-                                m.goto_list_field_gap + m.focus_outline
-                            }
+                            GotoMode::Actions
+                            | GotoMode::Workspaces
+                            | GotoMode::Snippets
+                            | GotoMode::Git => m.goto_list_field_gap + m.focus_outline,
                             _ => m.goto_block_gap,
                         }))
                         .px(px(m.goto_pad - 1.))
@@ -2166,9 +2313,10 @@ impl GotoPanel {
     fn tui_glyph(item: &GotoItem, theme: &Theme) -> Option<(&'static str, gpui::Hsla)> {
         match &item.target {
             GotoTarget::File(_) => Some(skin::file_glyph(&item.title, theme)),
-            GotoTarget::TextMatch { .. } => None,
+            // A match has no icon; a recent location (M12) its file's.
+            GotoTarget::TextMatch { .. } => item.icon.map(|p| icon_glyph(p, theme)),
             GotoTarget::Workspace(_) => Some(("□", theme.text_secondary)),
-            _ => item.icon.map(|p| icon_glyph(p, theme)),
+            t => Self::kind_glyph(t, theme).or_else(|| item.icon.map(|p| icon_glyph(p, theme))),
         }
     }
 
@@ -2293,7 +2441,7 @@ impl GotoPanel {
                 ("Aa", s.case_sensitive, 0usize),
                 ("W", s.whole_word, 1),
                 (".*", s.regex, 2),
-                ("↳", s.replace_mode, 3),
+                ("↪", s.replace_mode, 3),
             ];
             for (label, on, which) in options {
                 let entity = entity.clone();
@@ -2328,13 +2476,19 @@ impl GotoPanel {
         if self.mode.tab() == Tab::Goto && self.mode.title().is_none() {
             out.push(self.render_tui_filters(theme, cell, cx).into_any_element());
         }
+        if self.mode == GotoMode::RecentLocations {
+            out.push(
+                self.render_tui_location_chips(theme, cell, cx)
+                    .into_any_element(),
+            );
+        }
         if self.mode == GotoMode::TextSearch {
             if s.replace_mode {
                 let one = entity.clone();
                 let all = entity.clone();
                 out.push(
                     tui_input_row(
-                        "↳",
+                        "↪",
                         s.replace.read(cx).is_focused(window),
                         s.replace.clone(),
                         vec![
@@ -2366,10 +2520,20 @@ impl GotoPanel {
                     .child(text)
                     .into_any_element()
             };
+            let scope_focused =
+                s.folder.read(cx).is_focused(window) || s.mask.read(cx).is_focused(window);
             out.push(
                 tui_input_row(
-                    "⌕",
-                    s.folder.read(cx).is_focused(window) || s.mask.read(cx).is_focused(window),
+                    // The toolbar's painted lens: the font has no `⌕` (rule 3).
+                    crate::toolbar::paint_search(
+                        cell,
+                        if scope_focused {
+                            theme.input_focus_border
+                        } else {
+                            theme.text_tertiary
+                        },
+                    ),
+                    scope_focused,
                     s.folder.clone(),
                     vec![
                         label(" mask "),
@@ -2398,7 +2562,10 @@ impl GotoPanel {
         let idle = self.search_idle(cx);
         let nothing = self.search_nothing(cx);
         let full = self.mode.full_height() && !idle && !nothing;
-        let show_preview = full && !self.sources.preview_hidden && self.mode.has_preview();
+        let show_preview = full
+            && !self.sources.preview_hidden
+            && self.mode.has_preview()
+            && !self.selected_is_kind();
         let all_cols = Cell::fit(window.viewport_size().width, cell.w);
         let share = if show_preview { 0.8 } else { 0.6 };
         let cols = ((all_cols as f32 * share).round() as usize)
@@ -2451,7 +2618,24 @@ impl GotoPanel {
             .iter()
             .position(|ix| *ix == self.selected)
             .unwrap_or(0);
-        self.tui_scroll.follow(selected_pos, shown.len(), list_rows);
+        // M12: a recent location's code comes into view with its row.
+        let follow = match self.mode {
+            GotoMode::RecentLocations => {
+                let end = self.location_end(self.selected);
+                let end_pos = shown
+                    .iter()
+                    .position(|ix| *ix == end)
+                    .unwrap_or(selected_pos);
+                if end_pos >= self.tui_scroll.top + list_rows && selected_pos >= self.tui_scroll.top
+                {
+                    end_pos
+                } else {
+                    selected_pos
+                }
+            }
+            _ => selected_pos,
+        };
+        self.tui_scroll.follow(follow, shown.len(), list_rows);
         let top = self.tui_scroll.top;
         let total = shown.len();
         let entity = cx.entity();
@@ -2462,6 +2646,7 @@ impl GotoPanel {
             .map(|&ix| match &self.rows[ix] {
                 Row::Header(text) => tui_heading(text.clone(), list_cols, bg, &theme, cell, m),
                 Row::Separator => div().into_any_element(),
+                Row::Code(code) => self.render_tui_code_row(ix, code, list_cols, &theme, cell, cx),
                 Row::Item(item) => {
                     let outline = self.mode == GotoMode::SymbolsInFile;
                     let mut row = TuiRow::text(item.title.clone());
@@ -2469,6 +2654,7 @@ impl GotoPanel {
                     row.highlights = item.highlights.clone();
                     row.detail = item.detail.clone();
                     row.right = item.right.clone();
+                    row.right_tail = item.right_tail.clone();
                     row.indent = if outline { item.depth * 2 } else { 0 };
                     let hover = entity.clone();
                     let click = entity.clone();
@@ -2539,7 +2725,11 @@ impl GotoPanel {
                     d.items_center()
                         .justify_center()
                         .text_color(theme.text_tertiary)
-                        .child("Nothing found")
+                        .child(if self.git_reading() {
+                            "Reading branches and commits…"
+                        } else {
+                            "Nothing found"
+                        })
                 } else {
                     d.children(list)
                 }
@@ -2626,10 +2816,12 @@ impl GotoPanel {
             cols.saturating_sub(4)
         };
         let hints: &[(&str, &str)] = match self.mode {
-            GotoMode::TextSearch if idle => &[("↵", "search"), ("⇥", "next tab"), ("esc", "close")],
-            GotoMode::Workspaces => &[("↵", "open"), ("esc", "close")],
-            GotoMode::Snippets => &[("↵", "insert"), ("esc", "close")],
-            _ => &[("↵", "open"), ("⇥", "next tab"), ("esc", "close")],
+            GotoMode::TextSearch if idle => &[("⏎", "search"), ("⇥", "next tab"), ("esc", "close")],
+            GotoMode::Workspaces => &[("⏎", "open"), ("esc", "close")],
+            GotoMode::Snippets => &[("⏎", "insert"), ("esc", "close")],
+            GotoMode::Git => &[("⏎", "open"), ("esc", "close")],
+            GotoMode::RecentLocations => &[("⏎", "open"), ("del", "remove"), ("esc", "close")],
+            _ => &[("⏎", "open"), ("⇥", "next tab"), ("esc", "close")],
         };
         let tabs = self.render_tui_tabs(&theme, cell, cx);
         let close = cx.entity();
@@ -2714,12 +2906,15 @@ impl GotoPanel {
         deferred(
             div()
                 .id("goto-panel")
-                .key_context("Popup")
+                .key_context("Popup Goto")
                 .track_focus(&self.focus_handle)
                 .on_action(cx.listener(Self::up))
                 .on_action(cx.listener(Self::down))
                 .on_action(cx.listener(Self::page_up))
                 .on_action(cx.listener(Self::page_down))
+                .on_action(cx.listener(Self::debug_selected))
+                .capture_action(cx.listener(Self::location_delete))
+                .capture_action(cx.listener(Self::location_backspace))
                 .on_mouse_down_out(move |_, _, cx| {
                     close.update(cx, |_, cx| cx.emit(GotoEvent::Cancel));
                 })

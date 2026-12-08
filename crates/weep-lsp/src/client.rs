@@ -153,6 +153,9 @@ pub struct Client {
     /// Frames to send once `initialized` went out.
     queued: Vec<Vec<u8>>,
     capabilities: Option<ServerCapabilities>,
+    /// M12: `typeHierarchyProvider` of the capabilities, which
+    /// `lsp_types`' struct has no field for.
+    type_hierarchy: bool,
     encoding: Encoding,
     /// The settings subtree the server's `workspace/configuration` reads
     /// (Fleet's `rust-analyzer.*` keys, nested).
@@ -222,6 +225,7 @@ impl Client {
             state: State::Starting,
             queued: Vec::new(),
             capabilities: None,
+            type_hierarchy: false,
             encoding: Encoding::Utf16,
             config,
             sections: Vec::new(),
@@ -302,6 +306,8 @@ impl Client {
     /// does).
     pub fn provides(&self, method: &str) -> bool {
         self.registered.values().any(|m| m == method)
+            || (self.type_hierarchy
+                && method == <crate::hierarchy::TypeHierarchyPrepare as Request>::METHOD)
             || self
                 .capabilities
                 .as_ref()
@@ -553,8 +559,11 @@ impl Client {
             events.push(Event::Failed(message));
             return;
         }
-        let parsed: Result<InitializeResult, _> =
-            serde_json::from_value(result.unwrap_or(Value::Null));
+        let result = result.unwrap_or(Value::Null);
+        self.type_hierarchy = result
+            .get("capabilities")
+            .is_some_and(crate::hierarchy::types_provided);
+        let parsed: Result<InitializeResult, _> = serde_json::from_value(result);
         match parsed {
             Ok(init) => {
                 self.encoding = Encoding::from_kind(init.capabilities.position_encoding.as_ref());
@@ -823,6 +832,18 @@ pub fn advertises(c: &ServerCapabilities, method: &str) -> bool {
             .is_some_and(|p| p.resolve_provider == Some(true)),
         "textDocument/inlayHint" => crate::inlay::provided(c),
         "textDocument/prepareCallHierarchy" => crate::hierarchy::provided(c),
+        // M12: the gutter marks' requests, asked of any server.
+        "textDocument/implementation" => !matches!(
+            c.implementation_provider,
+            None | Some(lsp_types::ImplementationProviderCapability::Simple(false))
+        ),
+        "textDocument/declaration" => !matches!(
+            c.declaration_provider,
+            None | Some(lsp_types::DeclarationCapability::Simple(false))
+        ),
+        // `lsp_types` has no field for `typeHierarchyProvider`:
+        // `Client::provides` reads it from the answer itself.
+        "textDocument/prepareTypeHierarchy" => false,
         "workspace/executeCommand" => c.execute_command_provider.is_some(),
         _ => true,
     }
@@ -968,6 +989,14 @@ pub fn client_capabilities(rust_analyzer: bool) -> ClientCapabilities {
                     properties: vec!["edit".into()],
                 }),
                 ..Default::default()
+            }),
+            // M12: the Hierarchy tool's two trees. A server may hold its
+            // provider back from a client that does not say this.
+            call_hierarchy: Some(lsp_types::CallHierarchyClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
+            type_hierarchy: Some(lsp_types::TypeHierarchyClientCapabilities {
+                dynamic_registration: Some(false),
             }),
             // Fleet's code vision (`editor.showCodeVision`).
             code_lens: Some(CodeLensClientCapabilities {
@@ -1673,6 +1702,16 @@ mod tests {
         assert!(!advertises(&caps, "textDocument/codeLens"));
         assert!(!advertises(&caps, "textDocument/inlayHint"));
         assert!(!advertises(&caps, "textDocument/prepareCallHierarchy"));
+        assert!(!advertises(&caps, "textDocument/implementation"));
+        assert!(!advertises(&caps, "textDocument/declaration"));
+        assert!(!advertises(&caps, "textDocument/prepareTypeHierarchy"));
+        let goes: ServerCapabilities = serde_json::from_value(json!({
+            "implementationProvider": true,
+            "declarationProvider": {},
+        }))
+        .unwrap();
+        assert!(advertises(&goes, "textDocument/implementation"));
+        assert!(advertises(&goes, "textDocument/declaration"));
         assert!(!advertises(&caps, "textDocument/signatureHelp"));
         // rust-analyzer's own are checked by their callers.
         assert!(advertises(&caps, "experimental/runnables"));
@@ -1742,6 +1781,98 @@ exec sleep 30
         assert_eq!(body["result"][0]["uri"], json!(uri.as_str()));
     }
 
+    /// M12, the type hierarchy's shapes with a scripted server: it says
+    /// `typeHierarchyProvider` (which `lsp_types`' capabilities do not
+    /// hold), answers a prepare with an item carrying `data`, the
+    /// supertypes with one type and the subtypes with `null`. Each answer
+    /// waits for its request, whose id it reads from what the client wrote.
+    #[cfg(unix)]
+    #[test]
+    fn type_hierarchy_with_a_scripted_server() {
+        use crate::hierarchy as h;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("in.log");
+        let script = r#"log=$1
+msg() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+asked() { until grep -q "$1" "$log" 2>/dev/null; do sleep 0.05; done; }
+id() { grep -o "\"id\":[0-9]*,\"method\":\"$1\"" "$log" | grep -o '[0-9]*' | head -n 1; }
+exec 3<&0
+cat <&3 > "$log" &
+msg '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"typeHierarchyProvider":true}}}'
+shape='{"name":"Shape","kind":11,"uri":"file:///w/shapes.ts","range":{"start":{"line":0,"character":0},"end":{"line":3,"character":1}},"selectionRange":{"start":{"line":0,"character":17},"end":{"line":0,"character":22}}}'
+asked textDocument/prepareTypeHierarchy
+msg '{"jsonrpc":"2.0","id":'"$(id textDocument/prepareTypeHierarchy)"',"result":[{"name":"Square","kind":5,"detail":"shapes","data":{"key":"sq"},"uri":"file:///w/shapes.ts","range":{"start":{"line":5,"character":0},"end":{"line":9,"character":1}},"selectionRange":{"start":{"line":5,"character":13},"end":{"line":5,"character":19}}}]}'
+asked typeHierarchy/supertypes
+msg '{"jsonrpc":"2.0","id":'"$(id typeHierarchy/supertypes)"',"result":['"$shape"']}'
+asked typeHierarchy/subtypes
+msg '{"jsonrpc":"2.0","id":'"$(id typeHierarchy/subtypes)"',"result":null}'
+exec sleep 30
+"#;
+        let command = crate::ServerCommand {
+            name: "scripted".into(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                "sh".into(),
+                log.display().to_string(),
+            ],
+            row: None,
+        };
+        let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
+        let mut harness = Harness {
+            client,
+            events: Vec::new(),
+        };
+        assert!(harness
+            .wait(10, |e| matches!(e, Event::Ready).then_some(()))
+            .is_some());
+        assert!(harness.client.provides(h::TypeHierarchyPrepare::METHOD));
+        assert!(!harness.client.provides(h::CallHierarchyPrepare::METHOD));
+        assert!(!harness.client.provides("textDocument/implementation"));
+        let uri: Url = "file:///w/shapes.ts".parse().unwrap();
+        let id = harness
+            .client
+            .request::<h::TypeHierarchyPrepare>(h::type_prepare_params(
+                uri,
+                lsp_types::Position::new(5, 14),
+            ));
+        let prepared = h::types(&harness.response::<Value>(id, 10).unwrap());
+        assert_eq!(prepared.len(), 1);
+        let square = &prepared[0];
+        assert_eq!(square.name, "Square");
+        assert_eq!(square.detail.as_deref(), Some("shapes"));
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySupertypes>(h::supertypes_params(square));
+        let supers = h::type_rows(&harness.response::<Value>(id, 10).unwrap());
+        assert_eq!(supers.len(), 1);
+        assert_eq!(supers[0].item.name, "Shape");
+        assert_eq!(supers[0].item.selection.start.character, 17);
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySubtypes>(h::subtypes_params(square));
+        assert!(h::type_rows(&harness.response::<Value>(id, 10).unwrap()).is_empty());
+        // The item went back as it came, with the server's `data`.
+        let written = std::fs::read_to_string(&log).unwrap();
+        let sent = written
+            .split("Content-Length")
+            .find(|m| m.contains("typeHierarchy/supertypes"))
+            .unwrap();
+        let sent: Value = serde_json::from_str(&sent[sent.find('{').unwrap()..]).unwrap();
+        assert_eq!(sent["params"]["item"]["data"], json!({"key": "sq"}));
+        assert_eq!(sent["params"]["item"]["name"], "Square");
+        // And the client told the server it reads type hierarchies.
+        let init = written
+            .split("Content-Length")
+            .find(|m| m.contains("\"initialize\""))
+            .unwrap();
+        let init: Value = serde_json::from_str(&init[init.find('{').unwrap()..]).unwrap();
+        let declared = &init["params"]["capabilities"]["textDocument"];
+        assert!(declared["typeHierarchy"].is_object(), "{declared}");
+        assert!(declared["callHierarchy"].is_object(), "{declared}");
+    }
+
     /// gopls, the one server besides rust-analyzer this was tried on:
     /// a client written against rust-analyzer goes through its handshake,
     /// its `workspace/configuration` and its dynamic registrations, gets
@@ -1803,6 +1934,104 @@ exec sleep 30
         assert!(text.contains("Println"), "{text:?}");
         h.client.shutdown();
         let exited = h.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
+        assert!(exited.is_some(), "gopls did not exit after shutdown");
+    }
+
+    /// M12: the type hierarchy against a real server that has one. gopls
+    /// is the one on this machine (rust-analyzer 2026-06-01 and vtsls
+    /// 0.3.0 both say they have none): a struct's supertypes are the
+    /// interfaces it satisfies, an interface's subtypes the types that
+    /// do, and `textDocument/implementation` on the interface answers the
+    /// same types. Skipped when gopls is not installed.
+    #[test]
+    fn gopls_type_hierarchy() {
+        use crate::hierarchy as h;
+        let Some(program) = crate::servers::find_on_path("gopls") else {
+            eprintln!("gopls is not installed; skipping");
+            return;
+        };
+        let command = crate::ServerCommand {
+            name: "gopls".into(),
+            program,
+            args: Vec::new(),
+            row: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let text = "package main\n\ntype Shape interface {\n\tArea() float64\n}\n\ntype Named interface {\n\tName() string\n}\n\ntype Square struct{ side float64 }\n\nfunc (s Square) Area() float64 { return s.side * s.side }\nfunc (s Square) Name() string  { return \"square\" }\n\ntype Circle struct{}\n\nfunc (c Circle) Area() float64 { return 3 }\n\nfunc main() {\n\tvar _ Shape = Square{}\n\tvar _ Shape = Circle{}\n}\n";
+        std::fs::write(dir.path().join("go.mod"), "module probe\n\ngo 1.21\n").unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, text).unwrap();
+        let client = Client::spawn(&command, dir.path(), json!({}), || {}).unwrap();
+        let mut harness = Harness {
+            client,
+            events: Vec::new(),
+        };
+        assert!(
+            harness
+                .wait(60, |e| matches!(e, Event::Ready).then_some(()))
+                .is_some(),
+            "gopls did not become ready: {:?}",
+            harness.events
+        );
+        assert!(harness.client.provides(h::TypeHierarchyPrepare::METHOD));
+        assert!(harness.client.provides("textDocument/implementation"));
+        let uri = crate::uri(&path).unwrap();
+        harness
+            .client
+            .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "go".into(),
+                    version: 1,
+                    text: text.into(),
+                },
+            });
+        let line_of =
+            |needle: &str| text[..text.find(needle).unwrap()].matches('\n').count() as u32;
+        let prepare = |harness: &mut Harness, line: u32| -> Vec<h::Item> {
+            let answer: Option<Value> = harness.ask::<h::TypeHierarchyPrepare, _>(120, || {
+                h::type_prepare_params(uri.clone(), lsp_types::Position::new(line, 6))
+            });
+            h::types(&answer.expect("a prepared type"))
+        };
+        let square = prepare(&mut harness, line_of("type Square"));
+        assert_eq!(square.len(), 1, "{square:?}");
+        assert_eq!(square[0].name, "Square");
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySupertypes>(h::supertypes_params(&square[0]));
+        let supers = h::types(&harness.response::<Value>(id, 60).unwrap());
+        let mut names: Vec<&str> = supers.iter().map(|i| i.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Named", "Shape"]);
+        let shape = supers.iter().find(|i| i.name == "Shape").unwrap();
+        assert_eq!(shape.selection.start.line, line_of("type Shape"));
+        assert_eq!(shape.uri, uri);
+        // Downwards from the interface, with the item a supertypes answer gave.
+        let id = harness
+            .client
+            .request::<h::TypeHierarchySubtypes>(h::subtypes_params(shape));
+        let subs = h::type_rows(&harness.response::<Value>(id, 60).unwrap());
+        let mut names: Vec<&str> = subs.iter().map(|c| c.item.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Circle", "Square"]);
+        // The gutter mark's request on the interface: the same two.
+        let target = crate::impls::Target {
+            subject: crate::impls::Subject::Type,
+            name: "Shape".into(),
+            selection: shape.selection,
+            concrete: false,
+        };
+        let id = harness
+            .client
+            .request::<crate::impls::GotoImplementation>(target.params(&uri));
+        let answer = harness.response::<Value>(id, 60).unwrap();
+        let mark = crate::impls::mark(&target, &uri, &answer).expect("Shape is implemented");
+        let mut lines: Vec<u32> = mark.targets.iter().map(|l| l.range.start.line).collect();
+        lines.sort();
+        assert_eq!(lines, [line_of("type Square"), line_of("type Circle")]);
+        harness.client.shutdown();
+        let exited = harness.wait(20, |e| matches!(e, Event::Exited(_)).then_some(()));
         assert!(exited.is_some(), "gopls did not exit after shutdown");
     }
 }

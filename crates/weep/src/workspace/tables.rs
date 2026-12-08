@@ -522,10 +522,15 @@ mod tests {
     fn an_export_writes_over_nothing() {
         let base = Path::new("/w");
         // `/w/data.csv` is a file, `/w/sub` a folder.
-        let exists = |p: &Path| match p.to_str().unwrap() {
-            "/w/data.csv" => Some(false),
-            "/w/sub" => Some(true),
-            _ => None,
+        // Compared as paths: on Windows the joined ones have a `\` in them.
+        let exists = |p: &Path| {
+            if p == Path::new("/w/data.csv") {
+                Some(false)
+            } else if p == Path::new("/w/sub") {
+                Some(true)
+            } else {
+                None
+            }
         };
         let target = |text: &str| export_target(text, base, None, exists);
         assert_eq!(target("data.csv"), Err(EXPORT_EXISTS));

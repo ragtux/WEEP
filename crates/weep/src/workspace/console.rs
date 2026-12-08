@@ -73,8 +73,8 @@ use weep_db::{Driver, Outcome, ResultSet, Transactions};
 
 /// The document's diagnostic sources the console writes (`Document::
 /// set_diagnostics_from`): an error's place, and the statement running.
-const ERROR_SOURCE: &str = "weep-sql";
-const RUNNING_SOURCE: &str = "weep-sql-running";
+pub(super) const ERROR_SOURCE: &str = "weep-sql";
+pub(super) const RUNNING_SOURCE: &str = "weep-sql-running";
 
 /// Whether a file is a console: the language table's SQL row once it has
 /// one, else the `.sql` extension.

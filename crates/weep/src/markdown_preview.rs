@@ -33,7 +33,7 @@
 //! the mono font at the cell's size on rows of `cell.h`, blocks a row apart,
 //! headings bold (h1 and h2 underlined), rules and the table's head rule as
 //! lines through the cells' centres, quotes behind a line through their
-//! first column, task boxes as `[x]`, images as `▣ alt`.
+//! first column, task boxes as `[x]`, images as `⊡ alt`.
 
 use crate::document::Document;
 use crate::editor::EditorView;
@@ -995,7 +995,7 @@ impl Painter<'_> {
                 self.hair,
             );
             let label = if tui {
-                format!("▣ {alt}")
+                format!("⊡ {alt}")
             } else {
                 alt.clone()
             };

@@ -203,7 +203,7 @@ the resolved theme files. "Estimate" marks a value the shots do not pin down.
 | Left panel minimum | 200 (reopened at 200 after a drag to 0) | `PANEL_MIN_WIDTH` 200 |
 | Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | |
 | Bottom panel after a drag to y=250 | island 254–772 (518 tall) | the gap follows the pointer |
-| Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical` |
+| Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical`. Measured since ("A panel's tab row too narrow for its tabs", 2026-12-07): there is no glyph, the row scrolls and its cut end fades; what read as a glyph was the faded label |
 
 Empty panel (bottom and right open with no tool): a 24 px panel icon, 20
 px gap, the title ("Bottom Panel", 16 px semibold, `text.primary`, line
@@ -895,7 +895,7 @@ diagnostics shots are not Fleet's and stay estimates. Logical px at 1.5.
 | completion popup | 1.33 under the caret's row, 397.33 wide (483.33–880.67), 4.67 of padding; 24 px rows in the editor face: a 14 px red disc with a letter 13.33 in (an "m" for a method, an "f" for a function; `self::`, `crate::`, types and keywords have none), the label 35.33 in (on the completed word's first char), the signature after it in a dimmer colour; the selected row in `listItem.background.focused` inset 4.67 | the same within 0.7 (`COMPLETION_*`) |
 | documentation pane | 6.67 right of the popup, 330 wide, its top on the popup's; "No documentation" for an item without any; shown after Ctrl+Shift+I and kept for the next popups | the same (the pane's text layout an estimate) |
 | parameter info | a card whose bottom sits on the caret's row and whose left edge is the call's parenthesis: a 32 px strip in `popup.footer.background` (`#323438`) reading "Documentation Ctrl+Shift+I" in secondary text, then a 32 px row with `fn len(&self) → usize` in the editor face, 14.67 of side padding, 186.67 wide for that text; the completion popup opens under the row at the same time (`(` is a trigger) | the same (`SIGNATURE_*`, `SMART_POPUP_PAD_X`); WEEP's row text is the server's label, Fleet draws `->` as an arrow ligature |
-| status bar | "src / main.rs / Record" with the caret in `struct Record`: the enclosing symbols follow the path (`editor.showNavBar`, on by default, with or without a server) | the same from the syntax tree's blocks and the file's symbols |
+| status bar | "src / main.rs / Record" with the caret in `struct Record`: a symbol follows the path (`editor.showNavBar`, on by default, with or without a server). Read then as the chain of enclosing symbols; it is one name, the innermost symbol's ("The crumbs' rule", 2026-12-07) | that one name, from the file's symbols (`weep_syntax::crumb_at`); until 2026-12-07 a chain of the enclosing blocks' symbols |
 | inlay hints | parameter names (`k:`, `v:`, `id:`, `name:`) and types (`: <Range<i32> as IntoIterator>::Item`, `r: &Record`) in italic secondary text inside the line; a green run triangle in the gutter at `fn main` | hints built after the pass, with estimates ("Inlay hints" below); the run triangle built later ("Run icons in Rust sources") |
 | Jump to | `goto/line` is a card in the Goto frame titled "Jump to" with a 28 px field and, for a bad value, "doesn't match the (+/-)line:(+/-)column pattern" under a dot | the same card (`crates/weep/src/jump_to.rs`); its estimates are under "Jump to, built without Fleet" |
 
@@ -5141,3 +5141,606 @@ estimate, and every size and colour that could be is an existing metric or token
 | SQL completion (step 8) | Fleet's completion popup as it is; `.` the one trigger char; a table's row as `STRUCT` (a view's `INTERFACE`), a column's `FIELD`, a routine's `FUNCTION`, a schema's `MODULE`, an alias's `VARIABLE`, a join's condition `SNIPPET`, which only picks the glyph; a column's type at the row's right, `type (alias)` with more than one table; the keyword lists and the common functions per dialect | estimate |
 | SQL inspections (step 8) | `INSPECT_DELAY` 500 ms after the last edit; unknown table, unknown column and ambiguous column as Error problems, UPDATE or DELETE without WHERE as Weak | estimate |
 | Words | all of the tools', the dialogs', the log's and the toasts' are WEEP's own | WEEP's own |
+
+## The Symbols tool (M12; Linux, `xprobe.py` display 105, scale 2, 2026-12-07)
+
+Fleet 1.48's own tool, seen headless (Preview mode, no Smart Mode) on a Rust file with a
+struct, an impl, an enum, a module and a function, then on a `.txt` file. WEEP's is
+`structure_tool.rs` with `weep_syntax::outline`.
+
+- Ids `new-symbols-tree-tool`, `jump-to-symbols-tree-tool` ("Opens the Symbols in File
+  tool"); in the `+` chooser and on its tab the tool is "Symbols", with a tree icon
+  (WEEP draws expui's `toolwindows/structure`). Chosen with Files the only tool on the left,
+  it opened as the left panel's lower half.
+- Empty: the empty tool, title "Symbols", "Open a file to see its symbols" with no editor,
+  "This file type is not supported" on a `.txt` file. A grammar's file with no symbols was
+  not seen ("No symbols in this file" is an estimate).
+- Rows: every node open at first, in source order, no sorting control; a chevron box on
+  every row, empty on a leaf; the kind's letter badge ("The Symbols tool's badges and impl
+  rows", below); the signature as `show-file-symbols` shows it (`new(id: u32,
+  name: &str) -> Self`, `id: u32`); an inherent impl named by its type, a trait's impl
+  `Trait for Type` (below). Pitch the file tree's (26).
+- Measured at scale 2: chevron glyph from 25 to 30.5, icon from 41.5, text from 60.5
+  logical px past the island's left edge at depth 0, matching the file tree's pad (5),
+  icon box (16) and gap (5) with the chevron box first; a member's icon 48 device px right
+  of its item's: `SYMBOLS_TREE_INDENT` 24 (measured).
+- Behaviour: the caret's node is selected (the unfocused fill) as the caret moves (which
+  node, between two symbols too: "The node selected for a caret", below); the status bar's
+  crumb is the innermost symbol's name ("The crumbs' rule"). A click on a row puts the caret at the start of the name
+  (nothing selected), scrolls the editor there and keeps the focus in the tool (focused
+  fill). Down moves the selection and the caret with it; Left on a member goes to its item
+  without moving the caret, Left again closes it, the caret's hidden node then showing as
+  the closed item. Enter on a node with members opens or closes it and gives the editor the
+  focus at the symbol.
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOLS_TREE_INDENT` | 24 | measured (above) |
+| Row pieces | `tree_row_height`, `tree_row_inset`, `tree_row_radius`, `tree_pad_left`, `icon_size`, `tree_icon_gap`, `panel_pad_x` | existing metrics, laid as seen |
+| Colours | `list_bg_focused`, `list_bg_selected`, `list_bg_hovered`, `list_text`, `list_text_focused`, `icon_secondary` (the chevrons); the badges' below | existing tokens |
+| "No symbols in this file" | the empty tool's words for a grammar's file with no symbols | estimate (unseen) |
+| Side | the left panel (Fleet split it, Files above) | seen; WEEP opens it in the left panel as a tab |
+| tui `TUI_INDENT` | 2 cells a level, the hierarchy tool's | estimate |
+
+Against the IDEs (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 1):
+both have "Sort Alphabetically" off and follow the caret only with "Always Select Opened
+Element" on (off by default); Fleet's tool has no sorting and follows the caret always. WEEP
+keeps Fleet's form (following on, source order) and adds both switches as actions of its own,
+`weep/symbols-tree/sort-alphabetically` (by the row's text, ignoring case) and
+`weep/symbols-tree/follow-caret`, kept for the session (estimate: not in `layout.json`). Click,
+arrow keys and Enter agree in all three; the tree updates while typing, without a save, in all
+three (WEEP: on the next parse, the symbols moved through the edits meanwhile).
+
+WEEP seen the same way (display 105, both skins): the empty tool, the tree with the caret's
+node, a click and Down moving the caret with the focus kept, Left out and closed, Enter
+closing `inner` and handing the focus over, a function typed at the end appearing and selected,
+the sort switch, a `.txt` file's "This file type is not supported" (tui) and a Markdown file's
+headings nested by level (tui).
+
+### The Symbols tool's badges and impl rows (`xprobe.py` display 135, scale 2, 2026-12-07)
+
+Fleet 1.48 in Preview (no Smart Mode), dark and light themes, on a Rust file (const, static,
+type alias, macro, trait, struct, three impls, enum, mod, union, fn; then generic impls), a
+TypeScript one (type alias, interface, enum, class, abstract class, namespace, functions,
+consts) and a TOML, a JSON and a Markdown file. Every kind has a lettered badge in the 16 px
+icon box, the letter white in both themes; the fills are exactly the `icon.background.*` keys'
+values (`#E1465E`, `#E59408`, `#2A7DEB`, `#169068` sampled in the badges), except the key's.
+
+| Kind (WEEP's `SymbolKind`) | Fleet's badge | Fill |
+|---|---|---|
+| fn, Rust method or associated fn (`Function`) | disc `f` | `icon.background.red` |
+| TS method, constructor (`Method`) | disc `m` | `icon.background.red` |
+| field, TS property, a TS enum member (`Field`) | disc `f` | `icon.background.yellow` |
+| struct, union, type alias, TOML table (`Struct`, `Type`, `Table`) | disc `T` | `icon.background.blue` |
+| TS class, abstract class (`Class`, new) | disc `C` | `icon.background.blue` |
+| enum, Rust variant (`Enum`, `Variant`) | disc `E` | `icon.background.blue` |
+| trait, TS interface, every impl (`Trait`, `Impl`) | disc `I` | `icon.background.green` |
+| mod, TS namespace (`Module`) | rounded square, no letter | `icon.background.blue` |
+| const, static (`Constant`, `Static`) | diamond `C` | `icon.background.yellow` |
+| JSON key with a scalar, a JS object literal's property (`Key`) | disc `p` | `#A660D4`, palette `Purple_100`, read by no key |
+| Markdown heading (`Heading`) | disc `α` | `icon.background.green` |
+
+What Fleet's tool leaves out (`macro_rules!`, TOML keys, a TypeScript variable that is
+neither exported nor an object), its JSON rows (`{}`, `[ ]`, quoted keys) and a heading's
+`#`s were closed in the next pass: "The Symbols tool against Fleet's, per language", below,
+which also corrects two rows of this table: a TypeScript type alias's row in Fleet is `I`
+and reads `interface` (WEEP keeps `T` and the name), and Fleet does list an exported
+top-level `const`, under a yellow disc `v`. In Goto's rows WEEP still draws a macro with the
+function's badge (Fleet's Goto: a red `f`, seen), a top-level variable with the constant's
+diamond and a TOML key with the key's `p` (estimates).
+
+Impl rows read (the struct's row `Wrap<T>`, with the struct's generics):
+
+| Source | Fleet's row |
+|---|---|
+| `impl Square` | `Square` |
+| `impl<T> Wrap<T>` | `Wrap<T>` |
+| `impl<'a> Wrap<&'a str>` | `Wrap<&'a str>` |
+| `impl dyn std::any::Any` | `dyn std::any::Any` |
+| `impl Shape for Square` | `Shape for Square` |
+| `impl<T: Clone> Clone for Wrap<T>` | `Clone<T: Clone> for Wrap<T>` |
+| `unsafe impl<T> Send for Wrap<T>` | `Send<T> for Wrap<T>` |
+| `impl<T: Clone> From<T> for Square where T: Into<f64>` | `From<T><T: Clone> for Square` |
+| `impl std::fmt::Display for Wrap<u8>` | `std::fmt::Display for Wrap<u8>` |
+
+So a struct and its inherent impl read alike and the badge (`T` blue, `I` green) tells them
+apart. WEEP's rows are `Symbol::signature` (`weep_syntax::symbols::impl_label`), which the
+tool and `show-file-symbols` both show; `Symbol::name` (Goto's symbol search)
+keeps `impl Shape for Square`. Fleet's `show-file-symbols` needs Smart Mode (Preview's Goto
+`@` says "enable Smart Mode"); it was compared in the next pass (below), as were the crumbs.
+WEEP's Rust walker now gives an associated fn `Function` (Fleet's `f`, not `m`).
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOL_BADGE_DISC` | 13 | measured: 26 device px |
+| `SYMBOL_BADGE_SQUARE`, `SYMBOL_BADGE_SQUARE_RADIUS` | 12, 2 | measured 24 device px; the radius an estimate (about 4 device px) |
+| Diamond | the whole 16 px box, WEEP's own `weep/badge-diamond.svg` | measured: 32 device px across |
+| `SYMBOL_BADGE_LETTER` | JetBrains Mono at 11, semibold, centred | cap height measured (16 device px); face (the `I`'s serifs) and weight estimates |
+| Letter colour | `#FFFFFF` (`structure_tool::BADGE_LETTER`) | seen white in both themes; no key (`text.bright` is black in light) |
+| Key's fill | `#A660D4` (`structure_tool::BADGE_PURPLE`) | sampled; Fleet's `Purple_100`, no key reads it |
+| Other fills | `icon_red`, `icon_yellow`, `icon_blue`, `icon_green` | `icon.background.*` keys, equal to the sampled pixels |
+
+The badges are drawn (`structure_tool::badge`) for the tool, Goto's `goto/symbol` rows and
+`show-file-symbols`: gpui paints an SVG as a one-colour mask, so the expui `nodes/*` discs had
+all come out as one grey disc. The tui skin keeps its glyphs (`list_popup::icon_glyph`).
+
+
+### The Symbols tool against Fleet's, per language (`xprobe.py` display 142, scale 2, 2026-12-07)
+
+Fleet 1.48 in Preview on a fixture of this pass's own (a folder with no dependencies:
+`src/main.rs`, `src/shapes.ts`, `src/vars.ts`, `src/app.js`, `src/view.tsx`, `Cargo.toml`,
+`data.json`, `notes.md`, each with every construct named below), the tool dragged tall and
+scrolled page by page; then the same folder with `--trust` (Smart Mode for Rust: the
+lightning blue) for the crumbs, the Symbols in File popup and Goto. Shots, in the pass's
+scratch folder: the tool `frs`'s `f3`/`f4`/`f5.png` (Rust), `fts.png`, `fv.png`
+(TypeScript), `fjsx.png` (JavaScript and TSX), `fdata.png` (TOML, JSON, Markdown); the
+crumbs `frs-`, `frs2-`, `frs3-`, `fts-`, `fv-`, `fdata-crumbs.png` and `srs-crumbs.png`
+(Smart Mode); the popup `s1.png`; Goto `g.png`. WEEP's rows are
+`weep_syntax::symbols` (`script.rs` for the web languages), each symbol saying which reader
+shows it (`Shows`); the tests there hold Fleet's rows for shortened copies of the fixtures.
+
+**Rust** (Fleet's row; a `-` is no row):
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| `use`, `extern crate` | - | - | - |
+| `pub const LIMIT: usize`, `static mut COUNT: u32` | `LIMIT`, `COUNT` (diamond `C`) | `LIMIT: usize`, `COUNT: u32` | `LIMIT`, `COUNT` |
+| `type Id = u32` | `Id` (`T`) | `Id` | `Id` |
+| `macro_rules! square` | - | `square` (`f`) | - (Goto still finds it, as Fleet's does) |
+| `extern "C" { fn abs(x: i32) -> i32; static errno: i32; }` | `abs(x: i32) → i32` (`f`) and `errno` (diamond `C`) where the block stands, no row for the block | - | the same two rows |
+| `struct Wrap<T> { inner: T, pub count: usize }` | `Wrap<T>` with `inner: T`, `count: usize` (yellow `f`) | the same | the same |
+| `struct Pair(u32, String);`, `struct Unit;` | `Pair`, `Unit`, no members | the same | the same |
+| `impl<T> Wrap<T> { const START: usize = 0; fn get(&self) -> &T { fn helper(n: usize) -> usize {..} } }` | `Wrap<T>` (`I`), `START`, `get(&self) → &T` with `helper(n: usize) → usize` under it | `START: usize`; no `helper` | as Fleet |
+| `trait Shape { type Output; const SIDES: u32; fn area(&self) -> f64; fn name(&self) -> String {..} }` | `Shape` (`I`), `Output` (`T`), `SIDES`, `area(&self) → f64`, `name(&self) → String` | no `Output`; `SIDES: u32` | as Fleet |
+| `impl Shape for Unit { type Output = f64; const SIDES: u32 = 0; .. }` | `Shape for Unit`, `Output`, `SIDES`, `area(&self) → f64` | `SIDES: u32` | as Fleet |
+| `enum Event { Quit, Key(char), Move { x: i32, y: i32 }, Code = 7 }` | `Event`, `Quit`, `Key`, `Move` with `x: i32`, `y: i32` (yellow `f`) under it, `Code` | no rows under `Move` | as Fleet |
+| `union Bits { int: u32, float: f32 }` | `Bits` (`T`) with its fields | the same | the same |
+| `mod inner { fn .. struct Deep {..} mod deeper { fn bottom() {} } }` | nested as written | the same | the same |
+| `fn free(..) { let closure = \|x\| ..; fn nested(n: u32) -> u32 {..} }` | `free(a: u32, b: u32) → u32` with `nested(n: u32) → u32` under it; no closure | no `nested` | as Fleet |
+
+Fleet's `→` is its UI font's ligature of `->`; WEEP's row holds `->` (the font's to draw).
+
+**TypeScript and JavaScript.** The record above said Fleet lists no top-level `const`; it
+lists the exported ones. What makes a variable a row was seen on `vars.ts`:
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| `export const limit = 3`, `export let`, `export var` | `limit` (yellow disc `v`) | `limit` (diamond `C`) | `limit` (`v`) |
+| `const plain = 1`, `let counter = 0`, `var legacy` at the top level, not exported | - | a row each (diamond `C`) | - (Goto still finds them) |
+| `export const double = (n: number): number => n * 2` | `double` (`v`) with `double(n: number)` (`f`) under it | `double` (`f`) | as Fleet |
+| `const triple = function (n: number) {..}`, `const arrow = (a) => a`, `let f = () => {}`, not exported | `triple(n: number)` (`f`), no `v` row | `triple` | as Fleet |
+| `const fnExpr = function named(b: number) {..}` | `named(b: number)` | `fnExpr` | as Fleet |
+| `const o = { alpha: 1, beta: { gamma: 2 }, method() {}, arrowProp: (d: number) => d }`, exported or not | `o` (`v`) with `alpha` (purple `p`), `beta` with `gamma` under it, `method()` (`f`), `arrowProp` with `arrowProp(d: number)` (`f`) under it | `o` (diamond `C`) | as Fleet |
+| `const [a, b] = ..` | - | - | - |
+| `export const { c } = { c: 1 }` | `c` (`p`) | - | as Fleet |
+| `const Klass = class { field = 1; run() {} }` | `Klass` (`C`) with its members | `Klass` (diamond `C`), no members | as Fleet |
+| `const first = 1, second = 2` and `export const third = 3, fourth = () => {}` | `third` (`v`), `fourth` (`v`) with `fourth()`; no `first`, `second` | `first`, `second`, `third` (diamond `C`), `fourth` (`f`) | as Fleet |
+| `export const E = class Named { go() {} }` | `E` (`v`) with `Named` (`C`) under it | `E` | as Fleet |
+| `type Id = string \| number`, `type Pair<A, B> = {..}`, `type Fn = (x: number) => void` | a row reading `interface` under an `I`, whatever the alias | `Id` (`T`) | `Id` (`T`): kept, see "Left" |
+| `interface Shape { readonly name: string; sides?: number; area(): number; scale(factor: number): Shape; (x: number): string; [key: string]: unknown }` | `Shape` (`I`) with `name`, `sides` (yellow `f`), `area`, `scale` (`m`, no brackets); no row for the call and the index signature | `area(): number`, `scale(factor: number): Shape` | as Fleet |
+| `enum Colour { Red, Green = "green", Blue = 4 }`, `const enum Flag { On, Off }` | `Colour` (`E`) with `Red`, `Green`, `Blue` (yellow `f`) | no members | as Fleet |
+| `class Circle implements Shape { static count = 0; readonly name = "circle"; private radius: number; #secret = 1; [key: string]: unknown; .. }` | `Circle` (`C`) with `count`, `name`, `radius`, `#secret` (yellow `f`, the name alone); no row for the index signature | the same | the same |
+| `constructor(radius: number) { this.radius = radius; }` | `constructor(radius: number)` (`m`) with `radius` (yellow `f`) under it, from `this.radius =` | no row under it | as Fleet |
+| `get diameter(): number`, `set diameter(value: number) { this.radius = .. }` | `diameter()`, `diameter(value: number)` with `radius` under it | `diameter(): number`, `diameter(value: number)` | as Fleet |
+| `area(): number { const pi = ..; }`, `static unit(): Circle`, `private async load(path: string): Promise<void>` | `area()`, `unit()`, `load(path: string)`: the parameters and no return type; no row for a local variable | `area(): number`, .. | as Fleet |
+| `handler = (event: string): void => {}` (a field) | `handler` (yellow `f`) with `handler(event: string)` (`f`) under it | `handler` | as Fleet |
+| `abstract class Base { abstract render(): string; protected id = 0 }` | `Base` (`C`), `render()`, `id` | `render(): string` | as Fleet |
+| `export namespace Geometry { export const origin = { x: 0, y: 0 }; export function distance(a: number, b: number): number; export class Point { x = 0 }; export namespace Deep { export function bottom(): void {} } }` | `Geometry` (blue square) with `origin` (`v`; `x`, `y` as `p` under it), `distance(a: number, b: number)`, `Point` with `x`, `Deep` with `bottom()` | `origin` (diamond `C`) with no rows under it, `distance(a: number, b: number): number`, `bottom(): void` | as Fleet |
+| `namespace Plain { const hidden = 1; let hiddenLet = 2; export let shown = 3; function local() {} const localArrow = () => {} }` | `Plain` (blue square); every variable a `v` row, exported or not; `localArrow` with `localArrow()` under it | no row at all (a namespace without `export` was missed) | as Fleet |
+| `declare module "ambient" { export function ambientFn(): void }` | `"ambient"` (blue square, in its quotes) with `ambientFn()` | `ambientFn(): void` | as Fleet |
+| `declare function declared(x: number): void` | `declared(x: number)` | `declared(x: number): void` | as Fleet |
+| `export function plain(a: string, b?: number): string { function innerFn() {} }` | `plain(a: string, b?: number)` with `innerFn()` under it | `plain(a: string, b?: number): string`, no `innerFn` | as Fleet |
+| `function* generator()`, `async function later()`, `export default function main(args: string[]): void` | `generator()`, `later()`, `main(args: string[])` | with the return types | as Fleet |
+| In a function's body: `const insideArrow = () => {}`, `class InsideClass { m() {} }`, `return function () {}` | `insideArrow()`, `InsideClass` with `m()`, `function()` (a function with no name), each under the function; no row for `const insideConst = 1` | none | as Fleet |
+| `class Holder { static block = { key: 1 }; arrow = () => { const deep = () => {} }; method() { this.assigned = 1; const local = function () {} } }` | `block` with `key` (`p`); `arrow` with `arrow()` and under that `deep()`; `method()` with `assigned` (yellow `f`) and `local()` | `block`, `arrow`, `method()` | as Fleet |
+| `export { plainConst }`, `export default plainLet`, `import ..` | - | - | - |
+| JavaScript (`app.js`): the same without types | `double(n)`, `constructor(radius)`, `plain(a, b)`; a class's fields (`count`, `name`, `#secret`, `handler`); `const settings = { depth: 1, run() {} }` as `settings` (`v`), `depth` (`p`), `run()` (`f`); `export default class Widget` as `Widget` | `limit`, `counter`, `legacy` and `settings` (diamond `C`), `double`, `triple`; no field of a JavaScript class | as Fleet |
+| TSX: `export const Header = ({ title }: Props) => <h1>{title}</h1>` | `Header` (`v`), `Header({ title }: Props)` (`f`), under it `h1` with a green `<>` for its badge | `Header` (`f`) | as Fleet |
+| `export function Panel(props: Props) { return (<div><Header {...props} /></div>); }` | `Panel(props: Props)`, `div` (`<>`), `Header` (`<>`) under it | `Panel(props: Props)` | as Fleet |
+| `class Legacy extends React.Component<Props> { state = { open: false }; render() { return <Panel .. />; } }` | `Legacy`, `state` with `open` (`p`), `render()` with `Panel` (`<>`) | no rows under `state` and `render()` | as Fleet |
+| `const Memo = React.memo(Panel)` | - | `Memo` | - (Goto still finds it) |
+| `<Legacy title="x" onClose={() => {}} />` in `App()` | `Legacy` (`<>`) with `function()` under it | - | as Fleet |
+
+**TOML, JSON, Markdown:**
+
+| Construct | Fleet | WEEP before | WEEP now |
+|---|---|---|---|
+| TOML `[package]`, `[profile.release]`, `[workspace.metadata.docs]` | one flat list of the tables by their whole names (`T`) | the same, with the keys under each | the tables alone |
+| TOML keys, a key above every table, `[[bin]]` and its keys | - | a row each | - (Goto still finds them) |
+| JSON root `{ .. }` | `object` under a blue `{}` | no row | as Fleet |
+| JSON `"name": "x"`, a number, `true`, `null` | `"name"` in its quotes (purple `p`) | `name` | as Fleet |
+| JSON `"nested": { .. }` | `"nested"` under a blue `{}`, its keys under it, to any depth | `nested` (`p`), three levels | as Fleet |
+| JSON `"list": [1, 2]`, `"none": []` | `"list"` under a green `[ ]`, no rows under it | `list` (`p`) | as Fleet |
+| JSON an array's `{ .. }` and `[3, 4]`, its other elements | `object` (`{}`) with its keys, `array` (`[ ]`); no row for a string or a number | none | as Fleet |
+| Markdown `# Title`, `## First part`, `#### Deeper still` | `# Title`, `## First part`, ..: the `#`s kept, one flat list whatever the levels | `Title`, nested by level | as Fleet |
+| Markdown `## Second part ##` | `## Second part` | `Second part ##` | as Fleet |
+| Markdown setext headings (`===`, `---` under the text) | `# Setext top`, `## Setext second` | `Setext top`, both at the top level | as Fleet |
+| Markdown `` ### `code` and *emphasis* `` | the source as written | the same without `###` | as Fleet |
+
+New badges, all in Fleet's `icon.background.*` values as sampled: a variable's yellow
+disc `v` (`#E59408`); `{}` in blue (`#2A7DEB`), `[ ]` and `<>` in green (`#169068`), drawn
+with no disc. WEEP draws the three as text in the mono font in the badge's colour
+(`SymbolKind::badge`, `BadgeShape::Glyph`).
+
+**The tree's indent.** A JSON file nested five deep gives every level: icons at 48, 80,
+112, 144 device px past a top-level row's, so the first level is in by 24 logical px and
+each one after by 16 (`SYMBOLS_TREE_INDENT` 24 as measured before,
+`SYMBOLS_TREE_INDENT_DEEPER` 16; `weep_syntax::outline::indent`). The popup's tree is
+laid the same way in Fleet (24, then 16); WEEP's popup keeps Goto's own indent.
+
+**The node selected for a caret.** With the caret in a symbol the tool selects the
+innermost one; on a blank line between two members it selects the one that comes next
+(line 15, between the macro and the `extern` block: `abs`; line 32, inside the impl
+between `START` and `get`: `get`; line 45, in the trait between `SIDES` and `area`:
+`area`; line 101, between `free` and `main`: `main`; after a field's comma the next
+field); in a container's head and after its last member the container itself (`trait
+Shape {`: `Shape`; `get`'s last lines, past `helper`: `get`). WEEP:
+`weep_syntax::outline::Outline::at` (before, the innermost fold head's symbol by rows).
+Before the file's first symbol was not seen (WEEP selects nothing there).
+
+#### The crumbs' rule
+
+The status bar's symbol crumb, in Preview and in Smart Mode alike (`frs-`, `frs2-`,
+`frs3-crumbs.png` against `srs-crumbs.png`: the same names line for line): **one name,
+never a chain**: that of the innermost symbol holding the caret, by the symbol's exact
+extent and not by rows, and nothing where that symbol has no name of its own. The record
+of the status bar above (`src / main.rs / Record` with the caret in `struct Record`) was
+one symbol deep and was read as a chain; it is one crumb.
+
+| Caret | Fleet's crumbs |
+|---|---|
+| in a free fn's body (`let closure ..` in `free`) | `src / main.rs / free` |
+| in a nested fn (`n * 2` in `nested`, in `free`) | `.. / nested`; back in `free` past it: `.. / free` |
+| in a method of an inherent impl (`&self.inner` in `get`) | `.. / get` |
+| in a method of a trait's impl (`fmt` in `impl std::fmt::Display for Wrap<u8>`, `area` in `impl Shape for Unit`) | `.. / fmt`, `.. / area` |
+| in an impl outside its members (`impl<T> Wrap<T> {`, the blank line after `START`) | none |
+| in a trait: a default method's body, `type Output;`, `const SIDES`, a blank line between | `.. / name`, `.. / Output`, `.. / SIDES`, `.. / Shape` |
+| in a struct's field (`inn\|er: T`); after the field's comma | `.. / inner`; `.. / Wrap` |
+| in a variant (`Key(char)`, `Move { .. }`), after its comma | `.. / Key`, `.. / Move`; `.. / Event` |
+| in a mod's fn (`inside` in `mod inner`), a mod's struct, a mod's mod, between its items | `.. / inside`, `.. / Deep`, `.. / deeper`, `.. / inner` |
+| in `extern "C" {`, in its fn | none; `.. / abs` |
+| in `macro_rules!` (head or body), a `use`, a blank line between items | none |
+| TypeScript: in a class's method (`const pi ..` in `area`, in `Circle`) | `src / shapes.ts / area` |
+| in a class's field name; in the `static` before it; in `export class Circle` | `.. / count`; `.. / Circle`; `.. / Circle` |
+| in a namespace's function (`distance` in `Geometry`), in a nested namespace's | `.. / distance`, `.. / bottom`; in `export const origin`, before the name: `.. / Geometry` |
+| in an interface's member, an enum's member | `.. / name`, `.. / area`, `.. / Red` |
+| in an arrow function or a `function` with no name, whatever holds it (`const triple = function ..`, `export const double = (n) => ..`, a field's, a property's) | none |
+| in `function named(b) {..}` held by a variable | `.. / named` |
+| in `this.radius = radius` | none; elsewhere in the constructor `.. / constructor` |
+| in a local `const insideConst = 1`, inside the declaration | `.. / insideConst` (no row of the tool) |
+| in an object literal's property, a namespace's variable | `.. / alpha`, `.. / gamma`, `.. / hidden` |
+| before a top-level variable's name (`export const limit`), in an `import` | none |
+| Markdown: in a heading | `notes.md / ## First part`: the line as written (`## Second part ##` with its closing `#`s, a setext heading without any) |
+| Markdown: in the text under a heading, however deep | none |
+| JSON: in a key or its scalar value; in the root | `data.json / "name"`; `data.json / {` |
+| JSON: in an array's object or array | the first line of its text: `{ "id": 1, "tags": ["a"] }`, `[3, 4]` |
+| TOML: in a table's header or one of its keys | `Cargo.toml / package` |
+| TOML: in a key above every table, in a `[[bin]]` table | none |
+
+WEEP: `weep_syntax::crumb_at` over all the file's symbols, each with its `Crumb` (`Name`,
+other words, `Blank` for an impl, a function with no name and a `this.x =`, `Skip` for
+what is no crumb and lets the symbol around it show: a macro, a TOML key, a JSX
+element). Before, WEEP showed the chain of enclosing symbols by rows (`impl
+std::fmt::Display for Wrap<u8> / fmt`, `inner / deeper / bottom`, `# Title / ## First
+part` under a nested heading; `w-before-crumbs`: read off the old walkers). `Document::symbol_chain` remains for a recent location's
+"enclosing names", which is WEEP's own and unchanged.
+
+#### The other readers of the list, seen in Smart Mode
+
+- **Symbols in File** (`show-file-symbols`, Ctrl+Shift+O; `s1.png`): the tool's tree with
+  its chevrons, row for row (`LIMIT` .. `helper(n: usize) → usize` under `get`), and no
+  macro: `squ` typed there says "No symbols found". WEEP's popup now lists the tool's rows
+  (`Document::outline_symbols`); before it listed every symbol. A chevron stands only
+  on a row with rows under it (Fleet's `Pair` and `Unit` have none; WEEP drew one on every
+  struct).
+- **Goto's symbols** (Ctrl+K, a name typed; `g.png`): finds `square` (the macro, under a red
+  `f`), `helper` and `nested` (the nested fns, their function greyed after the name),
+  `abs` and `errno` (the `extern` block's), `Output` (the trait's and the impl's), `count`
+  (the field, `Wrap<T>` after it), `Quit` (the variant, `Event` after it), `START`. So Goto
+  finds what the tool lists and the macro besides: WEEP's Goto searches every symbol the
+  tool shows that has a name of its own, and what the tool leaves out and WEEP's Goto found
+  before (`macro_rules!`, a TypeScript or JavaScript top-level variable, TOML keys and
+  `[[tables]]`). Fleet's Goto on a TypeScript file was not seen (no TypeScript server in
+  the offline profile), so those stay as they were. WEEP's row is still the name alone
+  with the file at the right; Fleet's greyed container after the name is not drawn.
+- **The author code vision and a recent location's enclosing names** (WEEP's own) go by
+  the declarations they had (`Shows::declared`): nothing this pass adds for the tool (a
+  nested fn, an `extern` block's items, a variant's fields, a trait's associated type, an
+  enum's members, what stands in a function's body) is among them. A namespace declared
+  without `export` and its members, which the old walker missed, are; so are a
+  JavaScript class's fields.
+- The folds, `complete-statement` and the run icons do not read the symbols.
+
+| What | Value | From |
+|---|---|---|
+| `SYMBOLS_TREE_INDENT_DEEPER` | 16 | measured: 32 device px a level from the second level on |
+| `SYMBOL_BADGE_GLYPH` | JetBrains Mono at 13, bold, in the badge's colour | estimate: Fleet's `{}`, `[ ]`, `<>` are pictures about 13 logical px wide; WEEP's own drawing as text, `[ ]` without its space, `<>` as the font's ligature of the two |
+| A variable's badge | disc `v`, `icon.background.yellow` | sampled `#E59408` |
+| `{}`; `[ ]`, `<>` | `icon.background.blue`; `icon.background.green` | sampled `#2A7DEB`, `#169068` |
+| `function`, `object`, `array`, `class` | the rows' words for a function, a JSON object or array, a class with no name | Fleet's words (seen), `class` an estimate (unseen) |
+
+**Left**, each seen in Fleet and not taken:
+
+- A TypeScript type alias: Fleet's row reads `interface` under an `I` for every alias and
+  the crumb shows nothing in it; WEEP's row is the alias's name under `T` and its crumb the
+  name. Fleet's row looks like a missing name, not a form.
+- Fleet shows no crumb with the caret inside a JSON key's array of scalars (`"list": [1,
+  |2]`) or its empty object, while a key's other values give the key; WEEP gives the key.
+- Fleet's crumb in a JSX element was not seen (WEEP: the function around it).
+- Goto's symbol rows do not show Fleet's greyed container; WEEP's Symbols in File popup
+  keeps Goto's indent, not the tool's 24 then 16.
+- Fleet's tool was not seen on an object literal that is a call's argument or on
+  `module.exports = ..` (WEEP lists the functions found in them, no properties).
+
+
+## M12: the author as code vision (Linux, `xprobe.py` display 110, scale 2, 2026-12-07)
+
+Fleet 1.48 has no author in its code vision: its inventory has `editor.showCodeVision` and
+`git/toggle-blame` and no key for an author, so the entry's form is Fleet's code vision row as
+measured above and its behaviour the IDEs' (`../jetbrains-probe/platform/reports/01-common-tools-live.md`,
+section 8). No new size, colour or delay: the entry is one more lens title (`CODE_VISION_*`,
+`editor.interline.text.default` / `.hovered`, the `editor.interline.separator` rule between it and
+a server's lens).
+
+| What | Value | Status |
+|---|---|---|
+| The entry's words | `Ada Quill`, `Ada Quill +1` (the owner of most committed lines, then the other authors' count), `new *` when no line is committed, ` *` after a committed one with uncommitted lines | the first three both IDEs' (live probe); the trailing ` *` on a partly changed one an estimate |
+| Where | after the server's lenses in the declaration's row (`1 implementation \| Ada Quill +1`), else a row of its own over each declaration the outline knows (fn, method, struct, enum, trait, impl, mod, const, static, type, macro; not fields or variants) | the kinds the IDEs'; the place WEEP's code vision row (the IDEs differ: RustRover above, WebStorm at the line's end) |
+| A tie between two authors | the one whose newest line is newer, then the name first in order | estimate |
+| When the blame is read | the disk poll's second, for a saved file on screen in the repository; again when HEAD's commit (read every fifth second) or the file's modification time changed | WEEP's own |
+| Default | off (`weep.editor.showCodeAuthor`): Fleet's rows name no author, so the Fleet scenes stay as measured; the IDEs have it on | decision, `docs/weep-ids.md` |
+
+Seen on the screen (a scratch repository: Ada Quill's commit, then Bo Marsh's adding a line to
+the struct, `new` and `main`; rust-analyzer hidden): `Ada Quill +1` over `pub struct Record`,
+`impl Record`, `pub fn new` (at its indent) and `fn main`, at the code vision row's height and
+colour; the key turned on live made the rows appear within a second; a click on an entry opened
+the blame column (`Dec 31, 2025 Ada Quill`, `Bo Marsh` on their rows) and the entry took the hover
+colour; a second click closed it. A function typed at the end showed `new *` before and after the
+save; committed from outside as Cy Fenn, it read `Cy Fenn` within the five seconds. With
+rust-analyzer: `1 implementation | Ada Quill +1` over the struct, one row, the server's rule
+between. The tui skin: the same titles in a row of cells (`Ada Quill +1`, `new *`).
+
+## The Problems tool (M12, WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no list of a workspace's problems. Searched first (`tools/fleet-probe/out/`):
+`actions.txt` has `editor/go-to-next-problem` and `editor/go-to-previous-problem`, the
+documentation `editor/close-problems-view` (the per-file widget's), `settings.txt` nothing,
+`icons.txt` `no-problems-found.svg` and `problems/checkmark.svg` (the status badge's); the
+"Problems Panel" in `documentation.yaml.md` is rust-analyzer's own description of two of its
+settings. The Tools list of a running Fleet has no Problems either ("M6 leftovers", above). So
+the tool, its id (`weep/problems/jump-to-tool`) and its words are WEEP's own, nothing here is
+measured against Fleet, and every size and colour is an existing metric or token:
+
+| What | Value | From |
+|---|---|---|
+| Header | the Breakpoints tool's (`breakpoints_header`, `breakpoints_top`, `debug_section_pad_x`) | existing metrics |
+| Count tags | the problems widget's tags: `file_status_size` tall, `file_status_radius`, `file_status_tag_pad_x`, `problems_tag_gap` apart, `problemsWidget.tag.error|warning|weakWarning.*` | measured for the widget (batch 11, "M10 forms: problems-forms") |
+| A tag whose kind the filter leaves out | its words in `text.tertiary` without the fill, `ghost_hovered` under the pointer | estimate |
+| Sort button | the widget's sliders button (20 px box, `weep/sliders` in `icon.secondary`); its menu the widget's "Sort by", 3.5 under the button, the right edges level | the widget's, its place an estimate |
+| Rows | the Breakpoints and Debug tools' tree rows (`tree_row_height`, `tree_row_inset`, `tree_row_radius`, `debug_row_pad`, `debug_chevron_gap`); a problem's row one `debug_indent` in | existing metrics |
+| Icons | a file's `assets::file_icon`, a problem's the widget's outline icon of its severity (`errorOutline`, `warningOutline`, `infoOutline`) | the widget's |
+| Words | "N error(s)", "N warning(s)" (the widget's), "N weak warning(s)" (weak warnings and infos together, after `problemsWidget.tag.weakWarning`); the empty tool's title "No problems found" (Fleet's badge tooltip), its description WEEP's; `rustc E0308` and `:line:column` in `listItem.text.secondary` | estimates |
+| Empty tool's icon | `weep/check` (the badge's check), glyph `✓` | WEEP's own |
+| `REFRESH_DELAY` | 150 ms from a change to the open documents' problems being read again | estimate |
+| Where it opens | the bottom panel (`workbench::tool_side`, as it was while the tool only showed its name) | estimate |
+
+Behaviour is from the live pass on RustRover and WebStorm
+(`../jetbrains-probe/platform/reports/01-common-tools-live.md`, section 3), taken where both
+agree: a file's node with its problems under it, a click selects and Enter opens the editor at
+the problem, errors cannot be hidden while the other kinds can, the list holds only what the
+analysers already running have reported. Not taken: the IDEs' two tabs (File is Fleet's own
+problems widget; the workspace list is one), "errors only" for the project (WEEP lists every
+severity a server sends, the filter hides the rest), severity as the default order (the order
+is the widget's own "Sort by", whose default Fleet set to Line Number), sort by name, group by
+inspection, the bulb's fixes in place and the preview pane (left).
+
+Seen on a screen (2026-12-07, `xprobe.py` display 103, scale 2, a debug build, the fixture
+with a type error appended to `src/main.rs` and to `misc/debuggee.rs`, which stays closed):
+
+| Scene | Fleet skin | Tui skin |
+|---|---|---|
+| Goto's Tools, "Problems", Enter | the tool opens in the bottom panel | the same |
+| rust-analyzer running, 45 s | "3 errors" and "1 warning" tags, the sliders button at the right; `debuggee.rs misc 1` with the check's error (`rustc E0308 :21:22`) though the file was never opened; `main.rs src 3` with the server's warning (`rust-analyzer non_snake_case :34:9`) and both reports of the type error (`rust-analyzer E0308`, `rustc E0308`, as the widget lists them) | ` 3 errors  1 warning` in red and yellow, `[Sort]`, the same rows with `▾` and `✗` |
+| a click on a row, then Enter | the row selected, a tooltip with the whole message; Enter: the caret at 34:9, the line centred, the editor focused | not tried |
+| the sliders button | "Sort by" with a check at Line Number, under the button, right edges level; Severity puts the errors first | not tried |
+| a click on "1 warning" | the tag loses its fill, the warning's row goes, `main.rs` counts 2 | the same state shown after the skin changed: `1 warning` dimmed |
+| a workspace with nothing reported | the empty tool: the check, "No problems found", the description on four lines | `✓` and the same words |
+| `misc/broken.rs` opened | not shot | "4 errors", `broken.rs misc`, the server's four "Syntax Error: ..." rows (their right ends under a toast) |
+| no server (`--hide rust-analyzer`), the `cargo run` row run | after the build failed: "1 error", `main.rs src 1`, "mismatched types" `rustc E0308 :38:38` from the build's JSON messages | not tried |
+
+## Goto's other kinds (M12, lane 8; built 2026-12-07, no Fleet pass)
+
+Fleet's Goto tab lists files and symbols only, under "Found"; its filter row is Files ·
+Symbols · Symbols in File, and nothing in `actions.txt` (the nine `goto/*` ids) names a run
+configuration, a branch, a commit or a snapshot. Seen in Fleet 1.48 on Linux (xprobe,
+display 108, a trusted scratch repository with branches `hotfix` and `feature/goto-kinds`, a
+remote, four commits and a run.json with "say hello"): Ctrl+K and `hotfix`, `parser` (in every
+commit subject) or `say` each gave "No files found. Use text search or enable Smart Mode to
+search symbols." and nothing else. Every IDE's Search Everywhere has run
+configurations and Git's commits and branches (the platform diff, section 5). So they come
+into Goto's own tab as groups after "Found", each under its own header, and nothing of
+Fleet's form changes: no new tab, no new filter button.
+
+| What | Value | From |
+|---|---|---|
+| Groups | "Run Configurations", "Branches", "Snapshots", "Snippets", "Commits" as Goto's section headers (`goto_header_height`), after "Found", only with a typed query | WEEP's own words; existing metrics |
+| Their order | by their best row's match (exact, prefix, a word, scattered), then the order above, after "Found"; a branch whose name starts with the query leads the whole list, above "Found" | the IDEs' All tab (live pass, below); the rest estimate (`weep_search::everywhere::order_groups`, `branches_lead`) |
+| `GROUP_ROWS` | 5 rows a group in the Goto tab | estimate |
+| `COMMIT_LIMIT` | the newest 5000 commits of HEAD, read once per opening on the background executor | estimate |
+| `HASH_MIN` | 4 hex digits before a query matches a commit's id | git's shortest abbreviation |
+| A commit's match | a hash prefix only, never its subject | the IDEs' Search Everywhere (live pass) |
+| Rows | run: the run popup's type icon and the name; branch: `weep/git-branch`, the name, "current" at the right; commit: `expui/toolwindows/commit`, the subject, the author after it, `short id  date` at the right; snapshot: `weep/snapshot`, the Snapshots tool's first line, its time at the right | existing icons and row parts |
+| `weep/goto/git` | the titled list (the Recent Workspaces form): "Branches and Commits", "Search branches and commit hashes", the branches and, with no query, the newest commits; "Reading branches and commits…" while git runs | WEEP's own words |
+| Enter and Alt+Enter on a run row | Run and Debug, the Run & Debug popup's keys (batch 13); the IDEs put Debug on Enter and Run on Shift+Enter (live pass), which WEEP does not take, Fleet's own popup deciding | Fleet's chords there |
+| Enter on a commit | the History tool on the whole repository and HEAD, the search and author emptied, the commit washed `listItem.background.selected` and scrolled to; the IDEs open their Log with the commit selected and its details (WEEP's History has no details pane) | live pass; the wash WEEP's own |
+| Enter on a branch | the History tool with its branch chip set to the branch, its tip washed; never a checkout, as in both IDEs | live pass |
+| The preview | hidden while one of these rows is selected (nothing to show), the list taking its room | estimate |
+
+The IDEs' side is the live pass of RustRover and WebStorm
+(`jetbrains-probe/platform/reports/01-common-tools-live.md`, section 6, 2026-12-07): All
+mixes kinds; "feature" put the branch first; a commit is found by its hash prefix, not by its
+message; Enter on a commit opens the Log on it; Enter on a branch shows the Log at its tip
+and does not check it out; a run configuration's row is "Debug(Enter) / Run(Shift+Enter)".
+
+## M12: type hierarchy and implementations for any server (WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no hierarchy tool and no gutter marks of this kind, so the surface is
+WEEP's own, made of M9's pieces; what Fleet has is two ids, taken: `go-to-sub`
+(`actions.txt`; Cmd+Alt+B and Alt+Shift+B in Fleet's own keymap, now in WEEP's bundled
+one) and `go-to-super` (in the `vscode`, `emacs`, `visual-studio`, `sublimeText`,
+`ij-classic` and `intellij` presets, no chord in Fleet's own keymap and so none in
+WEEP's).
+
+No new size or colour: the type hierarchy's tree is the call hierarchy's (the Breakpoints
+and Debug tools' rows and header), and an overridden or overriding member's mark is the
+implemented or implementing one's picture and colour with other words. Estimates, all
+WEEP's own:
+
+- The tool's name "Hierarchy" (it was "Call Hierarchy"), its place in the chooser's
+  alphabetical list (after Git), the header's words (`Supertypes of X`, `Subtypes of X`,
+  the button `Show Supertypes` / `Show Subtypes`), and that `weep/type-hierarchy` opens on
+  the subtypes.
+- The tooltips' words: "Is overridden in N places…", "Has N subtypes…", "Overrides
+  <line>", "Implements an item in <file>" (M9's said "of a trait").
+- The notifications' words where nothing answers: "<server> does not provide a type
+  hierarchy", "None of this file's language servers provides …", "No language server is
+  running for this file", "No type at the caret", "Nothing is implemented or overridden
+  here", "No supertypes found".
+- `MAX_ANCESTORS` = 24 (`weep_lsp::impls`): supertypes walked per type at most.
+- The marks' pacing is M9's (400 ms, 4 requests out, 300 per file); a walk up one type's
+  supertypes counts as one request out.
+
+What the servers on this machine say (2026-12-07, tested in `weep-lsp`): rust-analyzer
+2026-06-01 has `implementationProvider` and `declarationProvider` and no
+`typeHierarchyProvider`; vtsls 0.3.0 answers `typeHierarchyProvider: false` and "Unhandled
+method" to the prepare request (the WebStorm report's "vtsls only, checked" does not hold
+for this version), has `implementationProvider` and answers on an interface, a class and
+their members; gopls answers all three type hierarchy requests.
+
+Seen (`xprobe.py`, display 104, scale 2, a debug build, scratch profile, both skins;
+2026-12-07). On a TypeScript fixture with the real vtsls: the implemented and overridden
+marks, and "TypeScript does not provide a type hierarchy" from `weep/type-hierarchy` and
+from `go-to-super`, the tool not shown. With a stand-in in front of vtsls that adds a type
+hierarchy read off the files' class heads: the upward marks ("Overrides describe():
+string"), a click on one opening the parent member in the other file, the Hierarchy tool
+with "Subtypes of Square" and, switched, Square, Base and Shape level by level, a click
+on an interface's mark listing its four implementations in the inline panel, Alt+Shift+B
+(`go-to-sub`) on an interface's field, `go-to-super` from a class's head to its one
+supertype. On a Rust fixture with rust-analyzer: M9's marks as before, the recursion mark
+among them, `go-to-super` from the body of an impl's method to the trait's, `go-to-sub` on
+the trait, and "rust-analyzer does not provide a type hierarchy".
+
+## M12: the TODO tool (WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no TODO tool (no action, setting or tool name in its inventory), so the tool is
+made of the Search tool's measured pieces and nothing here is measured against Fleet.
+
+| What | Value | From |
+|---|---|---|
+| Counter row, result rows, badges, the match's fill | the Search tool's (`search_counter_*`, `search_result_*`, `search_badge*`, `search.match.*`, its counter words) | existing metrics and tokens, M10's search-forms lane |
+| Refresh button | the Search tool's sliders button's box (`search_sliders_button`), `expui/general/refresh` | existing metric, Apache-licensed icon |
+| Tool icon | `expui/toolwindows/todo` | JetBrains' Apache-licensed expui set |
+| Empty state | Fleet's empty tool; "No TODO items", "TODO and FIXME comments in the workspace's files are listed here", a Refresh button | the component measured in pass 24; the words WEEP's own |
+| Its panel | the bottom one | estimate (where RustRover's TODO tool window docks, `rust-rover-probe/reports/05-settings-themes-ui.md`) |
+| `RESCAN_MS` | 300 ms an open file's edits rest before it is scanned again | estimate |
+| `comment.todo` in the editor | from the match to the comment's end on its line (its closing `*/` or `-->` left out), and the indented comment lines below it, the theme's colour | Fleet's theme key; Fleet's painting of it not seen |
+| Behaviour | patterns `\btodo\b.*` and `\bfixme\b.*` without regard to case, comments only, a TODO's row its first line, indented following lines part of the same TODO, a count per file, the open documents' unsaved text | both IDEs alike (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, 4) |
+
+Seen on 2026-12-07 (`xprobe.py`, display 107, release build, scratch profile, a fixture of a
+`.rs` file without a `Cargo.toml`, a `.ts`, a `README.md` and a `notes.txt`): in the Fleet skin
+the tool in the bottom panel through Goto's Tools, "6 results in 4 files" with the refresh
+button at the right, the file rows with their badges and the TODOs filled; a TODO in a Rust
+string and one in Markdown prose not listed, the HTML comment's listed; Down to a row and Enter
+opened `main.rs` with the TODO selected, the comment's TODO and the indented line below it in
+`comment.todo`'s green; `weep.todo.patterns` set live to a pattern that matches nothing gave
+the empty tool ("No TODO items", Refresh) and took the editor's paint away; `"("` gave the
+counter's error in red. In the tui skin the same list as cell rows under the rule with the
+count, and the empty tool's rows. Not seen: the tui `[↻]` (under the toasts rust-analyzer
+raised for the fixture without a `Cargo.toml`).
+
+## M12: the build tool's tool, Coverage, manifest help and the status slots made common (WEEP's own, 2026-12-07)
+
+Fleet has none of the four and no IDE's sizes, colours, words or pictures were taken. The
+surfaces are M9's (the Cargo tool's rows, the Coverage table, the linter's and the toolchain's
+status items), now drawn from a build tool's, a checker's and a toolchain kind's data; no size
+or colour was added. What is new is listed here as estimates.
+
+| What | Value | From |
+|---|---|---|
+| `PROJECT_LIMIT` (`workspace/cargo.rs`) | 8 projects read per build tool; the rest is counted in a line under the tree | estimate |
+| A project's row (several projects) | the tree's own row one level out: chevron, the build tool's icon, the folder in the workspace (`.` for the root's), the build tool's name as the note | existing metrics; the form is WEEP's own |
+| Node icons | M9's per target kind, now by `weep_cargo::build::Icon`; new: a script `weep/console` (`$`), a group of choices `weep/sliders` (`≡`), any other group `expui/nodes/module`; an example its source file's icon (Rust's as before) | estimate |
+| The tool with no build tool to speak for (`NO_TOOL`) | "Build", `expui/toolwindows/build`, "Nothing in this workspace has a build tool WEEP reads" | WEEP's own words, estimate |
+| "Expand All", "Collapse All" in the `⋯` menu | menu rows before Refresh; the behaviour is both IDEs' (`../jetbrains-probe/platform/reports/01-common-tools-live.md`, 9), the words and the place WEEP's | WEEP's own words |
+| The unread line | "N more manifests not read (the first 8 of a build tool are)" | WEEP's own words |
+| Cargo's words (`weep_cargo::project::WORDS`) | M9's, unchanged, now data of the build tool | M9 |
+| The checker's item | M9's words with the server's name from its row (`rust-analyzer`) and the command line from the checker | M9 |
+| The toolchain selector's words | "holds no bin/cargo or bin/rustc" and the install line from the kind's `programs` and `install` | M10's words, now data |
+
+## Recent locations (WEEP's own, M12)
+
+Fleet has no recent-locations list. WEEP's is the Goto frame as Recent Workspaces and Insert
+Live Template use it (a title in place of the tab chips) with the Goto tab's chip row under the
+field and the preview under the list; every value below is an estimate.
+
+| What | Value | Source |
+|---|---|---|
+| Rows | a place's row is a Goto row (`GOTO_ROW_PITCH` 26: the file's icon, name, folder in `listItem.text.secondary`; right-aligned in `text.secondary` the enclosing symbols joined by ` > ` and how long ago, two spaces apart); under it its lines of code at `GOTO_CODE_ROW_PITCH` 20 each, the number right-aligned in `editor.lineNumber` (the place's own line in the current line's colour), the code in the editor's font family at the UI size, coloured by the theme's `textAttributes` as the editor paints them, the query's hit in the search match colours | estimate |
+| Code shown | the place's line and two each side (`CONTEXT_LINES` 2, five lines), blank edge lines dropped, the indent they share cut | the count from both IDEs (`jetbrains-probe/platform/reports/01-common-tools-live.md` section 5); dropping blank edges and the indent WEEP's |
+| Time | `just now`, `N min ago`, `N h ago`, `yesterday`, `N days ago` | estimate (WEEP's words; the IDEs show a relative time) |
+| Chip | one, "Changed", Primary when on, as the Goto tab's filter buttons | estimate (WEEP's word) |
+| Field hint | "Search files and code" | estimate |
+| Places kept | 25 (`MAX_PLACES`) | the IDEs' default (the live probe) |
+| One place | two places within 3 lines in one file are one (`NEAR_LINES`) | estimate (the live probe did not settle the IDEs' distance) |
+| The caret's place | left out of the list of all places, first in the changed list when changed | both IDEs (the live probe) |
+
+## Bookmarks (M12, WEEP's own, 2026-12-07)
+
+Fleet 1.48 has no bookmarks: no action id, settings key, theme key or icon in its inventory
+(`tools/fleet-probe/out/`). The behaviour is what RustRover and WebStorm both do in the live
+pass (`jetbrains-probe/platform/reports/01-common-tools-live.md`, section 2, and RustRover's
+help page "Bookmarks"); no IDE's size, colour or word is taken. Every value is an estimate made of
+existing metrics and tokens.
+
+| What | Value | From |
+|---|---|---|
+| The gutter mark | expui's `gutter/bookmark.svg` (Apache-2.0) in its `icon_size` box at `fold_chevron_x`; where a chevron shows on the row, at `run_icon_x` over the number when no breakpoint, run icon, gutter mark or hint is there, else hidden | existing metrics |
+| Its colour | `icon.background.yellow` (`icon_yellow`) | existing token |
+| The Bookmarks tool's rows | the Search tool's result rows: `search_result_row`, `search_result_fill_inset`, `search_result_chevron_x` for a file, `search_result_line_x` for a bookmark, `tree_icon_gap`, the count's badge `search_badge*`; the list's top `git_field_top` and sides `panel_pad_x`; the field `search_result_row - 2 x search_result_fill_inset` tall | existing metrics |
+| A bookmark's row | `line: text` or `line: description` (both IDEs' form), 1-based; an invalid one (its line deleted) in `text_tertiary` with `icon_secondary` | existing tokens |
+| Its words | "Bookmarks", "Toggle Bookmark in the editor marks the caret's line", "Rename Bookmark", "Delete Bookmark", "Add Bookmark" and "Remove Bookmark" (the gutter's right-click menu), "Description", "Bookmark" (a mark's tooltip without a description) | WEEP's own |
+| The `intellij` preset's chords | F11 toggle, Shift+F11 the tool (macOS F3, Cmd+F3) | IntelliJ's defaults (RustRover's help), free in Fleet's `intellij.json` |
+
+## A panel's tab row too narrow for its tabs (Linux, `xprobe.py` display 131, scale 2, 2026-12-07)
+
+Fleet 1.48 on the probe fixture (Preview mode), the left panel at its 360 px: Breakpoints,
+Docker and Debug chosen from its `+` after Files, Search, Git and History, so seven tabs that
+need 465.5 px; then the panel dragged to 200. Shots (scratch, not kept in the repository):
+`f3` to `f7` (the row after each tool and wheel), `f11`/`f12` (a cut tab clicked), `f13`/`f14`
+(the 200 px panel at both ends). WEEP's row is `workspace/tab_strip.rs` on
+`tiling::RowScroll`.
+
+| What | Fleet | WEEP |
+|---|---|---|
+| Tabs that do not fit | no tab shrinks, none is hidden, no label is cut to an ellipsis, no chevron or overflow glyph: the row scrolls sideways under the `+` | the same |
+| The `+` | follows the last tab while they fit; once they do not, its 28 px box stays 4 px inside the island's right edge (336-364 in the island 8-368; 192-220 in the 200 px one) | `PANEL_TAB_PLUS_RIGHT` 4, measured (box 336-364) |
+| Where the tabs show | from the island's left edge to the `+` box (8-336, 328 px); the row keeps its paddings inside: the first tab's box starts 6 in at the start, the last one's ends 6.5 before the `+` box at the end (329.5; scroll range 137.5 for the seven) | the same view; the last tab's box ends at 330 (`PANEL_TAB_MARGIN_RIGHT` 3 + `PANEL_TAB_PLUS_GAP` 4, as without overflow) |
+| A cut end | fades into the island's colour over 12 px, a straight ramp (a selected tab's `#142F4D` to `#18191B` over device px 360-384 before a `+` box from 384), on the left from the island's edge, on the right up to the `+` box; an end with nothing beyond it has no fade | `PANEL_TAB_FADE` 12, measured; WEEP's ramp reads within one step of Fleet's on every pixel |
+| The wheel over the row | a notch moves it 30 px (the vertical wheel; up brings the start back), stopping at the ends | `PANEL_TAB_WHEEL_LINE` 10 a line, gpui's notch being 3 lines: 30 px, measured |
+| A tool opened, or a tab clicked | the row moves the least that shows the tab whole with the row's 6 px beyond it (a cut Docker clicked: its box's end to 329.5; a new last tab: the row's end); a click on a tab that shows whole moves nothing | the same (`RowScroll::reveal`; a clicked cut Symbols: its box's end to 330) |
+| The panel resized | the row stays where it is: after the drag to 200 the active Docker was left cut by the fade | the same: only a tab that becomes active or is clicked is brought in |
+| The row's scroll bar | a thumb 2 px thick on the island's top edge (device rows 72-75 of an island from 72), `#363739` on the island's `#18191B`, there 0.3 s after a notch, `#262728` at 0.7 s after a single one, gone at 1.7 s; never on hover alone. The seven tabs' thumb is 259.5 long and runs from 15 (7 inside the island) at the start to the island's right edge at the end, 0.683 px a scrolled px | `PANEL_TAB_BAR` 2 and `PANEL_TAB_BAR_INSET` 7 measured, the colour `scrollbar_thumb` (`#363739` in the shot); shown `PANEL_TAB_BAR_MS` 700 ms without dimming (estimate). WEEP's thumb is the view's share of that track (509 device px for WEEP's seven tabs against Fleet's 519 for its own seven, other tools: Fleet's length did not follow from the widths measured, so the proportion is an estimate). Dragging Fleet's thumb was not tried; WEEP's is not draggable |
+
+The tui skin's form of it is in `docs/tui-skin.md`, "Tabs". Not measured: the same in Fleet's
+bottom and right panels and in a half (taken to be the same row), a tab cut on the left
+clicked (taken as the mirror image), and whether Fleet's row follows a tab dragged along it.
+
+**Keys dead after a restart (WEEP's own defect, fixed 2026-12-07).** With no tab open the focus
+went to the file tree's handle at startup and after a popup closed, whether or not a panel
+showed the tree. A restored layout with the left panel closed, empty or on another tool leaves
+that handle tracked by no element, so the keys reached the window's root only and no chord
+answered until a click. Now the focus rests on the tree only while it is on screen, else on
+the empty split (`focus_rest`, tested). Seen before and after on display 131 with
+`XPROBE_KEEP_CONFIG=1`: bottom and right panels opened empty and the left one closed, WEEP
+closed and started again, then Ctrl+K and Alt+1: no change in the window before, Goto and the
+left panel after.

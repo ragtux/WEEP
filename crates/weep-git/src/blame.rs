@@ -2,8 +2,11 @@
 //! `blame-01`, `blame-02`): a commit of today reads `16:21`, one of this
 //! year `Jan 1`, an older one `Dec 31, 2025`; the bar fades with the
 //! commit's age.
+//!
+//! M12: the author as code vision (`weep.editor.showCodeAuthor`): who
+//! wrote a declaration, from the same blame (`code_author`).
 
-use crate::{civil_from_days, tz_seconds, BlameLine, MONTHS};
+use crate::{civil_from_days, git, tz_seconds, BlameLine, Repo, MONTHS};
 
 /// A local date and time as `Repo::blame` swaps it in (`2026-12-02T16:21`,
 /// git's `format-local`): year, month, day, and the minutes of the day.
@@ -95,6 +98,87 @@ impl BlameLine {
     }
 }
 
+/// A declaration's author as its code vision entry names it (M12): the
+/// author of the most of its committed lines, how many other authors wrote
+/// the rest, and whether some of its lines are not committed yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAuthor {
+    /// None: no line of it is committed (a new declaration).
+    pub name: Option<String>,
+    pub others: usize,
+    pub modified: bool,
+}
+
+impl CodeAuthor {
+    /// As the IDEs' entry reads (the live probe, section 8): `Probe`,
+    /// `Probe +2` when two more authors wrote lines of it, and `new *` for
+    /// a declaration none of whose lines is committed. A committed one with
+    /// uncommitted lines in it ends in ` *` (`Probe +1 *`).
+    pub fn label(&self) -> String {
+        let Some(name) = &self.name else {
+            return "new *".into();
+        };
+        let mut label = name.clone();
+        if self.others > 0 {
+            label.push_str(&format!(" +{}", self.others));
+        }
+        if self.modified {
+            label.push_str(" *");
+        }
+        label
+    }
+}
+
+/// Who wrote a declaration, from the blame of its rows: the author with
+/// the most committed lines, then the count of the other authors. A row
+/// that is not committed (git's all-zero commit, or `None`: a row typed
+/// since the blame was read) counts for nobody and marks the declaration
+/// modified. A tie goes to the author whose newest line is newer, then to
+/// the name first in order. Nothing for no rows.
+pub fn code_author<'a>(
+    rows: impl IntoIterator<Item = Option<&'a BlameLine>>,
+) -> Option<CodeAuthor> {
+    // By author: lines, newest time.
+    let mut authors: Vec<(&str, usize, i64)> = Vec::new();
+    let mut any = false;
+    let mut modified = false;
+    for row in rows {
+        any = true;
+        let Some(line) = row.filter(|l| !l.uncommitted) else {
+            modified = true;
+            continue;
+        };
+        match authors.iter_mut().find(|a| a.0 == line.author) {
+            Some(a) => {
+                a.1 += 1;
+                a.2 = a.2.max(line.time);
+            }
+            None => authors.push((&line.author, 1, line.time)),
+        }
+    }
+    if !any {
+        return None;
+    }
+    let top = authors
+        .iter()
+        .min_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(b.0)));
+    Some(CodeAuthor {
+        name: top.map(|t| t.0.to_string()),
+        others: authors.len().saturating_sub(1),
+        modified,
+    })
+}
+
+impl Repo {
+    /// The commit HEAD names (`git rev-parse HEAD`), nothing on an unborn
+    /// branch: what a blame is cached against.
+    pub fn head_id(&self) -> Option<String> {
+        let out = git(&self.root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        (!id.is_empty()).then_some(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +252,139 @@ mod tests {
         assert_eq!(line.date_label(NOW).as_deref(), Some("16:20"));
         line.uncommitted = true;
         assert_eq!(line.date_label(NOW), None);
+    }
+
+    fn by(author: &str, time: i64, uncommitted: bool) -> BlameLine {
+        BlameLine {
+            short_id: if uncommitted { "0000000" } else { "abc1234" }.into(),
+            author: if uncommitted {
+                "Not Committed Yet"
+            } else {
+                author
+            }
+            .into(),
+            date: "2026-01-01T00:00".into(),
+            tz: "+0000".into(),
+            summary: String::new(),
+            uncommitted,
+            time,
+        }
+    }
+
+    #[test]
+    fn the_author_of_most_lines_names_a_declaration() {
+        let lines = [
+            by("Ada Quill", 10, false),
+            by("Bo Marsh", 20, false),
+            by("Ada Quill", 5, false),
+            by("Cy Fenn", 30, false),
+        ];
+        let author = code_author(lines.iter().map(Some)).unwrap();
+        assert_eq!(author.name.as_deref(), Some("Ada Quill"));
+        assert_eq!(author.others, 2);
+        assert!(!author.modified);
+        assert_eq!(author.label(), "Ada Quill +2");
+        let one = code_author(lines[..1].iter().map(Some)).unwrap();
+        assert_eq!(one.label(), "Ada Quill");
+    }
+
+    #[test]
+    fn uncommitted_lines_count_for_nobody_and_mark_the_entry() {
+        let lines = [
+            by("Ada Quill", 10, false),
+            by("", 0, true),
+            by("", 0, true),
+            by("", 0, true),
+        ];
+        let some = |l: &[BlameLine]| code_author(l.iter().map(Some)).map(|a| a.label());
+        assert_eq!(some(&lines).as_deref(), Some("Ada Quill *"));
+        // Wholly uncommitted, or typed since the blame: the IDEs' "new *".
+        assert_eq!(some(&lines[1..]).as_deref(), Some("new *"));
+        assert_eq!(code_author([None, None]).unwrap().label(), "new *");
+        assert_eq!(
+            code_author([Some(&lines[0]), None]).unwrap().label(),
+            "Ada Quill *"
+        );
+        assert_eq!(code_author(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_newer_then_the_first_name() {
+        let lines = [by("Bo Marsh", 10, false), by("Ada Quill", 20, false)];
+        assert_eq!(
+            code_author(lines.iter().map(Some)).unwrap().label(),
+            "Ada Quill +1"
+        );
+        let lines = [by("Bo Marsh", 20, false), by("Ada Quill", 10, false)];
+        assert_eq!(
+            code_author(lines.iter().map(Some)).unwrap().label(),
+            "Bo Marsh +1"
+        );
+        let lines = [by("Bo Marsh", 10, false), by("Ada Quill", 10, false)];
+        assert_eq!(
+            code_author(lines.iter().map(Some)).unwrap().label(),
+            "Ada Quill +1"
+        );
+    }
+
+    #[test]
+    fn a_repository_names_its_declarations_authors() {
+        use std::path::Path;
+        use std::process::Command;
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let commit = |name: &str, file: &str| {
+            for args in [
+                vec!["add", file],
+                vec![
+                    "-c",
+                    &format!("user.name={name}"),
+                    "-c",
+                    "user.email=probe@example.com",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "change",
+                ],
+            ] {
+                let ok = Command::new("git")
+                    .args(&args)
+                    .current_dir(work)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success();
+                assert!(ok, "git {}", args.join(" "));
+            }
+        };
+        let repo = Repo::init(work).expect("git init");
+        assert_eq!(repo.head_id(), None, "no commit yet");
+        let path = work.join("lib.rs");
+        std::fs::write(&path, "fn a() {\n    one();\n}\n").unwrap();
+        commit("Ada Quill", "lib.rs");
+        let first = repo.head_id().expect("a commit");
+        std::fs::write(&path, "fn a() {\n    one();\n    two();\n}\n").unwrap();
+        commit("Bo Marsh", "lib.rs");
+        assert_ne!(repo.head_id().as_ref(), Some(&first));
+        std::fs::write(&path, "fn a() {\n    one();\n    two();\n    three();\n}\n").unwrap();
+        let lines = repo.blame(Path::new(&path)).unwrap();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[3].uncommitted);
+        // Three lines Ada's, one Bo's, one not committed.
+        assert_eq!(
+            code_author(lines.iter().map(Some)).unwrap().label(),
+            "Ada Quill +1 *"
+        );
+        assert_eq!(
+            code_author(lines[2..3].iter().map(Some)).unwrap().label(),
+            "Bo Marsh"
+        );
+        assert_eq!(
+            code_author(lines[2..4].iter().map(Some)).unwrap().label(),
+            "Bo Marsh *"
+        );
     }
 }

@@ -1,5 +1,10 @@
 //! The Tests tool (M9, the tests lane; `docs/rust-tools.md`): a test run's
-//! results as a tree, fed by `weep_run::testing`. Fleet has no such tool:
+//! results as a tree, fed by `weep_run::testing`. M12: the tool is every
+//! runner's. It holds a `Runner`, its `Plan`s and a `Reader` behind their
+//! traits and a `TestTree` of suites, groups and tests, and names no
+//! runner, language or build tool: what a row is called, how a name
+//! splits, why a test failed and what a comparison's sides are called
+//! come from the runner (`Dialect`). Fleet has no such tool:
 //! its form is WEEP's own, built from pieces measured elsewhere (the tree's
 //! rows and washes, the Breakpoints tool's title row, the Debug tool's
 //! toolbar buttons and splitter, the run tool's output text), and every
@@ -10,20 +15,24 @@
 //!   its right the buttons: Rerun, Rerun Failed, Stop, previous and next
 //!   failed test, Show Difference, Debug.
 //! - Under it a line that fills as tests end while the run goes on.
-//! - The tree: the run's row (the configuration's name), then package
-//!   (left out when there is one), test binary, modules, tests; each with
-//!   its state's icon and its time at the row's right.
+//! - The tree: the run's row (the configuration's name), then what the
+//!   runner groups its suites by (libtest: the package; a lone one is
+//!   left out), the suites (libtest: the test binaries), the groups a
+//!   test's name gives (libtest: modules), the tests; each with its
+//!   state's icon and its time at the row's right.
 //! - Beside the tree (under it in a narrow panel) the selected row's text
 //!   in the run tool's font: a test's captured output (not while it runs),
 //!   the outputs under a module, the whole run's console for the run's row.
 //!
-//! The view owns the run's process (`weep_run::Run`), its parser and the
+//! The view owns the run's process (`weep_run::Run`), its reader and the
 //! [`TestTree`], which lives as long as the same configuration is run
 //! again, so the expanded rows and the selection, kept by node id, stay.
-//! After a run of cargo's tests through the helper a second, silent
-//! process lists the tests (`--list`), which gives each its place in the
-//! source for the jump. A run whose binaries refuse the JSON flags starts
-//! over in the text format.
+//! After a whole run of a runner that can list (`Plan::list`; libtest's
+//! through WEEP's helper) a second, silent process names the tests, which
+//! gives each its place in the source for the jump. A run whose results
+//! could not be read starts over in the runner's other form
+//! (`Plan::fallback`; libtest's text where the binaries refuse the JSON
+//! flags).
 //!
 //! Keys, while the tool has the focus (read from the key events: the tool
 //! binds nothing): arrows move and fold, Enter jumps to a test (where it
@@ -52,8 +61,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use weep_run::testing::{
-    failure, Comparison, Counts, FailedTest, NodeId, NodeKind, Parser, Rerun, State, Stream,
-    TestEvent, TestPlan, TestTree,
+    Comparison, Counts, Dialect, NodeId, NodeKind, Plan, Reader, Rerun, Runner, State, Stream,
+    TestEvent, TestId, TestTree,
 };
 use weep_run::{Command, Event, Run, RunConfig};
 
@@ -98,8 +107,9 @@ pub struct Row {
 }
 
 /// The rows to show: the run's own row named `title`, and under it the
-/// tree without the rows inside a collapsed one. A single package's row
-/// is left out: its binaries stand right under the run.
+/// tree without the rows inside a collapsed one. A single row above the
+/// suites (libtest: the one package) is left out: its suites stand right
+/// under the run.
 pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> Vec<Row> {
     fn walk(
         tree: &TestTree,
@@ -145,12 +155,8 @@ pub fn tree_rows(tree: &TestTree, title: &str, collapsed: &HashSet<NodeId>) -> V
         return out;
     }
     let top = tree.children(root);
-    let lone_package = top.len() == 1 && tree.node(top[0]).kind == NodeKind::Package;
-    let top = if lone_package {
-        tree.children(top[0])
-    } else {
-        top
-    };
+    let lone = top.len() == 1 && tree.node(top[0]).kind == NodeKind::Above;
+    let top = if lone { tree.children(top[0]) } else { top };
     for child in top {
         walk(tree, *child, 1, collapsed, &mut out);
     }
@@ -194,7 +200,7 @@ pub fn summary(counts: &Counts) -> Vec<(String, Tone)> {
 }
 
 /// The tests that reached an end, of those the run has: what the tree
-/// knows, or what the binaries announced when that is more.
+/// knows, or what the suites announced when that is more.
 pub fn progress(counts: &Counts, announced: usize) -> (usize, usize) {
     let done = counts.done();
     (done, counts.total().max(announced).max(done))
@@ -268,7 +274,7 @@ pub enum OutKind {
 }
 
 /// What the output pane shows for a node: a test's state in words where
-/// it has no result, its output, libtest's note; for a group the outputs
+/// it has no result, its output, the runner's note; for a group the outputs
 /// of the tests under it, each under its name.
 pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
     let node = tree.node(id);
@@ -306,7 +312,12 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
     let mut out: Vec<(String, OutKind)> = words.into_iter().map(|w| (w, OutKind::Dim)).collect();
     if let Some(bench) = &test.bench {
         out.push((
-            format!("{:.2} ns/iter (+/- {:.2})", bench.median, bench.deviation),
+            format!(
+                "{:.2} {} (+/- {:.2})",
+                bench.median,
+                tree.dialect().bench_unit,
+                bench.deviation
+            ),
             OutKind::Plain,
         ));
     }
@@ -321,33 +332,26 @@ pub fn node_output(tree: &TestTree, id: NodeId) -> Vec<(String, OutKind)> {
 }
 
 /// The configuration that debugs one test of the run whose own command
-/// is `origin`, as the runner of that command makes it (`pack.rs`; Rust's:
-/// `cargo test` narrowed to the test's package, target and exact name,
-/// which the debugger builds and launches). `None` where no executable is
-/// left to launch (a doctest) or the run is not cargo's own tests.
-pub fn debug_config(origin: &Command, test: &FailedTest) -> Option<RunConfig> {
-    let runner = crate::pack::test_runner_of(origin)?;
+/// is `origin`, as the run's runner makes it (libtest's: `cargo test`
+/// narrowed to the test's package, target and exact name, which the
+/// debugger builds and launches). `None` where the runner has nothing to
+/// launch for it (a doctest, a run that is not cargo's own tests).
+pub fn debug_config(runner: &Runner, origin: &Command, test: &TestId) -> Option<RunConfig> {
     (runner.debug_one)(origin, test)
 }
 
-/// The two sides as a diff shows them: strings as their text, anything
-/// else as printed.
-pub fn comparison_texts(comparison: &Comparison) -> (String, String) {
-    match (
-        failure::unquoted(&comparison.left),
-        failure::unquoted(&comparison.right),
-    ) {
-        (Some(left), Some(right)) => (left, right),
-        _ => (comparison.left.clone(), comparison.right.clone()),
-    }
+/// The diff tab's title for a failed comparison of test `name`, its two
+/// sides called as the runner calls them: `tests::fails: left and right`.
+pub fn comparison_title(name: &str, dialect: &Dialect) -> String {
+    format!("{name}: {} and {}", dialect.sides.0, dialect.sides.1)
 }
 
 // ---- the view ----------------------------------------------------------------
 
-/// A process of the tool with the parser of its lines.
+/// A process of the tool with the reader of its lines.
 struct Proc {
     run: Run,
-    parser: Parser,
+    reader: Box<dyn Reader>,
     _pump: Task<()>,
 }
 
@@ -355,12 +359,18 @@ struct Proc {
 struct Session {
     /// The configuration's name: the run's row.
     name: String,
+    /// The runner that follows it.
+    runner: &'static Runner,
     /// The configuration's own command, before `weep.tests.runner`.
     origin: Command,
     /// The whole configuration's run.
-    base: TestPlan,
-    /// What runs now: `base`, its failed tests, or its text fallback.
-    plan: TestPlan,
+    base: Box<dyn Plan>,
+    /// `base` in the runner's other form, once a run fell back to it.
+    other: Option<Box<dyn Plan>>,
+    /// What runs now: `base`, its failed tests, or its fallback.
+    plan: Box<dyn Plan>,
+    /// `plan` runs some of the tests only (the failed ones).
+    partial: bool,
     /// The run.json row when it has `dependsOn`: a Rerun starts its
     /// dependencies again first.
     chained: Option<RunConfig>,
@@ -371,7 +381,7 @@ pub struct TestTool {
     tree: TestTree,
     session: Option<Session>,
     run: Option<Proc>,
-    /// The silent `--list` after a run.
+    /// The silent listing after a run.
     lister: Option<Proc>,
     /// The run's console: the lines that are no events, stderr's marked.
     console: Vec<(SharedString, bool)>,
@@ -380,11 +390,11 @@ pub struct TestTool {
     error: Option<String>,
     /// Stop was pressed.
     stopping: bool,
-    /// The run fell back to the text format already.
+    /// The run fell back to the runner's other form already.
     fell_back: bool,
     started: Option<Instant>,
     elapsed: Option<Duration>,
-    /// Tests the binaries said they run.
+    /// Tests the suites said they run.
     announced: usize,
     selected: Option<NodeId>,
     collapsed: HashSet<NodeId>,
@@ -436,7 +446,7 @@ impl TestTool {
         .detach();
         TestTool {
             shell: ToolShell::new(cx),
-            tree: TestTree::new(),
+            tree: TestTree::new(Dialect::PLAIN),
             session: None,
             run: None,
             lister: None,
@@ -461,7 +471,8 @@ impl TestTool {
         }
     }
 
-    /// The focus, the tui grid and the tui scroll bars (`rust_tools.rs`).
+    /// The focus, the tui grid and the tui scroll bars (the tools' shell,
+    /// `rust_tools.rs`).
     pub fn shell(&self) -> &ToolShell {
         &self.shell
     }
@@ -483,29 +494,37 @@ impl TestTool {
         self.kill();
     }
 
-    /// Runs configuration `name`: `origin` is its own command and `plan`
-    /// what starts for it; `chained` the row when its dependencies ran
-    /// first (Rerun runs them again). The same name again keeps the tree,
-    /// and with it the rows' ids; another configuration starts a new one.
+    /// Runs configuration `name` with `runner`: `origin` is its own
+    /// command and `plan` what starts for it; `chained` the row when its
+    /// dependencies ran first (Rerun runs them again). The same name with
+    /// the same runner again keeps the tree, and with it the rows' ids;
+    /// another configuration starts a new one.
     pub fn start(
         &mut self,
         name: String,
+        runner: &'static Runner,
         origin: Command,
-        plan: TestPlan,
+        plan: Box<dyn Plan>,
         chained: Option<RunConfig>,
         cx: &mut Context<Self>,
     ) {
-        let same = self.session.as_ref().is_some_and(|s| s.name == name);
+        let same = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.name == name && s.runner.id == runner.id);
         if !same {
-            self.tree = TestTree::new();
+            self.tree = TestTree::new(plan.dialect());
             self.selected = None;
             self.collapsed.clear();
         }
         self.session = Some(Session {
             name,
+            runner,
             origin,
-            base: plan.clone(),
+            base: plan.boxed(),
+            other: None,
             plan,
+            partial: false,
             chained,
         });
         self.fell_back = false;
@@ -522,7 +541,9 @@ impl TestTool {
             cx.emit(TestToolEvent::RerunChain(Box::new(config)));
             return;
         }
-        session.plan = session.base.clone();
+        session.plan = session.base.boxed();
+        session.other = None;
+        session.partial = false;
         self.fell_back = false;
         self.begin(Rerun::All, cx);
     }
@@ -533,16 +554,13 @@ impl TestTool {
         let Some(session) = &mut self.session else {
             return;
         };
-        // From the plan that last ran, which may be the text fallback.
-        let from = if self.fell_back {
-            session.base.human()
-        } else {
-            session.base.clone()
-        };
+        // From the form that last ran, which may be the fallback.
+        let from = session.other.as_ref().unwrap_or(&session.base);
         let Some(plan) = from.rerun_failed(&failed) else {
             return;
         };
         session.plan = plan;
+        session.partial = true;
         self.begin(Rerun::Failed, cx);
     }
 
@@ -581,18 +599,22 @@ impl TestTool {
             .or_else(|| self.tree.tests().into_iter().find_map(of))
     }
 
+    /// The toolbar's buttons for the shown run.
+    fn buttons(&self) -> Vec<Button> {
+        Button::shown(self.session.as_ref().is_none_or(|s| s.runner.reruns_failed))
+    }
+
+    /// How the shown run's tests read: what a comparison's sides are
+    /// called and how they show.
+    pub fn dialect(&self) -> Dialect {
+        self.tree.dialect()
+    }
+
     /// The selected test as a configuration to debug.
     fn debug_selected(&self) -> Option<RunConfig> {
-        let id = self.selected?;
-        let node = self.tree.node(id);
-        let binary = &self.tree.binary_of(id)?.info;
-        let test = FailedTest {
-            package: binary.package.clone(),
-            binary: binary.name.clone(),
-            kind: binary.kind,
-            name: node.test.as_ref()?.full_name.clone(),
-        };
-        debug_config(&self.session.as_ref()?.origin, &test)
+        let test = self.tree.test_id(self.selected?)?;
+        let session = self.session.as_ref()?;
+        debug_config(session.runner, &session.origin, &test)
     }
 
     fn begin(&mut self, rerun: Rerun, cx: &mut Context<Self>) {
@@ -607,13 +629,13 @@ impl TestTool {
         self.elapsed = None;
         self.started = Some(Instant::now());
         self.tui_out_scroll.reset();
-        let Some(plan) = self.session.as_ref().map(|s| s.plan.clone()) else {
+        let Some(plan) = self.session.as_ref().map(|s| s.plan.boxed()) else {
             return;
         };
         self.tree.begin_run(rerun);
         self.console
-            .push((plan.source.display.clone().into(), false));
-        match self.spawn(&plan, false, cx) {
+            .push((plan.source().display.clone().into(), false));
+        match self.spawn(plan.as_ref(), false, cx) {
             Ok(process) => {
                 self.run = Some(process);
                 self._clock = Some(cx.spawn(async move |this, cx| loop {
@@ -644,17 +666,17 @@ impl TestTool {
 
     fn spawn(
         &self,
-        plan: &TestPlan,
+        plan: &dyn Plan,
         listing: bool,
         cx: &mut Context<Self>,
     ) -> Result<Proc, String> {
         let (tx, rx) = unbounded::<()>();
-        let run = Run::spawn(&plan.command, move || {
+        let run = Run::spawn(plan.command(), move || {
             let _ = tx.unbounded_send(());
         })?;
         Ok(Proc {
             run,
-            parser: plan.parser(),
+            reader: plan.reader(),
             _pump: Self::pump(rx, listing, cx),
         })
     }
@@ -688,10 +710,10 @@ impl TestTool {
         let mut exit = None;
         for line in lines {
             match line {
-                Event::Line(line) => events.extend(process.parser.feed(Stream::Stdout, &line)),
-                Event::Stderr(line) => events.extend(process.parser.feed(Stream::Stderr, &line)),
+                Event::Line(line) => events.extend(process.reader.feed(Stream::Stdout, &line)),
+                Event::Stderr(line) => events.extend(process.reader.feed(Stream::Stderr, &line)),
                 Event::Exited(code) => {
-                    events.extend(process.parser.finish());
+                    events.extend(process.reader.finish());
                     exit = Some(code);
                 }
             }
@@ -727,10 +749,10 @@ impl TestTool {
         self.tree.finish_run(!self.stopping);
         self.exit = Some(code);
         self.elapsed = self.started.map(|s| s.elapsed());
-        let Some((plan, base)) = self
+        let Some((plan, base, partial)) = self
             .session
             .as_ref()
-            .map(|s| (s.plan.clone(), s.base.clone()))
+            .map(|s| (s.plan.boxed(), s.base.boxed(), s.partial))
         else {
             return;
         };
@@ -741,8 +763,11 @@ impl TestTool {
             .flatten();
         if let Some((other, note)) = fallback {
             self.fell_back = true;
+            // The whole configuration in that form, for its failed tests.
+            let whole = base.fallback(&self.tree).map(|(plan, _)| plan);
             if let Some(session) = &mut self.session {
                 session.plan = other;
+                session.other = whole;
             }
             let mut console = std::mem::take(&mut self.console);
             self.begin(Rerun::All, cx);
@@ -753,9 +778,10 @@ impl TestTool {
             return;
         }
         // Where each test stands, for the jump.
-        if plan == base && !self.stopping && self.tree.build_ok() == Some(true) {
+        let whole = !partial && !self.fell_back;
+        if whole && !self.stopping && self.tree.build_ok() == Some(true) {
             if let Some(list) = base.list() {
-                self.lister = self.spawn(&list, true, cx).ok();
+                self.lister = self.spawn(list.as_ref(), true, cx).ok();
             }
         }
         // A finished run with failures shows the first of them.
@@ -939,6 +965,38 @@ impl TestTool {
     }
 }
 
+/// How the tui skin's buttons show on row 1: with their labels
+/// (`[ ▶ Rerun ]`), as their glyphs in brackets (`[ ▶ ]`), or as bare
+/// glyphs (`▶`), whichever is the widest that fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TuiButtons {
+    Labels,
+    Glyphs,
+    Bare,
+}
+
+/// The cells `buttons` take in `form`, a blank cell before each.
+fn tui_buttons_cols(buttons: &[Button], form: TuiButtons) -> usize {
+    buttons
+        .iter()
+        .map(|b| 1 + Cell::text_cols(&b.tui_text(form)))
+        .sum()
+}
+
+/// The form of row 1's buttons in a row `cols` cells wide that starts with
+/// a blank cell and `totals_cols` cells of totals: the labels while the
+/// totals keep their room, else the bracketed glyphs while they fit (the
+/// totals cut), else the bare glyphs.
+fn tui_buttons_form(cols: usize, totals_cols: usize, buttons: &[Button]) -> TuiButtons {
+    if 1 + totals_cols + tui_buttons_cols(buttons, TuiButtons::Labels) <= cols {
+        TuiButtons::Labels
+    } else if tui_buttons_cols(buttons, TuiButtons::Glyphs) < cols {
+        TuiButtons::Glyphs
+    } else {
+        TuiButtons::Bare
+    }
+}
+
 /// The toolbar's buttons, left to right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Button {
@@ -961,6 +1019,17 @@ impl Button {
         Button::Compare,
         Button::Debug,
     ];
+
+    /// The buttons a run's toolbar has: all of them, but Rerun Failed
+    /// only where the run's runner can run chosen tests alone
+    /// (`Runner::reruns_failed`; the IDEs' trees have it for the runners
+    /// that filter and not for the others).
+    fn shown(reruns_failed: bool) -> Vec<Button> {
+        Button::ALL
+            .into_iter()
+            .filter(|b| reruns_failed || *b != Button::RerunFailed)
+            .collect()
+    }
 
     fn id(self) -> &'static str {
         match self {
@@ -996,6 +1065,27 @@ impl Button {
             Button::Next => ("weep/arrow-down", theme.icon_primary),
             Button::Compare => ("weep/diff", theme.icon_primary),
             Button::Debug => ("expui/run/debug", theme.icon_primary),
+        }
+    }
+
+    /// The tui skin's glyph, the label's first char.
+    fn glyph(self) -> &'static str {
+        match self {
+            Button::Rerun | Button::RerunFailed => "▶",
+            Button::Stop => "■",
+            Button::Previous => "↑",
+            Button::Next => "↓",
+            Button::Compare => "±",
+            Button::Debug => "●",
+        }
+    }
+
+    /// What the tui skin's button shows in `form`.
+    fn tui_text(self, form: TuiButtons) -> String {
+        match form {
+            TuiButtons::Labels => format!("[ {} ]", self.label()),
+            TuiButtons::Glyphs => format!("[ {} ]", self.glyph()),
+            TuiButtons::Bare => self.glyph().to_string(),
         }
     }
 
@@ -1153,26 +1243,38 @@ impl TestTool {
         // toolbar buttons at its right.
         let mut words: Vec<AnyElement> = Vec::new();
         for (text, tone) in summary(&counts) {
+            // The counts give way, ending in `…`, only once the totals
+            // after them are gone (theirs is the far larger shrink factor).
             words.push(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .mr(px(m.debug_toolbar_gap))
                     .text_color(tone_color(tone, &theme))
-                    .child(SharedString::from(text))
+                    .child(crate::label::fitted(text))
                     .into_any_element(),
             );
         }
+        // The totals give way first, cut with `…` (`label::fitted`), so
+        // they never reach the buttons in a narrow panel.
+        let mut last = div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(theme.text_secondary);
+        // Flexbox shrinks by factor times width: the totals go first, the
+        // counts (factor 1) keep their words until the totals are gone.
+        last.style().flex_shrink = Some(1000.);
         words.push(
-            div()
-                .text_color(theme.text_secondary)
-                .child(SharedString::from(totals(
-                    &counts,
-                    self.announced,
-                    running,
-                    self.time(),
-                )))
-                .into_any_element(),
+            last.child(crate::label::fitted(totals(
+                &counts,
+                self.announced,
+                running,
+                self.time(),
+            )))
+            .into_any_element(),
         );
-        let buttons: Vec<AnyElement> = Button::ALL
+        let buttons: Vec<AnyElement> = self
+            .buttons()
             .into_iter()
             .map(|button| {
                 let on = self.enabled(button);
@@ -1218,6 +1320,9 @@ impl TestTool {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
+                    // The buttons' own gap between the words and the first
+                    // button, kept when the words are cut.
+                    .mr(px(m.debug_toolbar_gap))
                     .flex()
                     .children(words),
             )
@@ -1459,7 +1564,13 @@ impl TestTool {
         let counts = self.tree.counts();
         let gap = || div().w(px(cell.w)).flex_shrink_0();
 
-        // Row 1: the tests done and the time, the buttons at its right.
+        // Row 1: the tests done and the time, the buttons at its right,
+        // as glyphs where their labels would not fit.
+        let totals_text = totals(&counts, self.announced, running, self.time());
+        let buttons = self.buttons();
+        let form = tui_buttons_form(cols, Cell::text_cols(&totals_text), &buttons);
+        let totals_room = cols.saturating_sub(1 + tui_buttons_cols(&buttons, form));
+        let totals_text = skin::fit_text(&totals_text, totals_room);
         let mut header = div()
             .h(px(cell.h))
             .w(cell.cols(cols))
@@ -1473,19 +1584,32 @@ impl TestTool {
                     .min_w_0()
                     .overflow_hidden()
                     .text_color(theme.text_secondary)
-                    .child(SharedString::from(totals(
-                        &counts,
-                        self.announced,
-                        running,
-                        self.time(),
-                    ))),
+                    .child(SharedString::from(totals_text)),
             );
-        for button in Button::ALL {
+        for button in buttons {
             let on = self.enabled(button);
             let press = entity.clone();
+            let text = button.tui_text(form);
+            // Without its word, Rerun Failed's `▶` is told from Rerun's by
+            // its colour, as the Fleet skin's icon.
+            let red = on && form != TuiButtons::Labels && button == Button::RerunFailed;
             header = header.child(gap()).child(
-                skin::button(button.id(), button.label(), false, &theme, cell)
-                    .when(!on, |d| d.text_color(theme.text_disabled))
+                div()
+                    .id(button.id())
+                    .flex_shrink_0()
+                    .w(cell.cols(Cell::text_cols(&text)))
+                    .h(px(cell.h))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .text_color(if !on {
+                        theme.text_disabled
+                    } else if red {
+                        theme.text_dangerous
+                    } else {
+                        theme.button_secondary_text
+                    })
+                    .hover(|s| s.bg(theme.button_secondary_bg_hovered))
+                    .child(SharedString::from(text))
                     .on_click(move |_, _, cx| {
                         press.update(cx, |this, cx| this.press(button, cx));
                     }),
@@ -1705,11 +1829,12 @@ impl TestTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weep_run::testing::{Binary, BinaryKind, Outcome};
+    use weep_run::testing::command::DIALECT;
+    use weep_run::testing::{Binary, BinaryKind, Outcome, Suite};
 
     fn binary(package: &str, name: &str, kind: BinaryKind) -> TestEvent {
-        TestEvent::Binary {
-            binary: match (package, kind) {
+        TestEvent::Suite {
+            suite: match (package, kind) {
                 ("fx-a", BinaryKind::Lib) => 0,
                 ("fx-a", _) => 1,
                 _ => 2,
@@ -1720,13 +1845,14 @@ mod tests {
                 name: name.into(),
                 kind,
                 executable: None,
-            },
+            }
+            .suite(),
         }
     }
 
     fn finished(binary: usize, name: &str, outcome: Outcome, output: &str) -> TestEvent {
         TestEvent::Finished {
-            binary,
+            suite: binary,
             name: name.into(),
             outcome,
             duration: Some(Duration::from_millis(12)),
@@ -1737,7 +1863,7 @@ mod tests {
 
     /// One package: a lib with a module and a doctest.
     fn tree() -> TestTree {
-        let mut tree = TestTree::new();
+        let mut tree = TestTree::new(DIALECT);
         tree.begin_run(Rerun::All);
         tree.apply(&binary("fx-a", "fx_a", BinaryKind::Lib));
         tree.apply(&finished(0, "tests::passes", Outcome::Passed, "hello\n"));
@@ -1822,7 +1948,7 @@ mod tests {
         assert_eq!(rows[2], "    v fx_a Failed");
         assert_eq!(rows[rows.len() - 3], "  v fx-b Passed");
 
-        let rows = tree_rows(&TestTree::new(), "all", &HashSet::new());
+        let rows = tree_rows(&TestTree::new(DIALECT), "all", &HashSet::new());
         assert_eq!(shown(&rows), ["v all Queued"]);
     }
 
@@ -1928,13 +2054,13 @@ mod tests {
         tree.begin_run(Rerun::Partial);
         tree.apply(&binary("fx-a", "fx_a", BinaryKind::Lib));
         tree.apply(&TestEvent::Started {
-            binary: 0,
+            suite: 0,
             name: "tests::passes".into(),
         });
         assert_eq!(texts(&tree, rows[4].id), ["Running"]);
         assert!(!node_output(&tree, rows[2].id).contains(&("hello".to_string(), OutKind::Plain)));
         tree.apply(&TestEvent::Finished {
-            binary: 0,
+            suite: 0,
             name: "tests::passes".into(),
             outcome: Outcome::Ignored,
             duration: None,
@@ -1946,12 +2072,14 @@ mod tests {
     }
 
     #[test]
-    fn a_strings_comparison_is_shown_as_text() {
+    fn a_comparison_shows_as_its_runner_reads_it() {
         let tree = tree();
         let rows = tree_rows(&tree, "t", &HashSet::new());
         let comparison = tree.failure(rows[3].id).unwrap().comparison.unwrap();
+        // libtest's: a string's `Debug` as its text, the sides by name.
+        let dialect = tree.dialect();
         assert_eq!(
-            comparison_texts(&comparison),
+            (dialect.texts)(&comparison),
             ("a\nb".to_string(), "a\nc".to_string())
         );
         let numbers = Comparison {
@@ -1961,9 +2089,144 @@ mod tests {
             message: None,
         };
         assert_eq!(
-            comparison_texts(&numbers),
+            (dialect.texts)(&numbers),
             ("3".to_string(), "\"3\"".to_string())
         );
+        assert_eq!(
+            comparison_title("tests::fails", &dialect),
+            "tests::fails: left and right"
+        );
+        // Another runner's words and values, as they are.
+        let other = Dialect {
+            sides: ("expected", "actual"),
+            ..Dialect::PLAIN
+        };
+        assert_eq!(
+            comparison_title("sums/sub", &other),
+            "sums/sub: expected and actual"
+        );
+        assert_eq!(
+            (other.texts)(&numbers),
+            ("3".to_string(), "\"3\"".to_string())
+        );
+    }
+
+    /// A runner with no row above its suites, names split at `/` and no
+    /// kinds: files of tests, as a JavaScript runner or the tests' line
+    /// protocol has them.
+    fn files() -> TestTree {
+        let dialect = Dialect {
+            path: |name| weep_run::testing::TestPath::split(name, "/"),
+            bench_unit: "ops/s",
+            ..Dialect::PLAIN
+        };
+        let mut tree = TestTree::new(dialect);
+        tree.begin_run(Rerun::All);
+        for (suite, file) in ["checks/math.txt", "checks/io.txt"].iter().enumerate() {
+            tree.apply(&TestEvent::Suite {
+                suite,
+                info: Suite::named(file),
+            });
+        }
+        tree.apply(&TestEvent::Started {
+            suite: 0,
+            name: "sums/add".into(),
+        });
+        tree.apply(&TestEvent::Output {
+            suite: 0,
+            name: "sums/add".into(),
+            text: "1 + 1 is 2\n".into(),
+        });
+        tree.apply(&finished(0, "sums/add", Outcome::Passed, ""));
+        tree.apply(&finished(0, "sums/sub", Outcome::Failed, "went wrong\n"));
+        tree.apply(&finished(1, "read", Outcome::Passed, ""));
+        tree.apply(&TestEvent::Bench {
+            suite: 1,
+            name: "speed".into(),
+            median: 12.5,
+            deviation: 0.5,
+            mib_per_second: None,
+        });
+        tree.finish_run(true);
+        tree
+    }
+
+    #[test]
+    fn another_runners_tree_shows_by_the_same_rules() {
+        let tree = files();
+        let rows = tree_rows(&tree, "checks", &HashSet::new());
+        // Suites right under the run: a lone suite would stay too, only a
+        // lone row above the suites is left out.
+        assert_eq!(
+            shown(&rows),
+            [
+                "v checks Failed",
+                "  v checks/math.txt Failed",
+                "    v sums Failed",
+                "      add Passed",
+                "      sub Failed",
+                "  v checks/io.txt Passed",
+                "    read Passed",
+                "    speed Passed",
+            ]
+        );
+        let texts = |id: NodeId| -> Vec<String> {
+            node_output(&tree, id).into_iter().map(|l| l.0).collect()
+        };
+        // What a test said while it ran stays with its result.
+        assert_eq!(texts(rows[3].id), ["1 + 1 is 2"]);
+        assert_eq!(texts(rows[4].id), ["went wrong"]);
+        // A benchmark in the runner's unit.
+        assert_eq!(texts(rows[7].id), ["12.50 ops/s (+/- 0.50)"]);
+        // The keys and the walk to the failed test are the tree's own.
+        let states: Vec<(NodeId, State)> = tree
+            .tests()
+            .into_iter()
+            .map(|id| (id, tree.node(id).state))
+            .collect();
+        assert_eq!(next_failed(&states, None, true), Some(rows[4].id));
+        assert_eq!(summary(&tree.counts())[0].0, "1 failed");
+        // A plain dialect finds no place and no comparison in the output.
+        assert_eq!(tree.failure(rows[4].id), None);
+        assert_eq!(tree.jump(rows[4].id), None);
+        let one = files();
+        let lone = tree_rows(
+            &one,
+            "checks",
+            &HashSet::from([one.children(one.root())[1]]),
+        );
+        assert_eq!(lone[5].expanded, Some(false));
+    }
+
+    #[test]
+    fn rerun_failed_is_a_button_only_of_a_runner_that_filters() {
+        assert_eq!(Button::shown(true), Button::ALL);
+        let without = Button::shown(false);
+        assert_eq!(without.len(), Button::ALL.len() - 1);
+        assert!(!without.contains(&Button::RerunFailed));
+        assert_eq!(without[..2], [Button::Rerun, Button::Stop]);
+        // Rust's runner filters.
+        let libtest = weep_run::testing::runner("libtest").unwrap();
+        assert!(libtest.reruns_failed);
+    }
+
+    #[test]
+    fn a_narrow_tui_row_drops_the_labels_then_the_brackets() {
+        let all = Button::ALL;
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Labels), 71);
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Glyphs), 42);
+        assert_eq!(tui_buttons_cols(&all, TuiButtons::Bare), 14);
+        assert_eq!(Button::RerunFailed.tui_text(TuiButtons::Glyphs), "[ ▶ ]");
+        assert_eq!(Button::Debug.tui_text(TuiButtons::Bare), "●");
+        // `2 of 2 tests, 0.4 s` is 19 cells.
+        assert_eq!(tui_buttons_form(91, 19, &all), TuiButtons::Labels);
+        assert_eq!(tui_buttons_form(90, 19, &all), TuiButtons::Glyphs);
+        assert_eq!(tui_buttons_form(43, 19, &all), TuiButtons::Glyphs);
+        assert_eq!(tui_buttons_form(42, 19, &all), TuiButtons::Bare);
+        assert_eq!(tui_buttons_form(10, 19, &all), TuiButtons::Bare);
+        // Without Rerun Failed, labels fit sooner.
+        let six = Button::shown(false);
+        assert_eq!(tui_buttons_form(78, 19, &six), TuiButtons::Labels);
     }
 
     #[test]
@@ -1977,13 +2240,21 @@ mod tests {
             env: vec![("A".into(), "1".into())],
             display: String::new(),
         };
-        let test = |kind: BinaryKind, binary: &str| FailedTest {
-            package: Some("fx-a".into()),
-            binary: binary.into(),
-            kind,
+        let test = |kind: BinaryKind, binary: &str| TestId {
+            suite: Binary {
+                package: Some("fx-a".into()),
+                manifest_dir: None,
+                name: binary.into(),
+                kind,
+                executable: None,
+            }
+            .suite(),
             name: "tests::fails".into(),
         };
-        let config = debug_config(&origin, &test(BinaryKind::Lib, "fx_a")).unwrap();
+        // The runner is the one the run's command is a test run of.
+        let runner = crate::pack::test_runner_of(&origin).unwrap();
+        let debug = |origin: &Command, test: &TestId| debug_config(runner, origin, test);
+        let config = debug(&origin, &test(BinaryKind::Lib, "fx_a")).unwrap();
         assert_eq!(config.kind, "cargo");
         assert_eq!(config.name, "test tests::fails");
         assert_eq!(
@@ -2004,15 +2275,15 @@ mod tests {
         assert_eq!(config.environment.get("A").map(String::as_str), Some("1"));
         // What the debugger launches is the one target the row names.
         assert!(weep_run::cargo::debugs_its_target(&config.cargo_args));
-        let integ = debug_config(&origin, &test(BinaryKind::Test, "integ")).unwrap();
+        let integ = debug(&origin, &test(BinaryKind::Test, "integ")).unwrap();
         assert!(integ.cargo_args.contains(&"integ".to_string()));
         assert!(weep_run::cargo::debugs_its_target(&integ.cargo_args));
         // rustdoc runs a doctest; nextest's run is not cargo's.
-        assert_eq!(debug_config(&origin, &test(BinaryKind::Doc, "fx_a")), None);
+        assert_eq!(debug(&origin, &test(BinaryKind::Doc, "fx_a")), None);
         let nextest = Command {
             args: ["nextest", "run"].map(String::from).to_vec(),
             ..origin.clone()
         };
-        assert_eq!(debug_config(&nextest, &test(BinaryKind::Lib, "fx_a")), None);
+        assert_eq!(debug(&nextest, &test(BinaryKind::Lib, "fx_a")), None);
     }
 }

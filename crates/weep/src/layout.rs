@@ -102,6 +102,43 @@ fn breakpoints_from_json(value: Option<&Value>) -> Vec<SavedBreakpoint> {
         .collect()
 }
 
+/// M12: the entry's `recentLocations` array (paths relative to the root,
+/// with forward slashes as `breakpoints`' are).
+fn locations_to_json(list: &[crate::recent_locations::Place]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|p| {
+                let path = p
+                    .path
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                json!({"path": path, "line": p.line, "changed": p.changed, "at": p.at})
+            })
+            .collect(),
+    )
+}
+
+fn locations_from_json(value: Option<&Value>) -> Vec<crate::recent_locations::Place> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| {
+            Some(crate::recent_locations::Place {
+                at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
+                ..crate::recent_locations::Place::new(
+                    PathBuf::from(v.get("path")?.as_str()?),
+                    v.get("line")?.as_u64()? as usize,
+                    v.get("changed").and_then(Value::as_bool).unwrap_or(false),
+                )
+            })
+        })
+        .collect()
+}
+
 /// The entry's `exceptionBreakpoints` array: `filter`, `label`, `enabled`.
 fn exceptions_to_json(list: &[ExceptionBreakpoint]) -> Value {
     Value::Array(
@@ -309,6 +346,8 @@ impl Layout {
             "notificationsMuted",
             "sqlConnections",
             "databaseTree",
+            "recentLocations",
+            "bookmarks",
         ] {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
@@ -400,6 +439,33 @@ impl Layout {
 
     pub fn save_database_tree(root: &Path, value: Value) {
         Self::save_key(root, "databaseTree", value);
+    }
+
+    /// M12: the recent locations `layout.json` holds for `root`, newest
+    /// first: `{ "path": relative, "line": 0-based, "changed": bool }`.
+    pub fn load_recent_locations(root: &Path) -> Vec<crate::recent_locations::Place> {
+        let all = Self::read_all();
+        locations_from_json(
+            all.get(&root.display().to_string())
+                .and_then(|e| e.get("recentLocations")),
+        )
+    }
+
+    pub fn save_recent_locations(root: &Path, list: &[crate::recent_locations::Place]) {
+        Self::save_key(root, "recentLocations", locations_to_json(list));
+    }
+
+    /// M12: the workspace's bookmarks (`bookmarks.rs` reads and writes the
+    /// array's rows).
+    pub fn load_bookmarks(root: &Path) -> Option<Value> {
+        let all = Self::read_all();
+        all.get(&root.display().to_string())?
+            .get("bookmarks")
+            .cloned()
+    }
+
+    pub fn save_bookmarks(root: &Path, value: Value) {
+        Self::save_key(root, "bookmarks", value);
     }
 
     fn save_key(root: &Path, name: &str, value: Value) {

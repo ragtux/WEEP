@@ -1,5 +1,10 @@
-//! The output of a test run, a line at a time, as events. Four things
-//! arrive mixed:
+//! The output of a test run, a line at a time, as events.
+//!
+//! [`TestEvent`], [`Suite`], [`Outcome`], [`Summary`] and [`Stream`] are
+//! every runner's (M12): what a [`super::Reader`] makes of a run's lines
+//! and the [`super::TestTree`] takes in. The rest of the file is libtest's
+//! reader, [`Parser`], with its [`Binary`] and [`BinaryKind`]. In a run of
+//! cargo's four things arrive mixed:
 //!
 //! - cargo's JSON build messages on stdout (`{"reason": ...}`), before the
 //!   first test binary starts;
@@ -70,6 +75,83 @@ pub struct Binary {
     pub executable: Option<PathBuf>,
 }
 
+impl BinaryKind {
+    /// The kind as a [`Suite`] carries it.
+    pub fn word(self) -> &'static str {
+        match self {
+            BinaryKind::Lib => "lib",
+            BinaryKind::Bin => "bin",
+            BinaryKind::Test => "test",
+            BinaryKind::Bench => "bench",
+            BinaryKind::Example => "example",
+            BinaryKind::Doc => "doc",
+            BinaryKind::Unknown => "",
+        }
+    }
+
+    /// The kind [`BinaryKind::word`] names.
+    pub fn of_word(word: &str) -> BinaryKind {
+        match word {
+            "lib" => BinaryKind::Lib,
+            "bin" => BinaryKind::Bin,
+            "test" => BinaryKind::Test,
+            "bench" => BinaryKind::Bench,
+            "example" => BinaryKind::Example,
+            "doc" => BinaryKind::Doc,
+            _ => BinaryKind::Unknown,
+        }
+    }
+}
+
+impl Binary {
+    /// The binary as the suite of the run it is: under its package's row,
+    /// a crate's doctests named as such.
+    pub fn suite(&self) -> Suite {
+        Suite {
+            above: self.package.iter().cloned().collect(),
+            name: self.name.clone(),
+            kind: self.kind.word(),
+            label: match self.kind {
+                BinaryKind::Doc => format!("{} (doc-tests)", self.name),
+                _ => self.name.clone(),
+            },
+            dir: self.manifest_dir.clone(),
+        }
+    }
+}
+
+/// A suite of a run: what a runner runs and reports as one (libtest's
+/// test binary, a file of tests, a package of Go's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Suite {
+    /// The rows above the suite's, outermost first: what the runner
+    /// groups its suites by (libtest: the package). A lone outermost row
+    /// is left out by the tool.
+    pub above: Vec<String>,
+    /// Its name as the runner's own arguments take it (a target's name, a
+    /// file's path).
+    pub name: String,
+    /// The runner's word for the kind of suite it is, where one name may
+    /// be two suites (libtest's `lib` and `doc` of one crate); empty
+    /// where the runner has no kinds.
+    pub kind: &'static str,
+    /// What its row shows.
+    pub label: String,
+    /// The folder the places of its tests are relative to.
+    pub dir: Option<PathBuf>,
+}
+
+impl Suite {
+    /// A suite right under the run's row, shown by its name.
+    pub fn named(name: &str) -> Suite {
+        Suite {
+            name: name.to_string(),
+            label: name.to_string(),
+            ..Suite::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Passed,
@@ -77,7 +159,7 @@ pub enum Outcome {
     Ignored,
 }
 
-/// libtest's line at the end of a binary.
+/// A suite's own count at its end (libtest's line at the end of a binary).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
     pub passed: usize,
@@ -88,82 +170,84 @@ pub struct Summary {
     pub duration: Option<Duration>,
 }
 
-/// One thing the run said. `binary` counts the run's binaries from 0, in
-/// the order [`TestEvent::Binary`] introduced them.
+/// One thing the run said. `suite` counts the run's suites from 0, in the
+/// order [`TestEvent::Suite`] introduced them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestEvent {
-    /// A unit the build made (cargo's `compiler-artifact`).
-    Artifact(Artifact),
-    /// The build ended; without success no test runs.
+    /// What the runner builds before its tests ended; without success no
+    /// test runs. A runner with no build says nothing, or success.
     BuildFinished {
         success: bool,
     },
-    /// A test binary starts (or, from nextest, is first heard of).
-    Binary {
-        binary: usize,
-        info: Binary,
+    /// A suite starts (or is first heard of); said again, it brings what
+    /// became known of it since.
+    Suite {
+        suite: usize,
+        info: Suite,
     },
-    /// The binary runs `test_count` tests (after its filters).
+    /// The suite runs `test_count` tests (after its filters).
     SuiteStarted {
-        binary: usize,
+        suite: usize,
         test_count: usize,
     },
-    /// A test the binary has (`--list`), with its name's place in the
-    /// source when libtest knows it.
+    /// A test the suite has (a listing), with its name's place in the
+    /// source when the runner knows it.
     Discovered {
-        binary: usize,
+        suite: usize,
         name: String,
         ignored: bool,
         message: Option<String>,
         location: Option<Location>,
     },
     Started {
-        binary: usize,
+        suite: usize,
         name: String,
     },
     Finished {
-        binary: usize,
+        suite: usize,
         name: String,
         outcome: Outcome,
-        /// With libtest's `--report-time`, and from nextest.
+        /// Where the runner measures it (libtest's `--report-time`).
         duration: Option<Duration>,
-        /// The test's captured output; libtest's JSON leaves a passed
-        /// test's out without `--show-output`.
+        /// The test's captured output; `None` where the runner gives it
+        /// apart ([`TestEvent::Output`]) or not at all.
         output: Option<String>,
-        /// The `#[ignore = "..."]` reason, or libtest's note on a
-        /// `should_panic` test.
+        /// Why it was ignored, or the runner's note on the result.
         message: Option<String>,
     },
-    /// A finished test's captured output, which the text format prints
-    /// only at the binary's end.
+    /// More of a test's captured output (libtest's text format prints it
+    /// only at the binary's end).
     Output {
-        binary: usize,
+        suite: usize,
         name: String,
         text: String,
     },
-    /// The test runs longer than libtest's 60 seconds; it goes on.
+    /// The test runs longer than the runner thinks right (libtest: 60
+    /// seconds); it goes on.
     Timeout {
-        binary: usize,
+        suite: usize,
         name: String,
     },
-    /// A `#[bench]` result: nanoseconds per iteration.
+    /// A benchmark's result, in the unit of the runner's
+    /// [`super::Dialect`] (libtest: nanoseconds per iteration).
     Bench {
-        binary: usize,
+        suite: usize,
         name: String,
         median: f64,
         deviation: f64,
         mib_per_second: Option<f64>,
     },
-    /// The binary is done: with its counts, or, for `--list`, having
+    /// The suite is done: with its counts, or, for a listing, having
     /// named all its tests (`listed`).
     SuiteFinished {
-        binary: usize,
+        suite: usize,
         summary: Summary,
         listed: bool,
     },
-    /// A test binary refused the JSON flags: this run has no results, and
-    /// one in the text format ([`super::Reporting::Human`]) would.
-    JsonRefused,
+    /// The run's results cannot be read in this form: it has none, and
+    /// the plan may know another ([`super::Plan::fallback`]; libtest's
+    /// binaries refusing the JSON flags).
+    Unreadable,
     /// Any other line, for the console.
     Text {
         stream: Stream,
@@ -171,7 +255,7 @@ pub enum TestEvent {
     },
 }
 
-/// Reads the lines of one run.
+/// Reads the lines of one run of libtest's (or nextest's).
 #[derive(Debug, Default)]
 pub struct Parser {
     /// The helper marks each binary on stdout; cargo's stderr lines are
@@ -193,6 +277,16 @@ pub struct Parser {
     in_suite: bool,
     /// The test whose output block (`---- name stdout ----`) is open.
     block: Option<(String, String)>,
+}
+
+impl super::Reader for Parser {
+    fn feed(&mut self, stream: Stream, line: &str) -> Vec<TestEvent> {
+        Parser::feed(self, stream, line)
+    }
+
+    fn finish(&mut self) -> Vec<TestEvent> {
+        Parser::finish(self)
+    }
 }
 
 impl Parser {
@@ -260,7 +354,7 @@ impl Parser {
         let plain = strip_ansi(line);
         let text = plain.trim();
         if text.contains(REFUSED) {
-            out.push(TestEvent::JsonRefused);
+            out.push(TestEvent::Unreadable);
         }
         if !self.markers && !self.nextest {
             let announced = if let Some(rest) = text.strip_prefix("Running ") {
@@ -313,8 +407,7 @@ impl Parser {
             if let Some(message) = cargo::parse_message(trimmed) {
                 match message {
                     Message::Artifact(artifact) => {
-                        self.artifacts.push(artifact.clone());
-                        out.push(TestEvent::Artifact(artifact));
+                        self.artifacts.push(artifact);
                     }
                     Message::Finished { success } => out.push(TestEvent::BuildFinished { success }),
                     Message::Other => {}
@@ -396,9 +489,9 @@ impl Parser {
         if known.is_none() {
             self.binaries.push(binary.clone());
         }
-        out.push(TestEvent::Binary {
-            binary: index,
-            info: binary,
+        out.push(TestEvent::Suite {
+            suite: index,
+            info: binary.suite(),
         });
         self.current = Some(index);
         self.fresh = true;
@@ -512,9 +605,9 @@ impl Parser {
                         && self.binaries[index].kind == BinaryKind::Unknown
                     {
                         self.binaries[index].kind = kind;
-                        out.push(TestEvent::Binary {
-                            binary: index,
-                            info: self.binaries[index].clone(),
+                        out.push(TestEvent::Suite {
+                            suite: index,
+                            info: self.binaries[index].suite(),
                         });
                     }
                     index
@@ -534,17 +627,17 @@ impl Parser {
                 };
                 match event {
                     "started" => out.push(TestEvent::SuiteStarted {
-                        binary,
+                        suite: binary,
                         test_count: count("test_count"),
                     }),
                     "discovery" => {}
                     "completed" => out.push(TestEvent::SuiteFinished {
-                        binary,
+                        suite: binary,
                         summary: Summary::default(),
                         listed: true,
                     }),
                     "ok" | "failed" => out.push(TestEvent::SuiteFinished {
-                        binary,
+                        suite: binary,
                         summary: Summary {
                             passed: count("passed"),
                             failed: count("failed"),
@@ -574,7 +667,7 @@ impl Parser {
                 if kind == "bench" {
                     let number = |key: &str| value.get(key).and_then(Value::as_f64);
                     out.push(TestEvent::Bench {
-                        binary,
+                        suite: binary,
                         name,
                         median: number("median").unwrap_or(0.0),
                         deviation: number("deviation").unwrap_or(0.0),
@@ -588,11 +681,17 @@ impl Parser {
                     .map(str::to_string);
                 let outcome = match event {
                     Some("started") => {
-                        out.push(TestEvent::Started { binary, name });
+                        out.push(TestEvent::Started {
+                            suite: binary,
+                            name,
+                        });
                         return true;
                     }
                     Some("timeout") => {
-                        out.push(TestEvent::Timeout { binary, name });
+                        out.push(TestEvent::Timeout {
+                            suite: binary,
+                            name,
+                        });
                         return true;
                     }
                     Some("discovered") => {
@@ -605,7 +704,7 @@ impl Parser {
                                 column: count("start_col") as u32,
                             });
                         out.push(TestEvent::Discovered {
-                            binary,
+                            suite: binary,
                             name,
                             ignored: value.get("ignore").and_then(Value::as_bool) == Some(true),
                             message,
@@ -619,7 +718,7 @@ impl Parser {
                     _ => return false,
                 };
                 out.push(TestEvent::Finished {
-                    binary,
+                    suite: binary,
                     name,
                     outcome,
                     duration: seconds("exec_time"),
@@ -642,7 +741,11 @@ impl Parser {
                     text.pop();
                 }
             }
-            out.push(TestEvent::Output { binary, name, text });
+            out.push(TestEvent::Output {
+                suite: binary,
+                name,
+                text,
+            });
         }
     }
 
@@ -664,7 +767,7 @@ impl Parser {
             self.in_suite = true;
             self.block = None;
             out.push(TestEvent::SuiteStarted {
-                binary,
+                suite: binary,
                 test_count: count,
             });
             shown(out);
@@ -691,7 +794,7 @@ impl Parser {
             self.close_block(true, out);
             self.in_suite = false;
             out.push(TestEvent::SuiteFinished {
-                binary,
+                suite: binary,
                 summary,
                 listed: false,
             });
@@ -762,7 +865,7 @@ fn test_line(line: &str, binary: usize) -> Option<TestEvent> {
             .split_once("= ")
             .and_then(|(_, r)| number(r.trim_end_matches("MB/s")));
         return Some(TestEvent::Bench {
-            binary,
+            suite: binary,
             name,
             median: number(median)?,
             deviation: deviation.unwrap_or(0.0),
@@ -790,7 +893,7 @@ fn test_line(line: &str, binary: usize) -> Option<TestEvent> {
         ),
     };
     Some(TestEvent::Finished {
-        binary,
+        suite: binary,
         name,
         outcome,
         duration,
@@ -930,12 +1033,13 @@ mod tests {
             .collect();
         assert_eq!(texts.len(), 2, "{texts:?}");
         let events = meaningful(events);
-        assert!(matches!(events[0], TestEvent::Artifact(_)));
-        assert_eq!(events[1], TestEvent::BuildFinished { success: true });
+        // The build's artifacts stay the parser's own.
+        assert_eq!(events[0], TestEvent::BuildFinished { success: true });
+        let events = [&events[..1], &events[..]].concat();
         assert_eq!(
             events[2],
-            TestEvent::Binary {
-                binary: 0,
+            TestEvent::Suite {
+                suite: 0,
                 info: Binary {
                     package: Some("fx-a".into()),
                     manifest_dir: Some("/w/a".into()),
@@ -943,19 +1047,20 @@ mod tests {
                     kind: BinaryKind::Lib,
                     executable: Some("/w/target/debug/deps/fx_a-a31b3bb8b9b812c7".into()),
                 }
+                .suite()
             }
         );
         assert_eq!(
             events[3],
             TestEvent::SuiteStarted {
-                binary: 0,
+                suite: 0,
                 test_count: 2
             }
         );
         assert_eq!(
             events[5],
             TestEvent::Finished {
-                binary: 0,
+                suite: 0,
                 name: "tests::a".into(),
                 outcome: Outcome::Passed,
                 duration: Some(Duration::from_millis(500)),
@@ -970,7 +1075,7 @@ mod tests {
         assert_eq!(
             events[7],
             TestEvent::SuiteFinished {
-                binary: 0,
+                suite: 0,
                 summary: Summary {
                     passed: 1,
                     ignored: 1,
@@ -983,7 +1088,7 @@ mod tests {
         );
         assert!(matches!(
             &events[8],
-            TestEvent::Binary { binary: 1, info } if info.kind == BinaryKind::Doc && info.name == "fx_a"
+            TestEvent::Suite { suite: 1, info } if info.kind == BinaryKind::Doc.word() && info.name == "fx_a"
         ));
         assert_eq!(parser.binaries().len(), 2);
     }
@@ -997,7 +1102,7 @@ mod tests {
         );
         assert!(matches!(
             &events[0],
-            TestEvent::Binary { info, .. } if info.name == "integ" && info.kind == BinaryKind::Unknown
+            TestEvent::Suite { info, .. } if info.name == "integ" && info.kind == BinaryKind::Unknown.word()
         ));
     }
 
@@ -1059,16 +1164,18 @@ mod tests {
             .count();
         assert_eq!(texts, lines.len() - 2);
         let events = meaningful(all);
+        // Two artifacts came before these, which stay the parser's own.
+        let events = [&events[..1], &events[..1], &events[..]].concat();
         assert!(matches!(
             &events[2],
-            TestEvent::Binary { binary: 0, info }
-                if info.package.as_deref() == Some("fx-a") && info.kind == BinaryKind::Lib
-                    && info.manifest_dir.as_deref() == Some(std::path::Path::new("/w/a"))
+            TestEvent::Suite { suite: 0, info }
+                if info.above == ["fx-a"] && info.kind == BinaryKind::Lib.word()
+                    && info.dir.as_deref() == Some(std::path::Path::new("/w/a"))
         ));
         assert_eq!(
             events[3],
             TestEvent::SuiteStarted {
-                binary: 0,
+                suite: 0,
                 test_count: 4
             }
         );
@@ -1117,14 +1224,14 @@ mod tests {
         );
         assert!(events.iter().any(|e| matches!(
             e,
-            TestEvent::SuiteFinished { binary: 0, summary, listed: false }
+            TestEvent::SuiteFinished { suite: 0, summary, listed: false }
                 if summary.failed == 1 && summary.passed == 2
                     && summary.duration == Some(Duration::from_millis(250))
         )));
         assert!(events.iter().any(|e| matches!(
             e,
-            TestEvent::Binary { binary: 1, info }
-                if info.kind == BinaryKind::Doc && info.package.as_deref() == Some("fx-a")
+            TestEvent::Suite { suite: 1, info }
+                if info.kind == BinaryKind::Doc.word() && info.above == ["fx-a"]
         )));
     }
 
@@ -1159,7 +1266,11 @@ mod tests {
         let seen: Vec<(usize, String)> = events
             .iter()
             .filter_map(|e| match e {
-                TestEvent::Finished { binary, name, .. } => Some((*binary, name.clone())),
+                TestEvent::Finished {
+                    suite: binary,
+                    name,
+                    ..
+                } => Some((*binary, name.clone())),
                 _ => None,
             })
             .collect();
@@ -1215,25 +1326,25 @@ mod tests {
         );
         let events = meaningful(events);
         assert!(events.contains(&TestEvent::Bench {
-            binary: 0,
+            suite: 0,
             name: "bytes".into(),
             median: 52.669536781471265,
             deviation: 2.813573142925719,
             mib_per_second: Some(19692.0),
         }));
         assert!(events.contains(&TestEvent::Timeout {
-            binary: 0,
+            suite: 0,
             name: "slow".into()
         }));
         assert!(events.contains(&TestEvent::Bench {
-            binary: 1,
+            suite: 1,
             name: "bytes".into(),
             median: 1052.65,
             deviation: 2.44,
             mib_per_second: Some(19692.0),
         }));
         assert!(events.contains(&TestEvent::Bench {
-            binary: 1,
+            suite: 1,
             name: "sums".into(),
             median: 0.25,
             deviation: 0.0,
@@ -1278,7 +1389,7 @@ mod tests {
         assert_eq!(
             events[1],
             TestEvent::Discovered {
-                binary: 0,
+                suite: 0,
                 name: "tests::ignored_why".into(),
                 ignored: true,
                 message: Some("too slow".into()),
@@ -1371,7 +1482,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 TestEvent::Finished {
-                    binary,
+                    suite: binary,
                     name,
                     outcome,
                     ..
@@ -1390,7 +1501,7 @@ mod tests {
         );
         let announced = events
             .iter()
-            .filter(|e| matches!(e, TestEvent::Binary { .. }))
+            .filter(|e| matches!(e, TestEvent::Suite { .. }))
             .count();
         assert_eq!(announced, 3);
     }
@@ -1402,7 +1513,7 @@ mod tests {
             Stream::Stderr,
             "error: the option `Z` is only accepted on the nightly compiler",
         );
-        assert_eq!(events[0], TestEvent::JsonRefused);
+        assert_eq!(events[0], TestEvent::Unreadable);
         assert!(matches!(events[1], TestEvent::Text { .. }));
     }
 }

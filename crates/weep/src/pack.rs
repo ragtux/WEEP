@@ -1,6 +1,6 @@
 //! What a language's row gives the common tools (`docs/roadmap.md`, M11):
 //! the one place where the names in the language table (`weep_lang`:
-//! `test_runner`, `build_tool`, `manifests`, `adapter`, `run_types`,
+//! `test_runners`, `build_tool`, `manifests`, `adapter`, `run_types`,
 //! `toolchain`) reach the code behind them. A tool asks here with what it
 //! has in hand (a run.json row's `"type"`, a command, a file, the
 //! workspace's root, the languages present) and gets what to use, or
@@ -11,12 +11,13 @@
 //!
 //! | The row's field | Found by | Is |
 //! | --- | --- | --- |
-//! | `test_runner` | `weep_run::testing::runner` | `Runner`: is this command a test run, the plan that starts and reads it |
+//! | `test_runners` | `weep_run::testing::runner` | `Runner` of a run.json type: is this command a test run, the `Plan` that starts and reads it |
 //! | `build_tool` | `weep_cargo::build_tool` | `BuildTool`: the packages, a build's messages, coverage |
 //! | `build_tool`, `manifests` | `weep_crates::help` | `Help`: help in the manifest |
 //! | `build_tool`, `run_types` | `weep_run::cargo::debug_build` | the build before a debug session |
 //! | `adapter` | `weep_dap::find_adapter` | the adapter's command on this machine |
 //! | `toolchain` | `weep_toolchain::kind` | `Kind` |
+//! | `checker` | `weep_lsp::checker::checker` | `Checker`: the status bar's item for what a server runs over the project |
 //!
 //! Rust's are the only implementations (libtest, cargo, lldb-dap), so
 //! what each hands back is still in its own shape; a second language adds
@@ -26,9 +27,17 @@
 //! workspace holds a file of, and [`Present::offers`] whether a tool that
 //! stands on a rung of the ladder (`Tests` on a test runner, the build
 //! tool's tool on a build tool) is offered there.
+//!
+//! M12: the three slots every IDE fills per language (the build tool's
+//! tool, the toolchain's status item, the checker's) are a row's
+//! `build_tool`, `toolchain` and `checker`, each shown only while the
+//! language is present; the build tool's tool reads every manifest below
+//! the root ([`build_tools_among`]), of every build tool present; and the
+//! actions of a tool on a rung leave Goto and the keymap with it
+//! ([`Present::hidden_actions`]).
 
 use crate::workspace::Tool;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use weep_cargo::BuildTool;
 use weep_dap::AdapterCommand;
 use weep_lang::{Language, LANGUAGES};
@@ -38,14 +47,27 @@ use weep_run::Command;
 /// Fleet's run.json type for a program started as it is: no language's.
 pub const COMMAND: &str = "command";
 
-/// The test runner of a language.
-pub fn test_runner(row: &Language) -> Option<&'static Runner> {
-    row.test_runner.and_then(weep_run::testing::runner)
+/// The test runners of a language, in its row's order: one for each
+/// run.json type that has one.
+pub fn test_runners(row: &Language) -> impl Iterator<Item = &'static Runner> {
+    row.test_runners
+        .iter()
+        .filter_map(|(_, name)| weep_run::testing::runner(name))
+}
+
+/// The test runner of the rows of a run.json `"type"`.
+pub fn test_runner_of_run_type(kind: &str) -> Option<&'static Runner> {
+    weep_lang::test_runner_of_run_type(kind).and_then(weep_run::testing::runner)
 }
 
 /// The build tool of a language.
 pub fn build_tool(row: &Language) -> Option<&'static BuildTool> {
     row.build_tool.and_then(weep_cargo::build_tool)
+}
+
+/// The checker of a language: what the status bar's item shows.
+pub fn checker(row: &Language) -> Option<&'static weep_lsp::checker::Checker> {
+    row.checker.and_then(weep_lsp::checker::checker)
 }
 
 /// The first of `rows`' runners that says `command` runs its tests.
@@ -54,7 +76,7 @@ fn runner_claiming(
     command: &Command,
 ) -> Option<&'static Runner> {
     rows.into_iter()
-        .filter_map(test_runner)
+        .flat_map(test_runners)
         .find(|r| (r.is_test)(command))
 }
 
@@ -65,14 +87,31 @@ pub fn test_runner_of(command: &Command) -> Option<&'static Runner> {
 
 /// The runner the Tests tool follows a configuration with: `kind` is the
 /// row's `"type"`, `command` what it resolves to. A type that is a
-/// language's is asked of that language's runner alone; one that is no
-/// language's (`command`) of each runner in the table's order. `None`: the
+/// language's is asked of that type's runner alone (a language may have a
+/// runner for each of several types); one that is no language's
+/// (`command`) of each runner in the table's order. `None`: the
 /// configuration runs in a run tab.
 pub fn test_runner_for(kind: &str, command: &Command) -> Option<&'static Runner> {
     match weep_lang::of_run_type(kind) {
-        Some(row) => runner_claiming([row], command),
+        Some(_) => test_runner_of_run_type(kind).filter(|r| (r.is_test)(command)),
         None => test_runner_of(command),
     }
+}
+
+/// The values `weep.tests.runner` takes, with the words a list shows for
+/// each: every runner's own, in the table's order. The Settings page's
+/// list is checked against it (`workspace/tests.rs`).
+#[cfg(test)]
+pub fn test_runner_variants() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    for runner in LANGUAGES.iter().flat_map(test_runners) {
+        for variant in runner.variants {
+            if !out.contains(variant) {
+                out.push(*variant);
+            }
+        }
+    }
+    out
 }
 
 /// The build tool whose rows a run.json `"type"` is.
@@ -80,24 +119,75 @@ pub fn build_tool_of_run_type(kind: &str) -> Option<&'static BuildTool> {
     weep_lang::of_run_type(kind).and_then(build_tool)
 }
 
-/// The build tool of the workspace at `root`: of the first language with
-/// one of its manifests there. `holds` says whether the root has a file of
-/// that name.
-pub fn build_tool_in(
-    holds: &dyn Fn(&str) -> bool,
-) -> Option<(&'static Language, &'static BuildTool)> {
-    LANGUAGES.iter().find_map(|row| {
-        let tool = build_tool(row)?;
-        row.manifests
-            .iter()
-            .any(|m| holds(m))
-            .then_some((row, tool))
-    })
+/// A build tool with the manifests it reads among a workspace's files.
+#[derive(Clone, Debug)]
+pub struct Manifests<T> {
+    pub tool: T,
+    /// Relative to the workspace's root, in the order they are read
+    /// (`weep_cargo::build::discover`).
+    pub paths: Vec<PathBuf>,
 }
 
-/// [`build_tool_in`] against the disk.
-pub fn build_tool_at(root: &Path) -> Option<(&'static Language, &'static BuildTool)> {
-    build_tool_in(&|name| root.join(name).is_file())
+/// The manifests among `files` (relative paths) of each of `tools`, a
+/// tool being what it is found by and the file names of its manifests.
+/// Tools named twice (two languages with one build tool) are read once,
+/// with the manifests of both; a tool with no manifest there is left out.
+pub fn manifests_among<'a, T: Clone + PartialEq>(
+    files: &[&'a str],
+    tools: impl IntoIterator<Item = (T, &'a [&'a str])>,
+) -> Vec<Manifests<T>> {
+    let mut named: Vec<(T, Vec<&str>)> = Vec::new();
+    for (tool, names) in tools {
+        match named.iter_mut().find(|(t, _)| *t == tool) {
+            Some((_, all)) => all.extend(names.iter().copied()),
+            None => named.push((tool, names.to_vec())),
+        }
+    }
+    named
+        .into_iter()
+        .map(|(tool, names)| Manifests {
+            tool,
+            paths: weep_cargo::build::discover(files.iter().copied(), &names),
+        })
+        .filter(|m| !m.paths.is_empty())
+        .collect()
+}
+
+/// The build tools with a manifest among a workspace's files, at its root
+/// or below it, in the table's order.
+pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<&'static BuildTool>> {
+    let tools = LANGUAGES
+        .iter()
+        .filter_map(|row| Some((ById(build_tool(row)?), row.manifests)));
+    manifests_among(files, tools)
+        .into_iter()
+        .map(|m| Manifests {
+            tool: m.tool.0,
+            paths: m.paths,
+        })
+        .collect()
+}
+
+/// A build tool compared by its name.
+#[derive(Clone, Copy)]
+struct ById(&'static BuildTool);
+
+impl PartialEq for ById {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+/// The names of the files in a workspace's root folder itself, which are
+/// known before the index is built (and whatever it leaves out).
+pub fn root_files(root: &Path) -> Vec<String> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
 }
 
 /// The manifest help for the file at `path`: of the build tool whose
@@ -226,13 +316,28 @@ pub fn toolchain_kinds() -> Vec<&'static weep_toolchain::Kind> {
 pub enum Rung {
     TestRunner,
     BuildTool,
+    /// A build tool that runs tests under coverage.
+    Coverage,
+    /// A checker for the status bar's item.
+    Checker,
 }
+
+/// The starts of the action ids that are a tool's on a rung, for Goto and
+/// the keymap to leave them out of a workspace where no language present
+/// has the rung (rule 4 of admission; the ids keep cargo's name, see
+/// `docs/weep-ids.md`).
+pub const RUNG_ACTIONS: &[(&str, Rung)] = &[
+    ("weep/cargo/", Rung::BuildTool),
+    ("weep/coverage/", Rung::Coverage),
+    ("weep/linter/", Rung::Checker),
+];
 
 /// The rung a tool stands on; `None` for a tool that needs no language
 /// (Fleet's own, the debugger's, Smart Mode's).
 pub fn rung(tool: Tool) -> Option<Rung> {
     match tool {
-        Tool::Tests | Tool::Coverage => Some(Rung::TestRunner),
+        Tool::Tests => Some(Rung::TestRunner),
+        Tool::Coverage => Some(Rung::Coverage),
         Tool::Cargo => Some(Rung::BuildTool),
         _ => None,
     }
@@ -253,13 +358,7 @@ impl Present {
     /// From the index and the files of the root folder itself, which are
     /// known before the index is built (and whatever it leaves out).
     pub fn at(root: &Path, entries: &[String]) -> Present {
-        let top: Vec<String> = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect();
+        let top = root_files(root);
         Present(weep_lang::present(
             top.iter().chain(entries).map(String::as_str),
         ))
@@ -268,8 +367,10 @@ impl Present {
     /// Whether a language present has this rung.
     pub fn has(&self, rung: Rung) -> bool {
         self.0.iter().any(|row| match rung {
-            Rung::TestRunner => test_runner(row).is_some(),
+            Rung::TestRunner => test_runners(row).next().is_some(),
             Rung::BuildTool => build_tool(row).is_some(),
+            Rung::Coverage => build_tool(row).is_some_and(|t| t.coverage.is_some()),
+            Rung::Checker => checker(row).is_some(),
         })
     }
 
@@ -280,20 +381,40 @@ impl Present {
         rung(tool).is_none_or(|rung| self.has(rung))
     }
 
-    /// The build tool a coverage run uses: the one with a manifest at the
-    /// root, else the first of a language present (a project whose
-    /// manifest sits in a folder below).
-    pub fn build_tool(&self, root: &Path) -> Option<&'static BuildTool> {
-        build_tool_at(root)
-            .map(|(_, tool)| tool)
-            .or_else(|| self.0.iter().find_map(|row| build_tool(row)))
+    /// The starts of the action ids Goto leaves out here and the keymap
+    /// does not answer: those of a tool on a rung no language present has.
+    pub fn hidden_actions(&self) -> Vec<&'static str> {
+        RUNG_ACTIONS
+            .iter()
+            .filter(|(_, rung)| !self.has(*rung))
+            .map(|(start, _)| *start)
+            .collect()
+    }
+
+    /// The build tools of the languages present, each once, in the
+    /// table's order.
+    pub fn build_tools(&self) -> Vec<&'static BuildTool> {
+        let mut tools: Vec<&'static BuildTool> = Vec::new();
+        for tool in self.0.iter().filter_map(|row| build_tool(row)) {
+            if !tools.iter().any(|t| t.id == tool.id) {
+                tools.push(tool);
+            }
+        }
+        tools
+    }
+
+    /// The checkers of the languages present, each with its language, in
+    /// the table's order.
+    pub fn checkers(
+        &self,
+    ) -> impl Iterator<Item = (&'static Language, &'static weep_lsp::checker::Checker)> + '_ {
+        self.0.iter().filter_map(|row| Some((*row, checker(row)?)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn command(program: &str, args: &[&str]) -> Command {
         Command {
@@ -343,7 +464,12 @@ mod tests {
 
     #[test]
     fn rusts_row_reaches_todays_tools() {
-        assert_eq!(test_runner(rust()).map(|r| r.id), Some("libtest"));
+        let runners: Vec<&str> = test_runners(rust()).map(|r| r.id).collect();
+        assert_eq!(runners, ["libtest"]);
+        assert_eq!(
+            test_runner_of_run_type("cargo").map(|r| r.id),
+            Some("libtest")
+        );
         assert_eq!(build_tool(rust()).map(|t| t.id), Some("cargo"));
         assert_eq!(adapter_name("cargo"), Some(weep_dap::LLDB_DAP));
         assert!(debug_build("cargo").is_some());
@@ -364,8 +490,12 @@ mod tests {
     #[test]
     fn every_name_in_the_table_is_implemented() {
         for row in LANGUAGES {
-            if let Some(name) = row.test_runner {
-                assert!(test_runner(row).is_some(), "{}: no runner {name}", row.id);
+            for (kind, name) in row.test_runners {
+                assert!(
+                    weep_run::testing::runner(name).is_some(),
+                    "{}: no runner {name} for '{kind}' rows",
+                    row.id
+                );
             }
             if let Some(name) = row.build_tool {
                 assert!(
@@ -374,6 +504,14 @@ mod tests {
                     row.id
                 );
                 assert!(!row.manifests.is_empty(), "{}: no manifest", row.id);
+            }
+            if let Some(name) = row.checker {
+                let checker = checker(row).unwrap_or_else(|| panic!("{}: {name}", row.id));
+                assert!(
+                    row.servers.contains(&checker.server),
+                    "{}: {name}'s server is not the row's",
+                    row.id
+                );
             }
             if let Some(name) = row.toolchain {
                 assert!(weep_toolchain::kind(name).is_some(), "{}: {name}", row.id);
@@ -387,8 +525,11 @@ mod tests {
 
     #[test]
     fn a_row_without_a_rung_yields_nothing_of_it() {
-        assert!(test_runner(web()).is_none());
+        assert!(test_runners(web()).next().is_none());
+        assert!(test_runner_of_run_type("jest").is_none());
+        assert!(test_runner_of_run_type(COMMAND).is_none());
         assert!(build_tool(web()).is_none());
+        assert!(checker(web()).is_none());
         assert!(manifest_help(Path::new("/w/package.json")).is_none());
         assert!(manifest_help(Path::new("/w/Cargo.lock")).is_none());
         // A type no row has is no language's: not debugged, nothing built.
@@ -415,23 +556,83 @@ mod tests {
             Some("libtest")
         );
         assert!(test_runner_for("cargo", &build).is_none());
+        // The setting's values are the runners' own.
+        assert_eq!(
+            test_runner_variants(),
+            [("cargo", "cargo test"), ("nextest", "cargo nextest")]
+        );
         assert!(test_runner_for(COMMAND, &command("npm", &["test"])).is_none());
         assert_eq!(test_runner_of(&test).map(|r| r.id), Some("libtest"));
         assert!(test_runner_of(&build).is_none());
     }
 
     #[test]
-    fn the_build_tool_is_the_one_with_a_manifest_at_the_root() {
-        let at = |names: &'static [&'static str]| {
-            build_tool_in(&|name| names.contains(&name)).map(|(row, tool)| (row.id, tool.id))
+    fn manifests_are_found_at_the_root_and_below_it() {
+        let found = |files: &[&str]| -> Vec<(&str, Vec<String>)> {
+            build_tools_among(files)
+                .into_iter()
+                .map(|m| {
+                    let paths = m.paths.iter().map(|p| p.display().to_string()).collect();
+                    (m.tool.id, paths)
+                })
+                .collect()
         };
-        assert_eq!(at(&["Cargo.toml", "README.md"]), Some(("rust", "cargo")));
-        assert_eq!(at(&["package.json", "Cargo.lock"]), None);
-        assert_eq!(at(&[]), None);
+        assert_eq!(
+            found(&["Cargo.toml", "README.md"]),
+            [("cargo", vec!["Cargo.toml".to_string()])]
+        );
+        // A package in a folder below, beside a manifest no row reads.
+        assert_eq!(
+            found(&[
+                "package.json",
+                "Cargo.lock",
+                "app/src/main.rs",
+                "app/Cargo.toml"
+            ]),
+            [("cargo", vec!["app/Cargo.toml".to_string()])]
+        );
+        assert!(found(&["package.json", "Cargo.lock"]).is_empty());
+        assert!(found(&[]).is_empty());
         let dir = Scratch::new("root");
-        assert!(build_tool_at(dir.path()).is_none());
+        assert!(root_files(dir.path()).is_empty());
         std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
-        assert_eq!(build_tool_at(dir.path()).map(|(_, t)| t.id), Some("cargo"));
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        assert_eq!(root_files(dir.path()), ["Cargo.toml"]);
+    }
+
+    /// The second user: a repository with two build tools shows both, each
+    /// with its own manifests, and two languages naming one tool read it
+    /// once.
+    #[test]
+    fn several_build_tools_are_read_side_by_side() {
+        let files = [
+            "web/package.json",
+            "Cargo.toml",
+            "package.json",
+            "crates/a/Cargo.toml",
+            "web/src/app.ts",
+        ];
+        let cargo: &[&str] = &["Cargo.toml"];
+        let npm: &[&str] = &["package.json"];
+        let found = manifests_among(&files, [("cargo", cargo), ("npm", npm), ("npm", npm)]);
+        let found: Vec<(&str, Vec<&str>)> = found
+            .iter()
+            .map(|m| {
+                (
+                    m.tool,
+                    m.paths.iter().map(|p| p.to_str().unwrap()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("cargo", vec!["Cargo.toml", "crates/a/Cargo.toml"]),
+                ("npm", vec!["package.json", "web/package.json"]),
+            ]
+        );
+        let go: &[&str] = &["go.mod"];
+        assert_eq!(manifests_among(&files, [("go", go)]).len(), 0);
     }
 
     #[test]
@@ -465,30 +666,66 @@ mod tests {
                 assert_eq!(here.offers(tool), !gated.contains(&tool), "{tool:?}");
             }
             assert!(!here.has(Rung::TestRunner) && !here.has(Rung::BuildTool));
+            assert!(!here.has(Rung::Coverage));
+            assert_eq!(
+                here.hidden_actions(),
+                ["weep/cargo/", "weep/coverage/", "weep/linter/"]
+            );
+            assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
         // A Rust file, or its manifest alone: all of today's.
         for here in [present(&["src/main.rs"]), present(&["Cargo.toml"])] {
             for tool in Tool::ALL {
                 assert!(here.offers(tool), "{tool:?}");
             }
+            assert!(here.hidden_actions().is_empty());
+            let tools: Vec<&str> = here.build_tools().iter().map(|t| t.id).collect();
+            assert_eq!(tools, ["cargo"]);
+            let checkers: Vec<(&str, &str)> =
+                here.checkers().map(|(row, c)| (row.id, c.id)).collect();
+            assert_eq!(checkers, [("rust", "flycheck")]);
         }
     }
 
+    /// Every id of a tool on a rung is under one of the starts, and Goto
+    /// lists none of them where the rung is missing.
     #[test]
-    fn coverage_runs_with_the_build_tool_at_the_root_or_of_a_language_present() {
+    fn a_rungs_actions_leave_goto_with_it() {
+        use crate::keymap::ACTION_IDS;
+        let own = |id: &&str| RUNG_ACTIONS.iter().any(|(start, _)| id.starts_with(start));
+        let all: Vec<&str> = ACTION_IDS.iter().copied().filter(own).collect();
+        assert_eq!(
+            all,
+            [
+                "weep/linter/run",
+                "weep/linter/cancel",
+                "weep/linter/use-check",
+                "weep/linter/use-clippy",
+                "weep/cargo/jump-to-tool",
+                "weep/cargo/refresh",
+                "weep/coverage/jump-to-tool",
+                "weep/coverage/run",
+                "weep/coverage/clear"
+            ]
+        );
+        let listed = |here: &Present| -> usize {
+            let hidden = here.hidden_actions();
+            all.iter()
+                .filter(|id| !hidden.iter().any(|start| id.starts_with(start)))
+                .count()
+        };
+        assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 0);
+        assert_eq!(listed(&present(&["src/lib.rs"])), 9);
+    }
+
+    #[test]
+    fn the_roots_own_files_count_before_the_index_has_them() {
         let dir = Scratch::new("coverage");
         let root = dir.path();
-        assert!(present(&["notes.md"]).build_tool(root).is_none());
-        // Its manifest in a folder below.
-        let nested = present(&["app/Cargo.toml", "app/src/main.rs"]);
-        assert_eq!(nested.build_tool(root).map(|t| t.id), Some("cargo"));
+        assert!(!Present::at(root, &[]).offers(Tool::Cargo));
         std::fs::write(root.join("Cargo.toml"), "").unwrap();
-        assert_eq!(
-            Present::default().build_tool(root).map(|t| t.id),
-            Some("cargo")
-        );
-        // The root's own files count before the index has them.
         assert!(Present::at(root, &[]).offers(Tool::Cargo));
+        assert!(Present::at(root, &[]).offers(Tool::Coverage));
         assert!(!Present::of(&[]).offers(Tool::Cargo));
     }
 }

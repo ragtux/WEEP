@@ -1,76 +1,97 @@
-//! The cargo lane's side of the workspace (M9, `docs/rust-tools.md`): the
-//! Cargo tool (`cargo_tool.rs`: packages, targets, the feature check boxes
-//! that write `rust-analyzer.cargo.features`), coverage runs (the table in
-//! `coverage.rs`, the lines into `annotations::CoverageStore` for the
-//! editor's gutter) and "apply fix" on a compiler suggestion in a run
+//! The build tools' side of the workspace (M9 as the cargo lane, M12 for
+//! any build tool; `docs/rust-tools.md`): the build tool's tool
+//! (`cargo_tool.rs`: with cargo, packages, targets, the feature check
+//! boxes that write `rust-analyzer.cargo.features`), coverage runs (the
+//! table in `coverage.rs`, the lines into `annotations::CoverageStore` for
+//! the editor's gutter) and "apply fix" on a compiler suggestion in a run
 //! tool's output (`run_tool.rs`), through `weep-cargo`.
 //!
-//! - **The workspace's packages**: `cargo metadata --no-deps` (it reads the
-//!   manifests, builds nothing, writes no lockfile) on the background
-//!   executor when the workspace opens with a `Cargo.toml` at its root, on
-//!   `weep/cargo/refresh`, and when an open `Cargo.toml` is saved. A target's
-//!   row runs through the same in-memory `RunConfig` path as a source file's
-//!   run icons (`run_generated`, `debug_generated`), so the tests lane's
+//! - **The projects**: every manifest of a build tool the language table
+//!   names, at the workspace's root or below it (the root folder's own
+//!   files and the file index, so what git ignores is not looked at), is
+//!   read by its build tool on the background executor
+//!   (`weep_cargo::build::load_all`: the shallowest first, a manifest a
+//!   project already read covers is skipped, a workspace's members; no more
+//!   than [`PROJECT_LIMIT`] a build tool). With cargo that is `cargo
+//!   metadata --no-deps` (it reads the manifests, builds nothing, writes
+//!   no lockfile). They are read when the workspace opens, when the index
+//!   finds other manifests than were read, on `weep/cargo/refresh`, and
+//!   when an open manifest is saved. A node's action runs through the same
+//!   in-memory `RunConfig` path as a source file's run icons
+//!   (`run_generated`, `debug_generated`), so the tests lane's
 //!   `run_as_tests` sees it too.
-//! - **Feature choices** are the workspace's: a change writes Fleet's
-//!   `rust-analyzer.cargo.features` and `rust-analyzer.cargo.noDefaultFeatures`
-//!   into the workspace's `.fleet/settings.json` (M10; a key that comes back
-//!   to what the user's settings say is taken out of it again) and calls
-//!   `rust_analyzer_config_changed`, the lsp lane's, so the workspace's
-//!   running server reads them (its configuration comes from
-//!   `settings::for_root`). The user's own values of the two keys are the
-//!   fallback. `layout.json` (`cargoFeatures`) keeps the per-package detail
-//!   the two keys cannot say (one package without its defaults, where
-//!   rust-analyzer's `noDefaultFeatures` is for all); it is used only while
-//!   it agrees with the workspace's keys, which win otherwise.
+//! - **Choices** (cargo's features) are the workspace's: a change writes
+//!   the settings keys the project names (`Project::settings`; cargo:
+//!   Fleet's `rust-analyzer.cargo.features` and
+//!   `rust-analyzer.cargo.noDefaultFeatures`) into the workspace's
+//!   `.fleet/settings.json` (M10; a key that comes back to what the user's
+//!   settings say is taken out of it again) and calls
+//!   `server_config_changed`, the lsp lane's, so the workspace's running
+//!   server reads them. The user's own values of the keys are the
+//!   fallback. `layout.json` (`cargoFeatures`) keeps the detail the keys
+//!   cannot say (one package without its defaults, where rust-analyzer's
+//!   `noDefaultFeatures` is for all); it is used only while it agrees with
+//!   the workspace's keys, which win otherwise. Of several projects of one
+//!   build tool the first is the one the keys and `layout.json` speak for;
+//!   the others' choices last as long as the window and reach their own
+//!   runs alone.
 //! - **Coverage**: `weep/coverage/run` covers the test configuration at
 //!   the caret's run icon, else the last run when it tested, else
-//!   `cargo test --workspace`; the route `weep_cargo::coverage::detect`
-//!   finds (cargo llvm-cov, else rustc's own instrumentation with
-//!   llvm-profdata and llvm-cov) runs on the background executor; the
-//!   report goes into the `CoverageStore`, and the run's state into the
-//!   Coverage tool.
+//!   everything, with the build tool of the project the active file is in
+//!   (else the first that measures coverage); the run is the build tool's
+//!   (`weep_cargo::build::Coverer`; cargo: cargo llvm-cov, else rustc's
+//!   own instrumentation with llvm-profdata and llvm-cov) on the
+//!   background executor; its per-line hits go into the `CoverageStore`,
+//!   and the run's state into the Coverage tool.
 //! - **Apply fix**: a run tab answers its `RunViewEvent::ApplyFix` here
 //!   (`apply_compiler_fix`): every part is placed before anything is
 //!   written; an open document takes its part through its editor as one
 //!   undo step, a closed file is rewritten on disk; a fix whose file
 //!   changed since the build is refused, with a notification.
+//! - **Quiet until needed** (rule 4): the two tools' actions answer, in
+//!   Goto and from the keymap, only where a language present has the rung
+//!   (`pack::Present::hidden_actions`).
 //!
-//! Nothing here starts cargo for a build unasked (decision 5).
+//! Nothing here starts a build unasked (decision 5).
 //!
-//! M11: which build tool the workspace has is the language table's to say
-//! (`pack.rs`): the language with one of its manifests at the root names
-//! it, and its packages are read, its manifests' saves watched and its
-//! coverage run through what `weep_cargo::build_tool` gives for that name.
-//! What comes back is cargo's own shape (`weep_cargo::metadata::Workspace`,
-//! the features), which this file and `cargo_tool.rs` draw as before.
+//! Which build tools the workspace has is the language table's to say
+//! (`pack.rs`). What each reads is a `weep_cargo::build::Project`, the
+//! same shape for all, which `cargo_tool.rs` draws.
 
 use super::*;
 use crate::annotations::{CoverageStore, Covered, FileCoverage, LineCoverage};
-use crate::cargo_tool::{CargoModel, CargoStatus, CargoToolEvent, Preset};
+use crate::cargo_tool::{BuildEvent, BuildModel, BuildStatus, Shown};
 use crate::coverage::CoverageStatus;
 use crate::document::DocumentEvent;
+use crate::pack::Rung;
 use crate::run_icons::Generated;
 use crate::run_tool::FixRequest;
 use gpui::Subscription;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
-use weep_cargo::coverage::{self as cov, LineStatus};
-use weep_cargo::features::{FeatureState, RustAnalyzerFeatures};
+use weep_cargo::build::{self, Choices, Coverer, FileHits, Loaded, Setting};
 use weep_cargo::messages::{self as cargo_messages, Fix};
-use weep_cargo::metadata::{self, TargetKind, TargetRun};
+use weep_cargo::BuildTool;
 use weep_run::RunConfig;
 
-/// The workspace's side of the Cargo tool and of coverage.
+/// How many projects of one build tool are read (an estimate: a
+/// repository of fixtures may hold hundreds of manifests no workspace
+/// joins, and each is a process).
+pub(super) const PROJECT_LIMIT: usize = 8;
+
+/// The workspace's side of the build tool's tool and of coverage.
 #[derive(Default)]
 pub(super) struct CargoState {
-    model: CargoModel,
-    /// Feature choices were set for this workspace (from layout.json or
-    /// the settings) once its packages were first read.
-    features_known: bool,
+    model: BuildModel,
+    /// The build tool of each project of the model, in its order.
+    tools: Vec<&'static BuildTool>,
+    /// The manifests last read (relative to the root, per build tool).
+    read: Vec<(&'static str, Vec<PathBuf>)>,
+    /// What the last read said beside its projects (what it left unread).
+    read_notes: Vec<String>,
     /// The read in flight; a later one wins.
     loading: u64,
-    /// The `Cargo.toml` documents whose saves are watched.
+    /// The manifests' documents whose saves are watched.
     manifests: HashSet<gpui::EntityId>,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
@@ -90,86 +111,55 @@ pub(super) fn actions(d: Div, cx: &Context<Workspace>) -> Div {
 /// build tool that runs tests under coverage (WEEP's own words, estimate).
 const NO_BUILD_TOOL: &str = "Nothing in this workspace runs tests under coverage.";
 
-const FEATURES_KEY: &str = "rust-analyzer.cargo.features";
-const NO_DEFAULT_KEY: &str = "rust-analyzer.cargo.noDefaultFeatures";
-
-/// The two keys' values in one settings layer, `None` where it sets none.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct FeatureKeys {
-    pub features: Option<serde_json::Value>,
-    pub no_default: Option<serde_json::Value>,
-}
-
-/// What to write into the workspace's settings file so that rust-analyzer
-/// reads `ra`, given the user's layer (`user`, the fallback) and the
-/// workspace file's own (`workspace`): a value that differs from what the
-/// user's layer gives is set (`Some`), a key the workspace file sets though
-/// the user's layer already gives the value is taken out (`None`). An
-/// absent key reads as rust-analyzer's default: `[]` and `false`.
+/// What to write into the workspace's settings file so that whoever reads
+/// the keys reads `wanted`, given the user's layer (`user`, the fallback)
+/// and the workspace file's own (`workspace`): a value that differs from
+/// what the user's layer gives is set (`Some`), a key the workspace file
+/// sets though the user's layer already gives the value is taken out
+/// (`None`). An absent key reads as the setting's default.
 pub(super) fn workspace_writes(
-    user: &FeatureKeys,
-    workspace: &FeatureKeys,
-    ra: &RustAnalyzerFeatures,
+    user: &dyn Fn(&str) -> Option<serde_json::Value>,
+    workspace: &dyn Fn(&str) -> Option<serde_json::Value>,
+    wanted: &[Setting],
 ) -> Vec<(&'static str, Option<serde_json::Value>)> {
     let mut writes = Vec::new();
-    let pairs = [
-        (
-            FEATURES_KEY,
-            &user.features,
-            &workspace.features,
-            ra.features_json(),
-            serde_json::json!([]),
-        ),
-        (
-            NO_DEFAULT_KEY,
-            &user.no_default,
-            &workspace.no_default,
-            serde_json::Value::Bool(ra.no_default_features),
-            serde_json::Value::Bool(false),
-        ),
-    ];
-    for (key, user, own, wanted, default) in pairs {
-        let inherited = user.clone().unwrap_or(default);
-        if wanted == inherited {
+    for setting in wanted {
+        let inherited = user(setting.key).unwrap_or_else(|| setting.default.clone());
+        let own = workspace(setting.key);
+        if setting.value == inherited {
             if own.is_some() {
-                writes.push((key, None));
+                writes.push((setting.key, None));
             }
-        } else if own.as_ref() != Some(&wanted) {
-            writes.push((key, Some(wanted)));
+        } else if own.as_ref() != Some(&setting.value) {
+            writes.push((setting.key, Some(setting.value.clone())));
         }
     }
     writes
 }
 
-/// A target's run as the in-memory configuration the run icons use
-/// (`type: cargo`), read through serde so fields `weep-run` adds keep
-/// their defaults.
-pub(super) fn run_config(run: &TargetRun) -> RunConfig {
-    serde_json::from_value(run.row()).expect("a target's run configuration")
+/// A node's launch as the in-memory configuration the run icons use, read
+/// through serde so fields `weep-run` adds keep their defaults.
+pub(super) fn run_config(row: &serde_json::Value) -> Option<RunConfig> {
+    serde_json::from_value(row.clone()).ok()
 }
 
-/// A coverage report as the store keeps it: absolute paths, 0-based
-/// lines, a line with an untaken branch partial.
-pub(super) fn store_files(report: &cov::Report) -> BTreeMap<PathBuf, FileCoverage> {
-    report
-        .files
+/// A coverage run's files as the store keeps them: a line that never ran
+/// missed, one with an untaken branch partial.
+pub(super) fn store_files(files: &[FileHits]) -> BTreeMap<PathBuf, FileCoverage> {
+    files
         .iter()
         .map(|f| {
             let lines = f
                 .lines
                 .iter()
-                .filter_map(|(line, hits)| {
-                    let row = (*line as usize).checked_sub(1)?;
-                    let covered = match f.row_status(row)? {
-                        LineStatus::Covered => Covered::Full,
-                        LineStatus::Partial => Covered::Partial,
-                        LineStatus::NotCovered => Covered::Missed,
-                    };
-                    Some(LineCoverage {
-                        line: row,
-                        covered,
-                        hits: *hits,
-                    })
+                .map(|l| LineCoverage {
+                    line: l.line,
+                    covered: match (l.hits, l.partial) {
+                        (0, _) => Covered::Missed,
+                        (_, true) => Covered::Partial,
+                        (_, false) => Covered::Full,
+                    },
+                    hits: l.hits,
                 })
                 .collect();
             (f.path.clone(), FileCoverage::new(lines))
@@ -177,24 +167,65 @@ pub(super) fn store_files(report: &cov::Report) -> BTreeMap<PathBuf, FileCoverag
         .collect()
 }
 
-/// What a coverage run by `tool` passes on from the first of `candidates`
-/// that is a test configuration of the tool's (a row of its language's
-/// type; cargo: what follows `cargo test`), else what covers the whole
-/// workspace. With what the run is called.
+/// What a coverage run by the build tool `tool` passes on from the first
+/// of `candidates` that is a test configuration of the tool's (a row of
+/// its language's type that its coverer says runs tests), else what covers
+/// everything. With what the run is called.
 pub(super) fn coverage_args(
-    tool: &weep_cargo::BuildTool,
+    tool: &str,
+    coverer: &Coverer,
     candidates: &[RunConfig],
 ) -> (String, Vec<String>) {
     for c in candidates {
-        let its = crate::pack::build_tool_of_run_type(&c.kind).is_some_and(|t| t.id == tool.id);
-        if its {
-            if let Some(args) = (tool.coverage_args)(&c.cargo_args) {
-                return (format!("'{}'", c.name), args);
-            }
+        let its = crate::pack::build_tool_of_run_type(&c.kind).is_some_and(|t| t.id == tool);
+        if !its {
+            continue;
+        }
+        let row = serde_json::to_value(c).unwrap_or_default();
+        if let Some(args) = (coverer.args)(&row) {
+            return (format!("'{}'", c.name), args);
         }
     }
-    let (what, args) = tool.coverage_all;
+    let (what, args) = coverer.all;
     (what.into(), args.iter().map(|a| a.to_string()).collect())
+}
+
+/// A project's label where several are shown: its folder in the workspace,
+/// `.` for the workspace's own.
+pub(super) fn project_title(workspace: &Path, project: &Path) -> String {
+    match project.strip_prefix(workspace) {
+        Ok(rel) if rel.as_os_str().is_empty() => ".".into(),
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => project.display().to_string(),
+    }
+}
+
+/// What one build tool read: each manifest with its project or the error,
+/// and how many manifests the limit left unread.
+pub(super) struct Read {
+    tool: &'static BuildTool,
+    projects: Vec<(PathBuf, Loaded)>,
+    unread: usize,
+}
+
+/// Where the tool stands after a read, and what to say of it: the first
+/// error (with paths in the workspace read short) while nothing else is
+/// said, and the manifests the limit left out.
+pub(super) fn read_status(
+    workspace: &Path,
+    errors: &[String],
+    unread: usize,
+) -> (Option<String>, Vec<String>) {
+    let root = format!("{}/", workspace.display());
+    let error = errors.first().map(|e| e.replace(&root, ""));
+    let mut notes = Vec::new();
+    if unread > 0 {
+        let s = if unread == 1 { "" } else { "s" };
+        notes.push(format!(
+            "{unread} more manifest{s} not read (the first {PROJECT_LIMIT} of a build tool are)"
+        ));
+    }
+    (error, notes)
 }
 
 /// An error's text for a view that keeps `&'static str` (the empty tool's
@@ -206,18 +237,17 @@ fn leak(text: String) -> &'static str {
 impl Workspace {
     pub(super) fn init_cargo(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let tool = self.rust_tools.cargo.clone();
-        let sub = cx.subscribe(&tool, |this, _, event: &CargoToolEvent, cx| {
-            this.on_cargo_tool_event(event.clone(), cx)
+        let sub = cx.subscribe(&tool, |this, _, event: &BuildEvent, cx| {
+            this.on_build_event(event.clone(), cx)
         });
         self.cargo.subscriptions.push(sub);
-        // The saves of `Cargo.toml` documents, as they are opened.
+        // The saves of the manifests' documents, as they are opened.
         let sub = cx.observe_self(|this, cx| this.watch_manifests(cx));
         self.cargo.subscriptions.push(sub);
-        self.load_cargo_metadata(cx);
+        self.load_build_projects(cx);
     }
 
-    /// Subscribes to the saves of each open manifest (`Cargo.toml`) not
-    /// watched yet.
+    /// Subscribes to the saves of each open manifest not watched yet.
     fn watch_manifests(&mut self, cx: &mut Context<Self>) {
         let new: Vec<Entity<Document>> = self
             .documents
@@ -236,114 +266,202 @@ impl Workspace {
             self.cargo.manifests.insert(doc.entity_id());
             let sub = cx.subscribe(&doc, |this, _, event: &DocumentEvent, cx| {
                 if matches!(event, DocumentEvent::Saved) {
-                    this.load_cargo_metadata(cx);
+                    this.load_build_projects(cx);
                 }
             });
             self.cargo.subscriptions.push(sub);
         }
     }
 
-    /// Reads the workspace's packages again (a workspace without a build
-    /// tool's manifest at its root, a `Cargo.toml`, has none).
-    fn load_cargo_metadata(&mut self, cx: &mut Context<Self>) {
-        let Some((_, tool)) = crate::pack::build_tool_at(&self.root) else {
-            self.cargo.model.status = CargoStatus::NoManifest;
-            self.cargo.model.workspace = None;
-            self.push_cargo_model(cx);
-            return;
-        };
+    /// The manifests of the build tools in the workspace: among the root
+    /// folder's own files and the file index.
+    fn build_manifests(&self) -> Vec<crate::pack::Manifests<&'static BuildTool>> {
+        let top = crate::pack::root_files(&self.root);
+        let files: Vec<&str> = top
+            .iter()
+            .chain(self.file_index.entries())
+            .map(String::as_str)
+            .collect();
+        crate::pack::build_tools_among(&files)
+    }
+
+    /// The file index was rebuilt: the projects are read again when it
+    /// holds other manifests than were read (a package in a folder below
+    /// the root is known only now).
+    pub(super) fn build_tools_indexed(&mut self, cx: &mut Context<Self>) {
+        let found: Vec<(&'static str, Vec<PathBuf>)> = self
+            .build_manifests()
+            .into_iter()
+            .map(|m| (m.tool.id, m.paths))
+            .collect();
+        if found != self.cargo.read {
+            self.load_build_projects(cx);
+        }
+    }
+
+    /// Reads the workspace's projects again (a workspace without a build
+    /// tool's manifest has none).
+    fn load_build_projects(&mut self, cx: &mut Context<Self>) {
+        let found = self.build_manifests();
+        self.cargo.read = found.iter().map(|m| (m.tool.id, m.paths.clone())).collect();
         self.cargo.loading += 1;
+        if found.is_empty() {
+            self.cargo.model.status = BuildStatus::NoManifest;
+            self.cargo.model.projects.clear();
+            self.cargo.tools.clear();
+            self.cargo.read_notes.clear();
+            self.push_build_model(cx);
+            return;
+        }
         let number = self.cargo.loading;
-        self.cargo.model.status = CargoStatus::Loading;
-        self.push_cargo_model(cx);
+        self.cargo.model.status = BuildStatus::Loading;
+        self.push_build_model(cx);
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { (tool.load)(&root) }).await;
+            let read = cx
+                .background_spawn(async move {
+                    found
+                        .into_iter()
+                        .map(|m| {
+                            let manifests: Vec<PathBuf> =
+                                m.paths.iter().map(|p| root.join(p)).collect();
+                            let (projects, unread) =
+                                build::load_all(&manifests, PROJECT_LIMIT, &|dir| {
+                                    (m.tool.load)(dir)
+                                });
+                            Read {
+                                tool: m.tool,
+                                projects,
+                                unread,
+                            }
+                        })
+                        .collect::<Vec<Read>>()
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.cargo.loading == number {
-                    this.cargo_metadata_loaded(result, cx);
+                    this.build_projects_loaded(read, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn cargo_metadata_loaded(
-        &mut self,
-        result: Result<metadata::Workspace, String>,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            Ok(ws) => {
-                self.cargo.model.status = CargoStatus::Ready;
-                if !self.cargo.features_known {
-                    self.cargo.features_known = true;
-                    // The workspace's keys (its file's over the user's) say
-                    // the choice; layout.json's copy adds the per-package
-                    // detail while it agrees with them.
-                    let s = settings::for_root(cx, &self.root);
-                    let features = s
-                        .get(FEATURES_KEY)
-                        .cloned()
-                        .unwrap_or(serde_json::json!([]));
-                    let no_default = s.bool(NO_DEFAULT_KEY).unwrap_or(false);
-                    let said = FeatureState::from_rust_analyzer(&ws, &features, no_default);
-                    let says = said.to_rust_analyzer(&ws);
-                    self.cargo.model.features = Layout::load_cargo_features(&self.root)
-                        .map(|saved| FeatureState::from_json(&saved))
-                        .filter(|saved| {
-                            let ra = saved.to_rust_analyzer(&ws);
-                            ra.features_json() == says.features_json()
-                                && ra.no_default_features == says.no_default_features
-                        })
-                        .unwrap_or(said);
-                    self.cargo.model.features.retain_known(&ws);
-                    self.cargo.model.workspace = Some(Arc::new(ws));
-                } else {
-                    self.cargo.model.features.retain_known(&ws);
-                    self.cargo.model.workspace = Some(Arc::new(ws));
-                }
-            }
-            Err(e) => {
-                // Paths in the workspace read short.
-                let root = format!("{}/", self.root.display());
-                self.cargo.model.status = CargoStatus::Failed(leak(e.replace(&root, "")));
+    fn build_projects_loaded(&mut self, read: Vec<Read>, cx: &mut Context<Self>) {
+        let before: Vec<(Shown, &'static BuildTool)> =
+            std::mem::take(&mut self.cargo.model.projects)
+                .into_iter()
+                .zip(std::mem::take(&mut self.cargo.tools))
+                .collect();
+        let mut errors = Vec::new();
+        let mut unread = 0;
+        for one in read {
+            unread += one.unread;
+            let mut first = true;
+            for (manifest, loaded) in one.projects {
+                let project = match loaded {
+                    Ok(project) => project,
+                    Err(e) => {
+                        errors.push(e);
+                        // What was read before stays while its manifest
+                        // does not read.
+                        let dir = manifest.parent().unwrap_or(Path::new(""));
+                        if let Some((old, tool)) = before
+                            .iter()
+                            .find(|(old, tool)| tool.id == one.tool.id && old.project.root() == dir)
+                        {
+                            self.cargo.model.projects.push(old.clone());
+                            self.cargo.tools.push(tool);
+                            first = false;
+                        }
+                        continue;
+                    }
+                };
+                let known = before
+                    .iter()
+                    .find(|(old, tool)| {
+                        tool.id == one.tool.id && old.project.root() == project.root()
+                    })
+                    .map(|(old, _)| old.choices.clone());
+                let choices = match known {
+                    Some(mut choices) => {
+                        project.retain(&mut choices);
+                        choices
+                    }
+                    None => {
+                        // The workspace's keys (its file's over the
+                        // user's) say the choice; layout.json's copy adds
+                        // the detail while it agrees with them, for the
+                        // build tool's first project.
+                        let s = settings::for_root(cx, &self.root);
+                        let saved = first
+                            .then(|| Layout::load_cargo_features(&self.root))
+                            .flatten();
+                        project.choices(&|key| s.get(key).cloned(), saved.as_ref())
+                    }
+                };
+                first = false;
+                self.cargo.model.projects.push(Shown {
+                    words: one.tool.words,
+                    title: project_title(&self.root, project.root()),
+                    project,
+                    choices,
+                });
+                self.cargo.tools.push(one.tool);
             }
         }
-        self.push_cargo_model(cx);
+        let (error, notes) = read_status(&self.root, &errors, unread);
+        self.cargo.model.status = match error {
+            Some(e) => BuildStatus::Failed(leak(e)),
+            None => BuildStatus::Ready,
+        };
+        self.cargo.read_notes = notes;
+        self.push_build_model(cx);
     }
 
-    /// Hands the tool the model, with the caveats of the features'
-    /// rust-analyzer form.
-    fn push_cargo_model(&mut self, cx: &mut Context<Self>) {
-        self.cargo.model.caveats = match &self.cargo.model.workspace {
-            Some(ws) => self.cargo.model.features.to_rust_analyzer(ws).caveats,
-            None => Vec::new(),
-        };
+    /// Hands the tool the model, with what the projects say under the tree
+    /// (cargo: the caveats of the features' rust-analyzer form).
+    fn push_build_model(&mut self, cx: &mut Context<Self>) {
+        self.cargo.model.words = self.present.build_tools().first().map(|t| t.words);
+        let mut notes: Vec<String> = self
+            .cargo
+            .model
+            .projects
+            .iter()
+            .flat_map(|p| p.project.notes(&p.choices))
+            .collect();
+        notes.extend(self.cargo.read_notes.iter().cloned());
+        self.cargo.model.notes = notes;
         let model = self.cargo.model.clone();
         self.rust_tools
             .cargo
             .update(cx, |tool, cx| tool.set_model(model, cx));
     }
 
-    /// Writes the keys rust-analyzer reads for the choices into the
-    /// workspace's settings file, when they differ, and tells the server.
-    fn write_rust_analyzer_features(&mut self, cx: &mut Context<Self>) {
-        let Some(ws) = self.cargo.model.workspace.clone() else {
+    /// Whether the project at `ix` is the one the settings keys and
+    /// `layout.json` speak for: the first of its build tool.
+    fn speaks_for_settings(&self, ix: usize) -> bool {
+        let tools = &self.cargo.tools;
+        tools
+            .get(ix)
+            .is_some_and(|tool| tools.iter().position(|t| t.id == tool.id) == Some(ix))
+    }
+
+    /// Writes the settings keys the project's choices are read from by
+    /// others (cargo: rust-analyzer's) into the workspace's settings file,
+    /// when they differ, and tells the servers.
+    fn write_choice_settings(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(shown) = self.cargo.model.projects.get(ix) else {
             return;
         };
-        let ra = self.cargo.model.features.to_rust_analyzer(&ws);
+        let wanted = shown.project.settings(&shown.choices);
         let writes = {
             let user = Self::settings(cx);
-            let user = FeatureKeys {
-                features: user.get(FEATURES_KEY).cloned(),
-                no_default: user.get(NO_DEFAULT_KEY).cloned(),
-            };
-            let own = FeatureKeys {
-                features: settings::workspace_value(cx, &self.root, FEATURES_KEY).cloned(),
-                no_default: settings::workspace_value(cx, &self.root, NO_DEFAULT_KEY).cloned(),
-            };
-            workspace_writes(&user, &own, &ra)
+            workspace_writes(
+                &|key| user.get(key).cloned(),
+                &|key| settings::workspace_value(cx, &self.root, key).cloned(),
+                &wanted,
+            )
         };
         if writes.is_empty() {
             return;
@@ -352,86 +470,84 @@ impl Workspace {
             settings::set_workspace_value(&self.root, key, value, cx);
         }
         // The lsp lane's: the running server reads its keys again.
-        self.rust_analyzer_config_changed(cx);
+        self.server_config_changed(cx);
     }
 
-    /// New choices: written for rust-analyzer into the workspace's
-    /// settings, their per-package detail kept in layout.json, shown.
-    fn set_feature_state(&mut self, state: FeatureState, cx: &mut Context<Self>) {
-        self.cargo.model.features = state;
-        Layout::save_cargo_features(&self.root, self.cargo.model.features.to_json());
-        self.write_rust_analyzer_features(cx);
-        self.push_cargo_model(cx);
+    /// New choices: written into the workspace's settings for whoever
+    /// reads them, their detail kept in layout.json, shown.
+    fn set_choices(&mut self, ix: usize, choices: Choices, cx: &mut Context<Self>) {
+        let Some(shown) = self.cargo.model.projects.get_mut(ix) else {
+            return;
+        };
+        shown.choices = choices.clone();
+        if self.speaks_for_settings(ix) {
+            Layout::save_cargo_features(&self.root, choices);
+            self.write_choice_settings(ix, cx);
+        }
+        self.push_build_model(cx);
     }
 
-    fn on_cargo_tool_event(&mut self, event: CargoToolEvent, cx: &mut Context<Self>) {
-        let ws = self.cargo.model.workspace.clone();
+    fn on_build_event(&mut self, event: BuildEvent, cx: &mut Context<Self>) {
         match event {
-            CargoToolEvent::Refresh => self.load_cargo_metadata(cx),
-            CargoToolEvent::Toggle { package, feature } => {
-                let Some(ws) = ws else { return };
-                let mut state = self.cargo.model.features.clone();
-                match state.toggle(&ws, &package, &feature) {
-                    Ok(()) => self.set_feature_state(state, cx),
-                    Err(e) => self.notify_error("Feature not changed", e, cx),
+            BuildEvent::Refresh => self.load_build_projects(cx),
+            BuildEvent::Toggle { project, node } => {
+                let Some(shown) = self.cargo.model.projects.get(project) else {
+                    return;
+                };
+                let mut choices = shown.choices.clone();
+                match shown.project.toggle(&mut choices, &node) {
+                    Ok(()) => self.set_choices(project, choices, cx),
+                    Err(e) => {
+                        let title = shown.words.refused;
+                        self.notify_error(title, e, cx)
+                    }
                 }
             }
-            CargoToolEvent::Preset(preset) => {
-                let Some(ws) = ws else { return };
-                let mut state = self.cargo.model.features.clone();
-                match preset {
-                    Preset::AllFeatures => state.all_features(&ws),
-                    Preset::NoDefaultFeatures => state.no_default_features(&ws),
-                    Preset::Reset => state.reset(),
-                }
-                self.set_feature_state(state, cx);
+            BuildEvent::Preset { project, id } => {
+                let Some(shown) = self.cargo.model.projects.get(project) else {
+                    return;
+                };
+                let mut choices = shown.choices.clone();
+                shown.project.preset(&mut choices, id);
+                self.set_choices(project, choices, cx);
             }
-            CargoToolEvent::Run {
-                package,
-                kind,
-                target,
+            BuildEvent::Launch {
+                project,
+                node,
+                action,
                 debug,
-            } => self.run_cargo_target(&package, kind, &target, debug, false, cx),
-            CargoToolEvent::Test {
-                package,
-                kind,
-                target,
-            } => self.run_cargo_target(&package, kind, &target, false, true, cx),
+            } => {
+                // What the node's action starts, with the project's
+                // choices (cargo: the package's chosen features).
+                let launch = self
+                    .cargo
+                    .model
+                    .projects
+                    .get(project)
+                    .and_then(|shown| shown.project.launch(&shown.choices, &node, action));
+                let Some(launch) = launch else { return };
+                let Some(config) = run_config(&launch.row) else {
+                    return;
+                };
+                if debug {
+                    let debug = launch.debug;
+                    self.debug_generated(Generated { config, debug }, cx);
+                } else {
+                    self.run_generated(config, cx);
+                }
+            }
         }
     }
 
-    /// Runs (or debugs, or tests) a target as its row says, with its
-    /// package's chosen features.
-    fn run_cargo_target(
-        &mut self,
-        package: &str,
-        kind: TargetKind,
-        target: &str,
-        debug: bool,
-        unit_tests: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws) = self.cargo.model.workspace.clone() else {
-            return;
-        };
-        let Some(p) = ws.package(package) else { return };
-        let Some(t) = p.target(kind, target) else {
-            return;
-        };
-        let features = self.cargo.model.features.package_args(package);
-        let run = if unit_tests {
-            ws.test_target(p, t, &features)
-        } else {
-            ws.run_target(p, t, &features)
-        };
-        let Some(run) = run else { return };
-        let config = run_config(&run);
-        if debug {
-            let debug = weep_run::cargo::debugs_its_target(&config.cargo_args);
-            self.debug_generated(Generated { config, debug }, cx);
-        } else {
-            self.run_generated(config, cx);
+    /// Whether an action of a tool on `rung` answers here; where no
+    /// language present has the rung it is left to whoever else binds the
+    /// key (rule 4 of admission).
+    fn rung_answers(&self, rung: Rung, cx: &mut Context<Self>) -> bool {
+        let answers = self.present.has(rung);
+        if !answers {
+            cx.propagate();
         }
+        answers
     }
 
     /// `weep/cargo/jump-to-tool`.
@@ -441,13 +557,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.jump_to_tool(Tool::Cargo, window, cx);
+        if self.rung_answers(Rung::BuildTool, cx) {
+            self.jump_to_tool(Tool::Cargo, window, cx);
+        }
     }
 
-    /// `weep/cargo/refresh`: `cargo metadata` again.
+    /// `weep/cargo/refresh`: the manifests read again.
     fn cargo_refresh(&mut self, _: &CargoRefresh, window: &mut Window, cx: &mut Context<Self>) {
-        self.jump_to_tool(Tool::Cargo, window, cx);
-        self.load_cargo_metadata(cx);
+        if self.rung_answers(Rung::BuildTool, cx) {
+            self.jump_to_tool(Tool::Cargo, window, cx);
+            self.load_build_projects(cx);
+        }
     }
 
     /// `weep/coverage/jump-to-tool`.
@@ -457,7 +577,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.jump_to_tool(Tool::Coverage, window, cx);
+        if self.rung_answers(Rung::Coverage, cx) {
+            self.jump_to_tool(Tool::Coverage, window, cx);
+        }
     }
 
     fn set_coverage_status(&mut self, status: CoverageStatus, cx: &mut Context<Self>) {
@@ -466,9 +588,51 @@ impl Workspace {
             .update(cx, |tool, cx| tool.set_status(status, cx));
     }
 
+    /// What a coverage run runs with: the build tool of the project the
+    /// active file is in, else of the first project that measures
+    /// coverage, with that project's root and where it builds; with no
+    /// project read, the first build tool of a language present that
+    /// measures it, at the workspace's root.
+    fn coverage_target(
+        &self,
+        cx: &App,
+    ) -> Option<(&'static BuildTool, Coverer, PathBuf, Option<PathBuf>)> {
+        let covering: Vec<(&Shown, &'static BuildTool, Coverer)> = self
+            .cargo
+            .model
+            .projects
+            .iter()
+            .zip(&self.cargo.tools)
+            .filter_map(|(shown, tool)| Some((shown, *tool, tool.coverage?)))
+            .collect();
+        let roots: Vec<&Path> = covering.iter().map(|(s, ..)| s.project.root()).collect();
+        let active = self.active_editor().and_then(|e| e.read(cx).path(cx));
+        let ix = active
+            .and_then(|file| build::project_of(&file, &roots))
+            .unwrap_or(0);
+        if let Some((shown, tool, coverer)) = covering.get(ix) {
+            let project = &shown.project;
+            return Some((
+                tool,
+                *coverer,
+                project.root().to_path_buf(),
+                project.output_dir(),
+            ));
+        }
+        let tool = self
+            .present
+            .build_tools()
+            .into_iter()
+            .find(|t| t.coverage.is_some())?;
+        Some((tool, tool.coverage?, self.root.clone(), None))
+    }
+
     /// `weep/coverage/run`: the tests under coverage, its result into the
     /// table and `annotations::CoverageStore`.
     fn coverage_run(&mut self, _: &CoverageRun, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rung_answers(Rung::Coverage, cx) {
+            return;
+        }
         self.jump_to_tool(Tool::Coverage, window, cx);
         if self.cargo.coverage_running {
             return;
@@ -479,23 +643,17 @@ impl Workspace {
             .into_iter()
             .chain(self.run_icons.last_run.clone())
             .collect();
-        // The build tool with its manifest at the root, else of a language
-        // the workspace holds a file of (M11).
-        let Some(tool) = self.present.build_tool(&self.root) else {
+        let Some((tool, coverer, root, output)) = self.coverage_target(cx) else {
             self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
             return;
         };
-        let (what, args) = coverage_args(tool, &candidates);
-        let (root, target_dir) = match &self.cargo.model.workspace {
-            Some(ws) => (ws.root.clone(), ws.target_directory.clone()),
-            None => (self.root.clone(), self.root.join("target")),
-        };
+        let (what, args) = coverage_args(tool.id, &coverer, &candidates);
         self.cargo.coverage_running = true;
         self.set_coverage_status(CoverageStatus::Running(what.clone()), cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 // M10: with the toolchain chosen for the workspace.
-                .background_spawn(async move { (tool.coverage)(&root, &target_dir, &args) })
+                .background_spawn(async move { (coverer.run)(&root, output.as_deref(), &args) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.cargo.coverage_running = false;
@@ -508,25 +666,21 @@ impl Workspace {
     fn coverage_done(
         &mut self,
         what: String,
-        result: Result<cov::Outcome, cov::CoverageError>,
+        result: Result<build::Coverage, String>,
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(outcome) => {
-                let files = store_files(&outcome.report);
+            Ok(coverage) => {
+                let files = store_files(&coverage.files);
                 CoverageStore::global(cx).update(cx, |s, cx| s.set(files, cx));
-                let route = match outcome.route {
-                    cov::Route::CargoLlvmCov => "cargo llvm-cov",
-                    cov::Route::Bare => "-C instrument-coverage",
-                };
                 let status = CoverageStatus::Done {
-                    what: format!("{what}, through {route}"),
-                    tests_failed: outcome.tests_failed,
+                    what: format!("{what}, through {}", coverage.through),
+                    tests_failed: coverage.tests_failed,
                 };
                 self.set_coverage_status(status, cx);
             }
             Err(e) => {
-                self.set_coverage_status(CoverageStatus::Failed(leak(e.to_string())), cx);
+                self.set_coverage_status(CoverageStatus::Failed(leak(e)), cx);
             }
         }
     }
@@ -534,6 +688,9 @@ impl Workspace {
     /// `weep/coverage/clear`: the last run's result goes, and with it the
     /// gutter's stripes.
     fn coverage_clear(&mut self, _: &CoverageClear, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.rung_answers(Rung::Coverage, cx) {
+            return;
+        }
         if let Some(store) = CoverageStore::try_global(cx) {
             store.update(cx, |store, cx| store.clear(cx));
         }
@@ -657,31 +814,42 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-    use weep_cargo::features::CargoFeatures;
+    use serde_json::{json, Value};
+    use weep_cargo::build::LineHits;
+    use weep_cargo::project::{FEATURES_KEY, NO_DEFAULT_KEY};
 
-    fn ra(features: CargoFeatures, no_default: bool) -> RustAnalyzerFeatures {
-        RustAnalyzerFeatures {
-            features,
-            no_default_features: no_default,
-            caveats: Vec::new(),
-        }
+    /// The two keys cargo's features are written to, as a project names
+    /// them.
+    fn wanted(features: Value, no_default: bool) -> Vec<Setting> {
+        vec![
+            Setting {
+                key: FEATURES_KEY,
+                value: features,
+                default: json!([]),
+            },
+            Setting {
+                key: NO_DEFAULT_KEY,
+                value: Value::Bool(no_default),
+                default: Value::Bool(false),
+            },
+        ]
     }
 
-    fn keys(features: Option<serde_json::Value>, no_default: Option<bool>) -> FeatureKeys {
-        FeatureKeys {
-            features,
-            no_default: no_default.map(serde_json::Value::Bool),
+    fn layer(features: Option<Value>, no_default: Option<bool>) -> impl Fn(&str) -> Option<Value> {
+        move |key| match key {
+            FEATURES_KEY => features.clone(),
+            NO_DEFAULT_KEY => no_default.map(Value::Bool),
+            _ => None,
         }
     }
 
     #[test]
     fn only_keys_that_differ_are_written_into_the_workspace() {
-        let none = ra(CargoFeatures::Selected(Vec::new()), false);
-        let unset = keys(None, None);
-        // Absent keys read as rust-analyzer's defaults.
+        let none = wanted(json!([]), false);
+        let unset = layer(None, None);
+        // Absent keys read as their defaults.
         assert!(workspace_writes(&unset, &unset, &none).is_empty());
-        let extra = ra(CargoFeatures::Selected(vec!["extra".into()]), true);
+        let extra = wanted(json!(["extra"]), true);
         assert_eq!(
             workspace_writes(&unset, &unset, &extra),
             vec![
@@ -690,7 +858,7 @@ mod tests {
             ]
         );
         // Already in the workspace's file: nothing.
-        let own = keys(Some(json!(["extra"])), Some(true));
+        let own = layer(Some(json!(["extra"])), Some(true));
         assert!(workspace_writes(&unset, &own, &extra).is_empty());
         // Back to the defaults: the workspace's keys go, the user's apply.
         assert_eq!(
@@ -700,37 +868,44 @@ mod tests {
                 ("rust-analyzer.cargo.noDefaultFeatures", None),
             ]
         );
+        // A project that writes no key (a script runner) writes nothing.
+        assert!(workspace_writes(&unset, &own, &[]).is_empty());
     }
 
     #[test]
     fn the_user_s_keys_are_the_fallback() {
         // A global value from before M10 keeps working: no write while the
         // choice is what it says.
-        let user = keys(Some(json!("all")), Some(false));
-        let all = ra(CargoFeatures::All, false);
-        assert!(workspace_writes(&user, &keys(None, None), &all).is_empty());
+        let user = layer(Some(json!("all")), Some(false));
+        let unset = layer(None, None);
+        assert!(workspace_writes(&user, &unset, &wanted(json!("all"), false)).is_empty());
         // A workspace that wants the defaults says so over the user's "all".
-        let none = ra(CargoFeatures::Selected(Vec::new()), false);
         assert_eq!(
-            workspace_writes(&user, &keys(None, None), &none),
+            workspace_writes(&user, &unset, &wanted(json!([]), false)),
             vec![("rust-analyzer.cargo.features", Some(json!([])))]
         );
     }
 
     #[test]
-    fn a_target_runs_as_a_cargo_configuration() {
-        let run = TargetRun {
-            name: "run app".into(),
-            cargo_args: vec!["run".into(), "--package".into(), "app".into()],
-            working_dir: PathBuf::from("/w"),
-            debug: true,
-        };
-        let config = run_config(&run);
+    fn a_launch_runs_as_a_configuration() {
+        let row = json!({
+            "name": "run app",
+            "type": "cargo",
+            "cargoArgs": ["run", "--package", "app"],
+            "workingDir": "/w",
+        });
+        let config = run_config(&row).unwrap();
         assert_eq!(config.kind, "cargo");
         assert_eq!(config.name, "run app");
-        assert_eq!(config.cargo_args, run.cargo_args);
+        assert_eq!(config.cargo_args, ["run", "--package", "app"]);
         assert_eq!(config.working_dir.as_deref(), Some("/w"));
         assert!(config.program.is_none());
+        // A script runner's: a `command` row.
+        let script = json!({"name": "build", "type": "command", "program": "sh",
+            "args": ["-c", "make site"]});
+        let config = run_config(&script).unwrap();
+        assert_eq!((config.kind.as_str(), config.args.len()), ("command", 2));
+        assert!(run_config(&json!("nope")).is_none());
     }
 
     #[test]
@@ -744,28 +919,45 @@ mod tests {
         let run = config("run app", "cargo", &["run"]);
         let test = config("test adds", "cargo", &["test", "--lib", "--", "adds"]);
         let shell = config("x", "command", &["test"]);
+        let cargo = &weep_cargo::CARGO;
+        let coverer = cargo.coverage.unwrap();
         assert_eq!(
-            coverage_args(&weep_cargo::CARGO, &[run.clone(), shell, test]),
+            coverage_args(cargo.id, &coverer, &[run.clone(), shell, test.clone()]),
             (
                 "'test adds'".to_string(),
                 vec!["--lib".into(), "--".into(), "adds".into()]
             )
         );
         assert_eq!(
-            coverage_args(&weep_cargo::CARGO, &[run]),
+            coverage_args(cargo.id, &coverer, &[run]),
             (
                 "cargo test --workspace".to_string(),
                 vec!["--workspace".to_string()]
             )
         );
+        // Another build tool's coverer is not handed cargo's rows.
+        let other = Coverer {
+            args: |_| Some(vec!["never".into()]),
+            all: ("every test", &["--all"]),
+            run: |_, _, _| Err("not run".into()),
+        };
+        assert_eq!(
+            coverage_args("scripts", &other, &[test]),
+            ("every test".to_string(), vec!["--all".to_string()])
+        );
     }
 
     #[test]
-    fn reports_become_the_stores_lines() {
-        let report = cov::parse_lcov(
-            "SF:/w/src/lib.rs\nDA:1,3\nDA:2,0\nDA:4,1\nBRDA:4,0,0,1\nBRDA:4,0,1,0\nend_of_record\n",
-        );
-        let files = store_files(&report);
+    fn hits_become_the_stores_lines() {
+        let line = |line, hits, partial| LineHits {
+            line,
+            hits,
+            partial,
+        };
+        let files = store_files(&[FileHits {
+            path: PathBuf::from("/w/src/lib.rs"),
+            lines: vec![line(0, 3, false), line(1, 0, false), line(3, 1, true)],
+        }]);
         let file = &files[Path::new("/w/src/lib.rs")];
         let lines: Vec<(usize, Covered, u64)> = file
             .lines()
@@ -780,5 +972,34 @@ mod tests {
                 (3, Covered::Partial, 1)
             ]
         );
+    }
+
+    #[test]
+    fn a_project_is_named_by_its_folder() {
+        let w = Path::new("/w");
+        assert_eq!(project_title(w, Path::new("/w")), ".");
+        assert_eq!(project_title(w, Path::new("/w/app")), "app");
+        assert_eq!(project_title(w, Path::new("/w/tools/gen")), "tools/gen");
+        assert_eq!(project_title(w, Path::new("/elsewhere")), "/elsewhere");
+    }
+
+    #[test]
+    fn a_read_says_its_first_error_and_what_it_left() {
+        let w = Path::new("/w");
+        assert_eq!(read_status(w, &[], 0), (None, Vec::new()));
+        let errors = vec![
+            "error: failed to parse manifest at `/w/app/Cargo.toml`".to_string(),
+            "second".to_string(),
+        ];
+        let (error, notes) = read_status(w, &errors, 2);
+        assert_eq!(
+            error.as_deref(),
+            Some("error: failed to parse manifest at `app/Cargo.toml`")
+        );
+        assert_eq!(
+            notes,
+            ["2 more manifests not read (the first 8 of a build tool are)"]
+        );
+        assert!(read_status(w, &[], 1).1[0].starts_with("1 more manifest not"));
     }
 }

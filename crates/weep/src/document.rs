@@ -49,6 +49,10 @@ struct IndentSource {
     auto_detect: bool,
 }
 
+/// M12: the source [`Document::problems_by_source`] names for the parser's
+/// syntax problems.
+pub const SYNTAX_SOURCE: &str = "syntax";
+
 /// How bad a problem is: the server's severity, or an error for the
 /// parser's. Each paints with its own `problem.*` attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +79,45 @@ pub struct Problem {
     pub diagnostic: Option<weep_lsp::lsp_types::Diagnostic>,
 }
 
+/// One list of problems a source gave for a document.
+#[derive(Clone, Debug)]
+struct SourceList {
+    /// The server's (or the checker's) id.
+    source: &'static str,
+    /// The list is the answer to a request (`textDocument/diagnostic`),
+    /// not what the server published by itself. A server may do both
+    /// (rust-analyzer publishes its own diagnostics with its check's and
+    /// answers with its own alone): neither list replaces the other, and
+    /// what both hold shows once.
+    pulled: bool,
+    /// The buffer version the ranges are in.
+    at: u64,
+    problems: Vec<Problem>,
+}
+
+/// The lists together in the current text, each moved through the edits
+/// since its version, in document order; with each problem the source
+/// that gave it. A problem a source both published and answered with is
+/// there once.
+fn merged_lists(buffer: &Buffer, lists: &mut [SourceList]) -> Vec<(&'static str, Problem)> {
+    for list in lists.iter_mut() {
+        move_problems(buffer, &mut list.at, &mut list.problems);
+    }
+    let mut all = Vec::new();
+    for list in lists.iter() {
+        let twin = lists
+            .iter()
+            .find(|other| list.pulled && !other.pulled && other.source == list.source);
+        let fresh = list
+            .problems
+            .iter()
+            .filter(|p| twin.is_none_or(|twin| !twin.problems.contains(p)));
+        all.extend(fresh.map(|p| (list.source, p.clone())));
+    }
+    all.sort_by_key(|(_, p)| (p.range.start, p.range.end));
+    all
+}
+
 /// A semantic token's span as a char range with its Fleet attribute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SemanticSpan {
@@ -97,6 +140,23 @@ pub struct Lens {
 /// Code vision by row: each buffer row with a lens, and its lenses.
 pub type CodeVisionRows = Vec<(usize, Vec<Lens>)>;
 
+/// What `code_vision()` was made for: the buffer version, the lenses'
+/// generation and the analysis's version (M12: the authors' declarations).
+type CodeVisionKey = (u64, u64, u64);
+
+/// What a file's blame was read against (M12, the author as code vision):
+/// HEAD's commit and the file's modification time.
+pub type AuthorKey = (Option<String>, Option<std::time::SystemTime>);
+
+/// The file's blame for the code vision's authors (M12): one line per row
+/// of the text of `version`, and where each of those rows started.
+struct AuthorBlame {
+    key: AuthorKey,
+    version: u64,
+    starts: Vec<usize>,
+    lines: Vec<weep_git::BlameLine>,
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     pub buffer: Buffer,
@@ -109,6 +169,10 @@ pub struct Document {
     /// the tree's generation, the semantic tokens' and the byte ranges.
     spans: Vec<Span>,
     spans_key: Option<(u64, u64, u64, Vec<Range<usize>>)>,
+    /// M12: the TODO patterns (`weep.todo.patterns`) whose matches in
+    /// comments paint with `comment.todo`.
+    todo_patterns: weep_search::todo::TodoPatterns,
+    todo_setting: Option<Vec<String>>,
     /// The syntax tree, parsed from the text of version `tree_version` and
     /// told the edits since, up to version `tree_edited`; `tree_generation`
     /// counts the trees put in its place.
@@ -133,7 +197,11 @@ pub struct Document {
     syntax_problems: Vec<Problem>,
     syntax_problems_version: Option<(u64, u64)>,
     /// The file's symbols (Goto's, the crumbs'), the same way.
+    /// Every symbol of the last parse, moved to the current text; each
+    /// reader's own list beside it (`weep_syntax::symbols`).
     symbols: Vec<Symbol>,
+    searched: Vec<Symbol>,
+    outlined: Vec<Symbol>,
     symbols_version: Option<(u64, u64)>,
     /// The crumbs' chain of names for a row, the same way and per row.
     chain: Option<((u64, u64, usize), Vec<String>)>,
@@ -141,8 +209,10 @@ pub struct Document {
     /// at; `None` while no server has published for this file.
     diagnostics: Option<(u64, Vec<Problem>)>,
     /// M11: what each server on this file last published, by the server's
-    /// id, with the version it is in; `diagnostics` is these together.
-    diagnostic_sources: Vec<(&'static str, u64, Vec<Problem>)>,
+    /// id, with the version it is in; `diagnostics` is these together. A
+    /// server has two lists when it both publishes and answers when asked
+    /// ([`SourceList::pulled`]).
+    diagnostic_sources: Vec<SourceList>,
     /// The server's semantic tokens (M7) for the version they were
     /// computed at, and a counter bumped whenever they are replaced.
     semantic: Option<(u64, Vec<SemanticSpan>)>,
@@ -153,8 +223,11 @@ pub struct Document {
     /// `code_vision()` for a buffer version and the lenses' generation:
     /// a view asks several times a frame, and moving every lens (with its
     /// command's arguments) was 8 ms a call in a long file.
-    code_vision_rows: RefCell<Option<(u64, u64, Rc<CodeVisionRows>)>>,
+    code_vision_rows: RefCell<Option<(CodeVisionKey, Rc<CodeVisionRows>)>>,
     code_vision_generation: u64,
+    /// M12: the blame the code vision's author entries are counted from
+    /// (`code_author.rs`), while `weep.editor.showCodeAuthor` is on.
+    author_blame: Option<AuthorBlame>,
     /// The server's inlay hints (M7) in the current text (`edit` moves
     /// them), in the order they are drawn, and a counter bumped whenever
     /// they change.
@@ -187,6 +260,8 @@ pub struct Document {
     /// Breakpoints edits deleted with their lines, until their undo step is
     /// undone or leaves the stack (M8, `breakpoints::Removed`).
     removed_breakpoints: Removed,
+    /// M12: the same for the file's bookmarks (`bookmarks::Tracked`).
+    removed_bookmarks: Removed<crate::bookmarks::Bookmark>,
     /// M10 (`file_states.rs`): the file's state as Fleet shows it. Its path
     /// is gone from disk (the tab's title struck through), it cannot be
     /// written (edits refused with the read-only card), or it is past
@@ -227,6 +302,8 @@ impl Document {
             highlighter: Highlighter::new(),
             spans: Vec::new(),
             spans_key: None,
+            todo_patterns: todo_patterns(settings),
+            todo_setting: settings.weep_todo_patterns(),
             tree: None,
             tree_version: None,
             tree_edited: None,
@@ -239,6 +316,8 @@ impl Document {
             syntax_problems: Vec::new(),
             syntax_problems_version: None,
             symbols: Vec::new(),
+            searched: Vec::new(),
+            outlined: Vec::new(),
             symbols_version: None,
             chain: None,
             diagnostics: None,
@@ -248,6 +327,7 @@ impl Document {
             code_vision: None,
             code_vision_rows: RefCell::new(None),
             code_vision_generation: 0,
+            author_blame: None,
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
@@ -257,6 +337,7 @@ impl Document {
             hunks: Vec::new(),
             merge_conflict: false,
             removed_breakpoints: Removed::default(),
+            removed_bookmarks: Removed::default(),
             annotations: Annotations::default(),
             coverage: None,
             coverage_rows: None,
@@ -423,6 +504,14 @@ impl Document {
         ) {
             store.update(cx, |store, cx| store.rename_path(&from, &to, cx));
         }
+        // M12: so do the bookmarks.
+        if let (Some(from), Some(to), Some(store)) = (
+            self.path.clone(),
+            path.clone(),
+            crate::bookmarks::BookmarkStore::try_global(cx),
+        ) {
+            store.update(cx, |store, cx| store.rename_path(&from, &to, cx));
+        }
         self.retarget(path);
         cx.emit(DocumentEvent::Changed);
         cx.notify();
@@ -456,6 +545,7 @@ impl Document {
         self.diagnostic_sources.clear();
         self.semantic = None;
         self.code_vision = None;
+        self.author_blame = None;
         self.code_vision_generation += 1;
         self.replace_inlay_hints(Vec::new());
     }
@@ -464,6 +554,13 @@ impl Document {
     /// `editor.indentStyle`, overridden by `.editorconfig`, overridden by what
     /// the file itself uses when `editor.autoDetectIndentation` is on.
     pub fn refresh_indent(&mut self, settings: &Settings) {
+        // M12: read with the settings too, the TODO patterns.
+        let patterns = settings.weep_todo_patterns();
+        if patterns != self.todo_setting {
+            self.todo_setting = patterns;
+            self.todo_patterns = todo_patterns(settings);
+            self.spans_key = None;
+        }
         let source = IndentSource {
             tab_size: settings.editor_tab_size(),
             style: settings.editor_indent_style(),
@@ -505,12 +602,22 @@ impl Document {
             &self.removed_breakpoints,
             cx,
         );
+        // M12: the bookmarks follow by the same rule.
+        let bookmarks = crate::bookmarks::Tracked::before_edit(
+            self.path.as_deref(),
+            &self.buffer,
+            &self.removed_bookmarks,
+            cx,
+        );
         f(&mut self.buffer);
         if self.buffer.version() != before {
             self.schedule_parse(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
+            }
+            if let Some(tracked) = bookmarks {
+                tracked.after_edit(&self.buffer, &mut self.removed_bookmarks, cx);
             }
             cx.emit(DocumentEvent::Changed);
             cx.notify();
@@ -672,13 +779,16 @@ impl Document {
             }
             None => Vec::new(),
         };
-        merge_spans(syntax, semantic)
-            .into_iter()
-            .filter_map(|s| {
-                let r = s.range.start.max(range.start)..s.range.end.min(range.end);
-                (r.start < r.end).then_some(Span { range: r, ..s })
-            })
-            .collect()
+        let rope = self.buffer.rope();
+        mark_todos(merge_spans(syntax, semantic), &self.todo_patterns, |r| {
+            rope.byte_slice(r).to_string()
+        })
+        .into_iter()
+        .filter_map(|s| {
+            let r = s.range.start.max(range.start)..s.range.end.min(range.end);
+            (r.start < r.end).then_some(Span { range: r, ..s })
+        })
+        .collect()
     }
 
     /// The syntax tree of the current text (none for plain text), parsed
@@ -845,7 +955,7 @@ impl Document {
 
     /// The key of what is shown now: the buffer's version and the
     /// analysis's.
-    fn shown_key(&self) -> (u64, u64) {
+    pub(crate) fn shown_key(&self) -> (u64, u64) {
         (
             self.buffer.version(),
             self.analysis.as_ref().map_or(u64::MAX, |a| a.version),
@@ -897,10 +1007,14 @@ impl Document {
         &self.syntax_problems
     }
 
-    /// The file's symbols, as the last parse found them, moved to the
-    /// current text (for the crumbs and Goto; parsed now when no parse runs
-    /// in the background).
-    pub fn symbols(&mut self) -> &[Symbol] {
+    /// Every symbol of the file, as the last parse found them, moved to
+    /// the current text (parsed now when no parse runs in the background).
+    /// One list for several readers, each of which takes its own:
+    /// `symbols` (Goto), `outline_symbols` (the Symbols tool and the
+    /// Symbols in File popup), `crumb` (the status bar), and the
+    /// declarations (`weep_syntax::symbols::declared`: the author code
+    /// vision, a recent location's enclosing names).
+    pub fn all_symbols(&mut self) -> &[Symbol] {
         if !self.background {
             self.analyse_now();
         }
@@ -910,11 +1024,15 @@ impl Document {
                 Some((analysis, edits)) => analysis
                     .symbols
                     .iter()
-                    .map(|s| Symbol {
-                        range: moved(s.range.start, &edits, Bias::After)
-                            ..moved(s.range.end, &edits, Bias::Before),
-                        start: moved(s.start, &edits, Bias::After),
-                        ..s.clone()
+                    .map(|s| {
+                        let start = moved(s.start, &edits, Bias::After);
+                        Symbol {
+                            range: moved(s.range.start, &edits, Bias::After)
+                                ..moved(s.range.end, &edits, Bias::Before),
+                            start,
+                            end: moved(s.end, &edits, Bias::Before).max(start),
+                            ..s.clone()
+                        }
                     })
                     .collect(),
                 None => Vec::new(),
@@ -923,9 +1041,33 @@ impl Document {
             for s in &mut self.symbols {
                 s.row = self.buffer.byte_to_row(s.start);
             }
+            self.searched = weep_syntax::symbols::searched(&self.symbols);
+            self.outlined = weep_syntax::symbols::outline(&self.symbols);
             self.symbols_version = Some(key);
         }
         &self.symbols
+    }
+
+    /// The symbols Goto's symbol search finds.
+    pub fn symbols(&mut self) -> &[Symbol] {
+        self.all_symbols();
+        &self.searched
+    }
+
+    /// The rows of the Symbols tool and of the Symbols in File popup, as
+    /// Fleet's tool has them.
+    pub fn outline_symbols(&mut self) -> &[Symbol] {
+        self.all_symbols();
+        &self.outlined
+    }
+
+    /// The status bar's symbol crumb with the caret at char `offset`:
+    /// one name or none (`weep_syntax::crumb_at`, Fleet's rule).
+    pub fn crumb(&mut self, offset: usize) -> Option<String> {
+        let byte = self
+            .buffer
+            .char_to_byte(offset.min(self.buffer.len_chars()));
+        weep_syntax::crumb_at(self.all_symbols(), byte)
     }
 
     /// The problems the editor shows: the server's diagnostics once it has
@@ -941,6 +1083,35 @@ impl Document {
         } else {
             &[]
         }
+    }
+
+    /// M12: [`Document::problems`] with who set each one, for the Problems
+    /// tool (`problem_store.rs`): the id a server or a checker published
+    /// under, [`SYNTAX_SOURCE`] for the parser's, and an empty one for
+    /// what was set without a name. In document order.
+    pub fn problems_by_source(&mut self, markup: bool) -> Vec<(&'static str, Problem)> {
+        if self.diagnostics.is_none() {
+            let syntax = if markup { self.syntax_problems() } else { &[] };
+            return syntax.iter().map(|p| (SYNTAX_SOURCE, p.clone())).collect();
+        }
+        if self.diagnostic_sources.is_empty() {
+            self.catch_up_diagnostics();
+            let all = &self.diagnostics.as_ref().expect("checked").1;
+            return all.iter().map(|p| ("", p.clone())).collect();
+        }
+        merged_lists(&self.buffer, &mut self.diagnostic_sources)
+    }
+
+    /// M12: the sources that have published for this file, a list that is
+    /// empty now included.
+    pub fn diagnostic_source_ids(&self) -> Vec<&'static str> {
+        let mut ids: Vec<&'static str> = Vec::new();
+        for list in &self.diagnostic_sources {
+            if !ids.contains(&list.source) {
+                ids.push(list.source);
+            }
+        }
+        ids
     }
 
     /// The problems as last computed (`problems` refreshes them).
@@ -974,22 +1145,52 @@ impl Document {
         problems: Vec<Problem>,
         cx: &mut Context<Self>,
     ) {
-        self.put_diagnostics(source, version, problems);
+        self.put_diagnostics(source, false, version, problems);
         cx.notify();
     }
 
-    fn put_diagnostics(&mut self, source: &'static str, version: u64, mut problems: Vec<Problem>) {
+    /// The server `source` answered a request for this file's problems
+    /// (`textDocument/diagnostic`): the answer replaces its last answer,
+    /// and what it published by itself stays (rust-analyzer's check comes
+    /// only that way).
+    pub fn set_pulled_diagnostics_from(
+        &mut self,
+        source: &'static str,
+        version: u64,
+        problems: Vec<Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_diagnostics(source, true, version, problems);
+        cx.notify();
+    }
+
+    fn put_diagnostics(
+        &mut self,
+        source: &'static str,
+        pulled: bool,
+        version: u64,
+        mut problems: Vec<Problem>,
+    ) {
         problems.sort_by_key(|p| (p.range.start, p.range.end));
-        match self.diagnostic_sources.iter_mut().find(|s| s.0 == source) {
-            Some(entry) => (entry.1, entry.2) = (version, problems),
-            None => self.diagnostic_sources.push((source, version, problems)),
+        let lists = &mut self.diagnostic_sources;
+        match lists
+            .iter_mut()
+            .find(|s| s.source == source && s.pulled == pulled)
+        {
+            Some(list) => (list.at, list.problems) = (version, problems),
+            None => lists.push(SourceList {
+                source,
+                pulled,
+                at: version,
+                problems,
+            }),
         }
         self.merge_diagnostics();
     }
 
     /// Whether `source` has problems published for this file.
     pub fn has_diagnostics_from(&self, source: &str) -> bool {
-        self.diagnostic_sources.iter().any(|s| s.0 == source)
+        self.diagnostic_sources.iter().any(|s| s.source == source)
     }
 
     /// M11: the server `source` left; the other servers' problems stay
@@ -1003,7 +1204,7 @@ impl Document {
     }
 
     fn take_diagnostics_of(&mut self, source: &'static str) -> bool {
-        self.diagnostic_sources.retain(|s| s.0 != source);
+        self.diagnostic_sources.retain(|s| s.source != source);
         self.annotations.labels.drop_source(source);
         if self.diagnostic_sources.is_empty() {
             return false;
@@ -1015,10 +1216,13 @@ impl Document {
     /// M11: whether `diagnostic` is one the server `source` published for
     /// this file (a code action request tells a server its own problems).
     pub fn published_by(&self, source: &str, diagnostic: &weep_lsp::lsp_types::Diagnostic) -> bool {
-        let mut sources = self.diagnostic_sources.iter().filter(|s| s.0 == source);
+        let mut sources = self
+            .diagnostic_sources
+            .iter()
+            .filter(|s| s.source == source);
         sources.any(|s| {
-            s.2.iter()
-                .any(|p| p.diagnostic.as_ref() == Some(diagnostic))
+            let mut problems = s.problems.iter();
+            problems.any(|p| p.diagnostic.as_ref() == Some(diagnostic))
         })
     }
 
@@ -1026,17 +1230,13 @@ impl Document {
     /// published them, several servers' moved into the current text and
     /// laid together in document order.
     fn merge_diagnostics(&mut self) {
-        if let [(_, version, problems)] = self.diagnostic_sources.as_slice() {
-            self.diagnostics = Some((*version, problems.clone()));
+        if let [list] = self.diagnostic_sources.as_slice() {
+            self.diagnostics = Some((list.at, list.problems.clone()));
             return;
         }
         let now = self.buffer.version();
-        let mut all = Vec::new();
-        for (_, at, problems) in &mut self.diagnostic_sources {
-            move_problems(&self.buffer, at, problems);
-            all.extend(problems.iter().cloned());
-        }
-        all.sort_by_key(|p| (p.range.start, p.range.end));
+        let all = merged_lists(&self.buffer, &mut self.diagnostic_sources);
+        let all = all.into_iter().map(|(_, p)| p).collect();
         self.diagnostics = Some((now, all));
     }
 
@@ -1090,15 +1290,122 @@ impl Document {
     /// lens and its lenses in order, moved through the edits made since the
     /// server's answer (none when the log no longer reaches back to it).
     pub fn code_vision(&self) -> Rc<CodeVisionRows> {
-        let key = (self.buffer.version(), self.code_vision_generation);
-        if let Some((version, generation, rows)) = &*self.code_vision_rows.borrow() {
-            if (*version, *generation) == key {
+        let key = (
+            self.buffer.version(),
+            self.code_vision_generation,
+            self.analysis.as_ref().map_or(u64::MAX, |a| a.version),
+        );
+        if let Some((made, rows)) = &*self.code_vision_rows.borrow() {
+            if *made == key {
                 return rows.clone();
             }
         }
-        let rows = Rc::new(self.moved_code_vision());
-        *self.code_vision_rows.borrow_mut() = Some((key.0, key.1, rows.clone()));
+        let mut rows = self.moved_code_vision();
+        self.add_authors(&mut rows);
+        let rows = Rc::new(rows);
+        *self.code_vision_rows.borrow_mut() = Some((key, rows.clone()));
         rows
+    }
+
+    /// M12: what the file's blame was last read against, if it was.
+    pub fn author_key(&self) -> Option<&AuthorKey> {
+        self.author_blame.as_ref().map(|b| &b.key)
+    }
+
+    /// M12: the file's blame for the authors, read against `key` from the
+    /// text of buffer `version`; dropped when the text has changed since.
+    /// `None` forgets it (the key turned off).
+    pub fn set_author_blame(
+        &mut self,
+        blame: Option<(AuthorKey, u64, Vec<weep_git::BlameLine>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((key, version, lines)) = blame else {
+            if self.author_blame.take().is_some() {
+                self.code_vision_generation += 1;
+                cx.notify();
+            }
+            return;
+        };
+        if version != self.buffer.version() || self.is_dirty() {
+            return;
+        }
+        let rows = self.buffer.line_count();
+        let starts = (0..lines.len().min(rows))
+            .map(|row| self.buffer.line_to_char(row))
+            .collect();
+        self.author_blame = Some(AuthorBlame {
+            key,
+            version,
+            starts,
+            lines,
+        });
+        self.code_vision_generation += 1;
+        cx.notify();
+    }
+
+    /// M12: whether the file has something an author entry would show
+    /// over: a declaration the outline knows, or a server's lens.
+    pub fn has_declarations(&mut self) -> bool {
+        self.code_vision
+            .as_ref()
+            .is_some_and(|(_, l)| !l.is_empty())
+            || self
+                .all_symbols()
+                .iter()
+                .any(|s| s.shows.declared && crate::code_author::is_declaration(s.kind))
+    }
+
+    /// The author entries (M12) laid into the rows: after a row's lenses,
+    /// or a row of their own.
+    fn add_authors(&self, rows: &mut CodeVisionRows) {
+        let (Some(blame), Some(analysis)) = (&self.author_blame, &self.analysis) else {
+            return;
+        };
+        let (Some(edits), Some(byte_edits)) = (
+            self.buffer.edits_since(blame.version),
+            self.buffer.byte_edits_since(analysis.version),
+        ) else {
+            return;
+        };
+        let blamed = crate::code_author::rows_blamed(
+            &blame.starts,
+            &edits,
+            self.buffer.line_count(),
+            |offset| self.buffer.offset_to_point(offset).row,
+        );
+        let declarations: Vec<(Range<usize>, usize)> = analysis
+            .symbols
+            .iter()
+            .filter(|s| s.shows.declared && crate::code_author::is_declaration(s.kind))
+            .map(|s| {
+                let start = moved(s.start, &byte_edits, Bias::After);
+                let end = moved(s.end, &byte_edits, Bias::Before).max(start);
+                let first = self.buffer.byte_to_row(start);
+                let last = self.buffer.byte_to_row(end);
+                (first..last + 1, self.buffer.byte_to_char(start))
+            })
+            .collect();
+        let entries = crate::code_author::entries(&declarations, &blamed, &blame.lines);
+        if entries.is_empty() {
+            return;
+        }
+        for (row, offset, label) in entries {
+            let lens = Lens {
+                offset,
+                title: label.clone(),
+                command: std::sync::Arc::new(weep_lsp::lsp_types::Command {
+                    title: label,
+                    command: crate::code_author::COMMAND.into(),
+                    arguments: None,
+                }),
+            };
+            match rows.iter_mut().find(|(r, _)| *r == row) {
+                Some((_, lenses)) => lenses.push(lens),
+                None => rows.push((row, vec![lens])),
+            }
+        }
+        rows.sort_by_key(|(r, _)| *r);
     }
 
     fn moved_code_vision(&self) -> CodeVisionRows {
@@ -1200,6 +1507,21 @@ impl Document {
         cx: &mut Context<Self>,
     ) {
         if self.annotations.labels.set(source, version, labels) {
+            cx.notify();
+        }
+    }
+
+    /// `set_span_labels` for the problems `source` answered a request
+    /// with (`set_pulled_diagnostics_from`): the labels of what it
+    /// published by itself stay.
+    pub fn set_pulled_span_labels(
+        &mut self,
+        source: &'static str,
+        version: u64,
+        labels: Vec<SpanLabel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.labels.set_pulled(source, version, labels) {
             cx.notify();
         }
     }
@@ -1381,13 +1703,13 @@ impl Document {
         &self.folds
     }
 
-    /// The names of the blocks around `row`, outer first, for the status
-    /// bar's crumbs (`symbol_chain` over the folds and symbols shown); kept
-    /// until the text, the parse or the row changes, as the crumbs are
-    /// drawn every frame.
+    /// The names of the blocks around `row`, outer first, for a recent
+    /// location (`symbol_chain` over the folds and the declarations
+    /// shown); kept until the text, the parse or the row changes. The
+    /// status bar's crumb is `crumb`.
     pub fn symbol_chain(&mut self, row: usize) -> Vec<String> {
         self.folds();
-        self.symbols();
+        self.all_symbols();
         let (version, parsed) = self.shown_key();
         let key = (version, parsed, row);
         if let Some((kept, chain)) = &self.chain {
@@ -1416,7 +1738,7 @@ impl Document {
         let symbols: Vec<Symbol> = self
             .symbols
             .iter()
-            .filter(|s| heads.contains(&s.row))
+            .filter(|s| s.shows.declared && heads.contains(&s.row))
             .cloned()
             .collect();
         let chain = weep_syntax::symbol_chain(&folds, &symbols, row, |b| buffer.byte_to_row(b));
@@ -1622,6 +1944,80 @@ fn merge_spans(syntax: Vec<Span>, semantic: Vec<(Range<usize>, &'static str)>) -
     out
 }
 
+/// The TODO patterns the settings give; none on a pattern that does not
+/// compile (the TODO tool says why).
+fn todo_patterns(settings: &Settings) -> weep_search::todo::TodoPatterns {
+    weep_search::todo::TodoPatterns::from_setting(settings.weep_todo_patterns().as_deref())
+        .or_else(|_| weep_search::todo::TodoPatterns::new(&[]))
+        .unwrap_or_default()
+}
+
+/// M12: the TODOs in comment spans paint with Fleet's `comment.todo`, from
+/// the match to the comment's end on its line and over the indented lines
+/// that carry it on (the TODO tool's patterns, `weep-search`'s
+/// `todo_spans`, over the comment spans given). `text_of` gives the text
+/// of a byte range.
+fn mark_todos(
+    spans: Vec<Span>,
+    patterns: &weep_search::todo::TodoPatterns,
+    text_of: impl Fn(Range<usize>) -> String,
+) -> Vec<Span> {
+    let is_comment = |s: &Span| {
+        s.attribute == "comment"
+            || (s.attribute.starts_with("comment.") && s.attribute != "comment.todo")
+    };
+    let comments: Vec<&Span> = spans.iter().filter(|s| is_comment(s)).collect();
+    let (Some(first), Some(last)) = (comments.first(), comments.last()) else {
+        return spans;
+    };
+    let base = first.range.start;
+    let text = text_of(base..last.range.end);
+    let ranges = comments
+        .iter()
+        .map(|s| s.range.start - base..s.range.end - base)
+        .collect();
+    let todos: Vec<Range<usize>> =
+        weep_search::todo::todo_spans(patterns, &text, &weep_search::todo::Comments::Spans(ranges))
+            .into_iter()
+            .map(|r| r.start + base..r.end + base)
+            .collect();
+    if todos.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + 2 * todos.len());
+    for span in spans {
+        if !is_comment(&span) {
+            out.push(span);
+            continue;
+        }
+        let mut at = span.range.start;
+        for todo in todos
+            .iter()
+            .filter(|t| t.start < span.range.end && t.end > span.range.start)
+        {
+            let (start, end) = (todo.start.max(at), todo.end.min(span.range.end));
+            if start > at {
+                out.push(Span {
+                    range: at..start,
+                    attribute: span.attribute,
+                });
+            }
+            out.push(Span {
+                range: start..end,
+                attribute: "comment.todo",
+            });
+            at = end;
+        }
+        if at < span.range.end {
+            out.push(Span {
+                range: at..span.range.end,
+                attribute: span.attribute,
+            });
+        }
+    }
+    out
+}
+
 /// The key of the innermost (shortest) span covering `byte`.
 fn attribute_at(spans: &[Span], byte: usize) -> Option<&'static str> {
     spans
@@ -1658,6 +2054,41 @@ fn move_problems(buffer: &Buffer, at: &mut u64, problems: &mut Vec<Problem>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M12: a comment's TODO to its line's end paints as `comment.todo`.
+    #[test]
+    fn todos_in_comments_take_comment_todo() {
+        let text = "let todo = 1; // a TODO b\n/* FIXME x\ny */";
+        let spans = vec![
+            span(4..8, "variable"),
+            span(14..25, "comment"),
+            span(26..41, "comment.doc"),
+        ];
+        let patterns = weep_search::todo::TodoPatterns::default();
+        let marked = mark_todos(spans, &patterns, |r| text[r].to_string());
+        let got: Vec<(&str, &str)> = marked
+            .iter()
+            .map(|s| (&text[s.range.clone()], s.attribute))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("todo", "variable"),
+                ("// a ", "comment"),
+                ("TODO b", "comment.todo"),
+                ("/* ", "comment.doc"),
+                ("FIXME x", "comment.todo"),
+                ("\ny */", "comment.doc"),
+            ]
+        );
+        // No pattern: nothing changes.
+        let none = weep_search::todo::TodoPatterns::new(&[]).unwrap();
+        let spans = vec![span(14..25, "comment")];
+        assert_eq!(
+            mark_todos(spans.clone(), &none, |r| text[r].to_string()),
+            spans
+        );
+    }
 
     #[test]
     fn the_attribute_at_a_byte_is_the_innermost_spans() {
@@ -1701,6 +2132,7 @@ mod tests {
         let first = doc.buffer.version();
         doc.put_diagnostics(
             "types",
+            false,
             first,
             vec![problem(19..20, "no d"), problem(8..9, "no b")],
         );
@@ -1710,27 +2142,75 @@ mod tests {
         let mut cursor = weep_text::Cursor::new(&doc.buffer);
         cursor.set_cursor(&doc.buffer, 0);
         cursor.insert(&mut doc.buffer, "  ");
-        doc.put_diagnostics("lint", first, vec![problem(4..5, "unused a")]);
+        doc.put_diagnostics("lint", false, first, vec![problem(4..5, "unused a")]);
         assert_eq!(
             shown(&mut doc),
             ["6..7 unused a", "10..11 no b", "21..22 no d"]
         );
         // One server publishes again: its own problems are replaced alone.
         let now = doc.buffer.version();
-        doc.put_diagnostics("types", now, vec![problem(21..22, "no d")]);
+        doc.put_diagnostics("types", false, now, vec![problem(21..22, "no d")]);
         assert_eq!(shown(&mut doc), ["6..7 unused a", "21..22 no d"]);
         // An empty list is a server's answer too, not its absence.
-        doc.put_diagnostics("lint", now, Vec::new());
+        doc.put_diagnostics("lint", false, now, Vec::new());
         assert_eq!(shown(&mut doc), ["21..22 no d"]);
         assert!(doc.diagnostics.is_some());
+    }
+
+    /// rust-analyzer publishes its own diagnostics with its check's, and
+    /// answers `textDocument/diagnostic` with its own alone.
+    #[test]
+    fn an_answer_to_a_pull_leaves_what_the_same_server_published() {
+        let mut doc = Document::new(
+            None,
+            "fn oops() {}\nlet;\n",
+            &Settings::parse("{}").unwrap(),
+        );
+        let first = doc.buffer.version();
+        let check = || problem(3..7, "never used");
+        let own = || problem(16..17, "expected a name");
+        doc.put_diagnostics("ra", false, first, vec![check(), own()]);
+        // The answer holds the server's own alone: the check's stays, and
+        // what both lists hold shows once.
+        doc.put_diagnostics("ra", true, first, vec![own()]);
+        assert_eq!(
+            shown(&mut doc),
+            ["3..7 never used", "16..17 expected a name"]
+        );
+        let by_source = doc.problems_by_source(false);
+        assert_eq!(by_source.len(), 2);
+        assert_eq!(doc.diagnostic_source_ids(), ["ra"]);
+        // An edit, then an empty answer for the new text while the server
+        // has published nothing new: the check's problem moved with the
+        // text and stays; the server's own is gone only from the answer.
+        let mut cursor = weep_text::Cursor::new(&doc.buffer);
+        cursor.set_cursor(&doc.buffer, 0);
+        cursor.insert(&mut doc.buffer, "  ");
+        let now = doc.buffer.version();
+        doc.put_diagnostics("ra", true, now, Vec::new());
+        assert_eq!(
+            shown(&mut doc),
+            ["5..9 never used", "18..19 expected a name"]
+        );
+        // The server publishes again: its list is replaced alone.
+        doc.put_diagnostics("ra", false, now, vec![problem(5..9, "never used")]);
+        assert_eq!(shown(&mut doc), ["5..9 never used"]);
+        // A server that only answers (ESLint): each answer replaces the last.
+        doc.put_diagnostics("lint", true, now, vec![problem(0..1, "no var")]);
+        doc.put_diagnostics("lint", true, now, Vec::new());
+        assert_eq!(shown(&mut doc), ["5..9 never used"]);
+        // The server leaves with both of its lists.
+        assert!(doc.take_diagnostics_of("ra"));
+        assert!(shown(&mut doc).is_empty());
+        assert!(!doc.has_diagnostics_from("ra"));
     }
 
     #[test]
     fn a_server_that_leaves_takes_its_problems_and_the_last_one_all() {
         let mut doc = Document::new(None, "abc", &Settings::parse("{}").unwrap());
         let version = doc.buffer.version();
-        doc.put_diagnostics("types", version, vec![problem(0..1, "t")]);
-        doc.put_diagnostics("lint", version, vec![problem(1..2, "l")]);
+        doc.put_diagnostics("types", false, version, vec![problem(0..1, "t")]);
+        doc.put_diagnostics("lint", false, version, vec![problem(1..2, "l")]);
         // Each with a label on a related span.
         let label = |range: Range<usize>| SpanLabel {
             range,
@@ -2291,7 +2771,7 @@ mod tests {
         ] {
             let mut doc = Document::new(Some(PathBuf::from(path)), text, &settings);
             let folds = doc.folds().to_vec();
-            let symbols = doc.symbols().to_vec();
+            let symbols = weep_syntax::symbols::declared(doc.all_symbols());
             for row in 0..doc.buffer.line_count() {
                 let all = weep_syntax::symbol_chain(&folds, &symbols, row, |b| {
                     doc.buffer.byte_to_row(b)

@@ -290,7 +290,10 @@ impl Workspace {
 
     /// The actions Goto leaves out of this workspace.
     pub(super) fn hidden_actions(&self) -> Vec<&'static str> {
-        hidden(self.databases.shown, self.databases.tables)
+        let mut hidden = hidden(self.databases.shown, self.databases.tables);
+        // M12: the actions of a tool on a rung no language present has.
+        hidden.extend(self.present.hidden_actions());
+        hidden
     }
 
     fn on_database_store_event(&mut self, event: &StoreEvent, cx: &mut Context<Self>) {

@@ -22,14 +22,9 @@ impl Fixture {
         Fixture { dir }
     }
 
-    /// The root as cargo names it: links resolved (temp dirs may sit behind
-    /// one), without the `\\?\` Windows resolves to, which cargo never prints.
+    /// The root as cargo names it.
     pub fn root(&self) -> PathBuf {
-        let path = self.dir.path().canonicalize().unwrap();
-        match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-            Some(plain) => PathBuf::from(plain),
-            None => path,
-        }
+        resolved(self.dir.path())
     }
 
     pub fn path(&self, rel: &str) -> PathBuf {
@@ -39,6 +34,26 @@ impl Fixture {
     /// `cargo <args>` in the root, offline, without colour.
     pub fn cargo(&self, args: &[String]) -> weep_cargo::command::Output {
         cargo_in(&self.root(), args)
+    }
+}
+
+/// A folder as cargo names it: links resolved (temp dirs may sit behind
+/// one), without the `\\?\` Windows resolves to, which cargo never prints.
+pub fn resolved(dir: &Path) -> PathBuf {
+    let path = dir.canonicalize().unwrap();
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// Where cargo builds a workspace at `root`: its `target`, unless the tests
+/// themselves run under a `CARGO_TARGET_DIR` (a checkout on a network share
+/// builds onto a local disk), which cargo then answers for the fixture too.
+pub fn target_dir(root: &Path) -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => root.join("target"),
     }
 }
 

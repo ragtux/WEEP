@@ -11,6 +11,15 @@
 //! sites inside it (`fromRanges`, in the caller's file); outgoing calls
 //! list each callee with the sites in the asked function's file. A
 //! function that calls itself is among its own callers and callees.
+//!
+//! M12: the type hierarchy (`textDocument/prepareTypeHierarchy`,
+//! `typeHierarchy/supertypes`, `typeHierarchy/subtypes`) in the same
+//! [`Item`], whose wire form is the call hierarchy's field for field. A
+//! server says it answers with `typeHierarchyProvider`
+//! ([`types_provided`], on the raw capabilities: `lsp_types` 0.95 has no
+//! field for it) or by registering the prepare request; asked through
+//! `Client::provides`. What the real servers do is in `web.rs`'s and
+//! `client.rs`'s tests.
 
 use crate::edits::LineIndex;
 use crate::position::Encoding;
@@ -18,13 +27,40 @@ use lsp_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams,
     DocumentSymbol, PartialResultParams, Position, Range, ServerCapabilities, SymbolKind,
-    TextDocumentIdentifier, TextDocumentPositionParams, Url, WorkDoneProgressParams,
+    TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyPrepareParams, Url,
+    WorkDoneProgressParams,
 };
 use std::path::PathBuf;
 
 pub use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
+    TypeHierarchyPrepare,
 };
+
+/// The params of `typeHierarchy/supertypes` and `typeHierarchy/subtypes`:
+/// an item and the progress tokens, as the call hierarchy's are.
+/// `lsp_types` 0.95 reads a type hierarchy item's `tags` as one tag where
+/// the protocol has a list, so an item with tags would not read; its wire
+/// form is otherwise the call hierarchy item's, which is used for both.
+pub type TypeHierarchyParams = CallHierarchyIncomingCallsParams;
+
+/// `typeHierarchy/supertypes`.
+pub enum TypeHierarchySupertypes {}
+
+impl lsp_types::request::Request for TypeHierarchySupertypes {
+    type Params = TypeHierarchyParams;
+    type Result = Option<Vec<CallHierarchyItem>>;
+    const METHOD: &'static str = "typeHierarchy/supertypes";
+}
+
+/// `typeHierarchy/subtypes`.
+pub enum TypeHierarchySubtypes {}
+
+impl lsp_types::request::Request for TypeHierarchySubtypes {
+    type Params = TypeHierarchyParams;
+    type Result = Option<Vec<CallHierarchyItem>>;
+    const METHOD: &'static str = "typeHierarchy/subtypes";
+}
 
 /// Whether the server answers the call hierarchy requests.
 pub fn provided(capabilities: &ServerCapabilities) -> bool {
@@ -36,7 +72,19 @@ pub fn provided(capabilities: &ServerCapabilities) -> bool {
     }
 }
 
-/// A function or method in the hierarchy.
+/// Whether a server's capabilities, as `initialize` answered them, say it
+/// answers the type hierarchy requests (`typeHierarchyProvider`: `true`
+/// or its options).
+pub fn types_provided(capabilities: &serde_json::Value) -> bool {
+    match capabilities.get("typeHierarchyProvider") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Object(_)) => true,
+        _ => false,
+    }
+}
+
+/// A function or method in the call hierarchy, a type in the type
+/// hierarchy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub name: String,
@@ -49,21 +97,37 @@ pub struct Item {
     pub range: Range,
     /// Its name: where to jump.
     pub selection: Range,
-    /// The server's item, to ask for the next level with.
-    pub raw: CallHierarchyItem,
+    /// The server's own fields, sent back when the next level is asked.
+    pub tags: Option<Vec<lsp_types::SymbolTag>>,
+    pub data: Option<serde_json::Value>,
 }
 
 impl Item {
     pub fn new(raw: CallHierarchyItem) -> Item {
         Item {
-            name: raw.name.clone(),
+            name: raw.name,
             kind: raw.kind,
-            detail: raw.detail.clone(),
+            detail: raw.detail,
             path: crate::path(&raw.uri),
-            uri: raw.uri.clone(),
+            uri: raw.uri,
             range: raw.range,
             selection: raw.selection_range,
-            raw,
+            tags: raw.tags,
+            data: raw.data,
+        }
+    }
+
+    /// The item as the requests send it, with what the server gave.
+    pub fn call_item(&self) -> CallHierarchyItem {
+        CallHierarchyItem {
+            name: self.name.clone(),
+            kind: self.kind,
+            tags: self.tags.clone(),
+            detail: self.detail.clone(),
+            uri: self.uri.clone(),
+            range: self.range,
+            selection_range: self.selection,
+            data: self.data.clone(),
         }
     }
 
@@ -95,7 +159,7 @@ pub fn prepare_params(uri: Url, position: Position) -> CallHierarchyPrepareParam
 
 pub fn incoming_params(item: &Item) -> CallHierarchyIncomingCallsParams {
     CallHierarchyIncomingCallsParams {
-        item: item.raw.clone(),
+        item: item.call_item(),
         work_done_progress_params: WorkDoneProgressParams::default(),
         partial_result_params: PartialResultParams::default(),
     }
@@ -103,10 +167,61 @@ pub fn incoming_params(item: &Item) -> CallHierarchyIncomingCallsParams {
 
 pub fn outgoing_params(item: &Item) -> CallHierarchyOutgoingCallsParams {
     CallHierarchyOutgoingCallsParams {
-        item: item.raw.clone(),
+        item: item.call_item(),
         work_done_progress_params: WorkDoneProgressParams::default(),
         partial_result_params: PartialResultParams::default(),
     }
+}
+
+/// The type hierarchy's prepare request at a position.
+pub fn type_prepare_params(uri: Url, position: Position) -> TypeHierarchyPrepareParams {
+    TypeHierarchyPrepareParams {
+        text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri },
+            position,
+        },
+        work_done_progress_params: WorkDoneProgressParams::default(),
+    }
+}
+
+pub fn supertypes_params(item: &Item) -> TypeHierarchyParams {
+    TypeHierarchyParams {
+        item: item.call_item(),
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+    }
+}
+
+pub fn subtypes_params(item: &Item) -> TypeHierarchyParams {
+    TypeHierarchyParams {
+        item: item.call_item(),
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+    }
+}
+
+/// The types a type hierarchy request answered: the prepare's, the
+/// supertypes' and the subtypes' answers have one shape (none for
+/// `null`). An item that does not read is left out, not the whole answer.
+pub fn types(answer: &serde_json::Value) -> Vec<Item> {
+    let Some(list) = answer.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|v| serde_json::from_value::<CallHierarchyItem>(v.clone()).ok())
+        .map(Item::new)
+        .collect()
+}
+
+/// The types of an answer as the tree's rows: a type has no call sites.
+pub fn type_rows(answer: &serde_json::Value) -> Vec<Call> {
+    types(answer)
+        .into_iter()
+        .map(|item| Call {
+            item,
+            sites: Vec::new(),
+        })
+        .collect()
 }
 
 /// The items a prepare answered (none for `null`).
@@ -228,5 +343,50 @@ mod tests {
         assert_eq!(sites[0].start.line, 19);
         assert!(recursive_sites(&callers[1].item, &callees).is_empty());
         assert!(items(&serde_json::Value::Null).is_empty());
+        // What the server sent goes back to it.
+        let with_data = items(
+            &json!([{"name": "f", "kind": 12, "tags": [1], "data": {"id": 7},
+            "uri": uri, "range": r(1, 0, 2, 1), "selectionRange": r(1, 3, 1, 4)}]),
+        );
+        let sent = serde_json::to_value(outgoing_params(&with_data[0])).unwrap();
+        assert_eq!(sent["item"]["data"], json!({"id": 7}));
+        assert_eq!(sent["item"]["tags"], json!([1]));
+        assert_eq!(sent["item"]["selectionRange"], r(1, 3, 1, 4));
+    }
+
+    #[test]
+    fn type_hierarchy_shapes() {
+        assert!(types_provided(&json!({"typeHierarchyProvider": true})));
+        assert!(types_provided(&json!({"typeHierarchyProvider": {}})));
+        assert!(!types_provided(&json!({"typeHierarchyProvider": false})));
+        assert!(!types_provided(&json!({"callHierarchyProvider": true})));
+        let uri = if cfg!(windows) {
+            "file:///C:/w/shapes.ts"
+        } else {
+            "file:///w/shapes.ts"
+        };
+        let shape = json!({"name": "Shape", "kind": 11, "uri": uri, "data": {"k": 1}, "tags": [1],
+            "range": r(0, 0, 3, 1), "selectionRange": r(0, 17, 0, 22)});
+        let square = json!({"name": "Square", "kind": 5, "detail": "shapes", "uri": uri,
+            "range": r(5, 0, 9, 1), "selectionRange": r(5, 13, 5, 19)});
+        let prepared = types(&json!([shape]));
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].name, "Shape");
+        assert_eq!(prepared[0].kind, SymbolKind::INTERFACE);
+        let sent = serde_json::to_value(subtypes_params(&prepared[0])).unwrap();
+        assert_eq!(sent["item"]["data"], json!({"k": 1}));
+        assert_eq!(sent["item"]["name"], "Shape");
+        assert_eq!(sent["item"]["tags"], json!([1]));
+        let sent = serde_json::to_value(supertypes_params(&prepared[0])).unwrap();
+        assert_eq!(sent["item"]["uri"], uri);
+        // One bad item does not lose the others; `null` is none.
+        let rows = type_rows(&json!([square, {"name": "broken"}]));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].item.detail.as_deref(), Some("shapes"));
+        assert!(rows[0].sites.is_empty());
+        assert!(types(&serde_json::Value::Null).is_empty());
+        let at = type_prepare_params(uri.parse().unwrap(), Position::new(0, 18));
+        let sent = serde_json::to_value(at).unwrap();
+        assert_eq!(sent["position"], json!({"line": 0, "character": 18}));
     }
 }

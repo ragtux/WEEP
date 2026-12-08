@@ -212,8 +212,27 @@ pub(super) struct Server {
     progress: Vec<(String, String, Option<String>, Option<u32>)>,
     log: VecDeque<String>,
     open: HashMap<PathBuf, Synced>,
+    /// What the server last published by itself for each file it named
+    /// problems in ([`keep_published`]): a file opened later is shown
+    /// them, since a server publishes again only when its list changes.
+    published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
     pending: HashMap<RequestId, Pending>,
     _pump: Task<()>,
+}
+
+/// Keeps what a server published by itself for `path`: the list replaces
+/// its last one there, and an empty one takes it away, as the server
+/// means it.
+fn keep_published(
+    kept: &mut HashMap<PathBuf, Vec<lsp::Diagnostic>>,
+    path: &Path,
+    diagnostics: &[lsp::Diagnostic],
+) {
+    if diagnostics.is_empty() {
+        kept.remove(path);
+    } else {
+        kept.insert(path.to_path_buf(), diagnostics.to_vec());
+    }
 }
 
 /// Where the caret or a char is, as the server wants it.
@@ -334,7 +353,7 @@ fn is_retry(e: &ResponseError) -> bool {
     matches!(e.code, -32801 | -32802)
 }
 
-fn severity_of(d: &lsp::Diagnostic) -> Severity {
+pub(super) fn severity_of(d: &lsp::Diagnostic) -> Severity {
     match d.severity {
         Some(lsp::DiagnosticSeverity::WARNING) => Severity::Warning,
         Some(lsp::DiagnosticSeverity::INFORMATION) => Severity::Info,
@@ -772,6 +791,8 @@ impl Workspace {
 
     pub(super) fn stop_servers(&mut self, cx: &mut Context<Self>) {
         self.smart.hierarchy = None;
+        // M12: the Problems tool forgets what the servers published.
+        self.problems_servers_stopped(cx);
         let mut pending = Vec::new();
         for mut server in self.smart.servers.drain(..) {
             server.client.shutdown();
@@ -927,6 +948,7 @@ impl Workspace {
             progress: Vec::new(),
             log: VecDeque::new(),
             open: HashMap::new(),
+            published: HashMap::new(),
             pending: HashMap::new(),
             _pump: pump,
         });
@@ -983,7 +1005,7 @@ impl Workspace {
                     (pending.reply)(self, result, cx);
                 }
             }
-            Event::Diagnostics(params) => self.publish_diagnostics(ix, params, cx),
+            Event::Diagnostics(params) => self.publish_diagnostics(ix, params, false, cx),
             Event::Progress {
                 token,
                 title,
@@ -1067,6 +1089,9 @@ impl Workspace {
                 let open = std::mem::take(&mut server.open);
                 let pending = std::mem::take(&mut server.pending);
                 let (row, root) = (server.row, server.root.clone());
+                // M12: its problems leave the Problems tool.
+                self.problems_server_stopped(row.id, &root, cx);
+                let server = &mut self.smart.servers[ix];
                 let name = server.client.name().to_string();
                 let last: Vec<String> = server.log.iter().rev().take(3).cloned().collect();
                 for path in open.keys() {
@@ -1187,6 +1212,17 @@ impl Workspace {
                 },
             );
             opened.push(ix);
+            // What the server published for the file before it was open
+            // here (its check's problems): it says them again only when
+            // they change.
+            if let Some(diagnostics) = self.smart.servers[ix].published.get(&path).cloned() {
+                let params = lsp::PublishDiagnosticsParams {
+                    uri: uri.clone(),
+                    diagnostics,
+                    version: None,
+                };
+                self.show_diagnostics(ix, doc, &path, params, false, cx);
+            }
         }
         if opened.is_empty() {
             return;
@@ -1294,6 +1330,8 @@ impl Workspace {
                 }
             }
         }
+        // M12: what was asked of a server for the file is not taken back by it.
+        self.problems_file_closed(path);
         self.run_icons.requests.forget(path);
         self.smart.tokens_epoch.remove(path);
         self.smart.pull_epoch.remove(path);
@@ -1391,20 +1429,47 @@ impl Workspace {
         }
     }
 
+    /// A server's diagnostics for a file: what it published, or with
+    /// `pulled` its answer to `textDocument/diagnostic`. A server may do
+    /// both for one file (rust-analyzer publishes its own diagnostics with
+    /// its check's and answers with its own alone), so the two are kept
+    /// apart all the way: neither replaces the other.
     fn publish_diagnostics(
         &mut self,
         ix: usize,
         params: lsp::PublishDiagnosticsParams,
+        pulled: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(path) = weep_lsp::path(&params.uri) else {
             return;
         };
+        // M12: the Problems tool keeps what a server says of any file, open
+        // or not (`workspace/problems.rs`).
+        let server = &mut self.smart.servers[ix];
+        if !pulled {
+            keep_published(&mut server.published, &path, &params.diagnostics);
+        }
+        let key = (server.row, server.root.clone());
+        self.problems_published(key, pulled, &path, &params, cx);
         let Some(doc) = self.document_at(&path, cx) else {
             return;
         };
+        self.show_diagnostics(ix, &doc, &path, params, pulled, cx);
+    }
+
+    /// Gives `doc`, open in server `ix`, the server's diagnostics for it.
+    fn show_diagnostics(
+        &mut self,
+        ix: usize,
+        doc: &Entity<Document>,
+        path: &Path,
+        params: lsp::PublishDiagnosticsParams,
+        pulled: bool,
+        cx: &mut Context<Self>,
+    ) {
         let enc = self.smart.servers[ix].client.encoding();
-        let Some(synced) = self.smart.servers[ix].open.get(&path) else {
+        let Some(synced) = self.smart.servers[ix].open.get(path) else {
             return;
         };
         // Positions refer to the version the server names; an older one
@@ -1437,8 +1502,13 @@ impl Workspace {
         // and each one's related spans' labels beside the others'.
         let source = self.smart.servers[ix].row.id;
         doc.update(cx, |d, cx| {
-            d.set_diagnostics_from(source, buffer_version, problems, cx);
-            d.set_span_labels(source, buffer_version, labels, cx);
+            if pulled {
+                d.set_pulled_diagnostics_from(source, buffer_version, problems, cx);
+                d.set_pulled_span_labels(source, buffer_version, labels, cx);
+            } else {
+                d.set_diagnostics_from(source, buffer_version, problems, cx);
+                d.set_span_labels(source, buffer_version, labels, cx);
+            }
         });
     }
 
@@ -1503,7 +1573,7 @@ impl Workspace {
                         diagnostics,
                         version: None,
                     };
-                    this.publish_diagnostics(ix, params, cx);
+                    this.publish_diagnostics(ix, params, true, cx);
                 },
             );
         }
@@ -1804,6 +1874,10 @@ impl Workspace {
         lens: &Lens,
         cx: &mut Context<Self>,
     ) {
+        // M12: the author's entry toggles the blame column (`authors.rs`).
+        if lens.command.command == crate::code_author::COMMAND {
+            return self.toggle_blame(editor.clone(), cx);
+        }
         let Some(located) = self.locate(editor, Some(lens.offset), method::<CodeLensRequest>(), cx)
         else {
             return;
@@ -1904,7 +1978,20 @@ impl Workspace {
     ) -> Option<Located> {
         let path = editor.read(cx).path(cx)?;
         let server = self.serving(&path, method)?;
-        let s = &self.smart.servers[server];
+        self.locate_at(server, editor, offset, cx)
+    }
+
+    /// The caret (or `offset`) of an editor as `server` wants it, when it
+    /// is ready.
+    fn locate_at(
+        &self,
+        server: usize,
+        editor: &Entity<EditorView>,
+        offset: Option<usize>,
+        cx: &mut App,
+    ) -> Option<Located> {
+        let path = editor.read(cx).path(cx)?;
+        let s = self.smart.servers.get(server)?;
         // M10: nothing is asked about a text the server does not have yet.
         if !s.ready || self.rename_holds(&path) {
             return None;
@@ -2283,6 +2370,8 @@ impl Workspace {
 
     /// Before a jump: the present becomes the newest history entry.
     pub(super) fn record_history(&mut self, cx: &mut App) {
+        // M12: the same place is a recent location.
+        self.locations_before_jump(cx);
         if let Some(position) = self.current_position(cx) {
             let keep = self.smart.history_ix.min(self.smart.history.len());
             self.smart.history.truncate(keep);
@@ -3589,6 +3678,31 @@ fn completion_lane(manifest: bool, sql: bool) -> CompletionLane {
         CompletionLane::Sql
     } else {
         CompletionLane::Server
+    }
+}
+
+#[cfg(test)]
+mod keep_published_tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_last_list_for_a_file_is_kept_until_it_clears_it() {
+        let diagnostic = |message: &str| lsp::Diagnostic {
+            message: message.to_string(),
+            ..Default::default()
+        };
+        let mut kept = HashMap::new();
+        let (a, b) = (Path::new("/w/src/a.rs"), Path::new("/w/src/b.rs"));
+        keep_published(&mut kept, a, &[diagnostic("unused"), diagnostic("dead")]);
+        keep_published(&mut kept, b, &[diagnostic("wrong")]);
+        // The next list for a file replaces its last alone.
+        keep_published(&mut kept, a, &[diagnostic("dead")]);
+        assert_eq!(kept.get(a), Some(&vec![diagnostic("dead")]));
+        assert_eq!(kept.get(b), Some(&vec![diagnostic("wrong")]));
+        // An empty one takes it away; one for a file never named is nothing.
+        keep_published(&mut kept, a, &[]);
+        keep_published(&mut kept, Path::new("/w/src/c.rs"), &[]);
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [b]);
     }
 }
 

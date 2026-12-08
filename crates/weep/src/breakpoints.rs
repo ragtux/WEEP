@@ -650,20 +650,52 @@ fn find_line(buffer: &Buffer, region: &Range<usize>, text: &str, near: usize) ->
         .min_by_key(|&r| r.abs_diff(near))
 }
 
+/// What follows its file's lines through edits as a breakpoint does: a
+/// line breakpoint, and a bookmark (`bookmarks.rs`), which reuses
+/// [`moved_through`] and [`Removed`].
+pub trait OnLine: Clone {
+    fn line(&self) -> usize;
+    fn set_line(&mut self, line: usize);
+    /// Put back by an undo or a redo (a breakpoint forgets its verdict).
+    fn restored(&mut self) {}
+}
+
+impl OnLine for LineBreakpoint {
+    fn line(&self) -> usize {
+        self.line
+    }
+
+    fn set_line(&mut self, line: usize) {
+        self.line = line;
+    }
+
+    fn restored(&mut self) {
+        self.verified = None;
+    }
+}
+
 /// The breakpoints edits deleted with their lines, kept per document
 /// (`Document` holds one) until the edit is taken back, which brings them
 /// back, or can no longer be: an edit or a redo of undo step `n` deleted
 /// it, and undoing step `n` brings it back while the step is on the undo
 /// stack; an undo of step `n` deleted it, and redoing step `n` brings it
 /// back while the step is on the redo stack (a new edit clears that).
-#[derive(Clone, Debug, Default)]
-pub struct Removed {
-    entries: Vec<RemovedBreakpoint>,
+#[derive(Clone, Debug)]
+pub struct Removed<T = LineBreakpoint> {
+    entries: Vec<RemovedBreakpoint<T>>,
+}
+
+impl<T> Default for Removed<T> {
+    fn default() -> Self {
+        Removed {
+            entries: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
-struct RemovedBreakpoint {
-    breakpoint: LineBreakpoint,
+struct RemovedBreakpoint<T> {
+    breakpoint: T,
     /// Where the deleted text was, moved through the edits since.
     anchor: usize,
     /// The line's start past `anchor` once the text is back.
@@ -678,7 +710,7 @@ struct RemovedBreakpoint {
     undone: bool,
 }
 
-impl Removed {
+impl<T> Removed<T> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -686,8 +718,8 @@ impl Removed {
 
 /// A file's breakpoints as they stood before an edit, moved through it by
 /// [`moved_through`].
-struct Before {
-    list: Vec<LineBreakpoint>,
+pub(crate) struct Before<T = LineBreakpoint> {
+    list: Vec<T>,
     spans: Vec<Range<usize>>,
     /// Each line's text, to find it again inside a replacement.
     texts: Vec<String>,
@@ -696,16 +728,16 @@ struct Before {
     depth: usize,
 }
 
-impl Before {
-    fn take(list: Vec<LineBreakpoint>, buffer: &Buffer) -> Before {
+impl<T: OnLine> Before<T> {
+    pub(crate) fn take(list: Vec<T>, buffer: &Buffer) -> Before<T> {
         let rows = buffer.line_count();
         Before {
-            spans: list.iter().map(|b| line_span(buffer, b.line)).collect(),
+            spans: list.iter().map(|b| line_span(buffer, b.line())).collect(),
             texts: list
                 .iter()
                 .map(|b| {
-                    if b.line < rows {
-                        buffer.line(b.line)
+                    if b.line() < rows {
+                        buffer.line(b.line())
                     } else {
                         String::new()
                     }
@@ -723,7 +755,11 @@ impl Before {
 /// the deletion back, and, when the edit was the undo or the redo of a
 /// step, the breakpoints the opposite move of that step deleted back on
 /// their lines.
-fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<LineBreakpoint> {
+pub(crate) fn moved_through<T: OnLine>(
+    before: Before<T>,
+    buffer: &Buffer,
+    removed: &mut Removed<T>,
+) -> Vec<T> {
     let depth = buffer.undo_depth();
     let Some(edits) = buffer.edits_with_text_since(before.version) else {
         // Too many edits for the log: the lines stay, within the text.
@@ -732,9 +768,10 @@ fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<
         return before
             .list
             .into_iter()
-            .map(|b| LineBreakpoint {
-                line: b.line.min(last),
-                ..b
+            .map(|mut b| {
+                let line = b.line().min(last);
+                b.set_line(line);
+                b
             })
             .collect();
     };
@@ -758,7 +795,9 @@ fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<
                 if let Some(region) = replaced.filter(|_| buffer.line(row) != text) {
                     row = find_line(buffer, &region, &text, row).unwrap_or(row);
                 }
-                moved.push(LineBreakpoint { line: row, ..b });
+                let mut b = b;
+                b.set_line(row);
+                moved.push(b);
             }
             Followed::Deleted { anchor, distance } => deleted.push(RemovedBreakpoint {
                 breakpoint: b,
@@ -815,11 +854,10 @@ fn moved_through(before: Before, buffer: &Buffer, removed: &mut Removed) -> Vec<
                     .min_by_key(|row| row.abs_diff(at.row))
             };
             if let Some(row) = row {
-                moved.push(LineBreakpoint {
-                    line: row,
-                    verified: None,
-                    ..r.breakpoint.clone()
-                });
+                let mut b = r.breakpoint.clone();
+                b.set_line(row);
+                b.restored();
+                moved.push(b);
             }
         }
     }
@@ -936,9 +974,9 @@ pub fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 /// Moves the breakpoints at and under `from` to `to`; the files that had
-/// any, as their old and new paths.
-fn move_files(
-    files: &mut BTreeMap<PathBuf, Vec<LineBreakpoint>>,
+/// any, as their old and new paths (bookmarks move the same way).
+pub(crate) fn move_files<T>(
+    files: &mut BTreeMap<PathBuf, Vec<T>>,
     from: &Path,
     to: &Path,
 ) -> Vec<(PathBuf, PathBuf)> {

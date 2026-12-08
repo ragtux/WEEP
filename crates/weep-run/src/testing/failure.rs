@@ -212,6 +212,15 @@ pub fn unquoted(value: &str) -> Option<String> {
 }
 
 /// Why a test failed, from its captured output and libtest's own note.
+/// The two sides as a diff shows them: strings as their text, anything
+/// else as printed.
+pub fn texts(comparison: &Comparison) -> (String, String) {
+    match (unquoted(&comparison.left), unquoted(&comparison.right)) {
+        (Some(left), Some(right)) => (left, right),
+        _ => (comparison.left.clone(), comparison.right.clone()),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub location: Option<Location>,

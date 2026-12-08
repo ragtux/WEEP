@@ -41,7 +41,14 @@ pub const KIND: Kind = Kind {
     from_folder,
     probe,
     opt_out,
+    programs: &["cargo", "rustc"],
+    install,
 };
+
+/// rustup's line for a toolchain it does not have.
+fn install(channel: &str) -> String {
+    format!("rustup toolchain install {channel}")
+}
 
 /// The key of the toolchain on `PATH`.
 pub const PATH_KEY: &str = "PATH";

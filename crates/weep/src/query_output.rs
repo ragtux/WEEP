@@ -503,7 +503,7 @@ impl QueryOutput {
 fn nothing() -> EmptyState {
     EmptyState {
         icon: "weep/console",
-        glyph: "▤",
+        glyph: "⌸",
         title: "Query Output",
         description: "Run a statement of a .sql file to see what it gave here",
         button: None,

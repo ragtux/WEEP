@@ -90,7 +90,8 @@ fn nothing(cx: &mut Context<SnapshotsTool>) -> EmptyState {
     let this = cx.weak_entity();
     EmptyState {
         icon: "weep/snapshot",
-        glyph: "◷",
+        // `◶`: the tui font has `◶` and not `◷` (rule 3).
+        glyph: "◶",
         title: "No snapshots",
         description: "Make a local history snapshot to keep the workspace as it is now",
         button: Some(EmptyButton {
@@ -139,6 +140,20 @@ impl SnapshotsTool {
         };
         self.reveal = true;
         cx.notify();
+    }
+
+    /// M12: every snapshot, newest first (Goto's snapshot rows).
+    pub fn snapshots(&self) -> &[Snapshot] {
+        &self.snapshots
+    }
+
+    /// M12: Goto chose snapshot `id`: its row selected and in view.
+    pub fn select_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.snapshots.iter().position(|s| s.id == id) {
+            self.selected = ix;
+            self.reveal = true;
+            cx.notify();
+        }
     }
 
     pub fn snapshot(&self, id: &str) -> Option<&Snapshot> {
@@ -363,7 +378,9 @@ impl SnapshotsTool {
                 let time = weep_history::format_time(s.time, s.offset);
                 let button = if is_selected { "[ Restore ]" } else { "" };
                 let tail = Cell::text_cols(&time) + 1 + Cell::text_cols(button) + 1;
-                let room = cols.saturating_sub(3 + tail);
+                // A blank cell between the summary (its `…` when cut) and
+                // the time.
+                let room = cols.saturating_sub(3 + 1 + tail);
                 let summary = skin::fit_text(&weep_history::summary(s), room);
                 div()
                     .id(ElementId::NamedInteger(
@@ -399,6 +416,7 @@ impl SnapshotsTool {
                             .text_color(theme.list_text)
                             .child(SharedString::from(summary)),
                     )
+                    .child(div().w(px(cell.w)).flex_shrink_0())
                     .child(
                         div()
                             .flex_shrink_0()

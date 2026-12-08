@@ -1,0 +1,19 @@
+{
+  "keymap": [
+    {
+      "mac": "cmd-shift-e",
+      "key": "ctrl-shift-e",
+      "action": "weep/recent-locations"
+    },
+    {
+      "mac": "f3",
+      "key": "f11",
+      "action": "weep/toggle-bookmark"
+    },
+    {
+      "mac": "cmd-f3",
+      "key": "shift-f11",
+      "action": "weep/bookmarks/jump-to-tool"
+    }
+  ]
+}

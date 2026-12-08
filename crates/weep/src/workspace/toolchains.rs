@@ -4,7 +4,10 @@
 //! file of a language that names it. Fleet 1.48
 //! shows toolchains for Node.js and TypeScript only; the forms probe gives
 //! their form (`docs/fleet-probe.md`, "M10: toolchains"), and the Rust row
-//! is WEEP's own in that form.
+//! is WEEP's own in that form. M12: the item is the toolchain slot of
+//! whichever language's row names a kind; what it and the selector say of
+//! a kind (its name, the programs whose path a row shows, the line that
+//! installs a missing one) is the kind's own (`weep_toolchain::Kind`).
 //!
 //! - **The choice**: the workspace's `.fleet/settings.json` `toolchains`
 //!   entry for the kind, else the user's (`weep_settings::toolchains`). It
@@ -137,7 +140,8 @@ pub(in crate::workspace) fn popup_items(
         .toolchains
         .iter()
         .map(|t| {
-            let program = t.tool("cargo").or_else(|| t.tool("rustc"));
+            // The first of the kind's programs the toolchain has.
+            let program = kind.programs.iter().find_map(|p| t.tool(p));
             let path = match (program, &t.home) {
                 (Some(p), _) => weep_toolchain::tilde(p),
                 (None, Some(home)) => weep_toolchain::tilde(home),
@@ -163,6 +167,22 @@ pub(in crate::workspace) fn popup_items(
         });
     }
     items
+}
+
+/// What is said of a toolchain the workspace names and the machine lacks:
+/// WEEP installs none, and the kind's line that does.
+pub(in crate::workspace) fn missing_words(install: Option<&str>) -> String {
+    match install {
+        Some(line) => format!("WEEP installs no toolchain. To install it: {line}"),
+        None => "WEEP installs no toolchain.".into(),
+    }
+}
+
+/// What is said of a folder that holds no toolchain of `kind`: the
+/// programs looked for there.
+pub(in crate::workspace) fn no_toolchain_words(kind: &Kind, folder: &Path) -> String {
+    let programs: Vec<String> = kind.programs.iter().map(|p| format!("bin/{p}")).collect();
+    format!("{} holds no {}", folder.display(), programs.join(" or "))
 }
 
 /// The workspace entry a choice of `key` writes: none when, without one,
@@ -438,12 +458,11 @@ impl Workspace {
             match event {
                 ToolchainPopupEvent::Choose(key) => this.choose_toolchain(kind, key, cx),
                 ToolchainPopupEvent::Missing(channel) => {
+                    let line = weep_toolchain::kind(kind).map(|k| (k.install)(channel));
                     this.notify(
                         Level::Info,
                         format!("{channel} is not installed"),
-                        Some(format!(
-                            "WEEP installs no toolchain. To install it: rustup toolchain install {channel}"
-                        )),
+                        Some(missing_words(line.as_deref())),
                         cx,
                     );
                 }
@@ -528,7 +547,7 @@ impl Workspace {
         let Some(toolchain) = (kind.from_folder)(&folder) else {
             self.notify_error(
                 &format!("No {} toolchain there", kind.name),
-                format!("{} holds no bin/cargo or bin/rustc", folder.display()),
+                no_toolchain_words(kind, &folder),
                 cx,
             );
             return;
@@ -694,5 +713,39 @@ mod tests {
         if let Some(home) = weep_toolchain::home() {
             assert_eq!(typed_folder("~/rust", root), home.join("rust"));
         }
+    }
+
+    /// M12: what the selector says of a kind is the kind's own.
+    #[test]
+    fn a_kinds_words_are_its_own() {
+        let kind = crate::pack::toolchain_kinds()[0];
+        assert_eq!(
+            missing_words(Some(&(kind.install)("nightly"))),
+            "WEEP installs no toolchain. To install it: rustup toolchain install nightly"
+        );
+        assert_eq!(missing_words(None), "WEEP installs no toolchain.");
+        assert_eq!(
+            no_toolchain_words(kind, Path::new("/opt/x")),
+            "/opt/x holds no bin/cargo or bin/rustc"
+        );
+        // Another kind's: its own programs and line.
+        let node = Kind {
+            id: "node",
+            name: "Node.js",
+            programs: &["node"],
+            install: |version| format!("nvm install {version}"),
+            ..*kind
+        };
+        assert_eq!(
+            no_toolchain_words(&node, Path::new("/n")),
+            "/n holds no bin/node"
+        );
+        assert_eq!(
+            status_words(&node, &Discovery::default(), None)
+                .text
+                .as_ref(),
+            "No Node.js toolchain"
+        );
+        assert_eq!((node.install)("22"), "nvm install 22");
     }
 }

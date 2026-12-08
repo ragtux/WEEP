@@ -14,6 +14,8 @@ use crate::find::{FindBar, FindBarEvent};
 use crate::jump_to::{JumpTo, JumpToEvent};
 use crate::layout::{Layout, PanelLayout};
 use crate::popup::{Prompt, PromptEvent, PromptKind};
+mod authors; // M12: the author as code vision (blame per file, off the main thread)
+mod bookmarks; // M12: the Bookmarks tool, next and previous bookmark
 mod branch_menu; // M10: the branch-menu lane (the branch tag's rows, "⋮", Remote Branches)
 mod cargo; // M9: the cargo lane
 pub mod closing;
@@ -24,18 +26,24 @@ mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
+mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod problems; // M12: the Problems tool's side (the common tools)
+mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
 mod smart;
 mod snapshots; // M10: the history lane (local history, the Gallery tool)
 mod snippets;
-mod sql_complete; // the databases pack: completion in a .sql file from the catalog
+mod sql_complete;
+mod structure; // M12: the Symbols in File tool // the databases pack: completion in a .sql file from the catalog
+mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
 mod tests; // M9: the tests lane
+mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod workbench;
 use crate::dialog::{ConfirmDialog, DialogButton};
@@ -110,11 +118,14 @@ impl Side {
 
 /// The tools a panel can show, Fleet's names. The seven Fleet lacks are
 /// M9's (`rust_tools.rs`: Call Hierarchy, Cargo, Coverage, Disassembly,
-/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output,
-/// Preview and Problems have no content yet and show their name. M10 adds
+/// Memory, Parallel Stacks, Tests), named in WEEP's own words. Build Output and
+/// Preview have no content yet and show their name; Problems is M12's
+/// (`problems_tool.rs`). M10 adds
 /// Snapshots (`snapshots_tool.rs`) and Fleet's devkit Gallery (`gallery_tool.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// M12: the workspace's bookmarks (`bookmarks_tool.rs`); WEEP's own.
+    Bookmarks,
     Breakpoints,
     BuildOutput,
     CallHierarchy,
@@ -140,6 +151,11 @@ pub enum Tool {
     Run,
     Search,
     Snapshots,
+    /// M12: Fleet's Symbols tool ("Symbols in File" in its ids' words), the
+    /// IDEs' Structure (`structure_tool.rs`).
+    Structure,
+    /// M12: the TODO comments of the workspace (`todo_tool.rs`); WEEP's own.
+    Todo,
     Terminal,
     Tests,
     /// Not a tool: an editor tab dropped on a panel, shown there as a
@@ -149,11 +165,12 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// Alphabetical, as Fleet's chooser lists them.
-    pub const ALL: [Tool; 24] = [
+    /// Alphabetical, as Fleet's chooser lists them, ignoring case
+    /// ("Terminal", "Tests", "TODO").
+    pub const ALL: [Tool; 27] = [
+        Tool::Bookmarks,
         Tool::Breakpoints,
         Tool::BuildOutput,
-        Tool::CallHierarchy,
         Tool::Cargo,
         Tool::Coverage,
         Tool::Database,
@@ -163,6 +180,8 @@ impl Tool {
         Tool::Files,
         Tool::Gallery,
         Tool::Git,
+        // M12: "Hierarchy" (call and type hierarchy), "Call Hierarchy" before.
+        Tool::CallHierarchy,
         Tool::History,
         Tool::Memory,
         Tool::Notifications,
@@ -173,15 +192,18 @@ impl Tool {
         Tool::Run,
         Tool::Search,
         Tool::Snapshots,
+        Tool::Structure,
         Tool::Terminal,
         Tool::Tests,
+        Tool::Todo,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Tool::Bookmarks => "Bookmarks",
             Tool::Breakpoints => "Breakpoints",
             Tool::BuildOutput => "Build Output",
-            Tool::CallHierarchy => "Call Hierarchy",
+            Tool::CallHierarchy => "Hierarchy",
             Tool::Cargo => "Cargo",
             Tool::Coverage => "Coverage",
             Tool::Database => "Database",
@@ -201,6 +223,8 @@ impl Tool {
             Tool::Run => "Run",
             Tool::Search => "Search",
             Tool::Snapshots => "Snapshots",
+            Tool::Structure => "Symbols",
+            Tool::Todo => "TODO",
             Tool::Terminal => "Terminal",
             Tool::Tests => "Tests",
             // Its tab shows the file's name (`tool_tab_label`).
@@ -210,6 +234,7 @@ impl Tool {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Tool::Bookmarks => "expui/gutter/bookmark",
             Tool::Breakpoints => "weep/breakpoint",
             Tool::BuildOutput => "expui/toolwindows/build",
             Tool::CallHierarchy => "weep/hierarchy",
@@ -232,6 +257,8 @@ impl Tool {
             Tool::Run => "expui/run/run",
             Tool::Search => "expui/toolwindows/find",
             Tool::Snapshots => "weep/snapshot",
+            Tool::Structure => "expui/toolwindows/structure",
+            Tool::Todo => "expui/toolwindows/todo",
             Tool::Terminal => "weep/terminal",
             Tool::Tests => "weep/tests",
             Tool::Docked => "expui/fileTypes/text",
@@ -281,6 +308,14 @@ struct Half {
     /// The island and its tab row as last laid out, for a dragged tab.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     slots: Slots,
+    /// The tab row's scroll, for more tabs than fit (`workspace/tab_strip.rs`).
+    tab_scroll: ScrollHandle,
+    /// The active tab the row was last scrolled to: one that changes (or
+    /// is clicked) is brought into view once, so the wheel can scroll it
+    /// out again and a resize leaves the row where it is, as Fleet's.
+    tab_revealed: Rc<Cell<Option<ToolTab>>>,
+    /// When the wheel last scrolled the row: its scroll bar shows a while.
+    tab_scrolled: Rc<Cell<Option<std::time::Instant>>>,
 }
 
 impl Half {
@@ -296,6 +331,9 @@ impl Half {
             tui_grid: Rc::new(Cell::new((0, 0))),
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
+            tab_scroll: ScrollHandle::new(),
+            tab_revealed: Rc::new(Cell::new(None)),
+            tab_scrolled: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -392,11 +430,13 @@ impl Panel {
 /// The `+` chooser (or the empty panel's "Open Tool" list).
 struct Chooser {
     side: Side,
-    /// The tui skin's box corner, on the grid under the anchor.
-    origin: Point<Pixels>,
-    /// The `+` or the "Open Tool" button it opened from; the Fleet skin
-    /// places the box from it each frame (`menu_placement::dropdown`).
+    /// The `+` or the "Open Tool" button it opened from; the box is placed
+    /// from it each frame (`menu_placement::dropdown`, and
+    /// `dropdown_cells` on the tui skin's grid).
     anchor: Bounds<Pixels>,
+    /// The tui skin's list: its first row shown, and how many rows show.
+    tui_scroll: Cell<crate::skin::RowScroll>,
+    tui_visible: Cell<usize>,
     query: String,
     selected: usize,
     focus_handle: FocusHandle,
@@ -954,6 +994,8 @@ pub struct Workspace {
     /// meanwhile runs after it (`git_refresh_again`), never beside it.
     git_refreshing: bool,
     git_refresh_again: bool,
+    /// M12: the authors' blame (`workspace/authors.rs`).
+    authors: authors::Authors,
     file_tree: Entity<FileTree>,
     /// The editor splits in reading order (the split tree's leaves in
     /// order: `sync_panes` keeps it so), and where each lies.
@@ -1007,6 +1049,10 @@ pub struct Workspace {
     window_closed: bool,
     /// Files shown in this workspace, most recent first (`goto/recent-file`).
     recent: Vec<PathBuf>,
+    /// M12: the places the caret has been (`workspace/recent_locations.rs`),
+    /// and the editor that was active, whose caret is a place once left.
+    locations: crate::recent_locations::RecentLocations,
+    locations_left: Option<gpui::WeakEntity<EditorView>>,
     goto_preview_hidden: bool,
     /// The Markdown previews beside Markdown files' editors.
     markdown: markdown::Previews,
@@ -1057,12 +1103,23 @@ pub struct Workspace {
     toolchains: toolchains::ToolchainsState,
     /// M10: the Snapshots and Gallery tools' views (`workspace/snapshots.rs`).
     history: snapshots::HistoryState,
+    /// M12: the Symbols in File tool's view (`workspace/structure.rs`).
+    structure: Entity<crate::structure_tool::StructureTool>,
+    /// M12: the Problems tool and its store (`workspace/problems.rs`).
+    problems: problems::ProblemsState,
+    /// M12: the Bookmarks tool (`workspace/bookmarks.rs`).
+    bookmarks: Entity<crate::bookmarks_tool::BookmarksTool>,
+    /// M12: the workspace had a bookmark at the last change (the tool opens
+    /// by itself on the first).
+    bookmarks_seen: bool,
     /// The databases pack: the connections' store and the Database tool
     /// (`workspace/databases.rs`).
     databases: databases::DatabasesState,
     /// The databases pack: the SQL console's runs and the Query Output
     /// tool (`workspace/console.rs`).
     console: console::ConsoleState,
+    /// M12: the TODO tool (`workspace/todo.rs`).
+    todo: todo::TodoState,
     /// This workspace's window, for deferred focus changes.
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
@@ -1075,6 +1132,48 @@ pub struct Workspace {
 impl Focusable for Workspace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// Where the keyboard focus rests when nothing else has it (at startup,
+/// after a popup or a panel closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusRest {
+    /// The active split's tab.
+    Tab,
+    /// The file tree.
+    Tree,
+    /// The active split itself, which is empty (its tiles and recent files
+    /// take the keys).
+    Pane,
+}
+
+/// The focus goes to the active tab; with none, to the file tree, but only
+/// while it is on screen. A focus handle no element tracks has no place in
+/// the window's dispatch tree: the keys then reach the window's root alone
+/// and no binding of the workspace's answers until a click moves the focus
+/// (seen after a restart with the left panel closed, empty, or showing
+/// another tool than Files). Then the empty split takes it.
+fn focus_rest(has_tab: bool, tree_shown: bool) -> FocusRest {
+    match (has_tab, tree_shown) {
+        (true, _) => FocusRest::Tab,
+        (false, true) => FocusRest::Tree,
+        (false, false) => FocusRest::Pane,
+    }
+}
+
+#[cfg(test)]
+mod focus_rest_tests {
+    use super::{focus_rest, FocusRest};
+
+    #[test]
+    fn the_focus_rests_on_something_on_screen() {
+        assert_eq!(focus_rest(true, true), FocusRest::Tab);
+        assert_eq!(focus_rest(true, false), FocusRest::Tab);
+        assert_eq!(focus_rest(false, true), FocusRest::Tree);
+        // No tab and no file tree on screen: the empty split, never the
+        // tree's handle, which nothing tracks then.
+        assert_eq!(focus_rest(false, false), FocusRest::Pane);
     }
 }
 
@@ -1121,6 +1220,7 @@ impl Workspace {
         )
         .detach();
         let layout = Layout::load(&root);
+        let locations = Self::load_locations(&root);
         let panels = [
             Panel::new(
                 layout.left,
@@ -1176,9 +1276,14 @@ impl Workspace {
             });
         }
         let history = snapshots::HistoryState::new(cx);
+        let structure = cx.new(crate::structure_tool::StructureTool::new);
+        let problems = problems::ProblemsState::new(root.clone(), cx);
+        // M12: the Bookmarks tool, its line texts from the open documents.
+        let bookmarks = bookmarks::new_tool(root.clone(), window, cx);
         let databases = databases::DatabasesState::new(root.clone(), cx);
         let console = console::ConsoleState::new(&root, cx);
-        // M10: the mute is kept with the workspace's layout.
+        let todo = todo::TodoState::new(root.clone(), cx); // M12
+                                                           // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
         let first_pane = Pane::new(cx);
         let mut this = Workspace {
@@ -1189,6 +1294,7 @@ impl Workspace {
             disk_ticks: 0,
             git_refreshing: false,
             git_refresh_again: false,
+            authors: Default::default(),
             root,
             file_tree,
             splits: crate::tiling::SplitTree::new(first_pane.id),
@@ -1226,6 +1332,8 @@ impl Workspace {
             asking: None,
             window_closed: false,
             recent: layout.recent.clone(),
+            locations,
+            locations_left: None,
             goto_preview_hidden: layout.goto_preview_hidden,
             markdown: Default::default(),
             tables: Default::default(),
@@ -1253,8 +1361,13 @@ impl Workspace {
             present,
             toolchains: Default::default(),
             history,
+            structure,
+            problems,
+            bookmarks,
+            bookmarks_seen: false,
             databases,
             console,
+            todo,
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
@@ -1265,6 +1378,7 @@ impl Workspace {
         // M9: each lane wires its own tools (`docs/rust-tools.md`).
         this.init_tests(window, cx);
         this.init_hierarchy(window, cx);
+        this.init_problems(cx); // M12
         this.init_debug_tools(window, cx);
         this.init_cargo(window, cx);
         // M10: the chosen toolchains apply before a file opens (and so
@@ -1276,8 +1390,12 @@ impl Workspace {
         this.init_databases(window, cx);
         this.init_console(window, cx);
         this.init_grid_edits(cx);
+        // M12: the TODO tool.
+        this.init_todo(window, cx);
         // M8: the workspace's breakpoints, loaded from and saved to layout.json.
         crate::breakpoints::persist(this.root.clone(), cx);
+        // M12: the bookmarks the same way, and the tool's events.
+        this.init_bookmarks(window, cx);
         // `launchTerminalOnOpen`: a shell in the bottom panel, the editor keeping the focus.
         if Self::settings(cx).launch_terminal_on_open() {
             this.new_terminal(None, false, window, cx);
@@ -1312,8 +1430,9 @@ impl Workspace {
         if this.panes[0].active.is_some() {
             this.focus_active_editor(cx);
         } else {
-            let tree = this.file_tree.clone();
-            tree.read(cx).focus_handle(cx).focus(window, cx);
+            // The file tree when a panel shows it, else the empty split: a
+            // restored layout may show no Files tool (`focus_rest`).
+            this.focus_editor_now(window, cx);
         }
         this
     }
@@ -1336,6 +1455,7 @@ impl Workspace {
 
     fn save_layout(&self) {
         self.layout().save(&self.root);
+        self.save_locations();
     }
 
     fn panel(&self, side: Side) -> &Panel {
@@ -1402,11 +1522,14 @@ impl Workspace {
         });
         self.documents.push(doc.clone());
         self.diff_follow_document(&doc, cx);
+        self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
+        // M12: the TODO tool follows its edits.
+        self.todo_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1462,6 +1585,12 @@ impl Workspace {
                     path,
                     line,
                 } => this.breakpoint_context_menu(&editor, *position, path, *line, cx),
+                // M12: the gutter's menu elsewhere (`workspace/bookmarks.rs`).
+                EditorEvent::GutterMenu {
+                    position,
+                    path,
+                    line,
+                } => this.gutter_bookmark_menu(&editor, *position, path, *line, cx),
                 EditorEvent::Saved => this.refresh_git(cx),
                 EditorEvent::ShowDiff => {
                     let path = editor.read(cx).path(cx);
@@ -1622,6 +1751,7 @@ impl Workspace {
 
     /// After a tab became active: the tree follows (`files.selectOpenedFile`).
     fn after_activate(&mut self, cx: &mut Context<Self>) {
+        self.locations_activated(cx);
         if let Some(path) = self.active_editor().and_then(|e| e.read(cx).path(cx)) {
             self.touch_recent(&path);
             self.file_tree.update(cx, |tree, cx| {
@@ -1653,12 +1783,30 @@ impl Workspace {
         }
     }
 
-    /// The active tab's focus, whatever it shows, else the file tree's.
+    /// The active tab's focus, whatever it shows; with no tab the file
+    /// tree's while a panel shows it, else the empty split's own
+    /// (`focus_rest`): always something on screen, so the keys have a path.
     fn active_focus_handle(&self, cx: &App) -> FocusHandle {
-        match self.panes.get(self.active_pane).and_then(Pane::active_tab) {
-            Some(tab) => tab.focus_handle(cx),
-            None => self.file_tree.read(cx).focus_handle(cx),
+        let pane = self.panes.get(self.active_pane);
+        let tab = pane.and_then(Pane::active_tab);
+        match focus_rest(tab.is_some(), self.file_tree_shown()) {
+            FocusRest::Tab => tab.map(|tab| tab.focus_handle(cx)),
+            FocusRest::Tree => None,
+            FocusRest::Pane => pane.map(|pane| pane.focus_handle.clone()),
         }
+        .unwrap_or_else(|| self.file_tree.read(cx).focus_handle(cx))
+    }
+
+    /// Whether the file tree is on screen: Files is the tab shown in an
+    /// open panel (or in one of its halves).
+    fn file_tree_shown(&self) -> bool {
+        self.panels.iter().any(|panel| {
+            panel.open
+                && panel
+                    .halves
+                    .iter()
+                    .any(|half| half.tools.get(half.active).map(|t| t.tool) == Some(Tool::Files))
+        })
     }
 
     fn focus_editor_now(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2213,6 +2361,10 @@ impl Workspace {
         if let Some(store) = BreakpointStore::try_global(cx) {
             store.update(cx, |store, cx| store.rename_path(from, &to, cx));
         }
+        // M12: and the bookmarks.
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| store.rename_path(from, &to, cx));
+        }
         self.smart_path_renamed(from, &to);
         for doc in self.documents.clone() {
             let moved = doc
@@ -2231,6 +2383,7 @@ impl Workspace {
                 *path = moved;
             }
         }
+        self.locations.renamed(from, &to);
         // A recent file the moved one took the place of.
         let mut seen = std::collections::HashSet::new();
         self.recent.retain(|path| seen.insert(path.clone()));
@@ -2377,6 +2530,10 @@ impl Workspace {
         if let Err(e) = result {
             self.notify_error("Cannot delete", format!("{}: {e}", path.display()), cx);
             return;
+        }
+        // M12: its bookmarks go with it.
+        if let Some(store) = crate::bookmarks::BookmarkStore::try_global(cx) {
+            store.update(cx, |store, cx| store.remove_under(path, cx));
         }
         for p in 0..self.panes.len() {
             for ix in (0..self.panes[p].tabs.len()).rev() {
@@ -2891,22 +3048,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
-            // On the grid: the box's corner on the cell under the anchor's
-            // first one, kept inside the window's columns.
-            let cell = crate::skin::Cell::current(cx);
-            let (o, cols, _) = self.tui_grid(cell);
-            let col = (f32::from(anchor.origin.x - o.x) / cell.w).round().max(0.) as usize;
-            let row = (f32::from(anchor.bottom() - o.y) / cell.h).round().max(0.) as usize;
-            let col = col.min(cols.saturating_sub(TUI_CHOOSER_COLS + 1));
-            point(o.x + cell.cols(col), o.y + cell.rows(row))
-        } else {
-            Point::default()
-        };
         let chooser = Chooser {
             side,
-            origin,
             anchor,
+            tui_scroll: Cell::default(),
+            tui_visible: Cell::new(0),
             query: String::new(),
             selected: 0,
             focus_handle: cx.focus_handle(),
@@ -3019,6 +3165,7 @@ impl Workspace {
         if let Some(c) = &mut self.chooser {
             c.query.pop();
             c.selected = 0;
+            c.tui_scroll.take();
             cx.notify();
         }
     }
@@ -3036,6 +3183,7 @@ impl Workspace {
             if t.chars().all(|ch| !ch.is_control()) {
                 c.query.push_str(&t);
                 c.selected = 0;
+                c.tui_scroll.take();
                 cx.notify();
             }
         }
@@ -3941,28 +4089,107 @@ impl Workspace {
         let anchor = panel.plus_anchor.clone();
         let anchor_read = panel.plus_anchor.clone();
         let open = entity.clone();
+        let tabs: Vec<gpui::AnyElement> = tabs.collect();
+        // The tabs scroll when they do not fit, between the island's edge
+        // and the `+`, which keeps its place (`tiling::RowScroll`; Fleet's
+        // row, `docs/fleet-probe.md`, "A panel's tab row too narrow for
+        // its tabs"). A cut end fades into the island's colour.
+        let (row, at) = Self::tab_row_scroll(panel);
+        let (cut_left, cut_right) = row.cut(at);
+        let fade = |left: bool| {
+            let (from, to) = if left { (1., 0.) } else { (0., 1.) };
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(px(m.panel_tab_fade))
+                .map(|d| if left { d.left_0() } else { d.right_0() })
+                .bg(gpui::linear_gradient(
+                    90.,
+                    gpui::linear_color_stop(theme.island_background.opacity(from), 0.),
+                    gpui::linear_color_stop(theme.island_background.opacity(to), 1.),
+                ))
+        };
+        // Fleet's scroll bar of the row: a thin thumb along the island's
+        // top edge for a while after the wheel moved the row.
+        let bar_shown = panel.tab_scrolled.get().is_some_and(|at| {
+            at.elapsed() < std::time::Duration::from_millis(crate::theme::metrics::PANEL_TAB_BAR_MS)
+        });
+        let bar_inset = m.panel_tab_bar_inset;
+        let island_width = f32::from(panel.bounds.get().size.width);
+        let thumb = row
+            .thumb(at, island_width - bar_inset)
+            .filter(|_| bar_shown);
         div()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(m.panel_tab_gap))
+            .relative()
             .pt(px(m.panel_header_pad_top))
             .pb(px(m.panel_header_pad_bottom))
-            .px(px(m.panel_pad_x))
+            .pr(px(m.panel_tab_plus_right))
             .overflow_hidden()
             // A press on the row itself (between and under the tabs, down
             // to the tool's top edge) leaves the focus where it was, as
             // Fleet's does: the island's own focus took it before and held
             // no keys (the walk's dead click over a terminal's part row).
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .children(tabs)
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex()
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger(
+                                "panel-tabs".into(),
+                                panel.id as u64,
+                            ))
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(m.panel_tab_gap))
+                            .pl(px(m.panel_pad_x))
+                            .pr(px(m.panel_tab_plus_gap))
+                            .overflow_hidden()
+                            .track_scroll(&panel.tab_scroll)
+                            .on_scroll_wheel(cx.listener(
+                                move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                    let line = crate::theme::metrics::PANEL_TAB_WHEEL_LINE;
+                                    let line = line * cx.global::<Metrics>().zoom;
+                                    this.tab_row_wheel(side, h, event, line, cx);
+                                },
+                            ))
+                            .children(tabs),
+                    )
+                    .when(cut_left, |d| d.child(fade(true)))
+                    .when(cut_right, |d| d.child(fade(false))),
+            )
+            .child(Self::tab_row_follow(
+                cx.entity_id(),
+                panel,
+                self.half_active_slot(side, h),
+                m.panel_pad_x,
+                m.panel_pad_x,
+                None,
+            ))
+            .when_some(thumb, |d, (start, len)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(bar_inset + start))
+                        .w(px(len))
+                        .h(px(m.panel_tab_bar))
+                        .bg(theme.scrollbar_thumb),
+                )
+            })
             .child(
                 div()
                     .id(ElementId::NamedInteger(
                         "panel-plus".into(),
                         panel.id as u64,
                     ))
-                    .ml(px(m.panel_tab_plus_gap - m.panel_tab_gap))
                     .size(px(m.panel_tab_height))
                     .flex_shrink_0()
                     .relative()
@@ -4145,7 +4372,11 @@ impl Workspace {
             // M10: the history lane.
             Tool::Snapshots => self.history.snapshots.clone().into_any_element(),
             Tool::Gallery => self.history.gallery.clone().into_any_element(),
+            Tool::Problems => self.problems.tool.clone().into_any_element(), // M12
+            Tool::Todo => self.todo.tool.clone().into_any_element(),         // M12
+            Tool::Bookmarks => self.bookmarks.clone().into_any_element(),
             Tool::Database => self.databases.tool.clone().into_any_element(),
+            Tool::Structure => self.structure.clone().into_any_element(),
             Tool::QueryOutput => self.console.output.clone().into_any_element(),
             Tool::Notifications => self.notifications_view().into_any_element(),
             Tool::Terminal => match self.terminal_view(tab.instance) {
@@ -4361,35 +4592,22 @@ impl Workspace {
                 .when(active, |d| d.font_weight(FontWeight::BOLD))
                 .child(text)
         };
-        // The tabs that fit, the active one always among them (it was
-        // dropped from a narrow strip with the rest; M10 walkthrough).
-        let widths: Vec<usize> = panel
-            .tools
-            .iter()
-            .map(|tab| {
-                let run = tab.tool == Tool::Run;
-                2 + self.tool_tab_label(*tab, cx).chars().count() + if run { 2 } else { 0 }
-            })
-            .collect();
-        let shown = tui_tabs_shown(
-            &widths,
-            panel.active,
-            cols.saturating_sub(5).saturating_sub(2),
-        );
-        let mut strip: Vec<gpui::AnyElement> = Vec::new();
+        // Every tab is in the strip; when they do not fit they scroll by
+        // whole cells in the room before the ` + `, which keeps its place
+        // (the frame's top edge less two cells at either end and the
+        // three of the `+`), as Fleet's row does (`workspace/tab_strip.rs`).
+        let room = cols.saturating_sub(4).saturating_sub(3);
+        let mut tabs: Vec<gpui::AnyElement> = Vec::new();
         for (slot, row) in self.half_row(side, h).into_iter().enumerate() {
             let ix = match row {
                 crate::tiling::Slot::Tab { index, .. } => index,
                 // The dragged tab's cells, where it would land.
                 crate::tiling::Slot::Gap => {
-                    strip.push(self.render_gap(&panel.slots, slot, px(cell.h)));
+                    tabs.push(self.render_gap(&panel.slots, slot, px(cell.h)));
                     continue;
                 }
             };
             let tab = &panel.tools[ix];
-            if !shown.contains(&ix) {
-                continue; // no room: it stays behind `+`, as Fleet clips them
-            }
             let slots = panel.slots.clone();
             let press = cx.entity();
             let drag_entity = cx.entity();
@@ -4425,7 +4643,7 @@ impl Workspace {
             let group: SharedString =
                 format!("tui-panel-tab-{}-{}-{ix}", side.index(), panel.id).into();
             let ghost_name: SharedString = name.clone().into();
-            strip.push(
+            tabs.push(
                 div()
                     .id(ElementId::NamedInteger(
                         format!("tui-panel-tab-{}-{}", side.index(), panel.id).into(),
@@ -4522,6 +4740,53 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // A cut end shows `‹` or `›` in its outer cell, where Fleet fades.
+        let (scrolled, at) = Self::tab_row_scroll(panel);
+        let (cut_left, cut_right) = scrolled.cut(at);
+        let mark = |glyph: &'static str, left: bool| {
+            div()
+                .absolute()
+                .top_0()
+                .map(|d| if left { d.left_0() } else { d.right_0() })
+                .w(px(cell.w))
+                .h(px(cell.h))
+                .bg(theme.island_background)
+                .text_color(theme.text_tertiary)
+                .child(glyph)
+        };
+        let mut strip: Vec<gpui::AnyElement> = vec![div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id(ElementId::NamedInteger(
+                        "tui-panel-tabs".into(),
+                        panel.id as u64,
+                    ))
+                    .flex()
+                    .max_w(cell.cols(room))
+                    .overflow_hidden()
+                    .track_scroll(&panel.tab_scroll)
+                    // A line of the wheel is a cell.
+                    .on_scroll_wheel(cx.listener(
+                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                            this.tab_row_wheel(side, h, event, cell.w, cx);
+                        },
+                    ))
+                    .children(tabs),
+            )
+            .when(cut_left, |d| d.child(mark("‹", true)))
+            .when(cut_right, |d| d.child(mark("›", false)))
+            .child(Self::tab_row_follow(
+                cx.entity_id(),
+                panel,
+                self.half_active_slot(side, h),
+                cell.w,
+                0.,
+                Some(cell.w),
+            ))
+            .into_any_element()];
         let anchor = panel.plus_anchor.clone();
         let anchor_read = panel.plus_anchor.clone();
         let open = cx.entity();
@@ -4580,7 +4845,11 @@ impl Workspace {
             Some(Tool::History) => Some(self.history_tool.read(cx).tui_bars()),
             Some(Tool::Snapshots) => Some(self.history.snapshots.read(cx).shell().tui_bars()),
             Some(Tool::Gallery) => Some(self.history.gallery.read(cx).shell().tui_bars()),
+            Some(Tool::Problems) => Some(self.problems.tool.read(cx).shell().tui_bars()),
+            Some(Tool::Todo) => Some(self.todo.tool.read(cx).shell().tui_bars()), // M12
+            Some(Tool::Bookmarks) => Some(self.bookmarks.read(cx).shell().tui_bars()),
             Some(Tool::Database) => Some(self.databases.tool.read(cx).shell().tui_bars()),
+            Some(Tool::Structure) => Some(self.structure.read(cx).shell().tui_bars()),
             Some(Tool::QueryOutput) => Some(self.console.output.read(cx).shell().tui_bars()),
             Some(Tool::Run) => tab
                 .and_then(|t| self.run_view(t.instance))
@@ -5299,8 +5568,12 @@ impl Workspace {
     }
 
     /// The tool chooser in the tui skin: a box on the grid under the `+`
-    /// (or the empty panel's button), the query as an input row, a rule,
-    /// then the tools, the selected one filled.
+    /// (or the empty panel's button), or over it when the rows under it
+    /// do not hold the list and those over it hold more, as the Fleet
+    /// skin's (`menu_placement::dropdown_cells`): the query as an input
+    /// row, a rule, then the tools, the selected one filled. With more
+    /// tools than rows the list scrolls by rows (the wheel, the selection
+    /// followed), its scroll bar on the frame's right edge.
     fn render_tui_chooser(
         &self,
         theme: &Theme,
@@ -5312,8 +5585,28 @@ impl Workspace {
         let side = chooser.side;
         let matches = chooser.matches();
         let entity = cx.entity();
-        let list_rows = matches.len().max(1);
-        let rows = list_rows + 4;
+        // On the grid: the corner on the cell under the anchor's first one,
+        // a column kept free at the window's right edge as before.
+        let (o, grid_cols, grid_rows) = self.tui_grid(cell);
+        let on_grid = |v: Pixels, pitch: f32| (f32::from(v) / pitch).round().max(0.) as usize;
+        let anchor = chooser.anchor;
+        let (col, top_row, rows) = crate::menu_placement::dropdown_cells(
+            (
+                on_grid(anchor.left() - o.x, cell.w),
+                on_grid(anchor.top() - o.y, cell.h),
+                on_grid(anchor.bottom() - o.y, cell.h),
+            ),
+            (TUI_CHOOSER_COLS, matches.len().max(1) + 4),
+            (grid_cols.saturating_sub(1), grid_rows),
+        );
+        // The frame's two rows, the query and the rule; the list has the rest.
+        let visible = rows.saturating_sub(4);
+        let total = matches.len();
+        let mut scroll = chooser.tui_scroll.get();
+        scroll.follow(chooser.selected, total, visible);
+        chooser.tui_scroll.set(scroll);
+        chooser.tui_visible.set(visible);
+        let first = scroll.top;
         let row = |d: Div| d.h(px(cell.h)).flex().flex_shrink_0().whitespace_nowrap();
         let mut body: Vec<gpui::AnyElement> = Vec::new();
         let query: SharedString = chooser.query.clone().into();
@@ -5344,7 +5637,8 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        for (ix, tool) in matches.iter().copied().enumerate() {
+        let listed = matches.iter().copied().enumerate();
+        for (ix, tool) in listed.skip(first).take(visible) {
             let selected = ix == chooser.selected;
             let entity = entity.clone();
             body.push(
@@ -5382,22 +5676,63 @@ impl Workspace {
                     .on_mouse_down_out(move |_, window, cx| {
                         close.update(cx, |this, cx| this.close_chooser(window, cx));
                     })
+                    .on_scroll_wheel(cx.listener(
+                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                            let Some(c) = &this.chooser else { return };
+                            let mut scroll = c.tui_scroll.get();
+                            let total = c.matches().len();
+                            if scroll.wheel(event, cell, total, c.tui_visible.get()) {
+                                c.tui_scroll.set(scroll);
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        },
+                    ))
                     .occlude()
                     .absolute()
-                    .left(chooser.origin.x)
-                    .top(chooser.origin.y)
-                    .child(crate::skin::boxed(
-                        cell,
-                        TUI_CHOOSER_COLS,
-                        rows,
-                        Vec::new(),
-                        vec![2],
-                        div().flex().flex_col().children(body).into_any_element(),
-                        theme.popup_bg,
-                        theme.popup_border,
-                        theme,
-                        *m,
-                    )),
+                    .left(o.x + cell.cols(col))
+                    .top(o.y + cell.rows(top_row))
+                    .child(
+                        crate::skin::boxed(
+                            cell,
+                            TUI_CHOOSER_COLS,
+                            rows,
+                            Vec::new(),
+                            vec![2],
+                            div().flex().flex_col().children(body).into_any_element(),
+                            theme.popup_bg,
+                            theme.popup_border,
+                            theme,
+                            *m,
+                        )
+                        // The list's scroll bar on the frame, beside its rows.
+                        .when(total > visible && visible > 0, |d| {
+                            let (thumb, m) = (theme.scrollbar_thumb, *m);
+                            d.child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        crate::skin::paint_scrollbar(
+                                            window,
+                                            bounds,
+                                            cell,
+                                            first as f32,
+                                            visible as f32,
+                                            total as f32,
+                                            None,
+                                            thumb,
+                                            &m,
+                                        );
+                                    },
+                                )
+                                .absolute()
+                                .left(cell.cols(TUI_CHOOSER_COLS - 1))
+                                .top(cell.rows(3))
+                                .w(px(cell.w))
+                                .h(cell.rows(visible)),
+                            )
+                        }),
+                    ),
             )
             .into_any_element(),
         )
@@ -5855,6 +6190,8 @@ impl Render for Workspace {
         // editor tab holding it is the active tab; tools among the editor's
         // tabs show their current names.
         self.sync_islands(window, cx);
+        // M12: the Problems tool follows the open documents.
+        self.problems_follow_documents(cx);
         // The split holding the focus is the active one.
         if let Some(p) = self
             .panes
@@ -5868,6 +6205,8 @@ impl Render for Workspace {
             let editor = pane.active_tab().and_then(|t| t.editor().cloned());
             pane.find.update(cx, |bar, cx| bar.set_editor(editor, cx));
         }
+        // M12: the Symbols in File tool follows the active editor.
+        self.follow_structure(cx);
         let root_name = self.file_tree.read(cx).root_name();
         let title = match self.active_editor() {
             Some(e) => format!("{} — {}", e.read(cx).title(cx), root_name),
@@ -6051,6 +6390,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::goto_action))
             .on_action(cx.listener(Self::goto_tool))
             .on_action(cx.listener(Self::goto_recent_file))
+            .on_action(cx.listener(Self::goto_git))
+            .on_action(cx.listener(Self::recent_locations))
+            .on_action(cx.listener(Self::recent_changed_locations))
             .on_action(cx.listener(Self::show_file_symbols))
             .on_action(cx.listener(Self::toggle_goto_preview))
             .on_action(cx.listener(Self::show_recent_workspaces))
@@ -6089,7 +6431,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
             // M9: each lane's own actions, registered in its own file.
-            .map(|d| tests::actions(d, cx))
+            .map(|d| tests::actions(d, self.offers_tests(), cx))
             .map(|d| smart::hierarchy::actions(d, cx))
             .map(|d| smart::flycheck::actions(d, cx))
             .map(|d| smart::marks::actions(d, cx))
@@ -6098,6 +6440,13 @@ impl Render for Workspace {
             .map(|d| toolchains::actions(d, cx))
             // M10: the history lane.
             .map(|d| snapshots::actions(d, cx))
+            // M12: the Symbols in File tool.
+            .map(|d| structure::actions(d, cx))
+            // M12: the Problems tool.
+            .map(|d| problems::actions(d, cx))
+            // M12: the TODO tool.
+            .map(|d| todo::actions(d, cx))
+            .map(|d| bookmarks::actions(d, cx))
             // The databases pack.
             .map(|d| databases::actions(d, cx))
             .map(|d| console::actions(d, cx))
@@ -6347,32 +6696,6 @@ mod tui_grid_tests {
     }
 }
 
-/// The tui panel strip's tabs that fit in `room` cells (each takes its
-/// width and one cell of line), in order: those from the first while they
-/// fit, and the active one always, in place of the last ones shown when it
-/// would not fit after them.
-fn tui_tabs_shown(widths: &[usize], active: usize, room: usize) -> Vec<usize> {
-    let mut shown = Vec::new();
-    let mut used = 0;
-    for (ix, w) in widths.iter().enumerate() {
-        if used + w + 1 > room && ix > 0 {
-            break;
-        }
-        used += w + 1;
-        shown.push(ix);
-    }
-    if active < widths.len() && !shown.contains(&active) {
-        let need = widths[active] + 1;
-        while used + need > room && shown.len() > 1 {
-            if let Some(last) = shown.pop() {
-                used -= widths[last] + 1;
-            }
-        }
-        shown.push(active);
-    }
-    shown
-}
-
 #[cfg(test)]
 mod crumb_tests {
     use super::path_crumbs;
@@ -6390,22 +6713,5 @@ mod crumb_tests {
             path_crumbs(Path::new("/home/u/.local/share/weep/scratch.rs"), root),
             ["scratch.rs"]
         );
-    }
-}
-
-#[cfg(test)]
-mod tui_tab_tests {
-    use super::tui_tabs_shown;
-
-    #[test]
-    fn the_active_tab_stays_in_a_narrow_strip() {
-        // Files, Search, Git, History, Snapshots in 35 cells.
-        let widths = [7, 8, 5, 9, 11];
-        assert_eq!(tui_tabs_shown(&widths, 0, 35), vec![0, 1, 2, 3]);
-        assert_eq!(tui_tabs_shown(&widths, 4, 35), vec![0, 1, 2, 4]);
-        assert_eq!(tui_tabs_shown(&widths, 4, 100), vec![0, 1, 2, 3, 4]);
-        // The first tab is shown even when nothing fits.
-        assert_eq!(tui_tabs_shown(&widths, 0, 3), vec![0]);
-        assert_eq!(tui_tabs_shown(&widths, 2, 3), vec![0, 2]);
     }
 }

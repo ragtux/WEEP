@@ -155,6 +155,23 @@ pub mod metrics {
     pub const PANEL_TAB_GAP: f32 = 2.;
     /// The `+` box sits 4 after the last tab (its glyph is 21.3 past History's text).
     pub const PANEL_TAB_PLUS_GAP: f32 = 4.;
+    /// A row with more tabs than fit (`docs/fleet-probe.md`, "A panel's tab
+    /// row too narrow for its tabs", Linux at scale 2): the `+` box keeps
+    /// its place 4 inside the island's right edge (336-364 in the island to
+    /// 368), the tabs scroll from the island's left edge to the `+` box, and
+    /// an end with tabs beyond it fades to the island's colour over 12 px
+    /// (a straight ramp, 180-192 before a `+` box from 192).
+    pub const PANEL_TAB_PLUS_RIGHT: f32 = 4.;
+    pub const PANEL_TAB_FADE: f32 = 12.;
+    /// A wheel notch moves the row 30 px; gpui's notch is three lines.
+    pub const PANEL_TAB_WHEEL_LINE: f32 = 10.;
+    /// The row's scroll bar: a thumb 2 px thick on the island's top edge
+    /// from 7 px inside its left one, seen for a while after the wheel
+    /// (Fleet's is there 0.7 s after a notch, dimmer, and gone at 1.7 s:
+    /// the time here is an estimate, and WEEP's goes without dimming).
+    pub const PANEL_TAB_BAR: f32 = 2.;
+    pub const PANEL_TAB_BAR_INSET: f32 = 7.;
+    pub const PANEL_TAB_BAR_MS: u64 = 700;
     pub const PANEL_HEADER_PAD_TOP: f32 = 6.;
     pub const PANEL_HEADER_PAD_BOTTOM: f32 = 5.;
     pub const PANEL_PAD_X: f32 = 6.;
@@ -317,6 +334,24 @@ pub mod metrics {
     pub const TREE_PAD_LEFT: f32 = 5.;
     pub const TREE_INDENT: f32 = 16.;
     pub const TREE_ICON_GAP: f32 = 5.;
+    /// M12: the Symbols tool's indent per level (`structure_tool.rs`), measured off
+    /// Fleet's Symbols tool at scale 2 (48 device px from a member's icon to its item's).
+    pub const SYMBOLS_TREE_INDENT: f32 = 24.;
+    /// Each level after the first is in by less (32 device px from a second-level
+    /// icon to a third-level one, and so on down a JSON file's nested objects).
+    pub const SYMBOLS_TREE_INDENT_DEEPER: f32 = 16.;
+    /// The `{}`, `[ ]` and `<>` of a JSON object, a JSON array and a JSX element, drawn
+    /// in the badge's colour with no disc (`structure_tool::badge`): JetBrains Mono at
+    /// 13, bold (estimate: Fleet's are pictures about 26 device px wide and 22 tall).
+    pub const SYMBOL_BADGE_GLYPH: f32 = 13.;
+    /// The kind badges in the 16 px icon box of a symbol row (`structure_tool::badge`),
+    /// measured off Fleet's Symbols tool at scale 2: a disc 26 device px across, a
+    /// module's square 24 with corners about 4 round, a letter 16 device px tall (cap
+    /// height 8, so JetBrains Mono at 11).
+    pub const SYMBOL_BADGE_DISC: f32 = 13.;
+    pub const SYMBOL_BADGE_SQUARE: f32 = 12.;
+    pub const SYMBOL_BADGE_SQUARE_RADIUS: f32 = 2.;
+    pub const SYMBOL_BADGE_LETTER: f32 = 11.;
     /// The editor island's tab row: tabs 28 tall in a 40 px band.
     pub const EDITOR_TAB_BAR_HEIGHT: f32 = 40.;
     pub const EDITOR_TAB_HEIGHT: f32 = 28.;
@@ -1222,6 +1257,9 @@ pub mod metrics {
     pub const GOTO_LIST_FIELD_GAP: f32 = 10.;
     pub const GOTO_HEADER_HEIGHT: f32 = 26.;
     pub const GOTO_ROW_PITCH: f32 = 26.;
+    /// M12: a line of code under a Recent Locations row (estimate: WEEP's
+    /// own list, the editor's line at Fleet's 13 px).
+    pub const GOTO_CODE_ROW_PITCH: f32 = 20.;
     pub const GOTO_PREVIEW_BOTTOM_PAD: f32 = 6.67;
     pub const GOTO_BOTTOM_PAD: f32 = 2.;
     pub const GOTO_ICON_BUTTON: f32 = 24.;
@@ -1770,6 +1808,10 @@ scaled_metrics!(
     panel_tab_min_width = PANEL_TAB_MIN_WIDTH,
     panel_tab_gap = PANEL_TAB_GAP,
     panel_tab_plus_gap = PANEL_TAB_PLUS_GAP,
+    panel_tab_plus_right = PANEL_TAB_PLUS_RIGHT,
+    panel_tab_fade = PANEL_TAB_FADE,
+    panel_tab_bar = PANEL_TAB_BAR,
+    panel_tab_bar_inset = PANEL_TAB_BAR_INSET,
     panel_header_pad_top = PANEL_HEADER_PAD_TOP,
     panel_header_pad_bottom = PANEL_HEADER_PAD_BOTTOM,
     panel_pad_x = PANEL_PAD_X,
@@ -1807,6 +1849,13 @@ scaled_metrics!(
     tree_pad_left = TREE_PAD_LEFT,
     tree_indent = TREE_INDENT,
     tree_icon_gap = TREE_ICON_GAP,
+    symbols_tree_indent = SYMBOLS_TREE_INDENT,
+    symbols_tree_indent_deeper = SYMBOLS_TREE_INDENT_DEEPER,
+    symbol_badge_glyph = SYMBOL_BADGE_GLYPH,
+    symbol_badge_disc = SYMBOL_BADGE_DISC,
+    symbol_badge_square = SYMBOL_BADGE_SQUARE,
+    symbol_badge_square_radius = SYMBOL_BADGE_SQUARE_RADIUS,
+    symbol_badge_letter = SYMBOL_BADGE_LETTER,
     editor_tab_bar_height = EDITOR_TAB_BAR_HEIGHT,
     editor_tab_height = EDITOR_TAB_HEIGHT,
     editor_tab_radius = EDITOR_TAB_RADIUS,
@@ -2262,6 +2311,7 @@ scaled_metrics!(
     goto_list_field_gap = GOTO_LIST_FIELD_GAP,
     goto_header_height = GOTO_HEADER_HEIGHT,
     goto_row_pitch = GOTO_ROW_PITCH,
+    goto_code_row_pitch = GOTO_CODE_ROW_PITCH,
     goto_preview_bottom_pad = GOTO_PREVIEW_BOTTOM_PAD,
     goto_bottom_pad = GOTO_BOTTOM_PAD,
     goto_icon_button = GOTO_ICON_BUTTON,

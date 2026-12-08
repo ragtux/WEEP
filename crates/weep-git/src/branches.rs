@@ -265,9 +265,95 @@ impl Repo {
     }
 }
 
+/// A branch as Goto lists it (M12): local and remote in one listing, read
+/// with one `git for-each-ref` (no counts, no reflog), so Goto can read it
+/// when a query is typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefRow {
+    /// `main`, `origin/feature`.
+    pub name: String,
+    /// The local branch a checkout names: `feature` for `origin/feature`,
+    /// as the branch menu's "Remote Branches" rows check out.
+    pub checkout: String,
+    pub remote: bool,
+    pub current: bool,
+}
+
+const REF_FORMAT: &str = "--format=%(refname)%00%(HEAD)%00%(symref)";
+
+/// Parses [`REF_FORMAT`] over `refs/heads` and `refs/remotes`: the local
+/// branches first (the current one first among them), then the remote ones,
+/// each part by name as git sorts it; a remote's `HEAD` (a symbolic ref)
+/// is left out, its target being listed already.
+pub fn parse_ref_rows(out: &str) -> Vec<RefRow> {
+    let mut rows: Vec<RefRow> = out
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split('\0');
+            let full = f.next()?.trim();
+            let head = f.next().unwrap_or("").trim();
+            let symref = f.next().unwrap_or("").trim();
+            if !symref.is_empty() {
+                return None;
+            }
+            if let Some(name) = full.strip_prefix("refs/heads/") {
+                return Some(RefRow {
+                    name: name.to_string(),
+                    checkout: name.to_string(),
+                    remote: false,
+                    current: head == "*",
+                });
+            }
+            let name = full.strip_prefix("refs/remotes/")?;
+            let checkout = name.split_once('/').map_or(name, |(_, b)| b);
+            Some(RefRow {
+                name: name.to_string(),
+                checkout: checkout.to_string(),
+                remote: true,
+                current: false,
+            })
+        })
+        .filter(|r| !r.name.is_empty())
+        .collect();
+    rows.sort_by(|a, b| {
+        a.remote
+            .cmp(&b.remote)
+            .then(b.current.cmp(&a.current))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    rows
+}
+
+impl Repo {
+    /// Every local and remote branch for Goto ([`parse_ref_rows`]).
+    pub fn ref_rows(&self) -> Result<Vec<RefRow>> {
+        let out = git(
+            &self.root,
+            &["for-each-ref", REF_FORMAT, "refs/heads", "refs/remotes"],
+        )?;
+        Ok(parse_ref_rows(&String::from_utf8_lossy(&out)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goto_lists_local_branches_then_remote_ones_without_a_remote_head() {
+        let out = "refs/heads/main\0 \0\n\
+                   refs/heads/feature\0*\0\n\
+                   refs/remotes/origin/HEAD\0 \0refs/remotes/origin/main\n\
+                   refs/remotes/origin/main\0 \0\n\
+                   refs/remotes/origin/team/x\0 \0\n";
+        let rows = parse_ref_rows(out);
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["feature", "main", "origin/main", "origin/team/x"]);
+        assert!(rows[0].current && !rows[1].current);
+        assert!(rows[2].remote);
+        assert_eq!(rows[2].checkout, "main");
+        assert_eq!(rows[3].checkout, "team/x");
+    }
 
     fn row(name: &str, current: bool, time: i64) -> BranchRow {
         BranchRow {

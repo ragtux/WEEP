@@ -471,8 +471,12 @@ impl Workspace {
         self.next_run += 1;
         cx.subscribe(
             &view,
-            move |this, _, event: &RunViewEvent, cx| match event {
-                RunViewEvent::Exited(_) => cx.notify(),
+            move |this, view, event: &RunViewEvent, cx| match event {
+                RunViewEvent::Exited(_) => {
+                    // M12: a build's messages for the Problems tool.
+                    this.problems_from_run(&view, cx);
+                    cx.notify()
+                }
                 RunViewEvent::DebugRestart(session) => {
                     this.restart_debug_session(session.clone(), cx)
                 }

@@ -544,18 +544,26 @@ impl SearchTool {
         self.step(1, cx);
     }
 
-    /// The key a header row folds under.
-    fn fold_key(&self, row: &ResultRow) -> Option<PathBuf> {
-        match row {
-            ResultRow::Folder { dir, .. } => Some(dir.clone()),
-            ResultRow::File { file, .. } => Some(self.results.files()[*file].path.clone()),
-            ResultRow::Match { .. } => None,
-        }
-    }
-
     fn activate(&mut self, row: ResultRow, split: bool, cx: &mut Context<Self>) {
         self.selected = Some(row);
         self.open_selected(split, cx);
+    }
+
+    /// The results as the shared rows draw them; a click activates a row.
+    fn result_list(&self, focused: bool, cx: &Context<Self>) -> ResultList<'_> {
+        let entity = cx.entity();
+        ResultList {
+            id: "search-row",
+            root: &self.root,
+            files: self.results.files(),
+            collapsed: &self.collapsed,
+            selected: self.selected.as_ref(),
+            focused,
+            width: self.width.get(),
+            on_click: Rc::new(move |row, split, cx| {
+                entity.update(cx, |this, cx| this.activate(row, split, cx))
+            }),
+        }
     }
 
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
@@ -576,37 +584,13 @@ impl SearchTool {
                 });
             }
             header => {
-                if let Some(key) = self.fold_key(&header) {
+                if let Some(key) = fold_key(self.results.files(), &header) {
                     if !self.collapsed.remove(&key) {
                         self.collapsed.insert(key);
                     }
                 }
                 cx.notify();
             }
-        }
-    }
-
-    fn rel(&self, path: &Path) -> (String, Option<String>) {
-        let rel = path
-            .strip_prefix(&self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        match rel.rsplit_once('/') {
-            Some((dir, name)) => (name.to_string(), Some(dir.to_string())),
-            None => (rel, None),
-        }
-    }
-
-    /// A folder row's name: the workspace's for the root, else the path.
-    fn folder_name(&self, dir: &Path) -> String {
-        if dir.as_os_str().is_empty() {
-            self.root
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| self.root.to_string_lossy().to_string())
-        } else {
-            dir.to_string_lossy().replace('\\', "/")
         }
     }
 
@@ -636,189 +620,6 @@ impl SearchTool {
         } else {
             Some(NOTHING_FOUND)
         }
-    }
-
-    /// The count badge: a 16 px pill in `search.counter.background`.
-    fn badge(count: usize, theme: &Theme, m: &Metrics) -> Div {
-        div()
-            .h(px(m.search_badge))
-            .min_w(px(m.search_badge))
-            .px(px(m.search_badge / 4.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(theme.search_counter_bg)
-            .text_color(theme.text_primary)
-            .text_size(px(m.search_badge_font))
-            .child(SharedString::from(count.to_string()))
-    }
-
-    /// A row's frame: 26 apart, the selection 24 tall inside it.
-    fn row_frame(
-        &self,
-        list_focused: bool,
-        ix: usize,
-        row: &ResultRow,
-        theme: &Theme,
-        m: &Metrics,
-        cx: &Context<Self>,
-    ) -> (Stateful<Div>, Div) {
-        let selected = self.selected.as_ref() == Some(row);
-        let entity = cx.entity();
-        let clicked = row.clone();
-        let outer = div()
-            .id(ElementId::NamedInteger("search-row".into(), ix as u64))
-            .h(px(m.search_result_row))
-            .py(px(m.search_result_fill_inset))
-            .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(move |event, _, cx| {
-                let shift = event.modifiers().shift;
-                let row = clicked.clone();
-                entity.update(cx, |this, cx| this.activate(row, shift, cx))
-            });
-        let inner = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .rounded(px(m.tree_row_radius))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .when(selected, |d| {
-                d.bg(if list_focused {
-                    theme.list_bg_focused
-                } else {
-                    theme.list_bg_selected
-                })
-            })
-            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)));
-        (outer, inner)
-    }
-
-    fn render_header_row(
-        &self,
-        list_focused: bool,
-        ix: usize,
-        row: &ResultRow,
-        theme: &Theme,
-        m: &Metrics,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let (outer, inner) = self.row_frame(list_focused, ix, row, theme, m, cx);
-        let collapsed = self
-            .fold_key(row)
-            .is_some_and(|k| self.collapsed.contains(&k));
-        let (glyph, name, dir, count, bold) = match row {
-            ResultRow::Folder { dir, count, .. } => (
-                "weep/folder-outline",
-                self.folder_name(dir),
-                None,
-                *count,
-                false,
-            ),
-            ResultRow::File { file, .. } => {
-                let f = &self.results.files()[*file];
-                let (name, dir) = self.rel(&f.path);
-                (file_icon(&name), name, dir, f.count(), true)
-            }
-            ResultRow::Match { .. } => unreachable!("a match row is not a header"),
-        };
-        let indent = m.search_result_chevron_x + m.search_result_header_indent * row.depth() as f32;
-        outer.child(
-            inner
-                .pl(px(indent))
-                .pr(px(m.search_badge_right))
-                .gap(px(m.tree_icon_gap))
-                .child(icon(
-                    if collapsed {
-                        "expui/general/chevronRight"
-                    } else {
-                        "expui/general/chevronDown"
-                    },
-                    m.icon_size,
-                    theme.icon_secondary,
-                ))
-                .child(icon(glyph, m.icon_size, theme.icon_secondary))
-                // A long name is cut off with no ellipsis, as Fleet's.
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text)
-                        .when(bold, |d| {
-                            d.flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .child(SharedString::from(name)),
-                )
-                .children(dir.map(|d| {
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(theme.list_text_secondary)
-                        .child(crate::label::fitted(d))
-                }))
-                .child(div().flex_1().min_w_0())
-                .child(Self::badge(count, theme, m)),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_match_row(
-        &self,
-        list_focused: bool,
-        ix: usize,
-        row: &ResultRow,
-        file: usize,
-        line: usize,
-        range: usize,
-        theme: &Theme,
-        m: &Metrics,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let (outer, inner) = self.row_frame(list_focused, ix, row, theme, m, cx);
-        let line = &self.results.files()[file].lines[line];
-        let x = m.search_result_line_x + m.search_result_line_indent * row.depth() as f32;
-        // The line without its indent; the match shifts with it, and a line
-        // too long for the row starts where its match shows.
-        let trimmed_start = line.text.len() - line.text.trim_start().len();
-        let text = &line.text[trimmed_start..];
-        let r = line.ranges.get(range).cloned().unwrap_or(0..0);
-        let r = r.start.saturating_sub(trimmed_start)..r.end.saturating_sub(trimmed_start);
-        let advance = m.ui_font_size * metrics::SEARCH_CHAR_ADVANCE;
-        // The width is the list's with its padding at both sides.
-        let width = ((self.width.get() - 2. * m.panel_pad_x - x) / advance).max(0.) as usize;
-        let skip = match_window(text, r.clone(), width, metrics::SEARCH_MATCH_MARGIN);
-        let skip_bytes = text.char_indices().nth(skip).map_or(text.len(), |(b, _)| b);
-        let shown: String = text[skip_bytes..].chars().take(400).collect();
-        let (start, end) = (
-            r.start.saturating_sub(skip_bytes),
-            r.end.saturating_sub(skip_bytes).min(shown.len()),
-        );
-        let highlights: Vec<(Range<usize>, HighlightStyle)> =
-            (start < end && shown.is_char_boundary(start) && shown.is_char_boundary(end))
-                .then(|| {
-                    (
-                        start..end,
-                        HighlightStyle {
-                            color: Some(theme.search_match_text),
-                            background_color: Some(theme.search_match_bg),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .into_iter()
-                .collect();
-        outer.child(
-            inner.pl(px(x)).child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_color(theme.list_text)
-                    .child(StyledText::new(shown).with_highlights(highlights)),
-            ),
-        )
     }
 
     /// The sliders menu (`search-tool-fleet-sliders-*`): two groups under
@@ -1196,26 +997,12 @@ impl Render for SearchTool {
         // The list holds the focus once clicked (Fleet's selection turns
         // `listItem.background.focused` and the field lets go).
         let list_focused = self.focus_handle.is_focused(window);
+        let list = self.result_list(list_focused, cx);
         let rows: Vec<_> = self
             .rows()
             .into_iter()
             .enumerate()
-            .map(|(ix, row)| match &row {
-                ResultRow::Match {
-                    file, line, range, ..
-                } => self.render_match_row(
-                    list_focused,
-                    ix,
-                    &row,
-                    *file,
-                    *line,
-                    *range,
-                    &theme,
-                    &m,
-                    cx,
-                ),
-                _ => self.render_header_row(list_focused, ix, &row, &theme, &m, cx),
-            })
+            .map(|(ix, row)| list.row(ix, &row, &theme, &m))
             .collect();
         let empty = self.empty_text(cx);
         let width = self.width.clone();
@@ -1543,6 +1330,7 @@ impl SearchTool {
                 })
             })
         };
+        let list = self.result_list(self.focus_handle.is_focused(window), cx);
         let rows: Vec<gpui::AnyElement> = all_rows
             .iter()
             .enumerate()
@@ -1553,7 +1341,7 @@ impl SearchTool {
                 let last = all_rows
                     .get(ix + 1)
                     .is_none_or(|next| next.depth() < row.depth());
-                self.tui_row(row, slot, last, cell, &theme, &m, cx)
+                list.tui_row(row, (slot, last), cell, &theme, &m)
             })
             .collect();
         let empty = self.empty_text(cx);
@@ -1609,25 +1397,250 @@ impl SearchTool {
             )
             .into_any_element()
     }
+}
+
+// ---- the result rows, shared with the TODO tool (M12) ------------------------
+
+/// The key a header row folds under: a folder's path relative to the root
+/// (empty for the root's row), a file's full path; none for a match.
+pub fn fold_key(files: &[FileMatches], row: &ResultRow) -> Option<PathBuf> {
+    match row {
+        ResultRow::Folder { dir, .. } => Some(dir.clone()),
+        ResultRow::File { file, .. } => Some(files[*file].path.clone()),
+        ResultRow::Match { .. } => None,
+    }
+}
+
+/// What a click on a row does: the row, and whether Shift was held.
+pub type OnRow = Rc<dyn Fn(ResultRow, bool, &mut App)>;
+
+/// A tool's results as the Search tool draws them (a file row with its
+/// count badge, a row per match with the match filled), for any list of
+/// [`FileMatches`]: the Search tool's and the TODO tool's (M12).
+pub struct ResultList<'a> {
+    /// The rows' element ids' name.
+    pub id: &'static str,
+    pub root: &'a Path,
+    pub files: &'a [FileMatches],
+    pub collapsed: &'a HashSet<PathBuf>,
+    pub selected: Option<&'a ResultRow>,
+    /// The list has the focus (the selection's fill is the focused one).
+    pub focused: bool,
+    /// The list's width as last laid out, for how much of a line shows.
+    pub width: f32,
+    pub on_click: OnRow,
+}
+
+impl ResultList<'_> {
+    /// A file's name and the folder it is in, relative to the root.
+    fn rel(&self, path: &Path) -> (String, Option<String>) {
+        let rel = path
+            .strip_prefix(self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        match rel.rsplit_once('/') {
+            Some((dir, name)) => (name.to_string(), Some(dir.to_string())),
+            None => (rel, None),
+        }
+    }
+
+    /// A folder row's name: the workspace's for the root, else the path.
+    fn folder_name(&self, dir: &Path) -> String {
+        if dir.as_os_str().is_empty() {
+            self.root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| self.root.to_string_lossy().to_string())
+        } else {
+            dir.to_string_lossy().replace('\\', "/")
+        }
+    }
+
+    fn is_collapsed(&self, row: &ResultRow) -> bool {
+        fold_key(self.files, row).is_some_and(|k| self.collapsed.contains(&k))
+    }
+
+    /// The count badge: a 16 px pill in `search.counter.background`.
+    fn badge(count: usize, theme: &Theme, m: &Metrics) -> Div {
+        div()
+            .h(px(m.search_badge))
+            .min_w(px(m.search_badge))
+            .px(px(m.search_badge / 4.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(theme.search_counter_bg)
+            .text_color(theme.text_primary)
+            .text_size(px(m.search_badge_font))
+            .child(SharedString::from(count.to_string()))
+    }
+
+    /// A row in the Fleet skin.
+    pub fn row(&self, ix: usize, row: &ResultRow, theme: &Theme, m: &Metrics) -> Stateful<Div> {
+        match row {
+            ResultRow::Match {
+                file, line, range, ..
+            } => self.match_row(ix, row, (*file, *line, *range), theme, m),
+            _ => self.header_row(ix, row, theme, m),
+        }
+    }
+
+    /// A row's frame: 26 apart, the selection 24 tall inside it.
+    fn row_frame(
+        &self,
+        ix: usize,
+        row: &ResultRow,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> (Stateful<Div>, Div) {
+        let selected = self.selected == Some(row);
+        let on_click = self.on_click.clone();
+        let clicked = row.clone();
+        let outer = div()
+            .id(ElementId::NamedInteger(self.id.into(), ix as u64))
+            .h(px(m.search_result_row))
+            .py(px(m.search_result_fill_inset))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx));
+        let inner = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .rounded(px(m.tree_row_radius))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .when(selected, |d| {
+                d.bg(if self.focused {
+                    theme.list_bg_focused
+                } else {
+                    theme.list_bg_selected
+                })
+            })
+            .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)));
+        (outer, inner)
+    }
+
+    fn header_row(&self, ix: usize, row: &ResultRow, theme: &Theme, m: &Metrics) -> Stateful<Div> {
+        let (outer, inner) = self.row_frame(ix, row, theme, m);
+        let collapsed = self.is_collapsed(row);
+        let (glyph, name, dir, count, bold) = match row {
+            ResultRow::Folder { dir, count, .. } => (
+                "weep/folder-outline",
+                self.folder_name(dir),
+                None,
+                *count,
+                false,
+            ),
+            ResultRow::File { file, .. } => {
+                let f = &self.files[*file];
+                let (name, dir) = self.rel(&f.path);
+                (file_icon(&name), name, dir, f.count(), true)
+            }
+            ResultRow::Match { .. } => unreachable!("a match row is not a header"),
+        };
+        let indent = m.search_result_chevron_x + m.search_result_header_indent * row.depth() as f32;
+        outer.child(
+            inner
+                .pl(px(indent))
+                .pr(px(m.search_badge_right))
+                .gap(px(m.tree_icon_gap))
+                .child(icon(
+                    if collapsed {
+                        "expui/general/chevronRight"
+                    } else {
+                        "expui/general/chevronDown"
+                    },
+                    m.icon_size,
+                    theme.icon_secondary,
+                ))
+                .child(icon(glyph, m.icon_size, theme.icon_secondary))
+                // A long name is cut off with no ellipsis, as Fleet's.
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(theme.list_text)
+                        .when(bold, |d| {
+                            d.flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .child(SharedString::from(name)),
+                )
+                .children(dir.map(|d| {
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(theme.list_text_secondary)
+                        .child(crate::label::fitted(d))
+                }))
+                .child(div().flex_1().min_w_0())
+                .child(Self::badge(count, theme, m)),
+        )
+    }
+
+    /// A match's row; `at` is the file's index, the line's in it and the
+    /// match's in the line.
+    fn match_row(
+        &self,
+        ix: usize,
+        row: &ResultRow,
+        at: (usize, usize, usize),
+        theme: &Theme,
+        m: &Metrics,
+    ) -> Stateful<Div> {
+        let (file, line, range) = at;
+        let (outer, inner) = self.row_frame(ix, row, theme, m);
+        let line = &self.files[file].lines[line];
+        let x = m.search_result_line_x + m.search_result_line_indent * row.depth() as f32;
+        // The line without its indent; the match shifts with it, and a line
+        // too long for the row starts where its match shows.
+        let trimmed_start = line.text.len() - line.text.trim_start().len();
+        let text = &line.text[trimmed_start..];
+        let r = line.ranges.get(range).cloned().unwrap_or(0..0);
+        let r = r.start.saturating_sub(trimmed_start)..r.end.saturating_sub(trimmed_start);
+        let advance = m.ui_font_size * metrics::SEARCH_CHAR_ADVANCE;
+        // The width is the list's with its padding at both sides.
+        let width = ((self.width - 2. * m.panel_pad_x - x) / advance).max(0.) as usize;
+        let skip = match_window(text, r.clone(), width, metrics::SEARCH_MATCH_MARGIN);
+        let skip_bytes = text.char_indices().nth(skip).map_or(text.len(), |(b, _)| b);
+        let shown: String = text[skip_bytes..].chars().take(400).collect();
+        let (start, end) = (
+            r.start.saturating_sub(skip_bytes),
+            r.end.saturating_sub(skip_bytes).min(shown.len()),
+        );
+        let highlights = match_highlight(&shown, start..end, theme);
+        outer.child(
+            inner.pl(px(x)).child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(theme.list_text)
+                    .child(StyledText::new(shown).with_highlights(highlights)),
+            ),
+        )
+    }
 
     /// A result row in the tui skin: a header `▾ ◆ name  dir` with its count
     /// at the right end, or a match `├─ 12│ text with the match filled`.
-    #[allow(clippy::too_many_arguments)]
-    fn tui_row(
+    /// Its id is its place on screen, whether it shows a file or a line, so
+    /// the hover gpui keeps per element stays with the pointer when the rows
+    /// scroll or fold under it.
+    pub fn tui_row(
         &self,
         row: &ResultRow,
-        slot: usize,
-        last: bool,
+        (slot, last): (usize, bool),
         cell: Cell,
         theme: &Theme,
         m: &Metrics,
-        cx: &Context<Self>,
     ) -> gpui::AnyElement {
-        let selected = self.selected.as_ref() == Some(row);
-        let entity = cx.entity();
+        let selected = self.selected == Some(row);
+        let on_click = self.on_click.clone();
         let clicked = row.clone();
         let base = div()
-            .id(tui_row_id(slot))
+            .id(ElementId::NamedInteger(self.id.into(), slot as u64))
             .h(px(cell.h))
             .flex_shrink_0()
             .flex()
@@ -1636,11 +1649,7 @@ impl SearchTool {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.list_bg_selected))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-            .on_click(move |event, _, cx| {
-                let shift = event.modifiers().shift;
-                let row = clicked.clone();
-                entity.update(cx, |this, cx| this.activate(row, shift, cx))
-            })
+            .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx))
             .child(div().w(cell.cols(2 * row.depth())).flex_shrink_0());
         let mark = |text: &'static str, color| {
             div()
@@ -1653,7 +1662,7 @@ impl SearchTool {
             file, line, range, ..
         } = row
         {
-            let line = &self.results.files()[*file].lines[*line];
+            let line = &self.files[*file].lines[*line];
             let trimmed_start = line.text.len() - line.text.trim_start().len();
             let text: String = line.text[trimmed_start..].chars().take(300).collect();
             let r = line.ranges.get(*range).cloned().unwrap_or(0..0);
@@ -1661,23 +1670,9 @@ impl SearchTool {
                 r.start.saturating_sub(trimmed_start),
                 r.end.saturating_sub(trimmed_start).min(text.len()),
             );
-            let highlights: Vec<(Range<usize>, HighlightStyle)> =
-                (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
-                    .then(|| {
-                        (
-                            start..end,
-                            HighlightStyle {
-                                color: Some(theme.search_match_text),
-                                background_color: Some(theme.search_match_bg),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .into_iter()
-                    .collect();
+            let highlights = match_highlight(&text, start..end, theme);
             let digits = self
-                .results
-                .files()
+                .files
                 .iter()
                 .flat_map(|f| f.lines.iter().map(|l| l.row + 1))
                 .max()
@@ -1710,9 +1705,7 @@ impl SearchTool {
                 )
                 .into_any_element();
         }
-        let collapsed = self
-            .fold_key(row)
-            .is_some_and(|k| self.collapsed.contains(&k));
+        let collapsed = self.is_collapsed(row);
         let (glyph, glyph_color, name, dir, count) = match row {
             ResultRow::Folder { dir, count, .. } => (
                 "▪",
@@ -1722,7 +1715,7 @@ impl SearchTool {
                 *count,
             ),
             ResultRow::File { file, .. } => {
-                let f = &self.results.files()[*file];
+                let f = &self.files[*file];
                 let (name, dir) = self.rel(&f.path);
                 let (glyph, color) = skin::file_glyph(&name, theme);
                 (glyph, color, name, dir, f.count())
@@ -1733,6 +1726,9 @@ impl SearchTool {
             if collapsed { "▸" } else { "▾" },
             theme.icon_secondary,
         ))
+        // `▾ ◆ name`: a blank cell between the chevron and the glyph, as
+        // the Bookmarks and Symbols tools' rows have.
+        .child(div().w(px(cell.w)).flex_shrink_0())
         .child(mark(glyph, glyph_color))
         .child(div().w(px(cell.w)).flex_shrink_0())
         .child(
@@ -1761,9 +1757,26 @@ impl SearchTool {
     }
 }
 
-/// A result row's id in the tui skin: its place on screen, whether it shows
-/// a file or a line, so the hover gpui keeps per element stays with the
-/// pointer when the rows scroll or fold under it.
-fn tui_row_id(slot: usize) -> ElementId {
-    ElementId::NamedInteger("search-row".into(), slot as u64)
+/// The match's fill in a row's text: `search.match.*`, when the range is
+/// a non-empty one on character boundaries.
+fn match_highlight(
+    text: &str,
+    range: Range<usize>,
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let ok = range.start < range.end
+        && text.is_char_boundary(range.start)
+        && text.is_char_boundary(range.end);
+    ok.then(|| {
+        (
+            range,
+            HighlightStyle {
+                color: Some(theme.search_match_text),
+                background_color: Some(theme.search_match_bg),
+                ..Default::default()
+            },
+        )
+    })
+    .into_iter()
+    .collect()
 }

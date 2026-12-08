@@ -1035,6 +1035,187 @@ pub fn junctions(gaps: &[LaidGap], reach: f32) -> Vec<Junction> {
     out
 }
 
+// ---- a tab row too narrow for its tabs -------------------------------------
+
+/// A panel's tab row whose tabs do not fit (`docs/fleet-probe.md`, "A
+/// panel's tab row too narrow for its tabs"): Fleet shrinks no tab and
+/// hides none; the tabs scroll under the `+`, which keeps its place at the
+/// row's end. `view` is the width the tabs show in and `content` the width
+/// they take, in logical px (in cells, in the tui skin); a scroll is how
+/// far the tabs have moved left, from 0 to `max`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowScroll {
+    pub view: f32,
+    pub content: f32,
+}
+
+impl RowScroll {
+    /// How far the row scrolls: nothing when the tabs fit.
+    pub fn max(&self) -> f32 {
+        (self.content - self.view).max(0.)
+    }
+
+    pub fn clamp(&self, scroll: f32) -> f32 {
+        scroll.clamp(0., self.max())
+    }
+
+    /// The scroll that shows the tab from `start` to `end` (in the
+    /// content) whole, `pad` clear of the view's ends: the least move from
+    /// `scroll`, none when it shows already. A tab wider than the view
+    /// shows from its start.
+    pub fn reveal(&self, scroll: f32, start: f32, end: f32, pad: f32) -> f32 {
+        let scroll = self.clamp(scroll);
+        let (low, high) = (start - pad, end + pad);
+        let to = if low < scroll || high - low > self.view {
+            low
+        } else if high > scroll + self.view {
+            high - self.view
+        } else {
+            scroll
+        };
+        self.clamp(to)
+    }
+
+    /// The scroll after the wheel turned `notches` (positive: up, which
+    /// brings the row's start back, as Fleet's does), `step` a notch.
+    pub fn wheel(&self, scroll: f32, notches: f32, step: f32) -> f32 {
+        self.clamp(scroll - notches * step)
+    }
+
+    /// Whether tabs lie cut off beyond the view's left and right ends: the
+    /// ends Fleet fades out.
+    pub fn cut(&self, scroll: f32) -> (bool, bool) {
+        let scroll = self.clamp(scroll);
+        // Half a pixel of rounding is no tab.
+        (scroll > 0.5, self.max() - scroll > 0.5)
+    }
+
+    /// The scroll bar's thumb on a track `track` long, as (start, length):
+    /// none when the tabs fit.
+    pub fn thumb(&self, scroll: f32, track: f32) -> Option<(f32, f32)> {
+        let max = self.max();
+        if max <= 0. || track <= 0. || self.content <= 0. {
+            return None;
+        }
+        let len = track * self.view / self.content;
+        Some(((track - len) * self.clamp(scroll) / max, len))
+    }
+
+    /// `scroll` on a grid of `step` (the tui skin's cells), inside the row.
+    /// The row's end is a stop of its own: a view that is not a whole
+    /// number of steps (cells laid on device pixels) still shows the last
+    /// tab whole.
+    pub fn snapped(&self, scroll: f32, step: f32) -> f32 {
+        if step <= 0. {
+            return self.clamp(scroll);
+        }
+        let max = self.max();
+        let on_grid = self.clamp((scroll / step).round() * step);
+        if max - on_grid < step / 2. {
+            max
+        } else {
+            on_grid
+        }
+    }
+}
+
+#[cfg(test)]
+mod row_scroll_tests {
+    use super::RowScroll;
+
+    /// Fleet's row in the 360 px left panel with seven tools: the tabs
+    /// show from the island's edge to the `+` (328) and scroll by 137.5.
+    const ROW: RowScroll = RowScroll {
+        view: 328.,
+        content: 465.5,
+    };
+
+    #[test]
+    fn tabs_that_fit_do_not_scroll() {
+        let row = RowScroll {
+            view: 328.,
+            content: 240.,
+        };
+        assert_eq!(row.max(), 0.);
+        assert_eq!(row.clamp(50.), 0.);
+        assert_eq!(row.reveal(0., 200., 240., 6.), 0.);
+        assert_eq!(row.wheel(0., -3., 30.), 0.);
+        assert_eq!(row.cut(0.), (false, false));
+        assert_eq!(row.thumb(0., 353.), None);
+    }
+
+    #[test]
+    fn the_active_tab_is_brought_into_view_by_the_least_move() {
+        // The last tab, opened past the view's end: its end and the pad
+        // meet the view's end, which is the row's own end.
+        assert_eq!(ROW.reveal(0., 400., 459.5, 6.), 137.5);
+        // A tab cut at the right: only as far as it needs.
+        assert_eq!(ROW.reveal(30., 330., 395., 6.), 73.);
+        // A tab cut at the left comes back with its pad.
+        assert_eq!(ROW.reveal(137.5, 60., 110., 6.), 54.);
+        // The first one: the row's start, not before it.
+        assert_eq!(ROW.reveal(137.5, 6., 48., 6.), 0.);
+        // One in view stays where it is (Fleet's row did not move on a
+        // click on a whole tab).
+        assert_eq!(ROW.reveal(30., 100., 180., 6.), 30.);
+        // Wider than the view: from its start.
+        let narrow = RowScroll {
+            view: 60.,
+            content: 400.,
+        };
+        assert_eq!(narrow.reveal(0., 100., 220., 6.), 94.);
+        assert_eq!(narrow.reveal(300., 100., 220., 6.), 94.);
+    }
+
+    #[test]
+    fn the_wheel_moves_a_step_a_notch_and_stops_at_the_ends() {
+        assert_eq!(ROW.wheel(137.5, 1., 30.), 107.5);
+        assert_eq!(ROW.wheel(107.5, 6., 30.), 0.);
+        assert_eq!(ROW.wheel(0., -1., 30.), 30.);
+        assert_eq!(ROW.wheel(120., -1., 30.), 137.5);
+    }
+
+    #[test]
+    fn an_end_is_cut_only_while_tabs_lie_beyond_it() {
+        assert_eq!(ROW.cut(0.), (false, true));
+        assert_eq!(ROW.cut(30.), (true, true));
+        assert_eq!(ROW.cut(137.5), (true, false));
+        assert_eq!(ROW.cut(137.2), (true, false));
+    }
+
+    #[test]
+    fn the_thumb_is_the_view_s_share_of_the_track() {
+        let (start, len) = ROW.thumb(0., 353.5).unwrap();
+        assert_eq!(start, 0.);
+        assert!((len - 249.08).abs() < 0.01, "{len}");
+        let (start, len) = ROW.thumb(137.5, 353.5).unwrap();
+        assert!((start + len - 353.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_tui_strip_scrolls_by_whole_cells() {
+        // 40 cells of tabs in 22.
+        let row = RowScroll {
+            view: 22.,
+            content: 40.,
+        };
+        assert_eq!(row.snapped(row.reveal(0., 30., 40., 0.), 1.), 18.);
+        assert_eq!(row.snapped(7.4, 1.), 7.);
+        assert_eq!(row.snapped(99., 1.), 18.);
+        assert_eq!(row.wheel(4., -1., 4.), 8.);
+        // A view a third of a cell short of whole cells: the end is a
+        // stop, the cells before it are too.
+        let uneven = RowScroll {
+            view: 21.7,
+            content: 40.,
+        };
+        assert_eq!(uneven.snapped(18.3, 1.), 18.3);
+        assert_eq!(uneven.snapped(18., 1.), 18.3);
+        assert_eq!(uneven.snapped(17.4, 1.), 17.);
+        assert_eq!(uneven.snapped(0.2, 1.), 0.);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

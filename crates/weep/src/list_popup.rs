@@ -249,6 +249,9 @@ pub struct TuiRow {
     pub highlights: Vec<Range<usize>>,
     pub detail: Option<SharedString>,
     pub right: Option<SharedString>,
+    /// After `right`, two cells apart, kept whole when the column is cut
+    /// (`fit_right`).
+    pub right_tail: Option<SharedString>,
     pub italic: bool,
 }
 
@@ -261,19 +264,22 @@ impl TuiRow {
             highlights: Vec::new(),
             detail: None,
             right: None,
+            right_tail: None,
             italic: false,
         }
     }
 }
 
 /// The one-cell mark for an icon path (rule 3: no SVG in the tui skin):
-/// `ƒ` callables, `◇` types, `▪` fields and constants, a file's glyph by
-/// its type, `·` the rest.
+/// `ƒ` callables, `◇` types (green for a trait, an interface or an impl, as
+/// Fleet's badges have them, so an impl and its type differ), `▪` fields
+/// and constants, a file's glyph by its type, `·` the rest.
 pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {
         "function" | "method" => ("ƒ", theme.icon_red),
-        "class" | "enum" | "interface" | "module" | "package" => ("◇", theme.icon_blue),
+        "interface" => ("◇", theme.icon_green),
+        "class" | "enum" | "module" | "package" => ("◇", theme.icon_blue),
         "field" | "property" | "constant" | "variable" | "parameter" => ("▪", theme.icon_green),
         "file-rust" => skin::file_glyph("a.rs", theme),
         "file-toml" => skin::file_glyph("a.toml", theme),
@@ -288,6 +294,24 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
     }
 }
 
+/// A right column in at most `cols` cells: `head  tail`, the tail (a
+/// recent location's time) kept whole and the head (its enclosing symbol)
+/// cut with `…`; a head left with fewer than two cells goes, blanks and
+/// all, and a tail alone too long is cut as any text is.
+pub fn fit_right(head: Option<&str>, tail: Option<&str>, cols: usize) -> String {
+    let (head, tail) = match (head, tail) {
+        (head, None) => return skin::fit_text(head.unwrap_or(""), cols),
+        (None, Some(tail)) => return skin::fit_text(tail, cols),
+        (Some(head), Some(tail)) => (head, tail),
+    };
+    let tail_cols = Cell::text_cols(tail);
+    let room = cols.saturating_sub(tail_cols + 2);
+    if room < 2 {
+        return skin::fit_text(tail, cols);
+    }
+    format!("{}  {tail}", skin::fit_text(head, room))
+}
+
 /// One row of `cols` cells: a cell of margin, the indent, the glyph and a
 /// space, the title (cut with `…`), two cells, the detail, then the right
 /// column right-aligned with a cell of margin. Selected rows are filled.
@@ -299,7 +323,8 @@ pub fn tui_row(
     cell: Cell,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let right = row.right.map(|r| skin::fit_text(&r, cols / 2));
+    let right = (row.right.is_some() || row.right_tail.is_some())
+        .then(|| fit_right(row.right.as_deref(), row.right_tail.as_deref(), cols / 2));
     let right_cols = right.as_ref().map_or(0, |r| Cell::text_cols(r) + 2);
     let lead = 1 + row.indent + if row.glyph.is_some() { 2 } else { 0 };
     let avail = cols.saturating_sub(lead + 1 + right_cols);
@@ -529,7 +554,7 @@ impl ListPopup {
                         box_rows - 1,
                         2,
                         cols.saturating_sub(4),
-                        skin::hints(&[("↵", "open"), ("esc", "close")], &theme),
+                        skin::hints(&[("⏎", "open"), ("esc", "close")], &theme),
                         bg,
                     ))
                     .child(tui_scrollbar(
@@ -550,11 +575,12 @@ impl ListPopup {
 }
 
 /// An input row of the tui skin: a cell of margin, a prompt cell (`›`,
-/// `/`, `↳`, in the list rows' glyph column; `inputField.focusBorder`
+/// `/`, `↪`, or a painted mark such as the search lens, in the list rows'
+/// glyph column; `inputField.focusBorder`
 /// while the field has the keyboard) and a space, then the field on `input_bg` to the end of the row with `trailing` (toggles, a
 /// counter) after it.
 pub fn tui_input_row(
-    prompt: &'static str,
+    prompt: impl IntoElement,
     focused: bool,
     input: impl IntoElement,
     trailing: Vec<AnyElement>,
@@ -651,4 +677,33 @@ pub fn tui_heading(
                 .child(SharedString::from(format!(" {title} "))),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_right;
+
+    #[test]
+    fn a_long_symbol_gives_way_to_the_time() {
+        let symbol = "impl Workspace > fn open_a_rather_long_named_function";
+        let right = fit_right(Some(symbol), Some("5 minutes ago"), 30);
+        assert_eq!(right, "impl Workspace…  5 minutes ago");
+        assert_eq!(right.chars().count(), 30);
+    }
+
+    #[test]
+    fn what_fits_is_left_alone() {
+        assert_eq!(fit_right(Some("fn main"), Some("now"), 30), "fn main  now");
+        assert_eq!(fit_right(Some("fn main"), None, 30), "fn main");
+        assert_eq!(fit_right(None, Some("now"), 30), "now");
+    }
+
+    #[test]
+    fn a_symbol_with_no_room_goes_and_a_tail_alone_is_cut() {
+        let tail = Some("5 minutes ago");
+        assert_eq!(fit_right(Some("fn main"), tail, 16), "5 minutes ago");
+        assert_eq!(fit_right(Some("fn main"), tail, 17), "f…  5 minutes ago");
+        assert_eq!(fit_right(Some("fn main"), tail, 8), "5 minut…");
+        assert_eq!(fit_right(Some("a long symbol"), None, 8), "a long …");
+    }
 }

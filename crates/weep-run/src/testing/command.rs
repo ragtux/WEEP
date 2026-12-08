@@ -1,3 +1,6 @@
+//! libtest's side of the seam ([`super::runner`]): [`LIBTEST`], Rust's
+//! runner, its [`TestPlan`] and how its names read ([`DIALECT`]).
+//!
 //! The command a test run really starts. A configuration says
 //! `cargo test -p x -- name`; what runs has to report each test in a form
 //! a program reads. On a stable toolchain libtest's JSON
@@ -22,7 +25,7 @@
 //!   has no per-test time and names its binaries only on stderr. It is the
 //!   fallback: without a helper, or when the runner cannot be WEEP's (a
 //!   project's own `runner`, a run that says
-//!   [`super::TestEvent::JsonRefused`]).
+//!   [`super::TestEvent::Unreadable`]).
 //!
 //! nextest has its own JSON (`--message-format libtest-json-plus` under
 //! `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`) and needs no helper.
@@ -32,7 +35,9 @@
 //! Windows) serves as one.
 
 use super::event::{BinaryKind, Parser, BINARY_MARKER, DOC_MARKER};
-use super::tree::{doc_file, FailedTest};
+use super::failure::{self, Location};
+use super::runner::{Dialect, Plan, Prepared, Reader, Runner, TestId, TestPath};
+use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -66,6 +71,91 @@ pub enum Reporting {
     /// libtest's text.
     Human,
 }
+
+/// A failed test of cargo's, as [`TestPlan::rerun_failed`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedTest {
+    pub package: Option<String>,
+    pub binary: String,
+    pub kind: BinaryKind,
+    /// libtest's name.
+    pub name: String,
+}
+
+impl FailedTest {
+    /// The test of a tree's suite ([`super::Binary::suite`]).
+    pub fn of(test: &TestId) -> FailedTest {
+        FailedTest {
+            package: test.suite.above.first().cloned(),
+            binary: test.suite.name.clone(),
+            kind: BinaryKind::of_word(test.suite.kind),
+            name: test.name.clone(),
+        }
+    }
+}
+
+/// A doctest's name in parts: `a/src/lib.rs - module::add (line 7)`.
+struct DocName<'a> {
+    file: &'a str,
+    /// `module::add`; empty for the crate's own documentation.
+    item: &'a str,
+    line: u32,
+}
+
+fn doc_name(name: &str) -> Option<DocName<'_>> {
+    let (file, rest) = name.split_once(" - ")?;
+    let rest = rest.strip_suffix(')')?;
+    let (item, line) = rest.rsplit_once("(line ")?;
+    Some(DocName {
+        file,
+        item: item.trim_end(),
+        line: line.parse().ok()?,
+    })
+}
+
+/// The file a doctest stands in, for a rerun's filter.
+fn doc_file(name: &str) -> Option<&str> {
+    doc_name(name).map(|d| d.file)
+}
+
+/// libtest's name in parts: the module path as groups and the test's own
+/// name (`tests::nested::inner`); a doctest (`a/src/lib.rs - m::add (line
+/// 7)`) under its item's path, named by item and line, standing at its
+/// file's line.
+pub fn test_path(name: &str) -> TestPath {
+    let Some(doc) = doc_name(name) else {
+        return TestPath::split(name, "::");
+    };
+    let mut groups: Vec<String> = doc
+        .item
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let leaf = match groups.pop() {
+        Some(item) => format!("{item} (line {})", doc.line),
+        None => format!("(line {})", doc.line),
+    };
+    TestPath {
+        groups,
+        leaf,
+        location: Some(Location {
+            path: doc.file.to_string(),
+            line: doc.line,
+            column: 1,
+        }),
+    }
+}
+
+/// How libtest's tests read: `::` paths and doctests' names, Rust's
+/// panics and `assert_eq!`'s two sides.
+pub const DIALECT: Dialect = Dialect {
+    path: test_path,
+    failure: failure::failure,
+    texts: failure::texts,
+    sides: ("left", "right"),
+    bench_unit: "ns/iter",
+};
 
 /// What the machine offers a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -410,7 +500,7 @@ impl TestPlan {
     }
 
     /// The same run reported as text: for a run whose test binaries
-    /// refused the JSON flags ([`super::TestTree::json_refused`]).
+    /// refused the JSON flags ([`super::TestTree::unreadable`]).
     pub fn human(&self) -> TestPlan {
         Self::build(
             &self.source,
@@ -429,9 +519,9 @@ impl TestPlan {
     /// The same run in another form, with what to tell, when this one's
     /// results could not be read as `tree` has them: libtest's text where
     /// the test binaries refused the JSON flags
-    /// ([`super::TestTree::json_refused`]).
-    pub fn fallback(&self, tree: &super::TestTree) -> Option<(TestPlan, &'static str)> {
-        (tree.json_refused() && self.reporting == Reporting::Json).then(|| {
+    /// ([`super::TestTree::unreadable`]).
+    pub fn fallback(&self, tree: &TestTree) -> Option<(TestPlan, &'static str)> {
+        (tree.unreadable() && self.reporting == Reporting::Json).then(|| {
             (
                 self.human(),
                 "The test binaries refused libtest's JSON flags; running again in the text format.",
@@ -580,7 +670,8 @@ impl TestPlan {
         }
     }
 
-    /// The run of only `failed` ([`super::TestTree::failed`]), as one
+    /// The run of only `failed` ([`super::TestTree::failed`], each through
+    /// [`FailedTest::of`]), as one
     /// command however many binaries and packages they are in; `None`
     /// without any, or for benches.
     ///
@@ -708,43 +799,46 @@ impl TestPlan {
     }
 }
 
-/// A test runner, by the name the language table gives it
-/// (`weep_lang::Language::test_runner`): what the Tests tool asks of one,
-/// whatever the language. The plan it makes ([`TestPlan`]) says what to
-/// start, reads the run's lines as [`super::TestEvent`]s for the
-/// [`super::TestTree`], and makes the rerun of the failed tests.
-#[derive(Clone, Copy, Debug)]
-pub struct Runner {
-    /// The table's name for it.
-    pub id: &'static str,
-    /// Whether a configuration's resolved command runs tests in a way the
-    /// Tests tool follows.
-    pub is_test: fn(&Command) -> bool,
-    /// The command the tool runs for a configuration's own: the tests'
-    /// output left to the tool, and the variant `weep.tests.runner` names
-    /// (the setting's value, if any) where the runner has it and it can
-    /// run the command.
-    pub prepare: fn(&Command, Option<&str>) -> Command,
-    /// What the machine offers a run, asked once a window at the first
-    /// one: WEEP's cache folder, the program WEEP itself is, and the
-    /// command about to run. May start a process.
-    pub setup: fn(Option<&Path>, Option<&Path>, &Command) -> Setup,
-    /// The plan for a prepared command; `None` when it runs no tests.
-    pub plan: fn(&Command, &Setup) -> Option<TestPlan>,
-    /// The configuration that debugs one test of the run whose own
-    /// command is the given one; `None` where nothing is left to launch.
-    pub debug_one: fn(&Command, &FailedTest) -> Option<RunConfig>,
-}
+impl Plan for TestPlan {
+    fn command(&self) -> &Command {
+        &self.command
+    }
 
-/// Every test runner WEEP knows.
-pub fn runners() -> &'static [Runner] {
-    static RUNNERS: [Runner; 1] = [LIBTEST];
-    &RUNNERS
-}
+    fn source(&self) -> &Command {
+        &self.source
+    }
 
-/// The runner with this name.
-pub fn runner(id: &str) -> Option<&'static Runner> {
-    runners().iter().find(|r| r.id == id)
+    fn reader(&self) -> Box<dyn Reader> {
+        Box::new(self.parser())
+    }
+
+    fn dialect(&self) -> Dialect {
+        DIALECT
+    }
+
+    fn reruns_failed(&self) -> bool {
+        TestPlan::reruns_failed(self)
+    }
+
+    fn rerun_failed(&self, failed: &[TestId]) -> Option<Box<dyn Plan>> {
+        let failed: Vec<FailedTest> = failed.iter().map(FailedTest::of).collect();
+        let plan = TestPlan::rerun_failed(self, &failed)?;
+        Some(Box::new(plan))
+    }
+
+    fn fallback(&self, tree: &TestTree) -> Option<(Box<dyn Plan>, String)> {
+        let (plan, note) = TestPlan::fallback(self, tree)?;
+        Some((Box::new(plan), note.to_string()))
+    }
+
+    fn list(&self) -> Option<Box<dyn Plan>> {
+        let plan = TestPlan::list(self)?;
+        Some(Box::new(plan))
+    }
+
+    fn boxed(&self) -> Box<dyn Plan> {
+        Box::new(self.clone())
+    }
 }
 
 /// Rust's: `cargo test`, `cargo bench` and `cargo nextest run`, read as
@@ -752,10 +846,16 @@ pub fn runner(id: &str) -> Option<&'static Runner> {
 pub const LIBTEST: Runner = Runner {
     id: "libtest",
     is_test,
+    variants: &[("cargo", "cargo test"), ("nextest", "cargo nextest")],
     prepare,
-    setup,
-    plan: TestPlan::new,
-    debug_one,
+    setup: |cache, own, command| Prepared::new(setup(cache, own, command)),
+    reruns_failed: true,
+    plan: |command, prepared| {
+        let none = Setup::default();
+        let plan = TestPlan::new(command, prepared.get::<Setup>().unwrap_or(&none))?;
+        Some(Box::new(plan))
+    },
+    debug_one: |origin, test| debug_one(origin, &FailedTest::of(test)),
 };
 
 /// `command` with the tests' output captured: without `--nocapture` among
@@ -1062,6 +1162,7 @@ pub fn helper_main(args: &[OsString]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{runner, runners};
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -1074,9 +1175,17 @@ mod tests {
         let libtest = runner("libtest").unwrap();
         assert!((libtest.is_test)(&cargo(&["test", "-p", "x"])));
         assert!(!(libtest.is_test)(&cargo(&["build"])));
-        let plan = (libtest.plan)(&cargo(&["test"]), &Setup::default()).unwrap();
-        assert_eq!(plan.tool, Tool::Test);
-        assert!((libtest.plan)(&cargo(&["run"]), &Setup::default()).is_none());
+        // What the runner prepared is its own `Setup`; another's is none.
+        let setup = Prepared::new(Setup {
+            helper: Some("/h/weep-test-helper".into()),
+            triple: None,
+        });
+        let plan = (libtest.plan)(&cargo(&["test"]), &setup).unwrap();
+        assert!(plan.command().args.iter().any(|a| a == "--format=json"));
+        let plan = (libtest.plan)(&cargo(&["test"]), &Prepared::nothing()).unwrap();
+        assert!(!plan.command().args.iter().any(|a| a == "--format=json"));
+        assert_eq!(plan.source(), &cargo(&["test"]));
+        assert!((libtest.plan)(&cargo(&["run"]), &setup).is_none());
         // Every name is one runner's.
         for r in runners() {
             assert_eq!(runner(r.id).map(|x| x.id), Some(r.id));
@@ -1145,10 +1254,10 @@ mod tests {
         };
         let plan = TestPlan::new(&cargo(&["test"]), &setup).unwrap();
         assert_eq!(plan.reporting, Reporting::Json);
-        let mut tree = crate::testing::TestTree::new();
+        let mut tree = crate::testing::TestTree::new(DIALECT);
         assert!(plan.fallback(&tree).is_none());
         tree.begin_run(crate::testing::Rerun::All);
-        tree.apply(&crate::testing::TestEvent::JsonRefused);
+        tree.apply(&crate::testing::TestEvent::Unreadable);
         let (text, _) = plan.fallback(&tree).unwrap();
         assert_eq!(text, plan.human());
         // The text form has none.

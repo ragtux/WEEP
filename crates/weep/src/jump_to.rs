@@ -421,7 +421,7 @@ impl JumpTo {
                         rows - 1,
                         2,
                         cols.saturating_sub(4),
-                        skin::hints(&[("↵", "jump"), ("esc", "close")], &theme),
+                        skin::hints(&[("⏎", "jump"), ("esc", "close")], &theme),
                         bg,
                     )),
                 ),
