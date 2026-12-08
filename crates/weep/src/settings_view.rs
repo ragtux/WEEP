@@ -35,6 +35,37 @@ enum TreeRow {
     Group(usize, usize),
 }
 
+/// The page list's row for a page scrolled to `at`: the last of `starts`
+/// (each listed row with where its part of the page begins, in the page's
+/// order) at or above it, the first while the page is above them all.
+fn row_at(starts: &[(TreeRow, f32)], at: f32) -> Option<TreeRow> {
+    starts
+        .iter()
+        .take_while(|(_, start)| *start <= at)
+        .last()
+        .or(starts.first())
+        .map(|(row, _)| *row)
+}
+
+/// Where on the page `row_at` reads, for a page scrolled to `y` of `max` in
+/// a view `view` long: the view's top, moving down through the view over
+/// the last view's length of the scroll, so the rows of the page's end,
+/// which never reach the top, are selected in turn and the last at the end.
+fn probe(y: f32, max: f32, view: f32) -> f32 {
+    let span = view.min(max);
+    if span <= 0. {
+        return y;
+    }
+    y + view * ((y - (max - span)) / span).clamp(0., 1.)
+}
+
+/// Whether the page list shows in a pane `pane` wide: while the column,
+/// the pane less `inset` at each side, has its whole width `column`; a pane
+/// not laid out yet (0) counts as wide.
+fn list_fits(pane: f32, inset: f32, column: f32) -> bool {
+    pane <= 0. || pane - 2. * inset >= column - 0.5
+}
+
 /// M10: which settings the page shows and writes: the user's (WEEP's file
 /// over Fleet's) or the workspace's own `.fleet/settings.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +107,12 @@ pub struct SettingsView {
     /// The sections of the scope shown whose groups the page list hides
     /// (the chevron's click; the page itself keeps them).
     collapsed: HashSet<usize>,
+    /// Whether the page list shows: only while the pane has room for the
+    /// whole column, so the list never narrows the page (WEEP's own; Fleet
+    /// keeps the list in a narrow pane). Set at each frame.
+    list_shown: bool,
+    /// The pane's width as last laid out (the Fleet skin), 0 before.
+    pane_width: Rc<std::cell::Cell<f32>>,
     /// The text fields, one per key, made when first shown.
     fields: HashMap<&'static str, Entity<TextInput>>,
     field_kinds: HashMap<&'static str, Kind>,
@@ -87,6 +124,11 @@ pub struct SettingsView {
     dropdown: Option<&'static str>,
     content_scroll: ScrollHandle,
     tree_scroll: ScrollHandle,
+    /// The page's scroll the selected row was last taken from, or set by:
+    /// the selection follows the page once it is elsewhere (WEEP's own;
+    /// Fleet's list was not seen to follow), in pixels and in tui rows.
+    scroll_seen: f32,
+    tui_seen: usize,
     focus_handle: FocusHandle,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
@@ -160,12 +202,16 @@ impl SettingsView {
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
             collapsed: HashSet::new(),
+            list_shown: true,
+            pane_width: Rc::new(std::cell::Cell::new(0.)),
             fields: HashMap::new(),
             field_kinds: HashMap::new(),
             focused_field: None,
             dropdown: None,
             content_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
+            scroll_seen: 0.,
+            tui_seen: 0,
             focus_handle: cx.focus_handle(),
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
@@ -196,6 +242,8 @@ impl SettingsView {
         self.selected = TreeRow::Section(0);
         self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
+        self.scroll_seen = 0.;
+        self.tui_seen = 0;
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
         cx.notify();
@@ -360,7 +408,7 @@ impl SettingsView {
             let cell = Cell::current(cx);
             let width = self.tui_content_cols(cell);
             let lines = self.tui_lines(width);
-            self.tui_scroll.top = lines
+            let top = lines
                 .iter()
                 .position(|l| match (l, row) {
                     (TuiLine::Section(a), TreeRow::Section(b)) => *a == b,
@@ -368,12 +416,77 @@ impl SettingsView {
                     _ => false,
                 })
                 .unwrap_or(0);
+            // Where the page will stand, so the row clicked stays the
+            // selected one until the page is scrolled (`tui_follow`).
+            let top = top.min(lines.len().saturating_sub(self.tui_visible()));
+            self.tui_scroll.top = top;
+            self.tui_seen = top;
             cx.notify();
             return;
         }
-        let y = self.offset_of(row, &m);
+        let mut y = self.offset_of(row, &m);
+        // The same in pixels, once the page has been laid out.
+        let max = f32::from(self.content_scroll.max_offset().y);
+        if max > 0. {
+            y = y.min(max);
+        }
         self.content_scroll.set_offset(point(px(0.), px(-y)));
+        self.scroll_seen = y;
         cx.notify();
+    }
+
+    /// The rows the page list shows, in its order: each section with a
+    /// match and, unless it is collapsed, its titled groups with one.
+    fn tree_rows(&self) -> Vec<TreeRow> {
+        let mut rows = Vec::new();
+        for (s, section) in self.sections().iter().enumerate() {
+            if self.section_count(s) == 0 {
+                continue;
+            }
+            rows.push(TreeRow::Section(s));
+            if self.collapsed.contains(&s) {
+                continue;
+            }
+            for (g, group) in section.groups.iter().enumerate() {
+                if group.title.is_some() && self.group_count(s, g) > 0 {
+                    rows.push(TreeRow::Group(s, g));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Called each frame: once the page has been scrolled, selects the
+    /// listed row whose part of the page is at its top, and brings that row
+    /// into the list's view.
+    fn follow_scroll(&mut self, m: &Metrics) {
+        let y = -f32::from(self.content_scroll.offset().y);
+        if (y - self.scroll_seen).abs() < 0.5 {
+            return;
+        }
+        self.scroll_seen = y;
+        let starts: Vec<(TreeRow, f32)> = self
+            .tree_rows()
+            .into_iter()
+            .map(|row| (row, self.offset_of(row, m)))
+            .collect();
+        // A part counts from where its title has come to the page's top
+        // edge, the margin over it gone by.
+        let lead = m.settings_title_top + m.settings_title_line;
+        let at = probe(
+            y,
+            f32::from(self.content_scroll.max_offset().y),
+            f32::from(self.content_scroll.bounds().size.height),
+        );
+        let Some(row) = row_at(&starts, at + lead) else {
+            return;
+        };
+        if row != self.selected {
+            self.selected = row;
+            if let Some(ix) = starts.iter().position(|(r, _)| *r == row) {
+                self.tree_scroll.scroll_to_item(ix);
+            }
+        }
     }
 
     fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
@@ -1226,7 +1339,35 @@ impl Render for SettingsView {
                 .render_tui(count, &theme, &m, window, cx)
                 .into_any_element();
         }
+        self.follow_scroll(&m);
+        self.list_shown = list_fits(
+            self.pane_width.get(),
+            m.settings_column_inset,
+            m.settings_column_width,
+        );
+        // The pane's width for the next frame; drawn again at once when it
+        // changes whether the list fits.
+        let measure = {
+            let seen = self.pane_width.clone();
+            let shown = self.list_shown;
+            let (inset, column) = (m.settings_column_inset, m.settings_column_width);
+            let id = cx.entity_id();
+            gpui::canvas(
+                move |bounds, _, cx| {
+                    let width = f32::from(bounds.size.width);
+                    seen.set(width);
+                    if list_fits(width, inset, column) != shown {
+                        cx.notify(id);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
         div()
+            .relative()
+            .child(measure)
             .key_context("SettingsTool")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::page_down))
@@ -1321,7 +1462,9 @@ impl Render for SettingsView {
                             .min_h_0()
                             .flex()
                             .gap(px(m.settings_content_gap))
-                            .child(self.render_tree(&theme, &m, cx))
+                            .when(self.list_shown, |d| {
+                                d.child(self.render_tree(&theme, &m, cx))
+                            })
                             .child(self.render_content(&theme, &m, cx)),
                     ),
             )
@@ -1386,15 +1529,23 @@ fn fit(text: &str, width: usize) -> String {
 
 impl SettingsView {
     /// The page list's columns for a view `cols` wide.
-    fn tui_tree_cols(cols: usize) -> usize {
-        TUI_TREE_COLS.min(cols / 3)
+    fn tui_tree_cols(&self) -> usize {
+        if self.list_shown {
+            TUI_TREE_COLS
+        } else {
+            0
+        }
     }
 
     /// The page's columns: right of the list, its rule and a blank column,
     /// and one cell in from the frame.
     fn tui_content_cols(&self, _cell: Cell) -> usize {
         let cols = self.tui_grid.get().0;
-        cols.saturating_sub(Self::tui_tree_cols(cols) + 3)
+        if !self.list_shown {
+            // One cell in from the frame at each side.
+            return cols.saturating_sub(2);
+        }
+        cols.saturating_sub(self.tui_tree_cols() + 3)
     }
 
     /// The rows the page and the list show: under the search row and its
@@ -1469,10 +1620,13 @@ impl SettingsView {
     /// the page from it to the bottom edge (`┬ │ ┴`), and the page's
     /// scroll bar on the right edge.
     pub fn tui_edges(&self, cell: Cell, theme: &Theme, m: Metrics) -> skin::Edges {
-        let cols = self.tui_grid.get().0;
         skin::Edges {
             rules_from_top: vec![2],
-            vrules: vec![(Self::tui_tree_cols(cols) + 1, 2)],
+            vrules: if self.list_shown {
+                vec![(self.tui_tree_cols() + 1, 2)]
+            } else {
+                Vec::new()
+            },
             right: Some(self.tui_bars.edge(cell, theme.scrollbar_thumb, m)),
             ..Default::default()
         }
@@ -1489,12 +1643,17 @@ impl SettingsView {
         self.tui_bars.clear();
         let cell = Cell::current(cx);
         let cols = self.tui_grid.get().0;
+        // The list only while the view is three lists wide (it took a third
+        // of a narrower one before).
+        self.list_shown = cols == 0 || cols >= 3 * TUI_TREE_COLS;
         let visible = self.tui_visible();
-        let tree_cols = Self::tui_tree_cols(cols);
+        let tree_cols = self.tui_tree_cols();
+        let list_shown = self.list_shown;
         let width = self.tui_content_cols(cell);
         let measure = skin::measure(cell, &self.tui_grid);
-        let tree = self.render_tui_tree(tree_cols, visible, cell, theme, cx);
+        // The page first: its scroll picks the list's selected row.
         let content = self.render_tui_content(width, visible, cell, theme, m, cx);
+        let tree = self.render_tui_tree(tree_cols, visible, cell, theme, cx);
         // Row 0: one cell in, the search field (its first cell the mark:
         // a painted lens, or the input's `›` while focused), then the scope: `Global`
         // filled, the workspace, Plugins, ending one cell in.
@@ -1589,28 +1748,30 @@ impl SettingsView {
             .text_color(theme.text_primary)
             .child(measure)
             .child(div().absolute().top_0().left_0().child(search))
-            .child(
-                div()
-                    .id("settings-tree-tui")
-                    .absolute()
-                    .left_0()
-                    .top(cell.rows(2))
-                    .w(cell.cols(tree_cols))
-                    .h(cell.rows(visible))
-                    .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
-                        let (total, visible) = this.tui_extent[TuiBar::List as usize];
-                        if this.tui_tree_scroll.wheel(ev, cell, total, visible) {
-                            cx.notify();
-                        }
-                    }))
-                    .child(tree),
-            )
-            .child(list_bar)
+            .when(list_shown, |d| {
+                d.child(
+                    div()
+                        .id("settings-tree-tui")
+                        .absolute()
+                        .left_0()
+                        .top(cell.rows(2))
+                        .w(cell.cols(tree_cols))
+                        .h(cell.rows(visible))
+                        .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                            let (total, visible) = this.tui_extent[TuiBar::List as usize];
+                            if this.tui_tree_scroll.wheel(ev, cell, total, visible) {
+                                cx.notify();
+                            }
+                        }))
+                        .child(tree),
+                )
+                .child(list_bar)
+            })
             .child(
                 div()
                     .id("settings-page-tui")
                     .absolute()
-                    .left(cell.cols(tree_cols + 2))
+                    .left(cell.cols(if list_shown { tree_cols + 2 } else { 1 }))
                     .top(cell.rows(2))
                     .w(cell.cols(width))
                     .h(cell.rows(visible))
@@ -1750,8 +1911,12 @@ impl SettingsView {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         // `mark`: a section with groups and whether they show; its three
         // cells take the click that hides or shows them.
+        let mut selected_at = None;
         let mut push = |row: TreeRow, mark: Option<bool>, text: String, count: Option<usize>| {
             let selected = self.selected == row;
+            if selected {
+                selected_at = Some(rows.len());
+            }
             let entity = entity.clone();
             let toggle = entity.clone();
             let id = match row {
@@ -1837,6 +2002,10 @@ impl SettingsView {
         let total = rows.len();
         self.tui_extent[TuiBar::List as usize] = (total, visible);
         let scroll = &mut self.tui_tree_scroll;
+        // The selected row into view when it changed (the page scrolled).
+        if let Some(at) = selected_at {
+            scroll.follow(at, total, visible);
+        }
         scroll.top = scroll.top.min(total.saturating_sub(visible));
         let top = scroll.top;
         div()
@@ -1863,6 +2032,25 @@ impl SettingsView {
         self.tui_extent[TuiBar::Page as usize] = (total, visible);
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
+        // The page scrolled: the listed row whose part is at its top.
+        if top != self.tui_seen {
+            self.tui_seen = top;
+            let starts: Vec<(TreeRow, f32)> = lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, line)| match line {
+                    TuiLine::Section(s) => Some((TreeRow::Section(*s), i as f32)),
+                    TuiLine::Group(s, g, _) if !self.collapsed.contains(s) => {
+                        Some((TreeRow::Group(*s, *g), i as f32))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let max = total.saturating_sub(visible);
+            if let Some(row) = row_at(&starts, probe(top as f32, max as f32, visible as f32)) {
+                self.selected = row;
+            }
+        }
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let row = || {
             div()
@@ -2219,6 +2407,46 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_selected_row_follows_the_page() {
+        let starts = [
+            (TreeRow::Section(0), 0.),
+            (TreeRow::Group(0, 1), 120.),
+            (TreeRow::Section(1), 300.),
+        ];
+        assert_eq!(row_at(&starts, 0.), Some(TreeRow::Section(0)));
+        assert_eq!(row_at(&starts, 119.), Some(TreeRow::Section(0)));
+        assert_eq!(row_at(&starts, 120.), Some(TreeRow::Group(0, 1)));
+        assert_eq!(row_at(&starts, 900.), Some(TreeRow::Section(1)));
+        // Above the first (a search hid the page's start): the first.
+        assert_eq!(row_at(&starts[1..], 0.), Some(TreeRow::Group(0, 1)));
+        assert_eq!(row_at(&[], 0.), None);
+    }
+
+    #[test]
+    fn the_list_shows_while_the_column_is_whole() {
+        assert!(list_fits(0., 6., 720.));
+        assert!(list_fits(1200., 6., 720.));
+        assert!(list_fits(732., 6., 720.));
+        assert!(!list_fits(731., 6., 720.));
+        assert!(!list_fits(528., 6., 720.));
+    }
+
+    #[test]
+    fn the_page_end_is_read_down_the_view() {
+        // A page 1000 long in a view of 400: the top until the last 400.
+        assert_eq!(probe(0., 600., 400.), 0.);
+        assert_eq!(probe(200., 600., 400.), 200.);
+        assert_eq!(probe(400., 600., 400.), 600.);
+        // At the end, the page's end: past every row's start.
+        assert_eq!(probe(600., 600., 400.), 1000.);
+        // A page scrolling less than a view: over all of its scroll.
+        assert_eq!(probe(0., 100., 400.), 0.);
+        assert_eq!(probe(100., 100., 400.), 500.);
+        // Not laid out yet, or nothing to scroll.
+        assert_eq!(probe(0., 0., 0.), 0.);
+    }
 
     #[test]
     fn the_workspace_name_gives_way_to_the_field() {
