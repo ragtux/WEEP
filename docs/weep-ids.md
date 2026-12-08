@@ -28,6 +28,7 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | Id | Kind | Does |
 |---|---|---|
 | `weep.skin` | setting, `"fleet"` or `"tui"`, default `"fleet"` | How WEEP draws itself: Fleet's look, or a terminal's on a grid of character cells (`docs/tui-skin.md`). Fleet has one look |
+| `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 
 ## Rust (M9), and what M10 added
 
@@ -224,3 +225,14 @@ Shift+F8, so F11 and Shift+F11 are the bookmarks' alone).
 | Id | Kind | Does |
 |---|---|---|
 | `weep.editor.showCodeAuthor` | setting, bool, default `false` | The author of most of a declaration's lines, from git's blame, as a code vision entry over it (`Ada Quill +1`; `code_author.rs`). Fleet 1.48 has only `editor.showCodeVision` and names no author in its rows, so the key is WEEP's own and off by default; it shows only while `editor.showCodeVision` is on too. A click on the entry is Fleet's `git/toggle-blame` |
+
+### The frame rate counter
+
+Fleet 1.48 has no frame rate or performance overlay: no action id or settings key for one
+in its inventory (`actions.txt` has only `debug/drop-frame` for "frame", `settings.txt`
+nothing for "fps", "frame" or "perf"), so these are WEEP's own. No language, no server.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.showFrameRate` | setting, bool, default `false` | A counter in the window's corner (`frame_meter.rs`; over the status bar's right end, in the `tui` skin a row of cells there): `60 fps    4.2 ms  max    9.8 ms`. It counts the frames the window painted, and while it shows asks for the next frame in every frame (gpui paints only when something changed, and a still window read its caret's 2 fps), so the whole window is drawn again at the display's rate and `fps`, the frames finished in the second before the one showing it, is the display's rate when WEEP keeps up, still or busy; that costs a core's work while it is on; then the last frame's time, from the start of the window's render until gpui has presented it; then the longest such time in the second that ended with the last frame. Work before a frame starts (an event handler on the main thread) is in no frame's time and shows as a low `fps` beside short frames. Off, it costs one settings lookup a frame. On the Settings page's General group ("Show the frame rate") |
+| `weep/toggle-frame-rate` | action, no chord | "Toggle Frame Rate Counter" in Goto's Actions: flips the key in WEEP's settings file |

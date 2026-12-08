@@ -242,6 +242,24 @@ impl GotoMode {
                 | GotoMode::RecentLocations
         )
     }
+
+    /// Whether a row the pointer moves over takes the selection. As Fleet
+    /// 1.48 (the 2026-12-07 pass, `goto-hover*`): in Actions it does; in
+    /// the Files list and in Text Search, the preview shown or hidden, the
+    /// row is only washed, and the selection and the preview stay until a
+    /// key or a click. So the lists with a preview keep theirs (the other
+    /// lists without one are taken as Actions: an estimate).
+    fn hover_selects(self) -> bool {
+        !self.has_preview()
+    }
+}
+
+/// Whether a click on a row goes to it. As the owner saw in Fleet
+/// (2026-12-08): in a list beside its preview a single click selects the row
+/// and shows its preview, and a double click goes; a list with no preview
+/// showing goes on one click (with the preview hidden: an estimate).
+fn click_goes(previewing: bool, clicks: usize) -> bool {
+    !previewing || clicks >= 2
 }
 
 #[derive(Clone, Debug)]
@@ -423,31 +441,15 @@ impl GotoTarget {
 }
 
 /// What keeps the preview's scroll (WEEP's rule, an estimate): the preview
-/// moves only when the selected row shows another place, and once the wheel
-/// has scrolled it, rows the pointer merely crosses no longer take the
-/// selection, until a key, a click or a new list chooses a row.
+/// moves only when the selected row shows another place. (Rows the pointer
+/// crosses never take the selection of a list with a preview:
+/// [`GotoMode::hover_selects`].)
 #[derive(Debug, Default)]
 struct PreviewPlace {
     shown: Option<(PathBuf, PreviewLocation)>,
-    scrolled: bool,
 }
 
 impl PreviewPlace {
-    /// Whether a row the pointer moves over takes the selection.
-    fn hover_selects(&self) -> bool {
-        !self.scrolled
-    }
-
-    /// The wheel scrolled the preview.
-    fn wheel(&mut self) {
-        self.scrolled = true;
-    }
-
-    /// A key, a click or a new list chose the row.
-    fn chosen(&mut self) {
-        self.scrolled = false;
-    }
-
     /// Whether the preview moves to `at` in `path`: not when it shows that
     /// place already.
     fn place(&mut self, path: &Path, at: &PreviewLocation) -> bool {
@@ -764,24 +766,36 @@ impl GotoPanel {
             return;
         }
         self.selected = ix;
-        self.preview_place.chosen();
         self.scroll.scroll_to_item(ix);
         self.update_preview(cx);
         cx.notify();
     }
 
-    /// The pointer moved over row `ix`: it takes the selection unless the
-    /// wheel has scrolled the preview since a row was chosen.
+    /// A click on row `ix`: beside a shown preview the first click selects
+    /// the row, which shows its preview, and the second goes to it
+    /// ([`click_goes`]); elsewhere one click goes.
+    fn click(&mut self, ix: usize, clicks: usize, shift: bool, cx: &mut Context<Self>) {
+        let previewing = self.mode.has_preview() && !self.sources.preview_hidden;
+        if click_goes(previewing, clicks) {
+            self.selected = ix;
+            self.open_selected(shift, cx);
+        } else if self.selected != ix {
+            self.select(ix, cx);
+        }
+    }
+
+    /// The pointer moved over row `ix`: it takes the selection in a list
+    /// without a preview ([`GotoMode::hover_selects`]); in the others the
+    /// row's wash is all, and nothing is done or drawn again here. The list
+    /// is not scrolled to the row: it is under the pointer, so in view.
     fn hover(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.selected == ix || !self.preview_place.hover_selects() {
+        if self.selected == ix || !self.mode.hover_selects() {
             return;
         }
         if !matches!(self.rows.get(ix), Some(Row::Item(_))) {
             return;
         }
         self.selected = ix;
-        self.scroll.scroll_to_item(ix);
-        self.update_preview(cx);
         cx.notify();
     }
 
@@ -1157,7 +1171,6 @@ impl GotoPanel {
         if let Some(start) = start {
             self.selected = start;
         }
-        self.preview_place.chosen();
         self.scroll.scroll_to_item(0);
         self.tui_scroll.reset();
         self.update_preview(cx);
@@ -1234,7 +1247,6 @@ impl GotoPanel {
                 this.search.searching = false;
                 this.rows = this.match_rows();
                 this.selected = 0;
-                this.preview_place.chosen();
                 this.scroll.scroll_to_item(0);
                 this.tui_scroll.reset();
                 this.update_preview(cx);
@@ -1522,9 +1534,9 @@ impl GotoPanel {
                             })
                             .on_click(move |event, _, cx| {
                                 let shift = event.modifiers().shift;
+                                let clicks = event.click_count();
                                 entity.update(cx, |this, cx| {
-                                    this.selected = ix;
-                                    this.open_selected(shift, cx);
+                                    this.click(ix, clicks, shift, cx);
                                 })
                             })
                             .when(outline, |d| {
@@ -2216,9 +2228,6 @@ impl Render for GotoPanel {
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
-                                    .on_scroll_wheel(
-                                        cx.listener(|this, _, _, _| this.preview_place.wheel()),
-                                    )
                                     .children(preview.map(|(_, editor)| editor))
                                     // The field keeps the keyboard: clicks on the preview go
                                     // nowhere, the wheel scrolls it.
@@ -2666,19 +2675,11 @@ impl GotoPanel {
                         cell,
                         &theme,
                     )
-                    .on_mouse_move(move |_, _, cx| {
-                        hover.update(cx, |this, cx| {
-                            if this.selected != ix {
-                                this.select(ix, cx);
-                            }
-                        })
-                    })
+                    .on_mouse_move(move |_, _, cx| hover.update(cx, |this, cx| this.hover(ix, cx)))
                     .on_click(move |event, _, cx| {
                         let shift = event.modifiers().shift;
-                        click.update(cx, |this, cx| {
-                            this.selected = ix;
-                            this.open_selected(shift, cx);
-                        })
+                        let clicks = event.click_count();
+                        click.update(cx, |this, cx| this.click(ix, clicks, shift, cx))
                     })
                     .into_any_element()
                 }
@@ -2750,9 +2751,6 @@ impl GotoPanel {
                                 .h(cell.rows(list_rows))
                                 .flex_shrink_0()
                                 .overflow_hidden()
-                                .on_scroll_wheel(
-                                    cx.listener(|this, _, _, _| this.preview_place.wheel()),
-                                )
                                 .children(preview.map(|(_, editor)| editor))
                                 // The field keeps the keyboard: clicks on the preview go
                                 // nowhere, the wheel scrolls it.
@@ -2932,6 +2930,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn beside_a_preview_one_click_selects_and_two_go() {
+        assert!(!click_goes(true, 1));
+        assert!(click_goes(true, 2));
+        assert!(click_goes(true, 3));
+        assert!(click_goes(false, 1));
+    }
+
+    #[test]
     fn an_open_files_preview_is_at_its_caret_and_a_closed_ones_at_its_start() {
         let open = PathBuf::from("src/main.rs");
         let closed = PathBuf::from("src/lib.rs");
@@ -2983,14 +2989,21 @@ mod tests {
     }
 
     #[test]
-    fn rows_the_pointer_crosses_do_not_take_a_wheel_scrolled_preview() {
-        let mut place = PreviewPlace::default();
-        assert!(place.hover_selects());
-        place.wheel();
-        assert!(!place.hover_selects());
-        // A key, a click or a new list chooses again.
-        place.chosen();
-        assert!(place.hover_selects());
+    fn rows_the_pointer_crosses_take_the_selection_only_where_no_preview_follows_it() {
+        // Fleet (`goto-hover*`, 2026-12-07): Files and Text Search keep
+        // their selection under the pointer, Actions gives it.
+        for mode in [
+            GotoMode::Everything,
+            GotoMode::Files,
+            GotoMode::Symbols,
+            GotoMode::TextSearch,
+            GotoMode::RecentLocations,
+        ] {
+            assert!(!mode.hover_selects(), "{mode:?}");
+        }
+        for mode in [GotoMode::Actions, GotoMode::Tools, GotoMode::SymbolsInFile] {
+            assert!(mode.hover_selects(), "{mode:?}");
+        }
     }
 
     #[test]

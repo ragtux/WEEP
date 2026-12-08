@@ -46,6 +46,7 @@ mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
 mod workbench;
+mod workspace_menu; // the workspace menu: a click on the toolbar's workspace name
 use crate::dialog::{ConfirmDialog, DialogButton};
 use crate::diff_view::DiffView;
 use crate::git_tool::{GitTool, HistoryTool};
@@ -1039,6 +1040,10 @@ pub struct Workspace {
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
     menu: Option<Entity<ContextMenu>>,
+    /// The toolbar button the open menu hangs under, if one opened it.
+    menu_button: Option<toolbar::Button>,
+    /// The workspace's name in the toolbar and its menu (`workspace_menu.rs`).
+    name_menu: workspace_menu::NameState,
     dialog: Option<Entity<ConfirmDialog>>,
     dialog_callback: Option<workbench::DialogCallback>,
     /// What autosave and late formatting leave alone (`workspace/closing.rs`).
@@ -1220,6 +1225,7 @@ impl Workspace {
         )
         .detach();
         let layout = Layout::load(&root);
+        let name_menu = workspace_menu::NameState::load(&root);
         let locations = Self::load_locations(&root);
         let panels = [
             Panel::new(
@@ -1326,6 +1332,8 @@ impl Workspace {
             }),
             goto: None,
             menu: None,
+            menu_button: None,
+            name_menu,
             dialog: None,
             dialog_callback: None,
             unwritten: Default::default(),
@@ -6179,6 +6187,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame rate counter times the frame from here (nothing while
+        // `weep.showFrameRate` is off).
+        let frame_meter = crate::frame_meter::begin(window, cx);
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         // A drag that ended outside the window (gpui dropped it, nothing
@@ -6223,7 +6234,18 @@ impl Render for Workspace {
         let smart_card_open = self.smart.card_open;
         let toolbar = toolbar::render(
             toolbar::ToolbarState {
-                workspace_name: root_name.into(),
+                workspace_name: self.shown_workspace_name(cx).into(),
+                name_menu: toolbar::NameMenu {
+                    bounds: self.name_menu.bounds.clone(),
+                    open: self.workspace_menu_open(),
+                    rename: self.name_menu.rename.as_ref().map(|(i, _)| i.clone()),
+                    on_click: {
+                        let entity = entity.clone();
+                        std::rc::Rc::new(move |window, cx| {
+                            entity.update(cx, |this, cx| this.show_workspace_menu(window, cx))
+                        })
+                    },
+                },
                 branch: self.branch.clone(),
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
@@ -6368,6 +6390,7 @@ impl Render for Workspace {
             .map(|d| Self::markdown_actions(d, cx))
             .map(|d| Self::table_actions(d, cx))
             .on_action(cx.listener(Self::reset_zoom))
+            .on_action(|_: &ToggleFrameRate, _, cx| crate::frame_meter::toggle(cx))
             .on_action(cx.listener(Self::toggle_full_screen))
             .on_action(cx.listener(Self::minimize_window))
             .on_action(cx.listener(Self::edit_settings_file))
@@ -6396,6 +6419,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_file_symbols))
             .on_action(cx.listener(Self::toggle_goto_preview))
             .on_action(cx.listener(Self::show_recent_workspaces))
+            .on_action(cx.listener(Self::rename_workspace))
             .on_action(cx.listener(Self::open_path_prompt))
             .on_action(cx.listener(Self::insert_live_template))
             .on_action(cx.listener(Self::find_in_path))
@@ -6498,6 +6522,28 @@ impl Render for Workspace {
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
+            // Before a press closes the popup it lands outside of: which
+            // toolbar button's popup is open, for that button's click. The
+            // window's own listener, painted before every popup's: a div's
+            // hears no press on an occluding button.
+            .child({
+                let this = cx.weak_entity();
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let open = this
+                                    .read_with(cx, |this, cx| this.toolbar_popup(cx))
+                                    .unwrap_or_default();
+                                cx.set_global(toolbar::PressedOver(open));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .child(toolbar)
             .child(content)
             .children(junctions)
@@ -6516,6 +6562,7 @@ impl Render for Workspace {
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), cx))
+            .children(frame_meter)
     }
 }
 

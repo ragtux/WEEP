@@ -65,6 +65,10 @@ pub struct RowExtra {
     pub more: Option<Rc<Vec<MenuEntry>>>,
     /// A tooltip over the row, not over its "⋮" ("Checkout 'feature'").
     pub tooltip: Option<SharedString>,
+    /// A title row with its chord (the workspace menu's "Recent workspaces
+    /// Ctrl+Alt+W"): label and chord in `text.secondary`, never selected
+    /// (the row is made disabled).
+    pub title: bool,
 }
 
 /// A row's icon: an asset (`expui/run/run`) in `color`, 16 px at the row's
@@ -311,6 +315,9 @@ pub struct ContextMenu {
     filter: Option<MenuFilter>,
     /// The open child is the row's "⋮" menu, not a submenu row's.
     child_is_more: bool,
+    /// The most the frame grows to (`with_max_width`); a row's detail is
+    /// cut with "..." to fit (the workspace menu's recent paths).
+    max_width: Option<f32>,
 }
 
 impl EventEmitter<MenuEvent> for ContextMenu {}
@@ -346,7 +353,15 @@ impl ContextMenu {
             parent: None,
             filter: None,
             child_is_more: false,
+            max_width: None,
         }
+    }
+
+    /// The frame grows with its rows up to `width` (unzoomed), a row's
+    /// detail then ending in "..." (the workspace menu).
+    pub fn with_max_width(mut self, width: f32) -> Self {
+        self.max_width = Some(width);
+        self
     }
 
     /// A menu that starts with a field whose `placeholder` names what it
@@ -971,7 +986,10 @@ impl Render for ContextMenu {
         } else {
             m.menu_min_width
         };
-        let width = self.content_width(&theme, &m, window).max(px(min_width));
+        let mut width = self.content_width(&theme, &m, window).max(px(min_width));
+        if let Some(max) = self.max_width {
+            width = width.min(px(max * m.zoom).max(px(min_width)));
+        }
         let height = self.height(&m);
         let row_height = if self.boxed_filter() {
             m.filter_menu_row_height
@@ -1129,7 +1147,11 @@ impl Render for ContextMenu {
                                     div().size(px(m.menu_dot)).rounded_full().bg(color)
                                 }))
                         });
-                    let label_color = extra.color.filter(|_| enabled);
+                    let label_color = extra
+                        .color
+                        .filter(|_| enabled)
+                        .or(extra.title.then_some(theme.text_secondary));
+                    let capped = self.max_width.is_some();
                     div()
                         .id(ElementId::NamedInteger("menu-row".into(), ix as u64))
                         .h(px(row_height))
@@ -1189,6 +1211,8 @@ impl Render for ContextMenu {
                                 .child(
                                     div()
                                         .overflow_hidden()
+                                        // A capped menu cuts the detail, not the name.
+                                        .when(capped, |d| d.flex_shrink_0())
                                         .when_some(label_color, |d, c| d.text_color(c))
                                         .child(crate::label::fitted(label)),
                                 )
@@ -1196,6 +1220,11 @@ impl Render for ContextMenu {
                                     div()
                                         .ml(px(m.menu_detail_gap - m.popup_row_icon_gap))
                                         .text_color(theme.text_secondary)
+                                        .when(capped, |d| {
+                                            d.min_w_0().overflow_hidden().text_overflow(
+                                                gpui::TextOverflow::Truncate("...".into()),
+                                            )
+                                        })
                                         .child(d)
                                 }))
                                 .when_some(extra.tooltip.clone().filter(|_| enabled), |d, t| {
@@ -1206,7 +1235,7 @@ impl Render for ContextMenu {
                         .children(shortcut.map(|s| {
                             div()
                                 .flex_shrink_0()
-                                .text_color(if enabled {
+                                .text_color(if enabled || extra.title {
                                     theme.text_secondary
                                 } else {
                                     theme.text_disabled

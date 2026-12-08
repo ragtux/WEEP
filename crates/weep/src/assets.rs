@@ -30,6 +30,10 @@ bundle!(
     "icons/weep/folder.svg", // M10: the startup page's outlined folder
     "icons/weep/panel-bottom.svg",
     "icons/weep/panel-right.svg",
+    // The toggles of an open panel: Fleet stripes the panel's band.
+    "icons/weep/panel-left-open.svg",
+    "icons/weep/panel-bottom-open.svg",
+    "icons/weep/panel-right-open.svg",
     "icons/weep/grid.svg",
     "icons/weep/terminal.svg",
     "icons/weep/user-add.svg",

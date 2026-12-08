@@ -1019,20 +1019,55 @@ impl DataGrid {
         }
     }
 
-    /// The horizontal scroll bar under the cells: the look of `scrollbar`'s
-    /// thumb lying down; in the tui skin half a cell high in whole cells.
+    /// The horizontal scroll bar under the cells: `scrollbar`'s bar lying
+    /// down; in the tui skin half a cell high in whole cells.
     fn hbar(
         &self,
         laid: &Laid,
         theme: &Theme,
         m: &Metrics,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
         let geo = laid.geo;
         let bounds = self.scroll.bounds();
         let (room_w, _) = laid.room(f32::from(bounds.size.width), 0.);
         let content = laid.cells_width();
         let (sx, _) = self.scrolled();
+        if !geo.tui {
+            let (view, handle) = (cx.entity_id(), self.scroll.clone());
+            let (theme, m, left) = (theme.clone(), *m, laid.number_w);
+            return skin::with_window(move |window, cx| {
+                let source = crate::scrollbar::Source::Values {
+                    extent: room_w,
+                    content,
+                    scroll: sx,
+                    set: std::rc::Rc::new(move |to, _, cx| {
+                        let y = handle.offset().y;
+                        handle.set_offset(point(px(-to), y));
+                        cx.notify(view);
+                    }),
+                };
+                let thin = m.scrollbar_thumb;
+                crate::scrollbar::bar(
+                    "grid-hbar",
+                    source,
+                    gpui::Axis::Horizontal,
+                    thin,
+                    false,
+                    &theme,
+                    &m,
+                    window,
+                    cx,
+                )
+                .absolute()
+                .bottom_0()
+                .left(px(left))
+                .w(px(room_w))
+                .h(px(crate::scrollbar::zone(thin, &m)))
+                .into_any_element()
+            })
+            .into_any_element();
+        }
         let min = match geo.tui {
             true => geo.char_w,
             false => m.scrollbar_thumb_min,
@@ -1057,9 +1092,6 @@ impl DataGrid {
             .w(px(room_w))
             .h(px(geo.bar_h))
             .when(thumb.is_none(), |d| d.invisible())
-            .when(!geo.tui, |d| {
-                d.hover(|s| s.bg(theme.scrollbar_track_hovered))
-            })
             .on_drag_move(move |e: &DragMoveEvent<HThumbDrag>, _, cx| {
                 let drag = e.drag(cx);
                 if drag.view != view {
@@ -1081,10 +1113,6 @@ impl DataGrid {
                     .h(thickness)
                     .rounded(thickness / 2.)
                     .bg(theme.scrollbar_thumb)
-                    .when(!geo.tui, |d| {
-                        d.hover(|s| s.bg(theme.scrollbar_thumb_hovered))
-                            .active(|s| s.bg(theme.scrollbar_thumb_pressed))
-                    })
                     .on_drag(
                         HThumbDrag {
                             view,
@@ -1096,6 +1124,7 @@ impl DataGrid {
                         },
                     ),
             )
+            .into_any_element()
     }
 
     /// The current cell's value under the grid, when its cell does not show

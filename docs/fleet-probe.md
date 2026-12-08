@@ -5744,3 +5744,166 @@ the empty split (`focus_rest`, tested). Seen before and after on display 131 wit
 `XPROBE_KEEP_CONFIG=1`: bottom and right panels opened empty and the left one closed, WEEP
 closed and started again, then Ctrl+K and Alt+1: no change in the window before, Goto and the
 left panel after.
+
+## Zoom against Fleet's, and the display's scale (Linux, `xprobe.py` displays 141–158, 2026-12-07)
+
+The report: on KDE (Wayland, 3840 x 2160 screens at 145 %) WEEP and Fleet "look proportional at
+100 % but not at 150 %, WEEP way more zoomed in". Fleet 1.48 and WEEP on one fixture, `main.rs`
+open, window 1600 x 1000, `--scale 1`, Fleet's `zoomLevel` in its user settings and WEEP's
+`--zoom`. Device px, the top of the selected tree row (`main.rs`, the 11th row) and the editor's
+first line band (top, height):
+
+| `zoomLevel` | row top, Fleet | row top, WEEP | line band, Fleet | line band, WEEP |
+| --- | --- | --- | --- | --- |
+| 0.7 | 234 | 234 | 53, 15 | 53, 15 |
+| 1.0 | 337 | 337 | 76, 22 | 76, 22 |
+| 1.1 | 365 | 375 | 84, 24 | 84, 24 |
+| 1.25 | 426 | 415 | 95, 28 | 95, 28 |
+| 1.5 | 505 | 504 | 114, 33 | 114, 33 |
+| 1.75 | 594 | 584 | 133, 39 | 133, 39 |
+| 2.0 | 673 | 673 | 152, 44 | 152, 44 |
+
+So `zoomLevel` is the linear factor WEEP takes it for, in both: the toolbar, the tab row, the
+island edges and the editor's lines fall on the same pixels to 1 px at every value, and WEEP
+multiplies once. What is left is rounding where 26 px x zoom is no whole device pixel: over ten
+tree rows Fleet is 10 px shorter than WEEP at 1.1 and 10–11 px longer at 1.25 and 1.75 (a row a
+pixel taller or shorter; Fleet's rule is not worked out, WEEP's rows are not snapped). Not
+fixed.
+
+The difference on the desktop is the display's scale, not the zoom:
+
+- Fleet on Linux draws at whole scales only. With `-Dsun.java2d.uiScale=1.45` (xprobe's
+  `--scale 1.45`, zoom 1.0) its window is 2320 x 1450 and drawn at 1 device px per logical px
+  (selected row top 336, as at scale 1); WEEP in the same window is at 1.45 (row top 491). With
+  2 both are at 2 (every other xprobe pass).
+- The owner's own shots agree: Fleet through XWayland (`Xft.dpi` 139, KWin's `[Xwayland]
+  Scale=1.45`) has a tree row pitch of 52 device px at "200%" and 39 at `zoomLevel` 1.5, which is
+  26 x zoom x 1.0. This replaces the "display's 1.38 scale times `zoomLevel` 2.0" reading at the
+  top of this file for today's desktop: then XWayland windows were scaled by the compositor,
+  now they scale themselves and Fleet does not.
+- WEEP takes the compositor's scale (gpui: the Wayland output's fractional scale, `Xft.dpi`
+  on X11), so on that screen it draws at 1.45 x zoom: WEEP at 1.0 is about Fleet at 1.5
+  (1.45 against 1.5), WEEP at 1.5 is 2.18 against Fleet's 1.5.
+
+Nothing changed in WEEP: following Fleet here would mean ignoring the display's scale, which
+Fleet itself honours on Windows (1.5), macOS (2) and at whole scales on Linux. Not seen: WEEP
+on the owner's real screen (no run outside xprobe), so its 1.45 there is read from gpui and
+KWin's settings, not measured.
+
+## The panel toggles' open state (Linux, `xprobe.py` display 97, scale 2, 2026-12-07)
+
+Asked by the owner from two shots of Fleet (all three panels open, every toggle striped). Fleet
+1.48 headless, the toggles clicked one by one (a first pass with Alt+1 and Alt+2 closed nothing: on
+an open panel without the focus the chord left it open, which bears on the "not settled" note in
+the `panels` row of the scene table above; not followed further here):
+
+| state | the toggle's icon | WEEP |
+|---|---|---|
+| a panel closed | the box and the panel's divider only (the 16 px drawing WEEP had) | `weep/panel-{left,bottom,right}` |
+| a panel open, empty ("Bottom Panel / Open Tool") or holding tools, focused or not | the panel's band striped: four 1 px diagonal strokes, clipped to the band | `weep/panel-{left,bottom,right}-open`, WEEP's own drawings |
+| hovered | the same icon on the hover box; the stripes follow the panel, not the pointer | the same |
+
+Geometry, read off the device pixels (2 per px) on the 16 px grid: the box 1.5–14.5 with radius
+1.5, the divider at 5.5 (left), 10.5 (right), 10.5 (bottom), all 1 px strokes. The band's inside is
+3 px across (2–5, 11–14, 11–14). The stripes repeat every 2.75 px, the first crossing the band's
+middle at 3.875 (left and right: y 3.875, 6.625, 9.375, 12.125; bottom: x at the same values), and
+lean 0.3 px per px across the band: in the side bands they fall to the right (`\`, the right
+panel's the same as the left's, not mirrored), in the bottom band they lean as `/`. WEEP's
+drawings, rendered through resvg at 32 px, lie on Fleet's strokes to under half a device px by
+eye (no coverage fit): the spacing and lean are estimates from one scale. expui has no
+toolwindow-layout icon with such a band, so the three are WEEP's own. The tui skin already had
+its form (the panel's part filled when it shows, `docs/tui-skin.md`) and is unchanged.
+
+## Workspace menu (Linux, `xprobe.py` display 87, scale 2, 2026-12-07)
+
+Asked by the owner from a shot of Fleet on his desktop (150 %, six recent workspaces). Fleet
+1.48 headless on a fresh profile (no recent workspaces), the name clicked, the rows hovered and
+clicked one by one (`f-wsmenu-*`, kept in the lane's scratch):
+
+| row | Fleet | WEEP (`workspace/workspace_menu.rs`) |
+|---|---|---|
+| the name | a ghost button, its background 6 either side of the name's ink, 28 tall, kept while the menu is open | the same (`WORKSPACE_NAME_PAD` 6, an estimate; the pad hangs outside the measured title, which keeps its place) |
+| frame | left on the button's left (586 in a 1280 window), top on the toolbar's bottom (36); as wide as its rows (174.5 with no recents), at most about 400 (the owner's shot: 599 device px at 150 %), a recent row's path then cut with "..." | the same; `WORKSPACE_MENU_MAX_WIDTH` 400 (estimate) |
+| Open... | the folder icon, Ctrl+O | `open`, WEEP's path prompt |
+| Clone from Git... | the branch icon; opens the startup page's "Clone from Git" form in a window of its own (Source URL, Location, Clone) | grey: the form is not built (the main menu's Git "Clone..." is grey, the startup page leaves its tile out) |
+| Connect To › | one row, "SSH..." | left out: remote workspaces are "Later or never" (the startup page leaves Connections out) |
+| Rename Workspace... | the toolbar's name becomes a field with the name selected (the branch tag moves right); Enter keeps the name in the recent workspace's entry (`recent_ships.2.json`, `"name"`) and the toolbar shows it | `rename-workspace`: the same field, `TITLE_NAME_MAX_WIDTH` wide (estimate); the name goes to `layout.json`'s `workspaceName`; Escape or a click elsewhere leaves the name (Fleet's not seen); the window title keeps the folder's name (Fleet's not seen) |
+| Recent workspaces | a title row in secondary text with Ctrl+Alt+W at its right; 29.5 tall at 150 %; "No recent workspaces" with no chord when there are none | a row made disabled with `RowExtra::title` (label and chord in `text.secondary`), the menu's 28 rows (1.5 short) |
+| recents | the name, then its path with `~` in secondary text; the current workspace not listed | the same; a row opens the workspace in a window of its own (as Goto's Recent Workspaces). Fleet's workspaces of loose files ("theme.rs, Cargo.toml", "Untitled1" with no path) have no WEEP counterpart: WEEP's recents are folders |
+
+Not seen: a click on Fleet's "Recent workspaces" title (WEEP's does nothing), a recent row's
+click (no recents in the scratch profile).
+
+## The pointer over Goto's rows, the highlighter's start, the frame rate counter (Linux, `xprobe.py` display 147, scale 2, 2026-12-07)
+
+The owner's report: moving the pointer over Goto's rows lags. Scene `goto-hover` (shots, no
+scans), Fleet 1.48 and WEEP on the probe fixture.
+
+| Element | Fleet | WEEP |
+| --- | --- | --- |
+| the pointer over a row of Text Search, the preview shown | the row is washed (`listItem.background.hovered`) and after a rest shows its folder in a tooltip (`src / main.rs`); the selection and the preview stay where they were, 150 ms and 2 s later alike; Down moves on from the selected row, not from the one under the pointer (`search-hover`, `search-down`) | the row under the pointer took the selection and the preview at once. Now the same as Fleet (`GotoMode::hover_selects`, tested); the tooltip is not built |
+| a click on a row beside the shown preview | a single click selects the row and shows its preview, a double click goes to it (the owner's own use of Fleet, 2026-12-08; not probed) | one click went. Now the same (`click_goes` in `goto.rs`, tested); with the preview hidden or in a list without one a single click still goes, which is an estimate |
+| the same, the preview hidden (Alt+2) | the same: washed, not selected (`search-hidden-hover`, `search-hidden-down`) | the same: the rule goes by the list, not by whether its preview shows |
+| the pointer over a row of the Files list | the same: washed, not selected, the preview stays on the first row (`files-hover`) | the same |
+| the pointer over a row of Actions | the row takes the selection; Down moves on from it (`actions-hover`, `actions-down`) | the same, as before. Tools, Symbols in File and the titled lists without a preview are taken as Actions (estimate: not probed) |
+| the wheel over the preview | not probed | WEEP's rule that a wheel-scrolled preview kept crossed rows from taking the selection is gone with its reason (`PreviewPlace` keeps only the place shown) |
+
+What the lag was. Every row the pointer crossed made a preview document, and
+`Document::new` made a `weep_syntax::Highlighter`, whose `new` compiled the highlight queries
+of all eight grammars: 203 to 232 ms on the main thread whatever the file (a 6.7 KB file
+214 ms, a 362 KB one 215 ms; reading the file took 0.03 to 0.13 ms). Every file opened in a
+tab paid the same, and so did each diff view (two highlighters), the debug console, the
+macro expansion popup and each quick evaluate. Now a grammar's queries are compiled once a
+process, the first time a text of that language is highlighted (`weep_syntax::compiled`,
+tested), and a document's first parse does it on its own thread (`weep_syntax::warm`).
+
+Measured with the release build under lavapipe (WEEP's own sources as the workspace, 80
+files; timers round the calls, taken out again):
+
+| What | Before | After |
+| --- | --- | --- |
+| `Highlighter::new` | 203 to 232 ms | under 0.01 ms |
+| a grammar's first use, once a process | (in every `new`) | Rust 26 ms, TypeScript 48, TSX 47, SQL 88, JavaScript 20, Markdown 7.6, TOML 0.13, JSON 0.04 |
+| a preview's document made (28 in the run: the pointer's sweep, then Down held) | 213.8 ms mean | 1.1 ms mean (0.8 to 1.7) |
+| the pointer swept down and up nine rows of the Files list (17 rows taken) | 3207 ms in the handler, 216 at most for one row | 19.6 ms with the highlighter alone (1.9 at most); nothing with Fleet's rule, the handler returns at once and asks for no frame |
+
+A preview is still read and made on the main thread when a key or a new list selects its
+row: about 1 ms, so it is neither moved to another thread nor delayed. No delay before a
+preview was added either: Fleet has none, and the pointer no longer asks for one.
+
+The frame rate counter (`weep.showFrameRate`, `weep/toggle-frame-rate`; WEEP's own,
+`docs/weep-ids.md`) is drawn as Fleet's tooltip box (its padding, radius, line and colours)
+in the mono face, the tooltip's horizontal padding from the window's right edge and from the
+status bar's top; in the `tui` skin a row of cells over the status row, ending at the
+grid's right. Place and form are estimates (Fleet has no such thing). Under lavapipe at
+2560 x 1600 a frame with Goto open took 20 to 24 ms, which says nothing of a GPU's.
+
+## The scrollbar under the pointer (Linux, `xprobe.py` display 171, scale 2, 2026-12-07)
+
+Asked by the owner: WEEP's bars could not be grabbed below 175 % zoom, and his shot of Fleet
+(zoom 200 %, Dark Purple, the Files tool's thumb held) shows a bar 16 device px wide on a track.
+Fleet 1.48 headless in Preview, Fleet Dark, on the fixture with 70 more files at its root (so
+Files scrolls) and `long/thousand.txt` in the editor; shots scanned along rows and columns, and
+the fades read with `tools/fleet-probe/xsample.py` (the colours at a few pixels, sampled about
+20 000 times a second, a line at each change).
+
+| | Fleet | WEEP (`scrollbar.rs`; the editor through the same state and paint) |
+|---|---|---|
+| the editor's thumb at rest | 6 wide, 1266-1272, always there | the same (`SCROLLBAR_THUMB`, as before) |
+| a list's thumb at rest (Files) | none: nothing at 360-368 with the tree scrolled or the pointer on its rows. A wheel notch shows the 6 px thumb (`#363739`, `scrollbar.thumb.default` on the island), fading in; it starts to go about 1.5 s after the last notch and is gone 1.9-2.0 s after it (three runs; frames 40-50 ms apart) | a thumb always there → faded in by a scroll, `SCROLLBAR_LINGER_MS` 1500, then faded out (estimate to that grain). Every `scrollbar()` list and the data grid's two bars follow Files; only Files was probed |
+| the pointer on the bar | the track over the whole height, 8 wide (1264-1272 in the editor, 360-368 in Files), `#2C2D2F` (`scrollbar.track.hovered` on `#18191B`), its ends round (radius 4: the second column ends 2 short); the thumb 8 wide too and `#505153` (`scrollbar.thumb.hovered`), wherever on the bar the pointer is | `SCROLLBAR_THUMB_HOVERED` 8; the track `wide / 2` round |
+| what takes the pointer | exactly the 8: the bar shows at 1264 and 361, not at 1263, 1262, 359, nor past the island's edge | 12 (`SCROLLBAR_HIT`): WEEP's own, wider than Fleet's on the owner's word. The rows under it take no press; the wheel still scrolls them |
+| the fade | track and thumb colour arrive over five frames 37 ms apart (track levels 0.45, 0.75, 0.85, 0.95, 1), about 150 ms, the steps getting smaller; leaving goes the same way. The first frame comes 110 ms after the pointer, as a press's does: the display's latency, no delay of Fleet's | `SCROLLBAR_FADE_MS` 150 with a quadratic ease-out (estimates from those frames) |
+| the width | not animated: the thumb's eighth pixel is thumb-coloured one frame after the track first shows, and the thumb is 6 again only when the track is gone | 8 from the fade's first frame to its last |
+| the thumb held | `#636466` (`scrollbar.thumb.pressed`), reached over the same 150 ms; with the pointer dragged far from the bar (to x 1000) the track and the pressed, 8 px thumb stay and the thumb follows 1:1; on release away from the bar everything goes back | the same: the hovered look and the pressed colour last as long as the drag |
+| a press on the track | the thumb's middle jumps under the pointer and the press holds it (pressed colour): a click at y 600 left the editor's 24 px thumb at 588-612, a click at 85 at the top (76-100), a click at 600 in Files its 216 px thumb at 492-707.5. A second click there changes nothing; no paging | the same (`Thumb::press`) |
+| the track's end | its round end stops short of the island's bottom edge (771.5): at 766.5 in the editor, at 767 in Files; its top starts with the view | `SCROLLBAR_TRACK_END` 4.5 for every bar (before, a list's hovered track ran over the island's round corner): WEEP's editor track then ends within 1 device px of Fleet's. Whether the thumb's travel ends there too was not seen: WEEP's runs the view's whole length |
+
+Why WEEP's could not be grabbed, seen on the build before the change: the editor's bar was only
+painted (a press on it placed the caret and a drag selected text); a list's bar took the pointer
+on the 6 px thumb alone, through gpui's drag, which starts after 2 px of movement, and a press
+on the track did nothing.
+
+Not seen: Fleet's bars in popups, Settings and the terminal (WEEP's popup bar, 4.67 at rest,
+grows by the same 2: an estimate), a horizontal bar, the pointer's shape on the bar (WEEP's
+editor keeps the I-beam there), the light theme. The tui skin's bars are unchanged.

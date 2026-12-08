@@ -41,6 +41,7 @@ mod empty_state;
 mod file_states; // M10: gone, read-only and big files as Fleet shows them
 mod file_tree;
 mod find;
+mod frame_meter; // the frame rate counter (`weep.showFrameRate`)
 mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history lane)
 mod git_tool;
 mod goto;

@@ -344,6 +344,13 @@ impl Settings {
         self.bool("weep.editor.showCodeAuthor").unwrap_or(false)
     }
 
+    /// `weep.showFrameRate`: the frame rate counter over the window's corner
+    /// (frames painted in the last second, the last frame's time and the
+    /// longest of that second). Off by default; Fleet has no such overlay.
+    pub fn weep_show_frame_rate(&self) -> bool {
+        self.bool("weep.showFrameRate").unwrap_or(false)
+    }
+
     /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
     /// gutter. On by default (there are none until a run is asked for).
     pub fn weep_coverage_show_in_gutter(&self) -> bool {
@@ -1278,6 +1285,13 @@ mod tests {
         );
         let s = Settings::parse(r#"{"weep.todo.patterns": "TODO"}"#).unwrap();
         assert_eq!(s.weep_todo_patterns(), None);
+    }
+
+    #[test]
+    fn the_frame_rate_counter_is_off_until_asked_for() {
+        assert!(!Settings::parse("{}").unwrap().weep_show_frame_rate());
+        let s = Settings::parse(r#"{"weep.showFrameRate": true}"#).unwrap();
+        assert!(s.weep_show_frame_rate());
     }
 
     #[test]

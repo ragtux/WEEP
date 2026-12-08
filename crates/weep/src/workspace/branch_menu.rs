@@ -57,6 +57,7 @@ impl Workspace {
                     color: None,
                     more: Some(Rc::new(self.branch_more_rows(row, cx))),
                     tooltip: (!row.current).then(|| format!("Checkout '{}'", row.name).into()),
+                    title: false,
                 };
             }
             entries.push(entry);

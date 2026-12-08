@@ -880,6 +880,9 @@ impl Document {
         // A rope's clone shares its text.
         let rope = self.buffer.rope().clone();
         let work = cx.background_spawn(async move {
+            // The grammar's highlight queries, compiled once a process:
+            // here, so not when the first rows are painted.
+            weep_syntax::warm(language);
             let tree = match base {
                 Some(mut tree) => {
                     tree.reparse_source(&rope);

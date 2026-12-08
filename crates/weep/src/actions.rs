@@ -119,6 +119,8 @@ actions!(
         ShowMainMenu,
         OpenSettings,
         ShowRecentWorkspaces,
+        // `rename-workspace`: the workspace menu's "Rename Workspace...".
+        RenameWorkspace,
         // `open` (Ctrl+O): a path in the prompt (`open_path.rs`).
         OpenPath,
         ToggleNotifications,
@@ -364,6 +366,9 @@ actions!(
         RunApplyFix,
     ]
 );
+
+// The frame rate counter (`frame_meter.rs`), WEEP's own: Fleet has none.
+actions!(frame_meter, [ToggleFrameRate]);
 
 // M12: the TODO tool (`workspace/todo.rs`), WEEP's own: Fleet has none.
 actions!(todo, [TodoJumpToTool, TodoRefresh]);

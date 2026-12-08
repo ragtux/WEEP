@@ -6,9 +6,9 @@
 //! side, a preview's code block); an editor's document highlights only
 //! the rows it shows, from the tree it keeps (`Highlighter::highlight_tree`).
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::OnceLock;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as TsHighlighter};
 
 pub mod complete;
@@ -183,7 +183,6 @@ pub struct Span {
 }
 
 pub struct Highlighter {
-    configs: HashMap<Language, (HighlightConfiguration, highlight::TreeQuery)>,
     inner: TsHighlighter,
 }
 
@@ -193,136 +192,152 @@ impl Default for Highlighter {
     }
 }
 
-impl Highlighter {
-    pub fn new() -> Self {
-        let names: Vec<&str> = CAPTURES.iter().map(|(n, _)| *n).collect();
-        let mut configs = HashMap::new();
-        let mut add = |lang: Language, config: Result<HighlightConfiguration, _>| match config {
-            Ok(mut c) => {
-                c.configure(&names);
-                let query = highlight::TreeQuery::new(&c, injections(lang), &names);
-                configs.insert(lang, (c, query));
-            }
-            Err(e) => eprintln!("weep-syntax: {lang:?} grammar failed to load: {e}"),
-        };
-        add(
-            Language::Rust,
-            HighlightConfiguration::new(
-                tree_sitter_rust::LANGUAGE.into(),
-                "rust",
-                tree_sitter_rust::HIGHLIGHTS_QUERY,
-                injections(Language::Rust),
-                "",
-            ),
-        );
-        add(
-            Language::Json,
-            HighlightConfiguration::new(
-                tree_sitter_json::LANGUAGE.into(),
-                "json",
-                // tree-sitter-highlight lets the last matching pattern win, and
-                // the grammar's `(string) @string` comes after its key pattern;
-                // restating the key pattern last gives object keys their own colour.
-                &format!(
-                    "{}\n(pair key: (_) @string.special.key)",
-                    tree_sitter_json::HIGHLIGHTS_QUERY
-                ),
-                "",
-                "",
-            ),
-        );
-        add(
-            Language::Toml,
-            HighlightConfiguration::new(
-                tree_sitter_toml_ng::LANGUAGE.into(),
-                "toml",
-                tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-                "",
-                "",
-            ),
-        );
-        add(
-            Language::Markdown,
-            HighlightConfiguration::new(
-                tree_sitter_md::LANGUAGE.into(),
-                "markdown",
-                tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
-                injections(Language::Markdown),
-                "",
-            ),
-        );
-        // The web languages (M11). The last matching pattern wins, so what
-        // is more particular comes later: JSX's tags over JavaScript's
-        // names, TypeScript's types over both.
-        let javascript = format!(
-            "{}\n{}\n{}",
-            tree_sitter_javascript::HIGHLIGHT_QUERY,
-            SCRIPT_PARAMETERS,
-            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
-        );
-        add(
-            Language::JavaScript,
-            HighlightConfiguration::new(
-                tree_sitter_javascript::LANGUAGE.into(),
-                "javascript",
-                &javascript,
-                injections(Language::JavaScript),
-                "",
-            ),
-        );
-        let typescript = format!(
+/// A grammar's highlighting, compiled: tree-sitter-highlight's
+/// configuration and what [`highlight::highlight_tree`] needs beside it.
+type Compiled = (HighlightConfiguration, highlight::TreeQuery);
+
+/// `language`'s highlighting, compiled the first time it is asked for and
+/// kept for the process: compiling a grammar's queries takes milliseconds
+/// to tens of them (all eight took some 200 ms together, which every
+/// [`Highlighter::new`], so every document opened or previewed, once paid).
+/// None when the grammar's queries do not compile.
+fn compiled(language: Language) -> Option<&'static Compiled> {
+    static SLOTS: [OnceLock<Option<Compiled>>; 8] = [const { OnceLock::new() }; 8];
+    let slot = match language {
+        Language::Rust => 0,
+        Language::Json => 1,
+        Language::Toml => 2,
+        Language::Markdown => 3,
+        Language::JavaScript => 4,
+        Language::TypeScript => 5,
+        Language::Tsx => 6,
+        Language::Sql => 7,
+    };
+    SLOTS[slot].get_or_init(|| compile(language)).as_ref()
+}
+
+/// Compiles `language`'s highlighting now, if nothing has yet: for a thread
+/// other than the one that draws (a document's first parse), so the first
+/// rows painted do not wait for it.
+pub fn warm(language: Language) {
+    compiled(language);
+}
+
+fn compile(language: Language) -> Option<Compiled> {
+    // The web languages (M11). The last matching pattern wins, so what
+    // is more particular comes later: JSX's tags over JavaScript's
+    // names, TypeScript's types over both.
+    let typescript = || {
+        format!(
             "{}\n{}\n{}",
             tree_sitter_javascript::HIGHLIGHT_QUERY,
             TYPESCRIPT_PARAMETERS,
             tree_sitter_typescript::HIGHLIGHTS_QUERY
-        );
-        add(
-            Language::TypeScript,
-            HighlightConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                "typescript",
-                &typescript,
-                injections(Language::TypeScript),
-                "",
+        )
+    };
+    let config = match language {
+        Language::Rust => HighlightConfiguration::new(
+            tree_sitter_rust::LANGUAGE.into(),
+            "rust",
+            tree_sitter_rust::HIGHLIGHTS_QUERY,
+            injections(language),
+            "",
+        ),
+        Language::Json => HighlightConfiguration::new(
+            tree_sitter_json::LANGUAGE.into(),
+            "json",
+            // tree-sitter-highlight lets the last matching pattern win, and
+            // the grammar's `(string) @string` comes after its key pattern;
+            // restating the key pattern last gives object keys their own colour.
+            &format!(
+                "{}\n(pair key: (_) @string.special.key)",
+                tree_sitter_json::HIGHLIGHTS_QUERY
             ),
-        );
-        let tsx = format!(
-            "{typescript}\n{}",
-            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
-        );
-        add(
-            Language::Tsx,
-            HighlightConfiguration::new(
-                tree_sitter_typescript::LANGUAGE_TSX.into(),
-                "tsx",
-                &tsx,
-                injections(Language::Tsx),
-                "",
+            "",
+            "",
+        ),
+        Language::Toml => HighlightConfiguration::new(
+            tree_sitter_toml_ng::LANGUAGE.into(),
+            "toml",
+            tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+            "",
+            "",
+        ),
+        Language::Markdown => HighlightConfiguration::new(
+            tree_sitter_md::LANGUAGE.into(),
+            "markdown",
+            tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+            injections(language),
+            "",
+        ),
+        Language::JavaScript => HighlightConfiguration::new(
+            tree_sitter_javascript::LANGUAGE.into(),
+            "javascript",
+            &format!(
+                "{}\n{}\n{}",
+                tree_sitter_javascript::HIGHLIGHT_QUERY,
+                SCRIPT_PARAMETERS,
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
             ),
-        );
-        add(
-            Language::Sql,
-            HighlightConfiguration::new(
-                tree_sitter_sequel::LANGUAGE.into(),
-                "sql",
-                &sql_highlights(),
-                "",
-                "",
+            injections(language),
+            "",
+        ),
+        Language::TypeScript => HighlightConfiguration::new(
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            "typescript",
+            &typescript(),
+            injections(language),
+            "",
+        ),
+        Language::Tsx => HighlightConfiguration::new(
+            tree_sitter_typescript::LANGUAGE_TSX.into(),
+            "tsx",
+            &format!(
+                "{}\n{}",
+                typescript(),
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
             ),
-        );
+            injections(language),
+            "",
+        ),
+        Language::Sql => HighlightConfiguration::new(
+            tree_sitter_sequel::LANGUAGE.into(),
+            "sql",
+            &sql_highlights(),
+            "",
+            "",
+        ),
+    };
+    match config {
+        Ok(mut config) => {
+            let names: Vec<&str> = CAPTURES.iter().map(|(n, _)| *n).collect();
+            config.configure(&names);
+            let query = highlight::TreeQuery::new(&config, injections(language), &names);
+            Some((config, query))
+        }
+        Err(e) => {
+            eprintln!("weep-syntax: {language:?} grammar failed to load: {e}");
+            None
+        }
+    }
+}
+
+impl Highlighter {
+    /// Costs nothing: a grammar's queries are compiled when a text of its
+    /// language is first highlighted, once for every highlighter.
+    pub fn new() -> Self {
         Highlighter {
-            configs,
             inner: TsHighlighter::new(),
         }
     }
 
     pub fn supports(&self, language: Language) -> bool {
-        self.configs.contains_key(&language)
+        compiled(language).is_some()
     }
 
     /// Highlights `source` in full. Nested captures resolve to the innermost.
     pub fn highlight(&mut self, language: Language, source: &[u8]) -> Vec<Span> {
-        let Some((config, _)) = self.configs.get(&language) else {
+        let Some((config, _)) = compiled(language) else {
             return Vec::new();
         };
         let Ok(events) = self.inner.highlight(config, source, None, |_| None) else {
@@ -357,7 +372,7 @@ impl Highlighter {
         source: &S,
         range: Range<usize>,
     ) -> Vec<Span> {
-        match self.configs.get(&tree.language()) {
+        match compiled(tree.language()) {
             Some((config, query)) => {
                 highlight::highlight_tree(config, query, tree.tree(), source, range)
             }
@@ -445,6 +460,32 @@ mod tests {
             .filter(|s| s.range.start <= at && at < s.range.end)
             .map(|s| s.attribute)
             .collect()
+    }
+
+    /// A grammar's queries are compiled once a process, not once a
+    /// highlighter (every document has one): each of the eight compiles,
+    /// and every highlighter is handed the same compiled queries.
+    #[test]
+    fn a_grammars_highlighting_is_compiled_once_for_every_highlighter() {
+        for language in [
+            Language::Rust,
+            Language::Json,
+            Language::Toml,
+            Language::Markdown,
+            Language::JavaScript,
+            Language::TypeScript,
+            Language::Tsx,
+            Language::Sql,
+        ] {
+            let first = compiled(language).expect("the grammar's queries compile");
+            assert!(std::ptr::eq(first, compiled(language).unwrap()));
+            assert!(Highlighter::new().supports(language));
+        }
+        let src = b"fn main() {}";
+        assert_eq!(
+            Highlighter::new().highlight(Language::Rust, src),
+            Highlighter::new().highlight(Language::Rust, src)
+        );
     }
 
     #[test]

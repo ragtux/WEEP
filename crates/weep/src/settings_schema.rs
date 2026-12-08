@@ -167,6 +167,13 @@ pub const SECTIONS: &[Section] = &[
                 item("Zoom", "zoomLevel", Kind::Dropdown(ZOOMS), "1.0"),
                 item("Keymap", "keymap", Kind::Dropdown(KEYMAPS), "\"fleet\""),
                 item("Auto save", "autoSave", Kind::Dropdown(AUTO_SAVE), "\"OnFocus\""),
+                // WEEP's own row: Fleet has no frame rate overlay (`frame_meter.rs`).
+                described(
+                    "Show the frame rate",
+                    "weep.showFrameRate",
+                    "false",
+                    "Count the frames the window paints in a second, with the last frame's time and the longest of that second, in its corner",
+                ),
             ],
         }],
     },

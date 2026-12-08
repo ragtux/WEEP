@@ -540,6 +540,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the card. The focus it held goes to the active editor, or
+    /// without one to the active tab or the file tree: left on the card's
+    /// handle, which is drawn no more, no key and no toolbar button would
+    /// reach an action.
+    fn close_smart_card(&mut self, cx: &mut Context<Self>) {
+        self.smart.card_open = false;
+        if let Some(focus) = self.smart.card_focus.clone() {
+            self.focus_after(focus, cx);
+        }
+        cx.notify();
+    }
+
     /// The card under the lightning, in the Notifications popup's frame: a
     /// title, a line of text, the Disable (or Enable) button, then the
     /// servers' errors when there are any.
@@ -586,7 +598,9 @@ impl Workspace {
         .on_click(move |_, _, cx| {
             ws.update(cx, |this, cx| {
                 this.toggle_smart_mode(cx);
-                this.smart.card_open = this.smart.enabled;
+                if !this.smart.enabled {
+                    this.close_smart_card(cx);
+                }
                 cx.notify();
             })
         });
@@ -618,16 +632,12 @@ impl Workspace {
                     .key_context("Popup")
                     .on_action(move |_: &PopupCancel, _, cx| {
                         escape.update(cx, |this, cx| {
-                            this.smart.card_open = false;
-                            this.focus_active_editor(cx);
-                            cx.notify();
+                            this.close_smart_card(cx);
                         })
                     })
                     .on_mouse_down_out(move |_, _, cx| {
                         close.update(cx, |this, cx| {
-                            this.smart.card_open = false;
-                            this.focus_active_editor(cx);
-                            cx.notify();
+                            this.close_smart_card(cx);
                         })
                     })
                     .child(
@@ -3555,7 +3565,9 @@ impl TuiCard {
                             .on_click(move |_, _, cx| {
                                 ws.update(cx, |this, cx| {
                                     this.toggle_smart_mode(cx);
-                                    this.smart.card_open = this.smart.enabled;
+                                    if !this.smart.enabled {
+                                        this.close_smart_card(cx);
+                                    }
                                     cx.notify();
                                 })
                             }),
@@ -3620,16 +3632,12 @@ impl TuiCard {
                 .key_context("Popup")
                 .on_action(move |_: &PopupCancel, _, cx| {
                     escape.update(cx, |this, cx| {
-                        this.smart.card_open = false;
-                        this.focus_active_editor(cx);
-                        cx.notify();
+                        this.close_smart_card(cx);
                     })
                 })
                 .on_mouse_down_out(move |_, _, cx| {
                     close.update(cx, |this, cx| {
-                        this.smart.card_open = false;
-                        this.focus_active_editor(cx);
-                        cx.notify();
+                        this.close_smart_card(cx);
                     })
                 })
                 .child(

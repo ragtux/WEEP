@@ -1141,6 +1141,10 @@ pub struct EditorView {
     scroll_rest: Point<Pixels>,
     tui_bar: TuiBar,
     tui_bar_drag: bool,
+    /// The Fleet skin's scroll bar: its drag and fades (`scrollbar.rs`), and
+    /// whether the pointer is on it.
+    bar: crate::scrollbar::BarState,
+    bar_hovered: bool,
     badge: (usize, usize, usize),
     blame_hovered: bool,
     /// How far below the editor's top the status badge sits: under the find
@@ -1301,6 +1305,8 @@ impl EditorView {
             scroll_rest: Point::default(),
             tui_bar: TuiBar::default(),
             tui_bar_drag: false,
+            bar: crate::scrollbar::BarState::default(),
+            bar_hovered: false,
             badge: (0, 0, 0),
             status_top: px(0.),
             status_beside: std::cell::Cell::new(None),
@@ -3510,8 +3516,56 @@ impl EditorView {
         Hit::Text(buffer.point_to_offset(TextPoint::new(row, column)))
     }
 
+    /// The Fleet skin's scroll bar: its thumb along the view's height, None
+    /// when everything shows or the view has no bar (the tui skin's is the
+    /// frame's edge, a hosted view's is its host's).
+    fn bar_thumb(&mut self, cx: &App) -> Option<crate::scrollbar::Thumb> {
+        if self.tm.cell.is_some() || self.tm.scrollbar_thumb <= 0. || self.embed.is_some() {
+            return None;
+        }
+        self.sync_map(cx);
+        let track = f32::from(self.last_bounds.size.height);
+        crate::scrollbar::thumb(
+            f32::from(self.scroll_y + self.top_inset),
+            f32::from(self.content_height() + self.top_inset),
+            track,
+            track,
+            self.tm.scrollbar_thumb_min,
+        )
+    }
+
+    /// Whether `position` is on the scroll bar: the zone at the view's right edge.
+    fn on_bar(&mut self, position: Point<Pixels>, cx: &App) -> bool {
+        let bounds = self.last_bounds;
+        let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
+        let across = f32::from(bounds.origin.x + bounds.size.width - position.x);
+        bounds.contains(&position)
+            && crate::scrollbar::in_zone(across, zone)
+            && self.bar_thumb(cx).is_some()
+    }
+
+    /// The bar's scroll (from the top of the find bar's band) as the view's.
+    fn bar_scroll_to(&mut self, scroll: f32, cx: &mut Context<Self>) {
+        let max = self.max_scroll_y(cx);
+        self.scroll_y = (px(scroll) - self.top_inset).clamp(self.min_scroll_y(), max);
+        cx.notify();
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        // A press on the scroll bar holds the thumb, or brings it under the pointer first.
+        if self.on_bar(event.position, cx) {
+            if let Some(thumb) = self.bar_thumb(cx) {
+                let at = f32::from(event.position.y - self.last_bounds.origin.y);
+                let (grab, jump) = thumb.press(at);
+                self.bar.drag = Some(grab);
+                if let Some(scroll) = jump {
+                    self.bar_scroll_to(scroll, cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
         // M9: a click in the text closes the macro expansion.
         self.close_macro_expansion(cx);
         let hit = self.hit(event.position, window, cx);
@@ -3649,6 +3703,15 @@ impl EditorView {
     }
 
     fn mouse_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(grab) = self.bar.drag {
+            // Where the release finds the pointer is where the bar's look goes back to.
+            self.bar_hovered = self.on_bar(event.position, cx);
+            if let Some(thumb) = self.bar_thumb(cx) {
+                let at = f32::from(event.position.y - self.last_bounds.origin.y);
+                self.bar_scroll_to(thumb.drag(at, grab), cx);
+            }
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -3662,12 +3725,20 @@ impl EditorView {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.bar.drag = None;
         self.dragging = false;
         cx.notify();
     }
 
     /// Hovering the gutter shows the fold chevrons (batch 5).
     fn mouse_hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        // No button is down: a bar drag whose release was lost is over.
+        let on_bar = self.on_bar(position, cx);
+        if on_bar != self.bar_hovered || self.bar.drag.is_some() {
+            self.bar_hovered = on_bar;
+            self.bar.drag = None;
+            cx.notify();
+        }
         let bounds = self.last_bounds;
         let x_in = position.x - bounds.origin.x - self.text_offset();
         let in_gutter = bounds.contains(&position) && x_in < px(self.tm.gutter_width);
@@ -7423,6 +7494,40 @@ impl Element for EditorElement {
             let total =
                 prepaint.map.top(prepaint.total_rows) + lh * EDITOR_OVERSCROLL_LINES + inset;
             let track_h = bounds.size.height;
+            // Under the pointer, or held, the thumb is wider on a track, the colours
+            // fading in (`scrollbar.rs`); the track goes under the marks.
+            let bar = crate::scrollbar::thumb(
+                f32::from(prepaint.scroll_y + inset),
+                f32::from(total),
+                f32::from(track_h),
+                f32::from(track_h),
+                tm.scrollbar_thumb_min,
+            )
+            .filter(|_| tm.scrollbar_thumb > 0.);
+            let bar = bar.map(|thumb| {
+                let now = std::time::Instant::now();
+                let over = prepaint.hitbox.is_hovered(window);
+                let (look, animating) = self.editor.update(cx, |e, _| {
+                    let hovered = e.bar_hovered && over;
+                    let look = e.bar.frame(hovered, thumb.start, true, now);
+                    (look, e.bar.animating(true, now))
+                });
+                if animating {
+                    window.request_animation_frame();
+                }
+                let m = cx.global::<Metrics>();
+                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
+                let short = m.scrollbar_track_end;
+                crate::scrollbar::paint_track(
+                    window,
+                    bounds,
+                    gpui::Axis::Vertical,
+                    &look,
+                    (wide, short),
+                    &theme,
+                );
+                (thumb, look, wide)
+            });
             // Marks on the scrollbar: a row's place is its top scaled by track over
             // content (batch 5: line 7 at 178 in a 696 px track over 41 + 4 lines).
             if options.scrollbar_marks {
@@ -7455,18 +7560,15 @@ impl Element for EditorElement {
             }
             // The thumb goes over the marks: Fleet's translucent thumb lightens a mark
             // under it (`#D49550` shows as `#DAA367`, M10 pass, `find`).
-            if total > track_h {
-                let thumb_h = (track_h * (track_h / total)).max(px(tm.scrollbar_thumb_min));
-                let max_scroll = total - track_h;
-                let thumb_y = bounds.origin.y
-                    + (track_h - thumb_h) * ((prepaint.scroll_y + inset) / max_scroll);
-                let x = right - px(tm.scrollbar_thumb);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(point(x, thumb_y), size(px(tm.scrollbar_thumb), thumb_h)),
-                        theme.scrollbar_thumb,
-                    )
-                    .corner_radii(Corners::all(px(tm.scrollbar_thumb / 2.))),
+            if let Some((thumb, look, wide)) = bar {
+                crate::scrollbar::paint_thumb(
+                    window,
+                    bounds,
+                    gpui::Axis::Vertical,
+                    &thumb,
+                    &look,
+                    (tm.scrollbar_thumb, wide),
+                    &theme,
                 );
             }
         });

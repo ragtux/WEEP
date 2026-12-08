@@ -348,6 +348,7 @@ impl Layout {
             "databaseTree",
             "recentLocations",
             "bookmarks",
+            "workspaceName",
         ] {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
@@ -468,6 +469,30 @@ impl Layout {
         Self::save_key(root, "bookmarks", value);
     }
 
+    /// The name "Rename Workspace..." gave `root` (Fleet keeps it with the
+    /// recent workspace and shows it in the toolbar and the workspace menu).
+    pub fn load_workspace_name(root: &Path) -> Option<String> {
+        workspace_name_of(Self::read_all().get(&root.display().to_string()))
+    }
+
+    /// Every named workspace's name, by root, for the recent rows.
+    pub fn workspace_names() -> std::collections::HashMap<PathBuf, String> {
+        Self::read_all()
+            .iter()
+            .filter_map(|(root, v)| Some((PathBuf::from(root), workspace_name_of(Some(v))?)))
+            .collect()
+    }
+
+    /// None (or an empty name) goes back to the folder's name.
+    pub fn save_workspace_name(root: &Path, name: Option<&str>) {
+        let name = name.map(str::trim).filter(|n| !n.is_empty());
+        Self::save_key(
+            root,
+            "workspaceName",
+            name.map_or(Value::Null, |n| Value::String(n.to_string())),
+        );
+    }
+
     fn save_key(root: &Path, name: &str, value: Value) {
         let Some(path) = Self::file() else { return };
         let mut all = Self::read_all();
@@ -543,9 +568,34 @@ impl Layout {
     }
 }
 
+fn workspace_name_of(entry: Option<&Value>) -> Option<String> {
+    entry?
+        .get("workspaceName")?
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_name_is_read_only_when_given() {
+        let entry = json!({"workspaceName": "  paper  "});
+        assert_eq!(workspace_name_of(Some(&entry)).as_deref(), Some("paper"));
+        assert_eq!(
+            workspace_name_of(Some(&json!({"workspaceName": " "}))),
+            None
+        );
+        assert_eq!(
+            workspace_name_of(Some(&json!({"workspaceName": null}))),
+            None
+        );
+        assert_eq!(workspace_name_of(Some(&json!({}))), None);
+        assert_eq!(workspace_name_of(None), None);
+    }
 
     #[test]
     fn a_session_round_trips_once_per_root() {

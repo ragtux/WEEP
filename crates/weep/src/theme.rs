@@ -111,6 +111,14 @@ pub mod metrics {
     pub const TITLE_NAME_MAX_WIDTH: f32 = 270.;
     pub const TITLE_BRANCH_GAP: f32 = 16.;
     pub const TITLE_BRANCH_ICON_GAP: f32 = 8.;
+    /// The workspace menu (a click on the name; `docs/fleet-probe.md`,
+    /// "Workspace menu"): the name's button 6 either side of its ink, the
+    /// menu's left on the button's, its top on the toolbar's bottom edge
+    /// (`f-wsmenu-01`, scale 2). The frame grows with its rows up to 400,
+    /// recent paths then cut with "..." (the owner's shot at 150 %: 599
+    /// device px). Pad and width are estimates.
+    pub const WORKSPACE_NAME_PAD: f32 = 6.;
+    pub const WORKSPACE_MENU_MAX_WIDTH: f32 = 400.;
     /// The margin between the window edge and an island, and between two islands;
     /// the gap is also the splitter's hit zone (batch 2).
     pub const ISLAND_MARGIN: f32 = 8.;
@@ -1179,6 +1187,24 @@ pub mod metrics {
     /// The thumb sits flush with the island's right edge (Windows probe).
     pub const SCROLLBAR_THUMB: f32 = 6.;
     pub const SCROLLBAR_THUMB_MIN: f32 = 24.;
+    /// With the pointer on the bar, or the thumb held, the thumb is 8 wide over a
+    /// track of the same 8 (Linux, 2026-12-07, "The scrollbar under the pointer":
+    /// 1264-1272 in the editor, 360-368 in Files).
+    pub const SCROLLBAR_THUMB_HOVERED: f32 = 8.;
+    /// What takes the pointer for the bar. Fleet's is the track's 8 and no more;
+    /// WEEP's own 12 (estimate, not Fleet's: the owner could not grab the bar).
+    pub const SCROLLBAR_HIT: f32 = 12.;
+    /// The track and the thumb's hovered and pressed colours come and go in about
+    /// 150 ms (five of Fleet's frames 37 ms apart, the steps getting smaller), and
+    /// a list's thumb stays about 1.5 s after the last scroll before it goes the
+    /// same way (gone 1.9-2.0 s after the notch). Both read off frames 40-50 ms
+    /// apart: estimates to that grain. Times, so not scaled by the zoom.
+    pub const SCROLLBAR_FADE_MS: f32 = 150.;
+    pub const SCROLLBAR_LINGER_MS: f32 = 1500.;
+    /// The track's round end stops short of the island's bottom edge: at 767 in
+    /// Files and 766.5 in the editor, the edge at 771.5 (the same pass). Its near
+    /// end starts with the view.
+    pub const SCROLLBAR_TRACK_END: f32 = 4.5;
     /// The popup's own scrollbar is narrower (batch 2).
     pub const POPUP_SCROLLBAR_THUMB: f32 = 4.67;
     pub const UI_FONT_SIZE: f32 = 13.;
@@ -1791,6 +1817,7 @@ scaled_metrics!(
     title_name_max_width = TITLE_NAME_MAX_WIDTH,
     title_branch_gap = TITLE_BRANCH_GAP,
     title_branch_icon_gap = TITLE_BRANCH_ICON_GAP,
+    workspace_name_pad = WORKSPACE_NAME_PAD,
     island_margin = ISLAND_MARGIN,
     resize_line = RESIZE_LINE,
     junction_reach = JUNCTION_REACH,
@@ -2230,6 +2257,9 @@ scaled_metrics!(
     centered_columns = CENTERED_COLUMNS,
     scrollbar_thumb = SCROLLBAR_THUMB,
     scrollbar_thumb_min = SCROLLBAR_THUMB_MIN,
+    scrollbar_thumb_hovered = SCROLLBAR_THUMB_HOVERED,
+    scrollbar_hit = SCROLLBAR_HIT,
+    scrollbar_track_end = SCROLLBAR_TRACK_END,
     popup_scrollbar_thumb = POPUP_SCROLLBAR_THUMB,
     ui_font_size = UI_FONT_SIZE,
     tile_width = TILE_WIDTH,

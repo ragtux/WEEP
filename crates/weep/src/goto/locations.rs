@@ -211,7 +211,6 @@ impl GotoPanel {
             .get(position.min(items.len().saturating_sub(1)))
             .copied()
             .unwrap_or(0);
-        self.preview_place.chosen();
         self.scroll.scroll_to_item(self.selected);
         self.update_preview(cx);
         cx.notify();

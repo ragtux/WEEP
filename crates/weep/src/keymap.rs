@@ -179,6 +179,7 @@ action_table! {
     "show-context-menu" => ShowContextMenu, WORKSPACE;
     "show-main-menu" => ShowMainMenu, WORKSPACE;
     "show-recent-workspaces" => ShowRecentWorkspaces, WORKSPACE;
+    "rename-workspace" => RenameWorkspace, WORKSPACE;
     // Fleet answers both with its file dialog; WEEP with a path prompt.
     "open" | "empty-workspace/initiate-opening-file-or-folder" => OpenPath, WORKSPACE + START_PAGE;
     "notifications/toggle" => ToggleNotifications, WORKSPACE;
@@ -338,6 +339,8 @@ action_table! {
     // M12: the TODO tool, WEEP's own (Fleet has none).
     "weep/todo/jump-to-tool" => TodoJumpToTool, WORKSPACE;
     "weep/todo/refresh" => TodoRefresh, WORKSPACE;
+    // The frame rate counter (`frame_meter.rs`), WEEP's own; no chord.
+    "weep/toggle-frame-rate" => ToggleFrameRate, WORKSPACE;
     "jump-to-gallery-tool" => GalleryJumpToTool, WORKSPACE;
     "new-gallery-tool" => NewGalleryTool, WORKSPACE;
     // M12, the structure lane: Fleet's ids, no chord in Fleet's keymap.
@@ -623,6 +626,8 @@ pub fn action_title(id: &str) -> String {
         "weep/coverage/clear" => Some("Clear Coverage"),
         "weep/todo/jump-to-tool" => Some("Jump to TODO Tool"),
         "weep/todo/refresh" => Some("Refresh TODO"),
+        // WEEP's words (estimate: Fleet has no such action).
+        "weep/toggle-frame-rate" => Some("Toggle Frame Rate Counter"),
         "weep/run/apply-fix" => Some("Apply Suggested Fix"),
         // M12: WEEP's words (estimate, Fleet has no bookmarks), the tool's
         // row in the form "Jump to X Tool".
@@ -1005,8 +1010,8 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4.
-        assert_eq!(own.len(), 71);
+        // bookmarks' 4; the frame rate counter's toggle.
+        assert_eq!(own.len(), 72);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

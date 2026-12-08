@@ -371,9 +371,30 @@ impl Workspace {
         self.show_menu(menu, cx);
     }
 
+    /// The toolbar button whose popup is open: what a press on that button
+    /// closes, so that its click does not open it again (`toolbar::PressedOver`).
+    pub(super) fn toolbar_popup(&self, cx: &App) -> Option<crate::toolbar::Button> {
+        use crate::toolbar::Button;
+        if let Some(button) = self.menu_button.filter(|_| self.menu.is_some()) {
+            return Some(button);
+        }
+        if let Some(goto) = &self.goto {
+            return match goto.read(cx).mode() {
+                GotoMode::Tools => Some(Button::Tools),
+                GotoMode::Everything => Some(Button::Search),
+                _ => None,
+            };
+        }
+        if self.run_popup.is_some() {
+            return Some(Button::Run);
+        }
+        self.smart.card_open.then_some(Button::SmartMode)
+    }
+
     /// Shows a menu made elsewhere (a filter menu, `git_forms.rs`).
     pub(super) fn show_menu(&mut self, menu: Entity<ContextMenu>, cx: &mut Context<Self>) {
         cx.set_global(crate::tooltip::MenuShown(true));
+        self.menu_button = None;
         cx.subscribe(&menu, |this, menu, _: &MenuEvent, cx| {
             // Activated or dismissed: the menu goes either way.
             if this.menu.as_ref() == Some(&menu) {
@@ -1336,6 +1357,7 @@ impl Workspace {
             px(m.toolbar_height + m.branch_menu_gap),
         );
         self.branches_menu(position, cx);
+        self.menu_button = Some(crate::toolbar::Button::Branch);
     }
 
     /// The branches menu at a position (the Git tool's branch chip opens it
@@ -1424,6 +1446,7 @@ impl Workspace {
             px(m.toolbar_height + m.branch_menu_gap),
         );
         self.branches_menu(position, cx);
+        self.menu_button = Some(crate::toolbar::Button::Branch);
     }
 
     /// What keeps the branch prompt open: nothing typed, or a name that
@@ -2589,6 +2612,7 @@ impl Workspace {
         let focus = window.focused(cx);
         let entries = self.main_menu(cx);
         self.open_menu(entries, position, focus, cx);
+        self.menu_button = Some(crate::toolbar::Button::MainMenu);
     }
     /// `open-settings`: the Settings tool as a tab in the active split (one
     /// per workspace; an open one is activated).

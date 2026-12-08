@@ -147,6 +147,11 @@ pub fn separator(theme: &Theme, m: &Metrics) -> Div {
 
 pub struct ToolbarState {
     pub workspace_name: SharedString,
+    /// The workspace menu (a click on the name): where the name's button
+    /// was laid out (the menu opens under its left edge), whether the menu
+    /// is open (the button then keeps its background), the click, and
+    /// "Rename Workspace..."'s field in the name's place while it is open.
+    pub name_menu: NameMenu,
     pub branch: Option<SharedString>,
     pub left_open: bool,
     pub bottom_open: bool,
@@ -171,6 +176,50 @@ pub struct ToolbarState {
     /// (the button then fills with the state's colour).
     pub smart: SmartIndicator,
     pub smart_card_open: bool,
+}
+
+/// The workspace name's button and its menu (`workspace/workspace_menu.rs`).
+pub struct NameMenu {
+    pub bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>,
+    pub open: bool,
+    pub rename: Option<gpui::Entity<crate::input::TextInput>>,
+    pub on_click: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// A toolbar button with a popup of its own under it: the main menu, Goto's
+/// Tools and Everything, the branch menu, the Smart Mode card, Run & Debug.
+/// (The bell is none of them: its popup stays through a press on the bell,
+/// and the click's `notifications/toggle` closes it.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    MainMenu,
+    Tools,
+    Branch,
+    SmartMode,
+    Run,
+    Search,
+    /// The workspace name (the workspace menu).
+    WorkspaceName,
+}
+
+/// The button whose popup was open when the last mouse press came down, as
+/// the workspace saw it before anything heard the press. Every such popup
+/// closes on a press outside it, the press on its own button included, so
+/// the click that press ends must not open it again: Fleet's buttons close
+/// their popup on a second click.
+#[derive(Clone, Copy, Default)]
+pub struct PressedOver(pub Option<Button>);
+
+impl gpui::Global for PressedOver {}
+
+/// Whether a click on `button` opens its popup: not when the click's own
+/// press has just closed it.
+pub fn click_opens(pressed_over: Option<Button>, button: Button) -> bool {
+    pressed_over != Some(button)
+}
+
+fn may_open(button: Button, cx: &App) -> bool {
+    click_opens(cx.try_global::<PressedOver>().and_then(|p| p.0), button)
 }
 
 /// What the lightning button shows (thirteenth pass): the icon in the
@@ -412,6 +461,64 @@ pub fn render(
     })
 }
 
+/// The workspace name as a button opening the workspace menu (Fleet,
+/// `docs/fleet-probe.md` "Workspace menu"): a ghost button whose pad hangs
+/// outside the measured name, so the title keeps its place; while the menu
+/// is open it keeps its hovered background. "Rename Workspace..." puts a
+/// field with the name selected in its place, `TITLE_NAME_MAX_WIDTH` wide.
+fn name_button(state: &ToolbarState, theme: &Theme, m: &Metrics) -> AnyElement {
+    let menu = &state.name_menu;
+    if let Some(input) = menu.rename.clone() {
+        return div()
+            .id("workspace-name-field")
+            .occlude()
+            .w(px(m.title_name_max_width))
+            .h(px(m.toolbar_button))
+            .child(input)
+            .into_any_element();
+    }
+    let bounds = menu.bounds.clone();
+    let on_click = menu.on_click.clone();
+    let pad = metrics_name_pad(m);
+    div()
+        .id("workspace-name")
+        // Above the toolbar's drag area, as the buttons are.
+        .occlude()
+        .relative()
+        .max_w(px(m.title_name_max_width + 2. * pad))
+        .h(px(m.toolbar_button))
+        .mx(px(-pad))
+        .px(px(pad))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .rounded(px(4. * m.zoom))
+        .cursor_pointer()
+        .when(menu.open, |d| d.bg(theme.ghost_hovered))
+        .hover(|s| s.bg(theme.ghost_hovered))
+        .on_click(move |_, window, cx| {
+            if may_open(Button::WorkspaceName, cx) {
+                on_click(window, cx)
+            }
+        })
+        .child(crate::label::fitted(state.workspace_name.clone()))
+        .child(
+            gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .into_any_element()
+}
+
+/// The name button's pad on each side (the workspace menu pass: the
+/// pressed background 6 px either side of the name's ink, an estimate
+/// within a device pixel).
+fn metrics_name_pad(m: &Metrics) -> f32 {
+    m.workspace_name_pad
+}
+
 /// Fleet's bar (the reference).
 fn render_fleet(
     state: ToolbarState,
@@ -422,17 +529,24 @@ fn render_fleet(
     on_branch: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
     on_smart: impl Fn(Point<Pixels>, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    // Fleet stripes the panel's band in the toggle while that panel shows,
+    // whether it is empty or focused; a closed panel's band is plain.
+    let panels_open = [state.left_open, state.bottom_open, state.right_open];
     let toggle = |ix: usize, path: &str, label: &'static str| {
         let f = on_toggle.clone();
         let hint = state.toggle_hints[ix].clone();
-        icon_button(("panel-toggle", ix), path, theme, m)
+        let path = if panels_open[ix] {
+            format!("{path}-open")
+        } else {
+            path.to_string()
+        };
+        icon_button(("panel-toggle", ix), &path, theme, m)
             .map(|b| match hint {
                 Some(h) => b.tooltip(Tooltip::with_detail(label, h)),
                 None => b.tooltip(Tooltip::text(label)),
             })
             .on_click(move |_, window, cx| f(ix, window, cx))
     };
-    let _ = (state.left_open, state.bottom_open, state.right_open);
     let name_color: Hsla = theme.text_primary;
     let title = div()
         .absolute()
@@ -448,26 +562,35 @@ fn render_fleet(
                 .flex()
                 .items_center()
                 .text_color(name_color)
-                .child(
-                    div()
-                        .max_w(px(m.title_name_max_width))
-                        .overflow_hidden()
-                        .child(crate::label::fitted(state.workspace_name.clone())),
-                )
+                .child(name_button(&state, theme, m))
                 .children(state.branch.clone().map(|branch| {
                     // Fleet: a tooltip "Current Branch: main" and a click opens the
                     // branch menu (ninth pass).
                     let on_branch = on_branch.clone();
+                    let pad = metrics_name_pad(m);
                     div()
                         .id("branch-tag")
                         // Above the toolbar's drag area, as the buttons are.
                         .occlude()
                         .flex()
                         .items_center()
-                        .ml(px(m.title_branch_gap))
+                        // The name button's form: the hovered background
+                        // hangs outside the tag, which stays where it was
+                        // measured (the owner's ask, 2026-12-08; Fleet's
+                        // hovered tag not measured: an estimate).
+                        .h(px(m.toolbar_button))
+                        .ml(px(m.title_branch_gap - pad))
+                        .mr(px(-pad))
+                        .px(px(pad))
+                        .rounded(px(4. * m.zoom))
                         .cursor_pointer()
+                        .hover(|s| s.bg(theme.ghost_hovered))
                         .tooltip(Tooltip::text(format!("Current Branch: {branch}")))
-                        .on_click(move |event, window, cx| on_branch(event.position(), window, cx))
+                        .on_click(move |event, window, cx| {
+                            if may_open(Button::Branch, cx) {
+                                on_branch(event.position(), window, cx)
+                            }
+                        })
                         .child(icon("weep/git-branch", m.icon_size, theme.icon_primary))
                         .child(div().ml(px(m.title_branch_icon_gap)).child(branch))
                 })),
@@ -508,7 +631,11 @@ fn render_fleet(
             .child(
                 icon_button("menu", "expui/general/menu", theme, m)
                     .tooltip(Tooltip::text("Main Menu"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMainMenu), cx)),
+                    .on_click(|_, window, cx| {
+                        if may_open(Button::MainMenu, cx) {
+                            window.dispatch_action(Box::new(ShowMainMenu), cx)
+                        }
+                    }),
             )
         })
         .child(toggle(0, "weep/panel-left", "Toggle Left Panel"))
@@ -518,7 +645,11 @@ fn render_fleet(
         .child(
             icon_button("tools", "weep/grid", theme, m)
                 .tooltip(Tooltip::text("Tools"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(GotoTool), cx)),
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Tools, cx) {
+                        window.dispatch_action(Box::new(GotoTool), cx)
+                    }
+                }),
         )
         .child(
             icon_button("collab", "weep/user-add", theme, m).tooltip(Tooltip::text("Collaborate")),
@@ -553,7 +684,11 @@ fn render_fleet(
                         .active(|s| s.bg(theme.ghost_pressed))
                 })
                 .tooltip(Tooltip::text("Smart Mode"))
-                .on_click(move |event, window, cx| on_smart(event.position(), window, cx))
+                .on_click(move |event, window, cx| {
+                    if may_open(Button::SmartMode, cx) {
+                        on_smart(event.position(), window, cx)
+                    }
+                })
                 // Fleet's bolt is filled while Smart Mode is on (M10 pass,
                 // `smart-fleet-main.png`) and an outline while it is off.
                 .child(icon(
@@ -574,12 +709,20 @@ fn render_fleet(
         .child(
             icon_button("run", "weep/run-outline", theme, m)
                 .tooltip(Tooltip::text("Run & Debug"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(RunAndDebug), cx)),
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Run, cx) {
+                        window.dispatch_action(Box::new(RunAndDebug), cx)
+                    }
+                }),
         )
         .child(
             icon_button("search", "expui/general/search", theme, m)
                 .tooltip(Tooltip::text("Search Everywhere"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(GotoEverything), cx)),
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Search, cx) {
+                        window.dispatch_action(Box::new(GotoEverything), cx)
+                    }
+                }),
         )
         .child(
             icon_button(
@@ -908,7 +1051,11 @@ fn render_tui(
                 tui_cell_button("menu", 1, cell, theme)
                     .text_color(mark)
                     .tooltip(Tooltip::text("Main Menu"))
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowMainMenu), cx))
+                    .on_click(|_, window, cx| {
+                        if may_open(Button::MainMenu, cx) {
+                            window.dispatch_action(Box::new(ShowMainMenu), cx)
+                        }
+                    })
                     .child("⋮"),
             )
         })
@@ -917,7 +1064,11 @@ fn render_tui(
             tui_cell_button("tools", 1, cell, theme)
                 .text_color(mark)
                 .tooltip(Tooltip::text("Tools"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(GotoTool), cx))
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Tools, cx) {
+                        window.dispatch_action(Box::new(GotoTool), cx)
+                    }
+                })
                 .child("∷"),
         );
     let left_end = lead + if mac { 0 } else { 2 } + 3 * 3 + 1;
@@ -958,7 +1109,11 @@ fn render_tui(
             })
             .when(open, |d| d.bg(fill))
             .tooltip(Tooltip::text("Smart Mode"))
-            .on_click(move |event, window, cx| on_smart(event.position(), window, cx))
+            .on_click(move |event, window, cx| {
+                if may_open(Button::SmartMode, cx) {
+                    on_smart(event.position(), window, cx)
+                }
+            })
             .child("⚡")
     };
     let right = div()
@@ -973,14 +1128,22 @@ fn render_tui(
             tui_cell_button("run", 1, cell, theme)
                 .text_color(mark)
                 .tooltip(Tooltip::text("Run & Debug"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(RunAndDebug), cx))
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Run, cx) {
+                        window.dispatch_action(Box::new(RunAndDebug), cx)
+                    }
+                })
                 // Fleet's outlined triangle, unchanged while debugging (batch 13).
                 .child("▷"),
         )
         .child(
             tui_cell_button("search", 1, cell, theme)
                 .tooltip(Tooltip::text("Search Everywhere"))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(GotoEverything), cx))
+                .on_click(|_, window, cx| {
+                    if may_open(Button::Search, cx) {
+                        window.dispatch_action(Box::new(GotoEverything), cx)
+                    }
+                })
                 .child(paint_search(cell, mark)),
         )
         .child(
@@ -1033,14 +1196,38 @@ fn render_tui(
         .whitespace_nowrap()
         .text_color(theme.text_primary)
         .child(div().w(cell.cols(2)).text_color(mark).child("⊡"))
-        .child(div().child(SharedString::from(name)))
+        .child({
+            let on_click = state.name_menu.on_click.clone();
+            let bounds = state.name_menu.bounds.clone();
+            div()
+                .id("workspace-name")
+                .relative()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if may_open(Button::WorkspaceName, cx) {
+                        on_click(window, cx)
+                    }
+                })
+                .child(SharedString::from(name))
+                .child(
+                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+        })
         .children(branch.map(|branch| {
             let on_branch = on_branch.clone();
             let cols = 2 + skin::Cell::text_cols(&branch);
             div().flex().child(div().w(cell.cols(2))).child(
                 tui_cell_button("branch-tag", cols, cell, theme)
                     .tooltip(Tooltip::text(format!("Current Branch: {branch}")))
-                    .on_click(move |event, window, cx| on_branch(event.position(), window, cx))
+                    .on_click(move |event, window, cx| {
+                        if may_open(Button::Branch, cx) {
+                            on_branch(event.position(), window, cx)
+                        }
+                    })
                     .child(paint_branch(cell, mark))
                     .child(div().w(px(cell.w)))
                     .child(branch),
@@ -1117,6 +1304,18 @@ mod tests {
     use super::*;
     use gpui::point;
     use MouseButton::{Left, Middle, Right};
+
+    /// A second click on a button closes its popup (the press does) and
+    /// opens nothing; a click on another button opens that one's, and a
+    /// click after the popup went some other way (Escape, a row) opens it.
+    #[test]
+    fn a_click_on_the_open_popups_button_does_not_reopen_it() {
+        assert!(click_opens(None, Button::MainMenu));
+        assert!(!click_opens(Some(Button::MainMenu), Button::MainMenu));
+        assert!(click_opens(Some(Button::MainMenu), Button::Tools));
+        assert!(click_opens(Some(Button::Tools), Button::Search));
+        assert!(!click_opens(Some(Button::SmartMode), Button::SmartMode));
+    }
 
     const START: (f32, f32) = (300., 20.);
     const FAR: (f32, f32) = (340., 25.);
