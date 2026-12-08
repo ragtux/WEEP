@@ -1066,7 +1066,10 @@ const M9_HELPER_LINE: usize = 38;
 /// The M9 fixture: a counter to watch, std calls to step over (`Vec::push`,
 /// `String::from`, `RefCell::borrow_mut`, whose `Cell::replace` is
 /// inlined), a call of the user's own `helper`, and three worker threads
-/// waiting while `main` stops (two in `worker`, one a call deeper).
+/// waiting while `main` stops (two in `worker`, one a call deeper). `main`
+/// sleeps a moment after the barrier, on the barrier's own line so the
+/// line constants hold: a worker still on its way out of `Barrier::wait`
+/// would be a third stack beside the two asleep.
 const RUST_M9_SOURCE: &str = r#"use std::cell::RefCell;
 use std::sync::{Arc, Barrier};
 
@@ -1088,7 +1091,7 @@ fn main() {
         let b = barrier.clone();
         handles.push(std::thread::spawn(move || worker(n, b)));
     }
-    barrier.wait();
+    barrier.wait(); std::thread::sleep(std::time::Duration::from_millis(150));
     stop_here(counter);
     for h in handles {
         h.join().unwrap();
