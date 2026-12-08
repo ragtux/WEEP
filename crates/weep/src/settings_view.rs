@@ -1499,21 +1499,35 @@ impl Render for SettingsView {
                     )
                     .child(
                         div()
+                            // The separator's place; it is painted below,
+                            // over the page.
                             .mt(px(m.settings_separator_gap))
                             .h(px(1.))
-                            .flex_shrink_0()
-                            .bg(theme.separator),
+                            .flex_shrink_0(),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
+                            .relative()
                             .flex()
                             .gap(px(m.settings_content_gap))
                             .when(self.list_shown, |d| {
                                 d.child(self.render_tree(&theme, &m, cx))
                             })
-                            .child(self.render_content(&theme, &m, cx)),
+                            .child(self.render_content(&theme, &m, cx))
+                            // The separator, after the page: at a zoom that
+                            // puts its edge between device pixels, a card
+                            // scrolled under it painted over the line.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(px(-1.))
+                                    .h(px(1.))
+                                    .bg(theme.separator),
+                            ),
                     ),
             )
             .into_any_element()
