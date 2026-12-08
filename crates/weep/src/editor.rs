@@ -1177,6 +1177,13 @@ pub struct EditorView {
     /// whether the pointer is on it.
     bar: crate::scrollbar::BarState,
     bar_hovered: bool,
+    /// The bar along the view's bottom, there while a line is longer than
+    /// the text area (never with soft wrap): its drag and fades, whether
+    /// the pointer is on it, and the longest line's chars at a buffer
+    /// version (counted once an edit).
+    hbar: crate::scrollbar::BarState,
+    hbar_hovered: bool,
+    longest: Option<(u64, usize)>,
     badge: (usize, usize, usize),
     blame_hovered: bool,
     /// How far below the editor's top the status badge sits: under the find
@@ -1341,6 +1348,9 @@ impl EditorView {
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
             bar_hovered: false,
+            hbar: crate::scrollbar::BarState::default(),
+            hbar_hovered: false,
+            longest: None,
             badge: (0, 0, 0),
             status_top: px(0.),
             status_beside: std::cell::Cell::new(None),
@@ -3595,6 +3605,89 @@ impl EditorView {
         )
     }
 
+    /// The text area: from the gutter's end to where a wrapped line would
+    /// end. Its left edge from the view's, and its width.
+    fn text_area(&self) -> (Pixels, Pixels) {
+        let left = self.text_offset() + px(self.tm.gutter_width);
+        let width = self.last_bounds.size.width - left - px(self.tm.wrap_reserve);
+        (left, width.max(px(0.)))
+    }
+
+    /// How wide the text is taken to be: the longest line's chars at one
+    /// space each with the caret's margin after them (an estimate: a tab or
+    /// a wide char is more than a space), and never less than what the view
+    /// is scrolled to, so the bar's thumb always has a place.
+    fn content_width(&mut self, cx: &App) -> Pixels {
+        let buffer = &self.document.read(cx).buffer;
+        let version = buffer.version();
+        let chars = match self.longest {
+            Some((v, chars)) if v == version => chars,
+            _ => {
+                let chars = buffer.longest_line();
+                self.longest = Some((version, chars));
+                chars
+            }
+        };
+        let text = self.space_width() * (chars as f32 + EDITOR_SCROLL_MARGIN_COLUMNS);
+        text.max(self.scroll_x + self.text_area().1)
+    }
+
+    /// The bar along the bottom: its thumb along the text area's width,
+    /// None when every line fits, with soft wrap, or where the view has no
+    /// bar (the tui skin, a hosted view).
+    fn hbar_thumb(&mut self, cx: &App) -> Option<crate::scrollbar::Thumb> {
+        if self.tm.cell.is_some()
+            || self.tm.scrollbar_thumb <= 0.
+            || self.embed.is_some()
+            || self.options.soft_wrap
+        {
+            return None;
+        }
+        let view = f32::from(self.text_area().1);
+        crate::scrollbar::thumb(
+            f32::from(self.scroll_x),
+            f32::from(self.content_width(cx)),
+            view,
+            view,
+            self.tm.scrollbar_thumb_min,
+        )
+    }
+
+    /// Whether `position` is on the bottom bar: the zone at the view's
+    /// bottom edge, along the text area. The corner is the upright bar's.
+    fn on_hbar(&mut self, position: Point<Pixels>, cx: &App) -> bool {
+        let bounds = self.last_bounds;
+        let zone = crate::scrollbar::zone(self.tm.scrollbar_thumb, cx.global::<Metrics>());
+        let across = f32::from(bounds.origin.y + bounds.size.height - position.y);
+        let (left, width) = self.text_area();
+        let along = position.x - bounds.origin.x - left;
+        bounds.contains(&position)
+            && crate::scrollbar::in_zone(across, zone)
+            && along >= px(0.)
+            && along < width
+            && !self.on_bar(position, cx)
+            && self.hbar_thumb(cx).is_some()
+    }
+
+    /// A press on the bottom bar holds its thumb, or brings it under the
+    /// pointer first; false for a press anywhere else.
+    fn press_hbar(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        if !self.on_hbar(event.position, cx) {
+            return false;
+        }
+        let Some(thumb) = self.hbar_thumb(cx) else {
+            return false;
+        };
+        let at = f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
+        let (grab, jump) = thumb.press(at);
+        self.hbar.drag = Some(grab);
+        if let Some(scroll) = jump {
+            self.scroll_x = px(scroll).max(px(0.));
+        }
+        cx.notify();
+        true
+    }
+
     /// Whether `position` is on the scroll bar: the zone at the view's right edge.
     fn on_bar(&mut self, position: Point<Pixels>, cx: &App) -> bool {
         let bounds = self.last_bounds;
@@ -3636,7 +3729,7 @@ impl EditorView {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        if self.press_bar(event, cx) {
+        if self.press_bar(event, cx) || self.press_hbar(event, cx) {
             return;
         }
         // M9: a click in the text closes the macro expansion.
@@ -3785,6 +3878,16 @@ impl EditorView {
             }
             return;
         }
+        if let Some(grab) = self.hbar.drag {
+            self.hbar_hovered = self.on_hbar(event.position, cx);
+            if let Some(thumb) = self.hbar_thumb(cx) {
+                let at =
+                    f32::from(event.position.x - self.last_bounds.origin.x - self.text_area().0);
+                self.scroll_x = px(thumb.drag(at, grab)).max(px(0.));
+                cx.notify();
+            }
+            return;
+        }
         if !self.dragging {
             return;
         }
@@ -3799,6 +3902,7 @@ impl EditorView {
 
     fn mouse_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
         self.bar.drag = None;
+        self.hbar.drag = None;
         self.dragging = false;
         cx.notify();
     }
@@ -3810,6 +3914,12 @@ impl EditorView {
         if on_bar != self.bar_hovered || self.bar.drag.is_some() {
             self.bar_hovered = on_bar;
             self.bar.drag = None;
+            cx.notify();
+        }
+        let on_hbar = self.on_hbar(position, cx);
+        if on_hbar != self.hbar_hovered || self.hbar.drag.is_some() {
+            self.hbar_hovered = on_hbar;
+            self.hbar.drag = None;
             cx.notify();
         }
         let bounds = self.last_bounds;
@@ -7644,6 +7754,43 @@ impl Element for EditorElement {
                     window,
                     bounds,
                     gpui::Axis::Vertical,
+                    &thumb,
+                    &look,
+                    (tm.scrollbar_thumb, wide),
+                    &theme,
+                );
+            }
+            // The bar along the bottom, while a line is longer than the text
+            // area: the same thumb and track, along the text area's width.
+            let level = self.editor.update(cx, |e, cx| {
+                let thumb = e.hbar_thumb(cx)?;
+                let now = std::time::Instant::now();
+                let hovered = e.hbar_hovered && prepaint.hitbox.is_hovered(window);
+                let look = e.hbar.frame(hovered, thumb.start, true, now);
+                Some((thumb, look, e.hbar.animating(true, now), e.text_area()))
+            });
+            if let Some((thumb, look, animating, (left, width))) = level {
+                if animating {
+                    window.request_animation_frame();
+                }
+                let m = cx.global::<Metrics>();
+                let wide = crate::scrollbar::wide(tm.scrollbar_thumb, m);
+                let area = Bounds::new(
+                    point(bounds.origin.x + left, bounds.origin.y),
+                    size(width, bounds.size.height),
+                );
+                crate::scrollbar::paint_track(
+                    window,
+                    area,
+                    gpui::Axis::Horizontal,
+                    &look,
+                    (wide, 0.),
+                    &theme,
+                );
+                crate::scrollbar::paint_thumb(
+                    window,
+                    area,
+                    gpui::Axis::Horizontal,
                     &thumb,
                     &look,
                     (tm.scrollbar_thumb, wide),

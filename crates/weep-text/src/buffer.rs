@@ -375,6 +375,23 @@ impl Buffer {
         len
     }
 
+    /// The chars of the longest row, its line break left out: how far a
+    /// view without soft wrap scrolls sideways. One pass over the rows.
+    pub fn longest_line(&self) -> usize {
+        self.rope
+            .lines()
+            .map(|line| {
+                let len = line.len_chars();
+                if len > 0 && line.char(len - 1) == '\n' {
+                    len - 1
+                } else {
+                    len
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn line_to_char(&self, row: usize) -> usize {
         self.rope.line_to_char(row)
     }
@@ -634,6 +651,14 @@ mod tests {
         assert_eq!(b.version(), v);
         b.undo();
         assert_eq!(b.text(), "aaaa");
+    }
+
+    #[test]
+    fn the_longest_line_is_counted_without_its_break() {
+        assert_eq!(Buffer::new("").longest_line(), 0);
+        assert_eq!(Buffer::new("ab\ncdef\n").longest_line(), 4);
+        assert_eq!(Buffer::new("ab\nc").longest_line(), 2);
+        assert_eq!(Buffer::new("a\r\nlonger").longest_line(), 6);
     }
 
     #[test]

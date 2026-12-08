@@ -5019,22 +5019,34 @@ impl Workspace {
     /// A closed panel's edge of the window: dragged from there the panel
     /// opens, as its gap dragged back does. The strip is the window's margin
     /// on the left and right; under the islands, where there is none, it is
-    /// their last `PANEL_EDGE_GRIP` (estimate: Fleet's strip is unmeasured).
-    fn render_edge_grip(&self, side: Side, theme: &Theme, m: &Metrics) -> impl IntoElement {
+    /// the first `PANEL_EDGE_GRIP` of the status bar (`below`), clear of the
+    /// editor's bottom scroll bar, or the islands' last with no status bar
+    /// (estimate: Fleet's strip is unmeasured).
+    fn render_edge_grip(
+        &self,
+        side: Side,
+        below: bool,
+        theme: &Theme,
+        m: &Metrics,
+    ) -> impl IntoElement {
         div()
             .id(ElementId::NamedInteger(
                 "panel-edge".into(),
                 side.index() as u64,
             ))
             .absolute()
-            // The bottom strip lies over the islands: a press on it is the
-            // strip's alone, or the editor under it would start a selection
-            // that the drag then stretches.
+            // A press on the strip is the strip's alone: over the islands
+            // the editor under it would start a selection that the drag
+            // then stretches.
             .occlude()
             .map(|d| match side {
                 Side::Left => d.left_0().top_0().bottom_0().w(px(m.island_margin)),
                 Side::Right => d.right_0().top_0().bottom_0().w(px(m.island_margin_right)),
-                Side::Bottom => d.left_0().right_0().bottom_0().h(px(m.panel_edge_grip)),
+                Side::Bottom => d
+                    .left_0()
+                    .right_0()
+                    .bottom(px(if below { -m.panel_edge_grip } else { 0. }))
+                    .h(px(m.panel_edge_grip)),
             })
             .map(|d| match side {
                 Side::Bottom => d.cursor_row_resize(),
@@ -6265,6 +6277,7 @@ impl Workspace {
         let left = self.panels[0].shown > 0.;
         let bottom = self.panels[1].shown > 0.;
         let right = self.panels[2].shown > 0.;
+        let status_bar = Self::settings(cx).editor_show_status_bar();
         let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
@@ -6318,7 +6331,7 @@ impl Workspace {
                 ]
                 .into_iter()
                 .filter(|(_, shown)| !shown)
-                .map(|(side, _)| self.render_edge_grip(side, &theme, &m)),
+                .map(|(side, _)| self.render_edge_grip(side, status_bar, &theme, &m)),
             )
             .into_any_element()
     }

@@ -129,7 +129,7 @@ pub mod metrics {
     /// Fleet has none) reaches past the 8 x 8 crossing on each side: a 16 x 16 zone, so a
     /// gap is still taken alone 4 px past it. An estimate ("Junctions").
     pub const JUNCTION_REACH: f32 = 4.;
-    /// The strip at the islands' bottom that pulls a closed bottom panel open
+    /// The strip under the islands (the status bar's top) that pulls a closed bottom panel open
     /// (estimate: Fleet opens a closed panel by a drag from the window's edge,
     /// user report 2026-12-08; the strip's depth is unmeasured).
     pub const PANEL_EDGE_GRIP: f32 = 4.;
