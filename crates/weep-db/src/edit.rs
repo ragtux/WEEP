@@ -440,25 +440,24 @@ pub mod duck {
     use crate::connections::Driver;
     use crate::value::ResultSet;
     use serde_json::Value as Json;
-    use std::cell::RefCell;
+    use std::sync::{Mutex, PoisonError};
 
-    thread_local! {
-        static PARSER: RefCell<Option<duckdb::Connection>> = const { RefCell::new(None) };
-    }
+    /// One parser for the process, never closed. Not a `thread_local!`: its
+    /// destructor would close the database while the thread ends, after
+    /// DuckDB's own thread-local state is gone, and DuckDB crashes there.
+    static PARSER: Mutex<Option<duckdb::Connection>> = Mutex::new(None);
 
     /// DuckDB's parse of a statement as JSON.
     pub fn parse(sql: &str) -> Result<Json, String> {
-        PARSER.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if slot.is_none() {
-                *slot = Some(duckdb::Connection::open_in_memory().map_err(|e| e.to_string())?);
-            }
-            let connection = slot.as_ref().expect("opened above");
-            let text: String = connection
-                .query_row("SELECT json_serialize_sql(?)", [sql], |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            serde_json::from_str(&text).map_err(|e| e.to_string())
-        })
+        let mut slot = PARSER.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(duckdb::Connection::open_in_memory().map_err(|e| e.to_string())?);
+        }
+        let connection = slot.as_ref().expect("opened above");
+        let text: String = connection
+            .query_row("SELECT json_serialize_sql(?)", [sql], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
     }
 
     fn text<'a>(json: &'a Json, key: &str) -> &'a str {
