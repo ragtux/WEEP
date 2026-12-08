@@ -164,6 +164,22 @@ them: a struck-through tab, a card, an empty state.
 - **Snapshots** — local history: the workspace's files, unsaved text included, kept as
   snapshots to compare with and restore from. Fleet's own tool could not be reached in
   1.48, so this one is WEEP's design.
+- **Symbols, Bookmarks, Problems, TODO** — the tools every JetBrains IDE has, built once
+  with no language's name in them. Symbols is Fleet's own tool: the file's outline as a
+  tree that follows the caret. Bookmarks keep to their lines through edits and come back
+  after a restart. Problems lists the whole workspace's, from the servers, the open files
+  and the last build. TODO finds `TODO` and `FIXME` in comments, unsaved text included.
+  Goto also finds run configurations, branches, commits, snapshots and snippets, and
+  Recent Locations lists the places you were with the code around them.
+
+<img src="docs/img/app/symbols-bookmarks.png" alt="The WEEP window on macOS with the Symbols tool in the left panel beside Search, Git, History and Bookmarks tabs: a tree of a Rust file's struct with its three fields, its impl with two methods, and main, each row with a round kind badge. The editor shows the same file with a bookmark in the gutter on line 1 and a code vision row of implementations and references over the struct.">
+
+*The Symbols tool on a Rust file, with a bookmark on line 1: Fleet's tool, Fleet's badges.*
+
+<img src="docs/img/app/todo-hierarchy.png" alt="The WEEP window on macOS with three panels open: Files on the left, the TODO tool below the editor listing two results in two files, a TODO and a FIXME comment each highlighted under its file, and the Hierarchy tool on the right showing the callers of a function. The editor's code vision rows name each declaration's author.">
+
+*TODO below and the call hierarchy on the right; the code vision rows over each declaration
+carry its author from git blame (`weep.editor.showCodeAuthor`).*
 
 ## Smart Mode
 
@@ -303,7 +319,7 @@ lldb-dap.
 | M9 Rust tools | Tests, call hierarchy, Cargo, coverage, `Cargo.toml` help, debugger views | Built; not against Fleet, which has none of it |
 | M10 Close the Fleet base | A Fleet pass over the standing estimates; toolchains, snippets, the three-way diff, local history | Done on Linux; macOS and Windows not looked at again |
 | M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built on Linux; builds and passes its tests on macOS and Windows |
-| M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Next |
+| M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Built on Linux; builds and passes its tests on macOS and Windows |
 | Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Planned, in that order; databases can run beside M12 |
 
 M0 to M8 and M10 are the Fleet base, measured against Fleet. From M9 on WEEP takes what the other

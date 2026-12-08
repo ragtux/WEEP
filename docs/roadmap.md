@@ -1041,7 +1041,8 @@ installed, as `docs/rust-tools.md` required for rust-analyzer's requests.
 Sizes as above. M10 is done and M11 is built (the Rust tools' seams cut
 2026-12-05, as lookups by the table's names; what each hands back is still
 Rust's shape, below). M12 is built (2026-12-07, on Linux; its closing
-look and quiet test are recorded in its section). The
+look and quiet test are recorded in its section, with what Windows and
+macOS found the same day). The
 database tools needed neither and ran beside them (closed 2026-12-06,
 `docs/databases.md`); the other packs follow M12, in the order below.
 
@@ -1633,7 +1634,54 @@ typed (the same program, a new subcommand; not narrowed to its call).
   IDEs as Alt+F11 under Xvfb), how far apart two recent places must be
   (WEEP merges within 3 lines, an estimate), whether Project Errors keeps
   a closed file, the Coverage view (not observed in either IDE).
-- macOS and Windows unseen.
+- **Windows** (2026-12-07): built, the tests passing after `d4bac8c`. One
+  fault was WEEP's own and not only a test's: a drive letter went to a
+  server in upper case where rust-analyzer answers in lower, so its
+  locations did not equal WEEP's (now written in lower case). The rest
+  were the tests': paths compared as text, cargo's names with the `\\?\`
+  prefix, a `CARGO_TARGET_DIR` in the environment. Seen on a screen in
+  the fleet skin: a module's tests run from its symbol with the tree and
+  the panic text, Rerun Failed keeping the passed row, the call hierarchy
+  with a caller in `benches/`, recent locations with the Changed chip,
+  and a bookmark and the recent locations back after a restart. Not
+  covered there: the tui skin, a web-only workspace, the author entry, a
+  coverage run, the debugger.
+- **macOS** (2026-12-07): built, the whole test suite passing (1,613
+  tests in 49 targets, the app's among them) after two faults the tests
+  found, both fixed, and the release build looked at. DuckDB's
+  statement parser was a connection a thread, closed by the thread's
+  destructors after DuckDB's own thread-local state was gone (a crash in
+  `duckdb_edits` on every run; now one connection for the process, never
+  closed, `3d1fe5b`). The M9 debug fixture's main stopped before both
+  workers had settled, so the parallel stacks test now and then found
+  three stacks (main waits 150 ms first, `e48fffb`; the race is made
+  narrow, not removed). Seen on a screen in the fleet skin, through the
+  Mac's probe driver on a generated Rust fixture (39 shots in two
+  scenes): the checker's and the toolchain's status items; a bookmark
+  toggled, its gutter mark and its row in the tool; the Symbols tree; the
+  Cargo tool's package with its targets; Goto's Branches group and
+  `weep/goto/git`'s branch and commit; the Problems tool empty on a clean
+  fixture; TODO with a TODO and a FIXME in two files; a test run from its
+  function with the tree, the time and cargo's line; the call hierarchy
+  with its callers; recent locations after three jumps with symbol, time
+  and preview; a snapshot made and listed; a bundled snippet leading the
+  completion; the author entry in the code vision row with
+  `weep.editor.showCodeAuthor` on. Coverage did not run: the `llvm-cov`
+  on PATH was LLVM 21 against rustc's LLVM 23, and the tool said so and
+  named `LLVM_COV`, so the stripes and the per-file rows are unseen
+  there. `weep/type-hierarchy` on a struct left the call tree in the
+  Hierarchy tool and raised a notification, which was not opened. Toggle
+  Bookmark also brought the Bookmarks tool to the front; whether it
+  should is not settled. Not covered there: the tui skin, a web-only
+  workspace, Rerun Failed, manifest help (the fixture has no
+  dependencies), run configurations in Goto, a restart, the debugger.
+- Found on Windows, none of them Windows': a jump through Goto (Symbols in
+  File, a symbol row, Text Search) within one file adds no recent location
+  and no `back` entry, `open_goto_target` never recording the place it
+  leaves (Fleet not yet seen on it); the open files are not kept across a
+  restart (`layout.json` has no field for them); in a narrow editor
+  region the empty pane's tiles and recent files are cut at the left edge
+  (not looked into; thought older than M12).
 
 #### The packs (each M to XL)
 
