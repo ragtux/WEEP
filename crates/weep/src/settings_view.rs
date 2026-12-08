@@ -35,6 +35,28 @@ enum TreeRow {
     Group(usize, usize),
 }
 
+impl TreeRow {
+    fn section(self) -> usize {
+        match self {
+            TreeRow::Section(s) | TreeRow::Group(s, _) => s,
+        }
+    }
+}
+
+/// What a page scrolled to `row`'s part does to the list, the page having
+/// been in section `was`: the row to select, and whether its section's
+/// groups are shown first. A collapsed section opens when the page comes
+/// into it; collapsed while the page is in it, it stays so and is the row.
+fn entered(row: TreeRow, was: Option<usize>, collapsed: bool) -> (TreeRow, bool) {
+    let section = row.section();
+    let open = collapsed && was != Some(section);
+    if collapsed && !open {
+        (TreeRow::Section(section), false)
+    } else {
+        (row, open)
+    }
+}
+
 /// The page list's row for a page scrolled to `at`: the last of `starts`
 /// (each listed row with where its part of the page begins, in the page's
 /// order) at or above it, the first while the page is above them all.
@@ -129,6 +151,9 @@ pub struct SettingsView {
     /// Fleet's list was not seen to follow), in pixels and in tui rows.
     scroll_seen: f32,
     tui_seen: usize,
+    /// The section the page was last in: scrolled into another, that one's
+    /// groups show in the list again (`entered`).
+    page_section: Option<usize>,
     focus_handle: FocusHandle,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
@@ -212,6 +237,7 @@ impl SettingsView {
             tree_scroll: ScrollHandle::new(),
             scroll_seen: 0.,
             tui_seen: 0,
+            page_section: Some(0),
             focus_handle: cx.focus_handle(),
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
@@ -244,6 +270,7 @@ impl SettingsView {
         self.content_scroll.set_offset(point(px(0.), px(0.)));
         self.scroll_seen = 0.;
         self.tui_seen = 0;
+        self.page_section = Some(0);
         self.tui_scroll.reset();
         self.tui_tree_scroll.reset();
         cx.notify();
@@ -401,6 +428,9 @@ impl SettingsView {
 
     fn select(&mut self, row: TreeRow, cx: &mut Context<Self>) {
         self.selected = row;
+        // A collapsed section clicked stays so until the page is scrolled:
+        // the first scroll from here counts as coming into it.
+        self.page_section = None;
         let m = *cx.global::<Metrics>();
         if Skin::current(cx) == Skin::Tui {
             // The page's top row becomes the section's title or the group's
@@ -438,13 +468,18 @@ impl SettingsView {
     /// The rows the page list shows, in its order: each section with a
     /// match and, unless it is collapsed, its titled groups with one.
     fn tree_rows(&self) -> Vec<TreeRow> {
+        self.rows(true)
+    }
+
+    /// The same with `folded` false: the collapsed sections' groups too.
+    fn rows(&self, folded: bool) -> Vec<TreeRow> {
         let mut rows = Vec::new();
         for (s, section) in self.sections().iter().enumerate() {
             if self.section_count(s) == 0 {
                 continue;
             }
             rows.push(TreeRow::Section(s));
-            if self.collapsed.contains(&s) {
+            if folded && self.collapsed.contains(&s) {
                 continue;
             }
             for (g, group) in section.groups.iter().enumerate() {
@@ -454,6 +489,18 @@ impl SettingsView {
             }
         }
         rows
+    }
+
+    /// The page has scrolled to `row`'s part: the row to select, its
+    /// section's groups shown again when the page came into it (`entered`).
+    fn enter(&mut self, row: TreeRow) -> TreeRow {
+        let section = row.section();
+        let (row, open) = entered(row, self.page_section, self.collapsed.contains(&section));
+        self.page_section = Some(section);
+        if open {
+            self.collapsed.remove(&section);
+        }
+        row
     }
 
     /// Called each frame: once the page has been scrolled, selects the
@@ -466,7 +513,7 @@ impl SettingsView {
         }
         self.scroll_seen = y;
         let starts: Vec<(TreeRow, f32)> = self
-            .tree_rows()
+            .rows(false)
             .into_iter()
             .map(|row| (row, self.offset_of(row, m)))
             .collect();
@@ -481,9 +528,10 @@ impl SettingsView {
         let Some(row) = row_at(&starts, at + lead) else {
             return;
         };
+        let row = self.enter(row);
         if row != self.selected {
             self.selected = row;
-            if let Some(ix) = starts.iter().position(|(r, _)| *r == row) {
+            if let Some(ix) = self.tree_rows().iter().position(|r| *r == row) {
                 self.tree_scroll.scroll_to_item(ix);
             }
         }
@@ -2040,15 +2088,13 @@ impl SettingsView {
                 .enumerate()
                 .filter_map(|(i, line)| match line {
                     TuiLine::Section(s) => Some((TreeRow::Section(*s), i as f32)),
-                    TuiLine::Group(s, g, _) if !self.collapsed.contains(s) => {
-                        Some((TreeRow::Group(*s, *g), i as f32))
-                    }
+                    TuiLine::Group(s, g, _) => Some((TreeRow::Group(*s, *g), i as f32)),
                     _ => None,
                 })
                 .collect();
             let max = total.saturating_sub(visible);
             if let Some(row) = row_at(&starts, probe(top as f32, max as f32, visible as f32)) {
-                self.selected = row;
+                self.selected = self.enter(row);
             }
         }
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -2431,6 +2477,19 @@ mod tests {
         assert!(list_fits(732., 6., 720.));
         assert!(!list_fits(731., 6., 720.));
         assert!(!list_fits(528., 6., 720.));
+    }
+
+    #[test]
+    fn a_collapsed_section_opens_when_the_page_comes_into_it() {
+        let group = TreeRow::Group(2, 1);
+        // Open already: the row as it is.
+        assert_eq!(entered(group, Some(1), false), (group, false));
+        assert_eq!(entered(group, Some(2), false), (group, false));
+        // Collapsed, the page coming from another section: opened.
+        assert_eq!(entered(group, Some(1), true), (group, true));
+        assert_eq!(entered(group, None, true), (group, true));
+        // Collapsed while the page is in it: it stays, and is the row.
+        assert_eq!(entered(group, Some(2), true), (TreeRow::Section(2), false));
     }
 
     #[test]
