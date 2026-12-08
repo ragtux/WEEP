@@ -2,6 +2,8 @@
 //! projects of a folder whose packages sit below its root, found from its
 //! manifests and read through `BuildTool::load`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use weep_cargo::build::{self, find, ActionKind, Icon};
 use weep_cargo::CARGO;
@@ -24,7 +26,7 @@ fn package(dir: &Path, name: &str, extra: &str) {
 #[test]
 fn packages_below_the_root_are_read_as_projects() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = common::resolved(dir.path());
     write(
         &root.join("app/Cargo.toml"),
         "[workspace]\nmembers = [\"cli\", \"lib\"]\nresolver = \"2\"\n",
@@ -59,7 +61,10 @@ fn packages_below_the_root_are_read_as_projects() {
     assert_eq!(read[0].0, root.join("app/Cargo.toml"));
 
     let app = read[0].1.as_ref().unwrap();
-    assert_eq!(app.output_dir(), Some(root.join("app/target")));
+    assert_eq!(
+        app.output_dir(),
+        Some(common::target_dir(&root.join("app")))
+    );
     let mut choices = app.choices(&|_| None, None);
     let tree = app.tree(&choices);
     let names: Vec<&str> = tree.iter().map(|n| n.label.as_str()).collect();
@@ -68,7 +73,11 @@ fn packages_below_the_root_are_read_as_projects() {
         .iter()
         .all(|n| n.icon == Some(Icon::Unit) && n.note == "0.3.0"));
     let bin = find(&tree, "t/cli/bin/cli").unwrap();
-    assert_eq!(bin.tip.as_deref(), Some("cli/src/main.rs"));
+    // The tip is the path as the system writes it: `\` on Windows.
+    assert_eq!(
+        bin.tip.as_deref().map(Path::new),
+        Some(Path::new("cli/src/main.rs"))
+    );
     assert!(bin.action(ActionKind::Debug).is_some());
     let launch = app.launch(&choices, "t/cli/bin/cli", "run").unwrap();
     assert_eq!(

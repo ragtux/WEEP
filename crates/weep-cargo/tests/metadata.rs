@@ -16,7 +16,7 @@ fn the_workspace_loads_off_the_ui_thread() {
     let ws = job.wait().unwrap().unwrap();
 
     assert_eq!(ws.root, fx.root());
-    assert_eq!(ws.target_directory, fx.path("target"));
+    assert_eq!(ws.target_directory, common::target_dir(&fx.root()));
     let names: Vec<&str> = ws.packages.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["app", "probe-core", "derive", "helper"]);
     // Run in core's directory: core is what a bare `cargo build` builds.
