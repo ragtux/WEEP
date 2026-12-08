@@ -42,10 +42,18 @@ description: WEEP is a native code editor in Rust on GPUI, in the shape of JetBr
     </div>
   </div>
   <figure class="win">
-    <div class="bar"><span class="tab">workspace.png</span> <span class="r">Fleet Dark · macOS</span></div>
-    <img src="/assets/img/app/workspace.png" width="1600" height="1148" loading="lazy" decoding="async"
-         alt="The WEEP window on its own repository: the Files tool on the left, a Rust file in the editor with syntax highlighting, the Git tool below it with a commit field and changed files, and Text Search results on the right.">
-    <figcaption>WEEP on its own source, in Fleet Dark.</figcaption>
+    <div class="bar"><span class="tab">weep</span> <span class="r">a mockup · Fleet Dark · macOS</span></div>
+    <link rel="stylesheet" href="/assets/mock.css">
+    <div class="mock-desk"><div class="mock" id="mock"></div></div>
+    <noscript>
+      <img src="/assets/img/app/workspace.png" width="1600" height="1148" loading="lazy" decoding="async"
+           alt="The WEEP window on its own repository: the Files tool on the left, a Rust file in the editor with syntax highlighting, the Git tool below it with a commit field and changed files, and Text Search results on the right.">
+    </noscript>
+    <figcaption>WEEP's window on its own source, redrawn in HTML from the app's theme, sizes and icons.
+    Open files, drag the gaps between panels, search, stage and commit; nothing is saved.
+    The real one is painted by GPUI: <a href="/docs/tools/">a screenshot and the tools</a>.</figcaption>
+    <script src="/assets/mock-data.js" defer></script>
+    <script src="/assets/mock.js" defer></script>
   </figure>
 </section>
 

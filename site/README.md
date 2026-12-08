@@ -41,6 +41,8 @@ sites/weep/site.json   host, nav, sidebar order, footer, the CTA button
 sites/weep/content/    the pages; .md is rendered, .html is passed through
 sites/weep/assets/     logo.svg, favicon.svg, weep.css, weep.js and JetBrains Mono, over shared/
 sites/weep/assets/img/app/  the README's screenshots, re-cut by `just site-media`
+sites/weep/assets/mock.*    the landing page's window mockup: mock.css and mock.js by hand,
+                       mock-icons.svg and mock-data.js made by `just site-mock`
 dist/weep/             the output to deploy (gitignored)
 ```
 
@@ -74,7 +76,28 @@ is drawn as the editor's own window in its Dark Purple theme, and kept plain.
   keeps the characters typed.
 
 The landing page's own blocks (`.hero-cols`, `.hero-words`, `.win` with its
-`.tab`, `.pair`) are in the same file.
+`.tab`, `.pair`) are in the same file. The window mockup has its own, `mock.css`.
+
+## The window mockup
+
+The landing page's first figure is WEEP's window drawn in HTML with the macOS
+toolbar, in place of a screenshot (which a reader without scripts still gets,
+and which the manual's tools page keeps). It is a drawing, not the program:
+`assets/mock.js` builds it into `#mock` and `assets/mock.css` paints it in Fleet
+Dark, with the colours named by their theme keys and the sizes by the app's
+constants (`crates/weep/src/theme.rs`), so a constant corrected there is
+corrected here by hand. The toolbar's panel buttons, the gaps between islands
+(with the resize highlight), the Files tree, tabs, the caret, Symbols, the Git
+tool's check boxes and commit, and Search over the files shown all answer;
+nothing is edited or saved.
+
+`just site-mock` (`tools/site/make_mock.py`) cuts its two generated files out of
+the repository: `mock-icons.svg`, a sprite of the app's own icons (WEEP's
+drawings and the Apache-licensed expui ones, credited in the file), and
+`mock-data.js`, the first lines of a few real source files. Run it again when
+those files or icons change. The window is the one place the site sets text in
+Inter, the app's interface face: `fonts/inter-*.woff2` are Latin subsets of the
+TTFs the app bundles, with `LICENSE-Inter.txt` beside them.
 
 The JetBrains Mono faces in `assets/fonts/` are subsets of the TTFs the app
 bundles (`crates/weep/assets/fonts`), cut with `pyftsubset` to Latin, arrows,

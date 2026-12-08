@@ -42,6 +42,10 @@ site-media:
     done
     @echo "site/sites/weep/assets/img/app refreshed from docs/img/app"
 
+# Cut the landing page's window mockup's icons and file excerpts out of the repository
+site-mock:
+    python3 tools/site/make_mock.py
+
 # Linux: release build, checks and dist/weep-<version>-linux-<arch>.tar.gz
 package-linux:
     tools/linux/package.sh
