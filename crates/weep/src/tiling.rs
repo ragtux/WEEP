@@ -386,6 +386,27 @@ pub fn target(panes: &[PaneGeometry], halves: &[HalfGeometry], x: f32, y: f32) -
     })
 }
 
+/// The target when the dragged tab is the only one of the island `alone`:
+/// that island's body is offered whole, there being nothing to split from
+/// (Fleet fills all of the split a drag has emptied, wherever the pointer
+/// is in it).
+pub fn whole(target: Option<Target>, alone: Option<RowId>) -> Option<Target> {
+    match (target?, alone) {
+        (Target::Pane { pane, .. }, Some(RowId::Pane(id))) if id == pane => Some(Target::Pane {
+            pane,
+            zone: Zone::Centre,
+        }),
+        (Target::Half { side, half, .. }, Some(RowId::Half(s, id))) if s == side && id == half => {
+            Some(Target::Half {
+                side,
+                half,
+                zone: Zone::Centre,
+            })
+        }
+        (target, _) => Some(target),
+    }
+}
+
 /// How much of `dragAndDrop.border.highlight` the frame round `island`
 /// shows at a point `distance` from the pointer: all of it within a tenth
 /// of the reach, then less in a straight line down to none at the reach,
@@ -1573,6 +1594,38 @@ mod tests {
         );
         // The gap between islands is nothing's.
         assert_eq!(target(&panes, &halves, 824., 400.), None);
+    }
+
+    #[test]
+    fn an_island_left_empty_by_the_drag_is_offered_whole() {
+        let side = Some(Target::Pane {
+            pane: 7,
+            zone: Zone::Edge(Edge::Right),
+        });
+        let centre = Some(Target::Pane {
+            pane: 7,
+            zone: Zone::Centre,
+        });
+        assert_eq!(whole(side, Some(RowId::Pane(7))), centre);
+        // Another split, or a tab with neighbours, keeps its zones.
+        assert_eq!(whole(side, Some(RowId::Pane(8))), side);
+        assert_eq!(whole(side, None), side);
+        let top = Some(Target::Half {
+            side: Side::Left,
+            half: 2,
+            zone: Zone::Edge(Edge::Top),
+        });
+        let all = Some(Target::Half {
+            side: Side::Left,
+            half: 2,
+            zone: Zone::Centre,
+        });
+        assert_eq!(whole(top, Some(RowId::Half(Side::Left, 2))), all);
+        assert_eq!(whole(top, Some(RowId::Half(Side::Right, 2))), top);
+        // Its row stays a row.
+        let row = Some(Target::PaneRow { pane: 7, index: 0 });
+        assert_eq!(whole(row, Some(RowId::Pane(7))), row);
+        assert_eq!(whole(None, Some(RowId::Pane(7))), None);
     }
 
     #[test]

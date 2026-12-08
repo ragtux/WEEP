@@ -3684,7 +3684,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let pane = &self.panes[p];
+        let emptied = self.drag_emptied_pane() == Some(p);
         let body = match pane.active_tab() {
+            // Its only tab dragged out of it, the split stays, blank, until
+            // the release.
+            Some(_) if emptied => div().flex_1().min_h_0(),
             Some(tab) => self.render_tab_view(tab, Some(&pane.find), theme, m, window, cx),
             None if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui => {
                 self.render_tui_welcome(p, theme, cx)
@@ -3736,7 +3740,7 @@ impl Workspace {
                     strip,
                     // The editor's badge and scroll bar sit on the frame.
                     // The find bar's rule joins the frame (`├──┤`).
-                    match pane.active_tab().map(|t| &t.view) {
+                    match pane.active_tab().filter(|_| !emptied).map(|t| &t.view) {
                         Some(TabView::Editor(editor)) => {
                             let mut edges = crate::editor::EditorView::tui_edges(editor, cell, cx);
                             let find = pane.find.read(cx).tui_rows();
@@ -3780,6 +3784,26 @@ impl Workspace {
                 d.child(self.render_tab_row(p, theme, m, window, cx))
             })
             .child(body)
+            // Fleet's emptied split has a cross where its row began (its
+            // place an estimate: the empty half's cross).
+            .when(emptied, |d| {
+                let pad = (m.editor_tab_bar_height - m.editor_tab_height) / 2.;
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(pad))
+                        .left(px(pad))
+                        .size(px(m.editor_tab_height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            "expui/general/closeSmall",
+                            m.icon_size,
+                            theme.icon_secondary,
+                        )),
+                )
+            })
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
@@ -4503,7 +4527,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
-        let shown = self.halves_shown(side);
+        let shown: Vec<usize> = (0..panel.halves.len()).collect();
         let mut children: Vec<gpui::AnyElement> = Vec::new();
         for (n, h) in shown.iter().copied().enumerate() {
             let share = match (shown.len(), n) {
@@ -5133,7 +5157,7 @@ impl Workspace {
             // The panel's island, or its two halves a cell apart.
             let panel = self.panel(side);
             panel.bounds.set(r.bounds(origin, cell));
-            let shown = self.halves_shown(side);
+            let shown: Vec<usize> = (0..panel.halves.len()).collect();
             let rects = match shown.len() {
                 2 => crate::tiling::half_rects(side, r.rect(), panel.ratio, 1., true).to_vec(),
                 _ => vec![r.rect()],
@@ -5168,7 +5192,7 @@ impl Workspace {
             }
         }
         // The splits as the tree lays them in the centre, a cell apart.
-        let tree = self.splits_shown(cx);
+        let tree = self.splits.clone();
         self.editor_area.set(g.centre.bounds(origin, cell));
         for (id, r) in tree.layout(g.centre.rect(), 1., true) {
             let Some(p) = self.pane_index(id) else {
@@ -5221,7 +5245,7 @@ impl Workspace {
                     Side::Bottom => g.bottom,
                     Side::Right => g.right,
                 }?;
-                let halves = (self.halves_shown(side).len() == 2).then_some(self.panel(side).ratio);
+                let halves = (self.panel(side).halves.len() == 2).then_some(self.panel(side).ratio);
                 Some((r.rect(), halves))
             }),
             editor: g.centre.rect(),
@@ -6138,7 +6162,7 @@ impl Workspace {
         let left = self.panels[0].open;
         let bottom = self.panels[1].open;
         let right = self.panels[2].open;
-        let tree = self.splits_shown(cx);
+        let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
         // panel under them, then the right panel (batch 2).

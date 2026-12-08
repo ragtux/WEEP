@@ -12,9 +12,10 @@
 //!
 //! gpui carries the drag (its ghost follows the pointer, its release ends
 //! it); every decision is `tiling.rs`'s, from what was laid out last frame.
-//! Nothing moves in the workspace until the drop: what the drag shows
-//! meanwhile (the row without the tab, the emptied split or half closed)
-//! is drawn from `DragState`, so a cancel is forgetting it.
+//! Nothing moves in the workspace until the drop, and no island moves on
+//! screen either: what the drag shows meanwhile (the row without the tab,
+//! a split left blank by its only tab) is drawn from `DragState`, so a
+//! cancel is forgetting it.
 
 use super::*;
 use crate::tiling::{self, Edge, Rect, Slot, Target, Zone};
@@ -345,35 +346,34 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The editor region as shown: a split whose only tab is being dragged
-    /// has closed already (`closeEmptySplit`), its neighbour taking the space.
-    pub(super) fn splits_shown(&self, cx: &App) -> tiling::SplitTree {
-        let mut tree = self.splits.clone();
-        let emptied = self.dragging().and_then(|drag| match drag.what {
-            Dragged::Tab(id) => self.tab_place(id),
-            Dragged::Tool(_) => None,
-        });
-        if let Some((p, _)) = emptied {
-            if self.panes[p].tabs.len() == 1 && Self::settings(cx).close_empty_split() {
-                tree.remove(self.panes[p].id);
-            }
-        }
-        tree
+    /// The split a drag has emptied: its only tab is the dragged one and
+    /// is out of its row. Fleet keeps the split where it is until the
+    /// release (the whole layout holds while a tab is dragged), blank, and
+    /// offers it whole; `closeEmptySplit` closes it at the drop.
+    pub(super) fn drag_emptied_pane(&self) -> Option<usize> {
+        let drag = self.dragging()?;
+        let Some(Place::Pane(p, _)) = self.dragged_place(drag.what) else {
+            return None;
+        };
+        let pane = &self.panes[p];
+        let in_row = matches!(drag.target, Some(Target::PaneRow { pane: id, .. }) if id == pane.id);
+        (pane.tabs.len() == 1 && !in_row).then_some(p)
     }
 
-    /// The halves of a panel as shown: a half whose only tool is being
-    /// dragged has closed already, and the panel is whole.
-    pub(super) fn halves_shown(&self, side: Side) -> Vec<usize> {
-        let panel = self.panel(side);
-        if panel.halves.len() == 2 {
-            if let Some(Dragged::Tool(tab)) = self.dragging().map(|d| d.what) {
-                let alone = |h: &Half| h.tools.len() == 1 && h.tools[0] == tab;
-                if let Some(h) = panel.halves.iter().position(alone) {
-                    return vec![1 - h];
-                }
+    /// The island a drag would leave empty, as a drop target: the split or
+    /// panel half whose only tab is the dragged one.
+    fn drag_alone(&self) -> Option<tiling::RowId> {
+        let drag = self.dragging()?;
+        match self.dragged_place(drag.what)? {
+            Place::Pane(p, _) => {
+                let pane = &self.panes[p];
+                (pane.tabs.len() == 1).then_some(tiling::RowId::Pane(pane.id))
+            }
+            Place::Half(side, h, _) => {
+                let half = &self.panel(side).halves[h];
+                (half.tools.len() == 1).then_some(tiling::RowId::Half(side, half.id))
             }
         }
-        (0..panel.halves.len()).collect()
     }
 
     /// The islands and their tab rows as last laid out.
@@ -397,7 +397,7 @@ impl Workspace {
             None => (m.editor_tab_gap, m.panel_tab_gap + m.panel_tab_margin_right),
         };
         let panes = self
-            .splits_shown(cx)
+            .splits
             .leaves()
             .into_iter()
             .filter_map(|id| self.pane_index(id))
@@ -417,16 +417,14 @@ impl Workspace {
             if !panel.open {
                 continue;
             }
-            let shown = self.halves_shown(side);
-            for h in shown.iter().copied() {
-                let half = &panel.halves[h];
+            for half in &panel.halves {
                 halves.push(tiling::HalfGeometry {
                     side,
                     id: half.id,
                     rect: rect(half.bounds.get()),
                     row: if half.tools.is_empty() { 0. } else { half_row },
                     strip: strip(&half.slots, tool_spacing),
-                    split: shown.len() == 2,
+                    split: panel.halves.len() == 2,
                 });
             }
         }
@@ -740,6 +738,7 @@ impl Workspace {
     fn retarget(&mut self, from: Point<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) {
         let (panes, halves) = self.drag_geometry(cx);
         let entered = tiling::target(&panes, &halves, f32::from(at.x), f32::from(at.y));
+        let entered = tiling::whole(entered, self.drag_alone());
         let strip = match entered {
             Some(Target::PaneRow { pane, .. }) => {
                 panes.iter().find(|p| p.id == pane).map(|p| &p.strip)

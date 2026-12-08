@@ -87,7 +87,7 @@ impl Workspace {
         let panel = |side: Side| {
             let p = self.panel(side);
             p.open.then(|| {
-                let halves = (self.halves_shown(side).len() == 2).then_some(p.ratio);
+                let halves = (p.halves.len() == 2).then_some(p.ratio);
                 (p.bounds.clone(), halves)
             })
         };
@@ -170,7 +170,7 @@ impl Workspace {
     ) -> Vec<gpui::AnyElement> {
         let m = *cx.global::<Metrics>();
         let laid = self.laid();
-        let tree = self.splits_shown(cx);
+        let tree = self.splits.clone();
         let find = move |laid: &Laid, tree: &tiling::SplitTree| {
             islands(laid).map_or(Vec::new(), |islands| {
                 tiling::junctions(
@@ -224,7 +224,7 @@ impl Workspace {
         place: impl Fn(Stateful<Div>, Rect) -> Stateful<Div>,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        let tree = self.splits_shown(cx);
+        let tree = self.splits.clone();
         let js = tiling::junctions(&tiling::gaps(&islands, &tree, 1., true), 0.);
         self.settle_junctions(&js, cx);
         if cx.has_active_drag() && self.junctions.dragged.is_none() {
