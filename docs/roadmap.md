@@ -1638,8 +1638,9 @@ typed (the same program, a new subcommand; not narrowed to its call).
   (`tools/windows/package.ps1`, its checks passing) and CI's Windows
   recipe run, which leaves the adapter tests out (no `lldb-dap` there):
   1,563 passed and 6 failed, all six fixed in `d4bac8c`. After the fixes
-  the three crates they touch were run again and pass; the whole recipe
-  was not, nor anything there since the Mac's two fixes. One fault was
+  the three crates they touch passed, and the whole recipe was run again
+  at `bdfe718`, the Mac's two fixes in it, from a clone on the machine's
+  own disk: 1,570 passed, none failed. One fault was
   WEEP's own and not only a test's: a drive letter went to a server in
   upper case where rust-analyzer answers in lower, so its locations did
   not equal WEEP's (three live tests; now written in lower case). The
