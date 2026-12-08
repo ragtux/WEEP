@@ -1634,18 +1634,29 @@ typed (the same program, a new subcommand; not narrowed to its call).
   IDEs as Alt+F11 under Xvfb), how far apart two recent places must be
   (WEEP merges within 3 lines, an estimate), whether Project Errors keeps
   a closed file, the Coverage view (not observed in either IDE).
-- **Windows** (2026-12-07): built, the tests passing after `d4bac8c`. One
-  fault was WEEP's own and not only a test's: a drive letter went to a
-  server in upper case where rust-analyzer answers in lower, so its
-  locations did not equal WEEP's (now written in lower case). The rest
-  were the tests': paths compared as text, cargo's names with the `\\?\`
-  prefix, a `CARGO_TARGET_DIR` in the environment. Seen on a screen in
-  the fleet skin: a module's tests run from its symbol with the tree and
-  the panic text, Rerun Failed keeping the passed row, the call hierarchy
-  with a caller in `benches/`, recent locations with the Changed chip,
-  and a bookmark and the recent locations back after a restart. Not
-  covered there: the tui skin, a web-only workspace, the author entry, a
-  coverage run, the debugger.
+- **Windows** (2026-12-07): the release build packaged
+  (`tools/windows/package.ps1`, its checks passing) and CI's Windows
+  recipe run, which leaves the adapter tests out (no `lldb-dap` there):
+  1,563 passed and 6 failed, all six fixed in `d4bac8c`. After the fixes
+  the three crates they touch were run again and pass; the whole recipe
+  was not, nor anything there since the Mac's two fixes. One fault was
+  WEEP's own and not only a test's: a drive letter went to a server in
+  upper case where rust-analyzer answers in lower, so its locations did
+  not equal WEEP's (three live tests; now written in lower case). The
+  rest were the tests': paths compared as text, cargo's names with the
+  `\\?\` prefix, a `CARGO_TARGET_DIR` in the environment. Seen on a
+  screen in the fleet skin, through `winprobe.py` on a generated Rust
+  fixture (38 shots in three scenes): the new tools in Goto's Tools;
+  Symbols following the caret; bookmarks toggled, in the gutter and in
+  the tool, next bookmark; TODO with a TODO and a FIXME; the Problems
+  tool with the check's warning; Goto's branch row and `weep/goto/git`;
+  the Cargo tool's targets; the code vision row, the gutter marks and the
+  two status items; a module's tests run from its symbol with the tree
+  and the panic text; Rerun Failed keeping the passed row; the call
+  hierarchy with a caller in `benches/`; recent locations after an edit
+  with the Changed chip; and a bookmark and the recent locations back
+  after a restart. Not covered there: the tui skin, a web-only workspace,
+  the author entry, the type hierarchy, a coverage run, the debugger.
 - **macOS** (2026-12-07): built, the whole test suite passing (1,613
   tests in 49 targets, the app's among them) after two faults the tests
   found, both fixed, and the release build looked at. DuckDB's
@@ -1675,6 +1686,8 @@ typed (the same program, a new subcommand; not narrowed to its call).
   should is not settled. Not covered there: the tui skin, a web-only
   workspace, Rerun Failed, manifest help (the fixture has no
   dependencies), run configurations in Goto, a restart, the debugger.
+  Both machines' shots are kept beside the checkout, in
+  `../weep-probe/m12/` (`macos`, `windows`).
 - Found on Windows, none of them Windows': a jump through Goto (Symbols in
   File, a symbol row, Text Search) within one file adds no recent location
   and no `back` entry, `open_goto_target` never recording the place it
