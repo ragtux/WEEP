@@ -10,7 +10,7 @@
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-2A7DEB?style=flat-square&logo=rust&logoColor=white">
   <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20macOS-2b2b2b?style=flat-square">
   <img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-2b2b2b?style=flat-square">
-  <img alt="Pre-release, v0.3.1" src="https://img.shields.io/badge/status-pre--release%20·%20v0.3.1-EC5D6F?style=flat-square">
+  <img alt="Pre-release, v0.4.0" src="https://img.shields.io/badge/status-pre--release%20·%20v0.4.0-EC5D6F?style=flat-square">
 </p>
 
 <p align="center">
@@ -64,11 +64,18 @@ call hierarchy, a Cargo tool, coverage, `Cargo.toml` help, and memory, disassemb
 parallel stacks in the debugger. None of those could be measured against Fleet; they are
 built from pieces that were. M11 then put everything WEEP knows about a language into one
 table, so a second language is rows rather than code, and proved it with TypeScript and
-JavaScript: highlighting, a TypeScript server and ESLint on the same file. M10 was measured
-and M11 built on Linux; on macOS and Windows WEEP builds and passes its tests, with nothing
-measured there again since.
+JavaScript: highlighting, a TypeScript server and ESLint on the same file. M12 built the
+tools every JetBrains IDE has, once and with no language's name in them: Problems for the
+workspace, Symbols, Bookmarks, TODO, recent locations, and Tests, Coverage and the build
+tool's tool behind seams a second language can fill. Beside them came the first pack after
+Rust, the database tools, after a probe of DataGrip: connections to SQLite, DuckDB and
+PostgreSQL, a Database tool, a `.sql` file run against a connection, results in a grid
+that can be edited, completion from the catalog, and a CSV file as a table
+(`docs/databases.md`). M10 was measured and M11 and M12 built on Linux; on macOS and
+Windows WEEP builds and passes its tests and M12's tools were looked at on a screen, with
+nothing measured there again since.
 
-> **Keep your work in version control.** WEEP is v0.3.1, a pre-release. It saves
+> **Keep your work in version control.** WEEP is v0.4.0, a pre-release. It saves
 > files in place and autosaves by default, as Fleet does; many sizes on the newest surfaces
 > are still estimates until their probe scenes run against Fleet.
 
@@ -320,7 +327,7 @@ lldb-dap.
 | M10 Close the Fleet base | A Fleet pass over the standing estimates; toolchains, snippets, the three-way diff, local history | Done on Linux; macOS and Windows not looked at again |
 | M11 The language seam | A table of languages in place of Rust by name; several servers per file; TypeScript with ESLint as the proof | Built on Linux; builds and passes its tests on macOS and Windows |
 | M12 The common tools | What every JetBrains IDE has: Problems, Structure, Bookmarks, TODO; Tests, Coverage and the build tool for any language | Built on Linux; builds and passes its tests on macOS and Windows |
-| Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Planned, in that order; databases can run beside M12 |
+| Language packs | After Rust: databases, the web, then C# and F#, Python, Go, Java and Kotlin | Databases built; the rest planned, in that order |
 
 M0 to M8 and M10 are the Fleet base, measured against Fleet. From M9 on WEEP takes what the other
 JetBrains IDEs have and Fleet lacks. Those IDEs are one platform with a language plugin

@@ -123,6 +123,23 @@ per-line hits in the gutter, help in `Cargo.toml` (versions, outdated dependenci
 completion), macro expansion, and the Memory, Disassembly and Parallel Stacks tools in the
 debugger. None of them shows until a Rust file is in the workspace.
 
+## The common tools
+
+The tools every JetBrains IDE has, built once with no language's name in them.
+
+![The Symbols tool in the left panel: a tree of a Rust file's struct, its impl and main with kind badges; a bookmark in the editor's gutter on line 1.](/assets/img/app/symbols-bookmarks.png)
+
+Symbols is Fleet's own tool: the file's outline as a tree that follows the caret. Bookmarks
+keep to their lines through edits and come back after a restart. Problems lists the whole
+workspace's, from the servers, the open files and the last build.
+
+![The TODO tool below the editor with a TODO and a FIXME under their files, the call hierarchy on the right, and each declaration's author in the code vision rows.](/assets/img/app/todo-hierarchy.png)
+
+TODO finds `TODO` and `FIXME` in comments, unsaved text included. Goto also finds run
+configurations, branches, commits, snapshots and snippets, and Recent Locations lists the
+places you were with the code around them. `weep.editor.showCodeAuthor` adds a
+declaration's author to its code vision row, from git blame.
+
 ## Toolchains and Snapshots
 
 The status bar's toolchain item opens Fleet's "Toolchains" selector; every tool of the
