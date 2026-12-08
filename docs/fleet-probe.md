@@ -5148,6 +5148,14 @@ nothing here measured, every value an estimate.
 - **tui skin.** The same on cells: the junction is the one cell where two gap cells cross (no
   reach), and its gaps' double strokes show while it is hovered or dragged.
 
+Since 2026-12-08 (the owner's shots): a line lit by a junction at one of its ends runs on
+into the crossing gap up to the near edge of that gap's own line and keeps its peak colour
+there, and every resize line lies on whole device pixels (`resize_line::across_gap` and
+`junction_ends`, tested). So the two lines share an edge: no hole, no dim end over the other,
+and no overlap, which showed as a brighter square since the lines are translucent. Seen on
+display 93 at scale 1.5 and zoom 1.2 in Dark Purple, the bottom panel's gap meeting the left
+panel's. A gap hovered alone ends where it did.
+
 ## The database tools (WEEP's own, 2026-12-06)
 
 Fleet has none of this and no IDE's sizes, colours, words or pictures were taken
