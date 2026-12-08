@@ -24,6 +24,7 @@ use crate::editor::EditorView;
 use crate::input::{InputEvent, TextInput};
 use crate::keymap::{action_title, hint_for, is_plain_key, ACTION_IDS};
 use crate::list_popup::{icon_glyph, tui_row, tui_scrollbar, TuiRow};
+use crate::scrollbar::popup_scrollbar;
 use crate::search_tool::{frame, toggle_button, Overrides};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics::GOTO_PREVIEW_SHARE, Metrics, Theme};
@@ -332,6 +333,9 @@ pub struct GotoItem {
     /// Outline depth and whether the row holds members (Symbols in File).
     depth: usize,
     container: bool,
+    /// An action that cannot be used where the focus was: greyed, under
+    /// the usable ones, and nothing on Enter (Fleet's Actions list).
+    disabled: bool,
 }
 
 /// What the workspace hands the panel to search.
@@ -376,6 +380,9 @@ pub struct GotoSources {
     /// those of a tool the workspace has nothing for yet (rule 4 of
     /// admission; `weep/database/` before a database file is here).
     pub hidden_actions: Vec<&'static str>,
+    /// The actions nothing would take where the focus was when the panel
+    /// opened: the Actions list greys them and lists them last.
+    pub unavailable_actions: std::collections::HashSet<&'static str>,
     /// M12: the recent locations, newest first, and whether the list
     /// shows only the changed ones; where the caret is (file, line).
     pub locations: Vec<LocationRow>,
@@ -735,6 +742,9 @@ impl GotoPanel {
 
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
         if let Some(Row::Item(item)) = self.rows.get(self.selected) {
+            if item.disabled {
+                return;
+            }
             let line = match self.mode {
                 GotoMode::Everything | GotoMode::Files => line_suffix(&self.query(cx)).1,
                 _ => None,
@@ -846,6 +856,7 @@ impl GotoPanel {
             highlights,
             depth: 0,
             container: false,
+            disabled: false,
         }
     }
 
@@ -978,6 +989,7 @@ impl GotoPanel {
                 let title = action_title(id);
                 let m = fuzzy_match(query, &title)?;
                 let mut item = Self::item(title, &m, GotoTarget::Action(id.to_string()));
+                item.disabled = self.sources.unavailable_actions.contains(*id);
                 if self.sources.show_shortcuts {
                     item.right = hint_for(cx, id).map(Into::into);
                 }
@@ -1034,8 +1046,28 @@ impl GotoPanel {
     }
 
     fn sorted(mut items: Vec<GotoItem>) -> Vec<GotoItem> {
-        items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
+        // The actions that cannot be used come after all that can (Fleet's
+        // Actions list, seen with an empty query; with one, an estimate).
+        items.sort_by(|a, b| {
+            a.disabled
+                .cmp(&b.disabled)
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| a.title.cmp(&b.title))
+        });
         items.truncate(MAX_ROWS);
+        items
+    }
+
+    /// The Actions list whole: Fleet's scrolls to its last action and on
+    /// through the ones that cannot be used (seen), and the table is a few
+    /// hundred rows at most.
+    fn sorted_actions(mut items: Vec<GotoItem>) -> Vec<GotoItem> {
+        items.sort_by(|a, b| {
+            a.disabled
+                .cmp(&b.disabled)
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
         items
     }
 
@@ -1119,7 +1151,9 @@ impl GotoPanel {
                 }
                 push_items(&mut rows, items);
             }
-            GotoMode::Actions => push_items(&mut rows, Self::sorted(self.action_items(q, cx))),
+            GotoMode::Actions => {
+                push_items(&mut rows, Self::sorted_actions(self.action_items(q, cx)))
+            }
             GotoMode::Tools => {
                 let active: Vec<GotoItem> = self
                     .sources
@@ -1291,6 +1325,7 @@ impl GotoPanel {
                         highlights,
                         depth: 0,
                         container: false,
+                        disabled: false,
                     }));
                 }
             }
@@ -1483,7 +1518,11 @@ impl GotoPanel {
             Row::Item(item) => {
                 let selected = ix == self.selected;
                 let entity = cx.entity();
-                let text_color = if selected {
+                // A disabled action's title is the shortcut column's grey
+                // (measured in Fleet Dark: 154 against the hint's 153).
+                let text_color = if item.disabled {
+                    theme.list_text_secondary
+                } else if selected {
                     theme.list_text_focused
                 } else {
                     theme.list_text
@@ -2050,7 +2089,9 @@ impl Render for GotoPanel {
         } else if full {
             (avail - preview_height - if show_preview { m.goto_block_gap } else { 0. }).max(0.)
         } else {
-            rows_height
+            // A list as tall as its rows (Tools, Actions) ends at the popup's
+            // cap in a low window and scrolls from there.
+            rows_height.min((avail - m.goto_bottom_pad).max(0.))
         };
         let field_focused = self.input.read(cx).is_focused(window);
         let rows: Vec<_> = self
@@ -2198,16 +2239,23 @@ impl Render for GotoPanel {
                                     .text_color(theme.text_secondary)
                                     .child(empty_text)
                             } else {
-                                d.child(
-                                    div()
-                                        .id("goto-list")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.scroll)
-                                        .flex()
-                                        .flex_col()
-                                        .children(rows),
-                                )
+                                d.relative()
+                                    .child(
+                                        div()
+                                            .id("goto-list")
+                                            .size_full()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.scroll)
+                                            .flex()
+                                            .flex_col()
+                                            .children(rows),
+                                    )
+                                    .child(popup_scrollbar(
+                                        "goto-scrollbar",
+                                        &self.scroll,
+                                        &theme,
+                                        &m,
+                                    ))
                             }
                         }),
                 )
@@ -2228,10 +2276,25 @@ impl Render for GotoPanel {
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
-                                    .children(preview.map(|(_, editor)| editor))
+                                    .children(preview.clone().map(|(_, editor)| editor))
                                     // The field keeps the keyboard: clicks on the preview go
-                                    // nowhere, the wheel scrolls it.
-                                    .child(div().absolute().inset_0().block_mouse_except_scroll()),
+                                    // nowhere but to its scroll bar, the wheel scrolls it.
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .block_mouse_except_scroll()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                move |event, _, cx| {
+                                                    if let Some((_, editor)) = &preview {
+                                                        editor.update(cx, |e, cx| {
+                                                            e.press_bar(event, cx);
+                                                        });
+                                                    }
+                                                },
+                                            ),
+                                    ),
                             )
                             .when(!crumbs.is_empty(), |d| {
                                 d.child(
@@ -2664,6 +2727,7 @@ impl GotoPanel {
                     row.detail = item.detail.clone();
                     row.right = item.right.clone();
                     row.right_tail = item.right_tail.clone();
+                    row.dim = item.disabled;
                     row.indent = if outline { item.depth * 2 } else { 0 };
                     let hover = entity.clone();
                     let click = entity.clone();

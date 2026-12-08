@@ -19,6 +19,7 @@
 use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
+use crate::scrollbar::popup_list;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use std::rc::Rc;
@@ -1382,17 +1383,22 @@ impl Render for ContextMenu {
             .children(field)
             .child(
                 // Cut to the window's height, the rows scroll.
-                div()
-                    .id("menu-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .on_scroll_wheel(cx.listener(Self::scroll_rows))
-                    .track_scroll(&self.scroll)
-                    .children(rows),
+                popup_list(
+                    div()
+                        .id("menu-rows")
+                        .flex_1()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .on_scroll_wheel(cx.listener(Self::scroll_rows))
+                        .children(rows),
+                    "menu-scrollbar",
+                    &self.scroll,
+                    &theme,
+                    &m,
+                )
+                .flex_1()
+                .w_full(),
             );
         // The box in window coordinates, and an open submenu beside it (a
         // child of the box would be placed against the box's origin).

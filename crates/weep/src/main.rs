@@ -36,6 +36,7 @@ mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
 mod document;
 mod drag_ghost;
+mod drawer; // the panels' drawer: a panel slides open and shut (`animationEnabled`)
 mod editor;
 mod empty_state;
 mod file_states; // M10: gone, read-only and big files as Fleet shows them
@@ -75,6 +76,7 @@ mod settings;
 mod settings_schema;
 mod settings_view;
 mod skin;
+mod smooth_scroll; // a scroll gliding to its target (`smoothScrolling`; plain)
 mod snapshots_tool; // M10: the Snapshots tool (the history lane)
 mod snippets; // M10: the snippets `insert-snippet` lists
 mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
@@ -90,6 +92,7 @@ mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
 mod usages;
+mod wheel; // the window's wheel listener: notches glide, for every view
 mod workspace;
 
 use gpui::{
@@ -157,9 +160,26 @@ pub fn open_workspace_window(
 ) {
     let (width, height) = window_size;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    open_workspace_window_at(root, open, scratch, bounds, None, |_, _, _| {}, cx);
+}
+
+/// The same at `bounds` on the screen (`display`: the display they are
+/// on, where the platform counts from it), `then` run on the new workspace
+/// before its first frame: a tab dragged out of a window
+/// (`workspace/drag.rs`). Says whether the window opened.
+pub fn open_workspace_window_at(
+    root: PathBuf,
+    open: Vec<PathBuf>,
+    scratch: bool,
+    bounds: Bounds<gpui::Pixels>,
+    display: Option<gpui::DisplayId>,
+    then: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>) + 'static,
+    cx: &mut App,
+) -> bool {
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: display,
             titlebar: Some(TitlebarOptions {
                 title: Some("WEEP".into()),
                 // Fleet draws its own caption on Windows, and on macOS its
@@ -180,14 +200,19 @@ pub fn open_workspace_window(
         },
         |window, cx| {
             probe_keys(window, cx);
-            cx.new(|cx| Workspace::new(root, open, scratch, window, cx))
+            cx.new(|cx| {
+                let mut workspace = Workspace::new(root, open, scratch, window, cx);
+                then(&mut workspace, window, cx);
+                workspace
+            })
         },
     );
-    if let Err(e) = result {
+    if let Err(e) = &result {
         #[cfg(all(windows, not(debug_assertions)))]
         let _console = ParentConsole::attach();
         eprintln!("weep: cannot open a window: {e:#}");
     }
+    result.is_ok()
 }
 
 /// A mouse step of `WEEP_KEYS` as the events a real pointer would send.

@@ -27,12 +27,14 @@ use crate::actions::{PopupConfirm, PopupDown, PopupUp, RunDeleteConfiguration, R
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_cols, tui_input_row, tui_row, tui_top, TuiRow};
+use crate::scrollbar::{popup_list, popup_max_height};
 use crate::search_tool::frame;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, BoxShadow, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, KeyBinding, Pixels, Point, Render, SharedString, Window,
+    FocusHandle, Focusable, FontWeight, KeyBinding, Pixels, Point, Render, ScrollHandle,
+    SharedString, Window,
 };
 use weep_keymap::Platform;
 use weep_run::RunConfig;
@@ -82,6 +84,8 @@ pub struct RunPopup {
     rows: Vec<Row>,
     selected: usize,
     focus_handle: FocusHandle,
+    /// The rows' scroll: a row each, so the selected one is its item.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<RunPopupEvent> for RunPopup {}
@@ -276,6 +280,7 @@ impl RunPopup {
             rows: Vec::new(),
             selected: 0,
             focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         };
         popup.refilter(cx);
         popup
@@ -367,6 +372,7 @@ impl RunPopup {
             .iter()
             .position(|r| self.selectable(r))
             .unwrap_or(0);
+        self.scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -390,6 +396,7 @@ impl RunPopup {
             .unwrap_or(0) as isize;
         let next = (at + delta).rem_euclid(indices.len() as isize) as usize;
         self.selected = indices[next];
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
@@ -710,6 +717,9 @@ impl Render for RunPopup {
                 .left(left)
                 .top(px(m.goto_top))
                 .w(width)
+                // In a window too low for its rows the popup ends above the
+                // window's edge and the rows scroll.
+                .max_h(popup_max_height(viewport, &m))
                 .flex()
                 .flex_col()
                 .rounded(px(m.popup_radius))
@@ -745,14 +755,21 @@ impl Render for RunPopup {
                     ),
                 )
                 .child(
-                    div()
-                        .mt(px(m.run_popup_header_gap))
-                        .pl(px(m.goto_pad - 1.))
-                        .pr(px(m.run_popup_rows_pad_right))
-                        .pb(px(m.run_popup_bottom_pad))
-                        .flex()
-                        .flex_col()
-                        .children(rows),
+                    popup_list(
+                        div()
+                            .id("run-rows")
+                            .pl(px(m.goto_pad - 1.))
+                            .pr(px(m.run_popup_rows_pad_right))
+                            .pb(px(m.run_popup_bottom_pad))
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                        "run-scrollbar",
+                        &self.scroll,
+                        &theme,
+                        &m,
+                    )
+                    .mt(px(m.run_popup_header_gap)),
                 ),
         )
         .into_any_element()

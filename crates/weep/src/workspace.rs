@@ -353,6 +353,10 @@ struct Panel {
     ratio: f32,
     /// The panel as last laid out, for the splitter between its halves.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The drawer (`drawer.rs`): `open` followed once a frame, and the
+    /// share of the panel showing in this frame, 0 shut to 1 open.
+    drawer: crate::drawer::Drawer,
+    shown: f32,
 }
 
 impl std::ops::Deref for Panel {
@@ -381,6 +385,8 @@ impl Panel {
             current: 0,
             ratio: 0.5,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            drawer: crate::drawer::Drawer::settled(layout.open),
+            shown: if layout.open { 1. } else { 0. },
         }
     }
 
@@ -1129,6 +1135,9 @@ pub struct Workspace {
     window: AnyWindowHandle,
     focus_handle: FocusHandle,
     last_title: String,
+    /// The panels' drawers take their place without a slide in the next
+    /// frame: the window's first, and the one after a drag ended.
+    drawers_hold: bool,
     /// The tui skin's content area (under the toolbar) as last laid out:
     /// the window grid's origin and extent.
     tui_area: Rc<Cell<Bounds<Pixels>>>,
@@ -1379,6 +1388,7 @@ impl Workspace {
             window: window.window_handle(),
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
+            drawers_hold: true,
             tui_area: Rc::new(Cell::new(Bounds::default())),
         };
         this.window_opened(window, cx);
@@ -4563,16 +4573,65 @@ impl Workspace {
             }
             children.push(self.render_half(side, h, share, theme, m, window, cx));
         }
+        let size = panel.size * m.zoom;
+        if panel.shown < 1. {
+            // The drawer on its way: the panel at its whole size, as much
+            // of it showing as the drawer has out, its inner edge (the one
+            // at the gap) moving with the gap.
+            let inner = div()
+                .absolute()
+                .flex()
+                .map(|d| match side {
+                    Side::Bottom => d.top_0().left_0().right_0().h(px(size)),
+                    Side::Left => d.top_0().bottom_0().right_0().w(px(size)).flex_col(),
+                    Side::Right => d.top_0().bottom_0().left_0().w(px(size)).flex_col(),
+                })
+                .children(children);
+            let out = px((size * panel.shown).round());
+            return div()
+                .flex_shrink_0()
+                .relative()
+                .overflow_hidden()
+                .map(|d| match side {
+                    Side::Bottom => d.h(out).w_full(),
+                    _ => d.w(out).h_full(),
+                })
+                .child(drag::bounds_canvas(&panel.bounds))
+                .child(inner);
+        }
         div()
             .flex_shrink_0()
             .relative()
             .flex()
             .map(|d| match side {
-                Side::Bottom => d.h(px(panel.size * m.zoom)).w_full(),
-                _ => d.w(px(panel.size * m.zoom)).h_full().flex_col(),
+                Side::Bottom => d.h(px(size)).w_full(),
+                _ => d.w(px(size)).h_full().flex_col(),
             })
             .child(drag::bounds_canvas(&panel.bounds))
             .children(children)
+    }
+
+    /// Each panel's drawer follows its `open` (whatever set it), once a
+    /// frame. No slide in the tui skin (its panels are whole cells), with
+    /// `animationEnabled` off, in a window's first frame, nor while
+    /// anything is dragged (a tab holding the layout, a gap resized) or in
+    /// the frame after. While a drawer slides the window is drawn again.
+    fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dragging = self.drag.is_some() || cx.has_active_drag();
+        let animate = !dragging
+            && !self.drawers_hold
+            && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui
+            && cx.global::<AppSettings>().settings.animation_enabled();
+        self.drawers_hold = dragging;
+        let now = std::time::Instant::now();
+        let mut sliding = false;
+        for panel in &mut self.panels {
+            panel.shown = panel.drawer.follow(panel.open, animate, now);
+            sliding |= panel.drawer.sliding();
+        }
+        if sliding {
+            window.request_animation_frame();
+        }
     }
 
     /// A panel in the tui skin: a frame round the island's whole cells, the
@@ -4924,6 +4983,8 @@ impl Workspace {
 
     /// The 8 px gap beside a panel: the splitter (batch 2).
     fn render_splitter(&self, side: Side, theme: &Theme, m: &Metrics) -> impl IntoElement {
+        // The gap comes and goes with the panel's drawer.
+        let gap = px((m.island_margin * self.panel(side).shown).round());
         div()
             .id(ElementId::NamedInteger(
                 "splitter".into(),
@@ -4932,8 +4993,8 @@ impl Workspace {
             .flex_shrink_0()
             .relative()
             .map(|d| match side {
-                Side::Bottom => d.h(px(m.island_margin)).w_full().cursor_row_resize(),
-                _ => d.w(px(m.island_margin)).h_full().cursor_col_resize(),
+                Side::Bottom => d.h(gap).w_full().cursor_row_resize(),
+                _ => d.w(gap).h_full().cursor_col_resize(),
             })
             .child(
                 crate::resize_line::resize_line(
@@ -6159,9 +6220,10 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let (theme, m) = (theme.clone(), *m);
-        let left = self.panels[0].open;
-        let bottom = self.panels[1].open;
-        let right = self.panels[2].open;
+        // A panel shows while its drawer does (`follow_drawers`).
+        let left = self.panels[0].shown > 0.;
+        let bottom = self.panels[1].shown > 0.;
+        let right = self.panels[2].shown > 0.;
         let tree = self.splits.clone();
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
@@ -6217,9 +6279,10 @@ impl Render for Workspace {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         // A drag that ended outside the window (gpui dropped it, nothing
-        // was hit) changes nothing: the tab is back in its place.
+        // was hit): a file's tab opens in a window of its own, any other
+        // is back in its place.
         if self.drag.is_some() && !cx.has_active_drag() {
-            self.drag_cancel(false, cx);
+            self.drag_released_out(window, cx);
         }
         // A panel's half holding the focus is its current one; a docked
         // editor tab holding it is the active tab; tools among the editor's
@@ -6253,6 +6316,7 @@ impl Render for Workspace {
         }
         self.keep_focus_off_hidden_text(window, cx);
         self.keep_focus_off_table_text(window, cx);
+        self.follow_drawers(window, cx);
         let entity = cx.entity();
         let (smart, _) = self.smart_indicator();
         let smart_card_open = self.smart.card_open;
@@ -6568,6 +6632,8 @@ impl Render for Workspace {
                 .absolute()
                 .size_0()
             })
+            // The wheel, heard before any view: a notch glides (`wheel.rs`).
+            .child(crate::wheel::listener())
             .child(toolbar)
             .child(content)
             .children(junctions)

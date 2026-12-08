@@ -489,6 +489,8 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   hover (`●` in that cell while it has unsaved edits); the editor's badge and scroll bar sit on the panel's frame.
 - The outer 10 % of the editor region beside a closed panel opens that panel while the drag
   lasts, as in the Fleet skin, except over a strip of tabs, where the strip's reorder wins.
+- A file's tab let go outside the window opens in a window of its own, as in the Fleet skin:
+  the same decision, nothing of it drawn by the skin (the box is cut at the window's edge).
 
 ### Floating debug panel, quick evaluate, attach to process (M8)
 - The floating debug panel: a three-row box at the top right of the active editor (one cell in

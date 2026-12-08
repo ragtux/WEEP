@@ -543,7 +543,8 @@ Editor card's controls pair within 0.7 px; the General card's controls sit
 WEEP's Settings tool (`settings_view.rs`) is the same tab: the column, field,
 scope row, tree and cards at these values, dropdowns as a popup list,
 checkboxes and number/text fields writing the key to WEEP's `settings.json`
-at once through `settings::set_value`, "Edit in settings.json" links for the
+at once through `settings::set_value` (a field on Enter, and when the focus leaves it with
+another text: estimate, when Fleet's fields apply was not measured), "Edit in settings.json" links for the
 list-valued keys, and the search with per-section counts and highlights.
 Not built: the Plugins page, the modified-value mark (WEEP has no record of
 which value the user set), the AI page, the workspace scope (WEEP writes the
@@ -2522,7 +2523,7 @@ both file shapes. In the app (`editor/snippet.rs`):
 | element | WEEP (estimate) | Fleet shot and steps |
 |---|---|---|
 | Ctrl+N with nothing to expand | New File (Fleet: nothing visible) | the departure is on purpose; to compare, Linux, the caret at a blank line's start, Ctrl+N, then Ctrl+N with the Files tool focused |
-| Go to Action's disabled row | not drawn: WEEP's Actions list has no disabled rows; choosing it without a prefix does nothing | `snippets-action-row-disabled.png` gives the look (greyed text); needs a disabled row in the Goto panel |
+| Go to Action's disabled row | drawn since the Actions list got disabled rows (below): greyed and last; whether Insert Snippet is among them follows the editor's listener, not the prefix | `snippets-action-row-disabled.png` gives the look (greyed text); needs a disabled row in the Goto panel |
 | prefixes with spaces and word bounds | the longest prefix that ends at the caret; one starting with a word char must start a word | Rust `if let` + Tab; `xfor` + Tab |
 | several carets | every caret gets its own copy when all have the prefix; each copy's first occurrence framed as active | two carets after `for` (Ctrl+Alt+Down), Tab, shot |
 | the order of snippet rows among a server's | after the server's on equal scores, matched by prefix | Rust, Smart Mode on, type `for`, shot of the popup (does Fleet's own `for` row show?) |
@@ -4915,7 +4916,7 @@ is a reading of what was seen.
 | Emptied split | the layout holds while a tab is dragged: a split whose last tab is out of its row stays where it is until the release, blank, with a small cross where its row began, and is filled whole wherever the pointer is in it (no side zones); it closes at the drop, the neighbour taking its space (`closeEmptySplit`, default true, was not changed). The first reading here had it close at once, during the drag: wrong | seen (the user's shot of Fleet, 2026-12-08: three splits, make_icons.py dragged out of the middle one; the cross's place read off it roughly, about 18 px in and down from the island's corner) |
 | The same file twice | a split-right copy dragged into the original's split gives two tabs of the file in one row | seen |
 | Escape | cancels at once, the button still down: the tab is back in its place in its split, which keeps it as the active tab; the ghost, the fill and the frame are gone, and further motion and the release do nothing; a panel opened by the drag stays open (the pointer was over it) | seen (run `esc`, Escape sent with `keyheld`: over a body, over the band-opened right panel). The three earlier sightings were `key escape`, which xdotool turns into release, Escape, press (`docs/probe-plan.md`): Fleet showed the same end, how is not known |
-| Released outside the window | nothing changes; the tab is back in its place (once the pointer left the window the ghost was gone and the tab showed in its slot again) | seen |
+| Released outside the window | the tab opens in a window of its own ("A tab dragged out of the window" below). The first reading here, "nothing changes; the tab is back in its place", was wrong: it was read off a shot cropped to the first window, which shows the tab's row as it was a moment before the new window is there | seen (2026-12-08) |
 | Auto-scroll | a full row did not scroll while the ghost sat at its left end for 1.8 s; the right end could not be tried apart from the panel band | seen (left end only) |
 | Cursor | not observable (Xvfb shots carry no cursor) | — |
 | Glitch | once, a drop on the top zone after the pointer had crossed the 8 px gap next to an open right panel lost the tab from view and left the drop frame on the split until a restart | seen once, not reproduced |
@@ -4975,7 +4976,7 @@ outside the window, no focus after a drop in another split.
 | Crossing | a tool dropped on a split is an editor tab showing the tool's own view (one view: a moved tool is asked for where it is); an editor tab dropped on a panel is a panel tab with its icon, its unsaved dot and close cross, closed through the same unsaved-changes question; `open-settings`, the Changed Files tab's openers and `terminal/jump-to-tool` show the tab where it was dropped rather than open a second one | the same, as far as seen |
 | Band | the outer 10 % beside a closed panel opens it; it closes when the pointer leaves, stays after a drop or an Escape over it. Over a tab row (any split's, any panel half's) there is no band: the row's reorder wins, so an overflowing row's right end, a row's start beside a closed left panel and a low split's row in the bottom band stay rows (WEEP's choice, `tiling::band`; seen on screen 2026-12-05) | the same, but for the tab row: Fleet's case not measured |
 | Escape | cancels both kinds of drag at once | the same |
-| Released outside the window | nothing changes; the tab is back in its row, active | the same |
+| Released outside the window | a file's tab opens in a window of its own; any other tab is back in its row, active ("A tab dragged out of the window" below) | a new window for tools too |
 | tui skin | the same model on cells (`docs/tui-skin.md`, Drag and drop) | — |
 | Kept | panels' open state and size only (`layout.json`); no tabs, splits, halves or tool places | tool anchors at least |
 
@@ -5022,6 +5023,44 @@ gap for every split on either side, nested ones included; new
 splits and halves at half size with the 8 px gap. Estimates besides: the empty half's `×`
 at the tab row's padding, the tui skin's least of 4 cells for a split (nested ones
 included) or a half.
+
+## A tab dragged out of the window (Linux, `xprobe.py` display 171, scale 2, 2026-12-08)
+
+Fleet 1.48 offline in its sandbox, the window 1280 x 800 at (100, 100) on a screen of
+1400 x 920, main.rs and config.json open. Each drag: a press on the tab, motion in steps to the
+window's left edge and past it ((-10, 295), (-25, 300), (-45, 300) in the window's
+coordinates), a shot of the whole screen with the button held, the release, a second shot,
+and the windows listed with `xprobe.py windows`. Three drags: config.json out of two tabs,
+then that tab out of the window it got (its only one), then the Search tool's tab.
+
+| What | Fleet | How sure |
+|---|---|---|
+| When | the new window is there while the button is still held, once the pointer is outside the first window (listed by `windows` at the first step outside, (-5, 290)); the drag goes on in it: it had its left panel filled as a drop target under the held pointer, and the release dropped the tab there (config.json and Search ended as tabs of the new window's left panel in the second and third drags, in its split in the first) | seen; the release's part may be the driver's doing (xdotool moves the pointer, no window manager moves the window under it) |
+| Where | its top-left corner at the pointer: (55, 400) after the release at (-45, 300), that is (55, 400) on the screen; in the two later drags (95, 390) and (90, 395), the first step outside the window. With the button held `windows` had it at (0, 0) | measured; whether it follows the held pointer on a desktop is not known |
+| Size | the first window's (1280 x 800) | measured |
+| What it holds | the same workspace (the toolbar names it and its branch), the dragged tab alone in its split, selected; the left panel open as in the first window, with its empty state: the tools did not come | seen |
+| The first window | the tab is gone from it (moved); the tab beside it is the active one | seen |
+| A window's last tab | the window it left closed: two windows listed before the second drag, two after, the new one in the old one's place in the list | seen |
+| A tool's tab | the same: Search opened in a new window, as an editor tab of its split while held, and left the first window's left panel (Files, Git, History stayed) | seen |
+| An unsaved file, another Fleet window under the pointer, a release back inside the first window | not looked at | — |
+
+### WEEP against it
+
+Built the same day (`tiling.rs`: `released_outside`, `torn_window`, `torn_closes`, tested;
+`workspace/drag.rs`: `drag_released_out`), played with the same steps on displays 172 to 174
+(the Fleet skin and `--skin tui`), config.json with typed, unsaved text.
+
+| What | WEEP | Against Fleet |
+|---|---|---|
+| When | at the release outside the window (gpui ends the drag there with nothing hit); until then the drag is as it was: the ghost cut at the window's edge, the row without the tab, Escape or a way back inside undoing it | later than Fleet, which makes the window while the button is held. gpui cannot move a window, so one made under a held pointer could not follow it |
+| Where | asked for with its corner at the release point, on the first window's display | as Fleet's where the system places a window where it is asked: Windows and macOS by gpui's code, neither run. On X11 gpui sets no position hint, so the window manager chooses (openbox put it at the screen's corner, (0, 0), where Fleet's ended at the pointer); on Wayland the compositor chooses, and a window's place is not known at all. Open |
+| Size | the first window's; of a maximized or full-screen one, the size it had before | the same (Fleet's maximized case not seen) |
+| What it holds | the same workspace, the file alone in its split, the caret where it was; the panels as the workspace's layout has them, with their tools (a WEEP window is a workspace window) | Fleet's panel came open and empty |
+| Unsaved text | goes with the tab: the new window's document has it, unsaved, and the first window no longer holds the document (seen: the dot on the new tab, the file on disk unchanged, no "changed on disk" banner). While another tab of the first window shows the file, the text stays there and the new window reads the file. The undo history does not come | Fleet's not seen |
+| The first window | the tab is gone, nothing asked; the tab beside it is active | the same |
+| A window's last tab | the window closes, through `close-window`'s path, so what else it holds is asked about (seen: three windows' worth of drags left two) | the same |
+| Tabs that stay | a tool's tab, Settings, Changed Files, an editor tab docked in a panel, a file gone from disk or too big to read: back in their place, as before | Fleet moves a tool's tab too. Not built: a WEEP tool's view (a shell, a run, a debug session) belongs to its window's workspace |
+| Another WEEP window under the release | a new window all the same | Fleet's not seen. Not built |
 
 ## Labels cut with room to spare (Linux, 2026-12-05)
 
@@ -5877,6 +5916,13 @@ in the mono face, the tooltip's horizontal padding from the window's right edge 
 status bar's top; in the `tui` skin a row of cells over the status row, ending at the
 grid's right. Place and form are estimates (Fleet has no such thing). Under lavapipe at
 2560 x 1600 a frame with Goto open took 20 to 24 ms, which says nothing of a GPU's.
+Since 2026-12-08 it is on by default (the owner, for the alpha), names its values (`fps`,
+`frame`, `max`) and has a graph of the rate over them: 28 px tall as wide as the text, a bar
+a quarter second for half a minute, green, yellow or red by its share of the best rate seen
+(90 % and 50 %); in the `tui` skin a row of block characters. Height, span, shares and the
+three colours' keys are WEEP's own choices (estimates). `xprobe.py` and `winprobe.py` start
+WEEP with `weep.showFrameRate` off, a scene's `weep-settings` over that, so no shot compared
+with Fleet has it and no timing is taken while the window is drawn again in every frame.
 
 ## The scrollbar under the pointer (Linux, `xprobe.py` display 171, scale 2, 2026-12-07)
 
@@ -5907,3 +5953,83 @@ on the track did nothing.
 Not seen: Fleet's bars in popups, Settings and the terminal (WEEP's popup bar, 4.67 at rest,
 grows by the same 2: an estimate), a horizontal bar, the pointer's shape on the bar (WEEP's
 editor keeps the I-beam there), the light theme. The tui skin's bars are unchanged.
+
+WEEP's popups all carry that bar (2026-12-08, WEEP only, `xprobe.py` display 87 in a 900 x 460
+window): Goto's lists had none in the Fleet skin, and the lists as tall as their rows (Tools,
+Actions, Run & Debug, Toolchains) ran past the window's bottom instead of scrolling. They now
+end an island's margin above the window's edge and scroll from there. Not measured in Fleet:
+where its popups end in a low window (estimate, no new constant: `GOTO_MAX_HEIGHT` less what
+the window lacks), and its completion popup's bar and wheel (WEEP's scroll by whole rows).
+
+## The panels' drawer (Linux, `xprobe.py` display 187, scale 2, 2026-12-08)
+
+Asked by the owner: a panel opened or closed slides to its size like a drawer, optional, on by
+default. Fleet has the key, `animationEnabled` ("Enable UI animations" on Settings, Application,
+Appearance; default true), so WEEP reads that one and adds none of its own. What Fleet animates
+with it, and how, was not measured: the time and the curve below are estimates.
+
+| | WEEP | status |
+| --- | --- | --- |
+| the time | `drawer::DURATION_MS` 180 ms for a whole slide, a slide turned round half-way taking its share of that | estimate |
+| the curve | ease-out cubic, `1 - (1 - t)^3` (`drawer::ease_out`) | estimate |
+| what moves | the panel keeps its whole size and is cut off at the window's side (left, right) or foot (bottom), its edge at the gap moving with the gap; the 8 px gap grows from 0 with it; sizes rounded to whole logical px; the editor region is laid out again in each frame | WEEP's own form, estimate |
+| when not | `animationEnabled` false (read in every frame, so it takes effect at once, a slide under way ending there); the `tui` skin; a window's first frame (a restored session); while a tab or a gap is dragged and in the frame after the drag (the held layout, a panel a drag opened or closed) | |
+
+Seen under lavapipe (a frame about 50 ms, so three or four frames a slide), the 16 device px gap
+beside the left panel read off a row of the screen at each change (`alt+1`): closing at x 736
+(rest), 356, 112, gone; opening 70, 488, 674, 736; closed again 90 ms into an opening it
+turned round where it was (660, 268, then 354, 632, 728, 736). The right panel (`alt+3`) and
+the bottom one (`alt+2`) the same along their axes. With `"animationEnabled": false` written
+to the running WEEP's settings.json the gap went from 736 to gone and back in one frame each;
+the key removed, it slid again. The window asks for the next frame only while a drawer slides
+(by the code; that it paints none afterwards was not measured). Not seen: a real GPU's frame rate, the
+slide with a terminal or an editor docked in the panel, macOS and Windows, Fleet's own
+animation.
+
+## Smooth scrolling (Linux, `xprobe.py` displays 193 and 194, scale 2, 2026-12-08)
+
+Fleet has the keys (`documentation.yaml`: `smoothScrolling`, "Enables animated transition of
+scroll on mouse wheel events"; `scrollSensitivity`, "A multiplier to be used on the deltaX and
+deltaY of mouse wheel scroll events"; `scrollLatching`, not taken up), so WEEP reads those two.
+What Fleet 1.48 does with them was sampled with `xsample.py` (seven pixels down a glyph column
+of a 3000-line text file, five in the Files tree, one wheel notch, two runs each):
+
+| what | Fleet | WEEP |
+|---|---|---|
+| a notch, default settings | one change, 40-75 ms after the notch, nothing after it: the notch lands in one frame, editor and Files tree alike | the same with `smoothScrolling` off, its default for that reason |
+| a notch, `smoothScrolling` true (in the user settings at the start) | the same single change: no animation seen on Xvfb (the key's effect, and its default's value, stay unknown; macOS and Windows not seen) | frames at 31, 91, 107, 124 and 207 ms after the notch (lavapipe), ending on the same rows as a jump |
+| three notches, 50 ms apart, the glide set to 1000 ms | not applicable | two shots under way show part rows (lines 13.6 and 18.5 at the top), the last line 19 at the row's own place: 9 lines, 3 a notch, as without the glide. The Files tree the same through the window's listener |
+| `smoothScrolling` turned off in the settings file meanwhile | not probed | the next notch lands at once (shot right after it), tree and editor |
+
+Estimates, all WEEP's own (Fleet shows no glide to measure): the motion (a critically damped
+spring in closed form, `smooth_scroll.rs`), `DURATION_MS` 150 (99 % of the way; the setting
+`weep.smoothScrolling.duration`, 20 to 1000), `STEP_LINES` 1 (a wheel event of a line or more
+is a notch and glides, a smaller one is a touchpad's or a free-spinning wheel's and is applied
+as it comes; on Wayland and macOS, where gpui gives a touchpad in pixels, every scroll in
+lines is a wheel's and glides, a high-resolution wheel's part notches too: `wheel::lines_are_wheels`),
+the rest thresholds (a quarter pixel), the sensitivity's range (0.05 to 20).
+Where the three rows sit on Fleet's Settings page was not seen (WEEP: Application,
+Appearance). Not verified: a touchpad (X11 gives it as small line deltas, Wayland and macOS as
+pixels: both take the direct path by the code, no device was driven), Windows and macOS, the
+terminal's scrollback and popups under a glide (they go through the same listener as the
+tree). Fleet's editor moves a notch by a distance that is no whole number of rows; WEEP's 3
+rows a notch is unchanged.
+
+## The Actions list's disabled rows
+
+Fleet 1.48's Actions list (the user's screenshot of 2026-12-08, the list scrolled to its end on
+the startup page): the actions that can be used come first in alphabetical order, the last of
+them "Zoom Out"; under it, with no rule or heading, the ones that cannot, again alphabetical
+("Add Next Item to Selection" ... "Stop"). A disabled row's title is the shortcut column's grey
+(peak 154 against the hint's 153 in Fleet Dark, an enabled title 228): `listItem.text.secondary`.
+Its shortcut is unchanged, and the pointer over it still gives the hovered wash.
+
+WEEP: the same order and colour. An action is disabled when nothing would take it from where
+the focus was as the panel opened: no listener on the focused element's path and no global one
+(gpui's `is_action_available`), or an editor's action with no editor. Enter or a click on a
+disabled row does nothing and leaves the panel open (estimate: not seen in Fleet). With a query
+the disabled matches come after all the enabled ones (estimate). The Actions list is no longer
+cut at Goto's 100 rows: it ended near "Next Tab" before.
+
+Left: an action the workspace always listens for counts as usable even when it would do nothing
+now (Rerun and Stop with no run, Close Tab with no tab), where Fleet greys these.

@@ -24,6 +24,7 @@
 use crate::actions::{PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_cols, tui_input_row, tui_row, tui_scrollbar, tui_top, TuiRow};
+use crate::scrollbar::popup_list;
 use crate::search_tool::frame;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
@@ -606,20 +607,24 @@ impl Render for AttachPopup {
                     ),
                 )
                 .child(
-                    div()
-                        .id("attach-rows")
-                        .mt(px(m.run_popup_header_gap))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .px(px(m.attach_rows_pad_x))
-                        .pb(px(m.goto_bottom_pad))
-                        .flex()
-                        .flex_col()
-                        .children(header)
-                        .children(status)
-                        .children(rows),
+                    popup_list(
+                        div()
+                            .id("attach-rows")
+                            .flex_1()
+                            .px(px(m.attach_rows_pad_x))
+                            .pb(px(m.goto_bottom_pad))
+                            .flex()
+                            .flex_col()
+                            .children(header)
+                            .children(status)
+                            .children(rows),
+                        "attach-scrollbar",
+                        &self.scroll,
+                        &theme,
+                        &m,
+                    )
+                    .mt(px(m.run_popup_header_gap))
+                    .flex_1(),
                 ),
         )
         .into_any_element()

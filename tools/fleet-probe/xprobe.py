@@ -73,6 +73,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Under every WEEP run's settings, a scene's `weep-settings` over it.
+WEEP_SETTINGS = {"weep.showFrameRate": False}
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 TOOLS = ("Xvfb", "xdotool", "import", "openbox")
 NIX_PACKAGES = "xvfb xdotool imagemagick openbox"
@@ -467,6 +469,12 @@ def weep_command(run, workspace, extra):
     if os.path.exists(LAVAPIPE):
         env.update(VK_DRIVER_FILES=LAVAPIPE, VK_ICD_FILENAMES=LAVAPIPE)
     run.state["weep_config"] = env["WEEP_CONFIG_DIR"]
+    # The frame rate counter is on by default and draws the window again in every frame: a
+    # probe measures without it unless it asks (a kept config keeps its file).
+    settings = os.path.join(env["WEEP_CONFIG_DIR"], "settings.json")
+    if not os.path.exists(settings):
+        with open(settings, "w") as fh:
+            json.dump(WEEP_SETTINGS, fh)
     return [find_weep(), *([] if workspace == "-" else [workspace]), *extra], env
 
 
@@ -722,7 +730,7 @@ def do(run, step, out_dir=".", prefix="shot"):
         if not config:
             die("weep-settings needs a WEEP launch")
         with open(os.path.join(config, "settings.json"), "w") as fh:
-            json.dump(a[0], fh)
+            json.dump({**WEEP_SETTINGS, **a[0]}, fh)
     elif op == "wait":
         time.sleep(float(a[0]) / 1000)
     elif op == "shot":

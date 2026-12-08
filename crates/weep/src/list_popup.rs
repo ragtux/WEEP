@@ -7,6 +7,7 @@
 
 use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
 use crate::assets::icon;
+use crate::scrollbar::{popup_list, popup_max_height};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
@@ -185,7 +186,7 @@ impl Render for ListPopup {
                     div()
                         .occlude()
                         .w(px(m.goto_width))
-                        .max_h(px(m.goto_max_height))
+                        .max_h(popup_max_height(window.viewport_size(), &m))
                         .flex()
                         .flex_col()
                         .rounded(px(m.popup_radius))
@@ -219,17 +220,17 @@ impl Render for ListPopup {
                                         .child(count),
                                 ),
                         )
-                        .child(
+                        .child(popup_list(
                             div()
                                 .id("list-rows")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
                                 .px(px(m.goto_pad))
                                 .pb(px(m.goto_bottom_pad))
                                 .children(rows),
-                        ),
+                            "list-scrollbar",
+                            &self.scroll,
+                            &theme,
+                            &m,
+                        )),
                 ),
         )
         .into_any_element()
@@ -253,6 +254,8 @@ pub struct TuiRow {
     /// (`fit_right`).
     pub right_tail: Option<SharedString>,
     pub italic: bool,
+    /// The title in the secondary text colour (a disabled action).
+    pub dim: bool,
 }
 
 impl TuiRow {
@@ -266,6 +269,7 @@ impl TuiRow {
             right: None,
             right_tail: None,
             italic: false,
+            dim: false,
         }
     }
 }
@@ -354,7 +358,9 @@ pub fn tui_row(
         let room = avail.saturating_sub(title_cols + 2);
         (room > 1).then(|| skin::fit_text(&d, room))
     });
-    let text = if selected {
+    let text = if row.dim {
+        theme.list_text_secondary
+    } else if selected {
         theme.list_text_focused
     } else {
         theme.list_text

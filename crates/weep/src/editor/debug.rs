@@ -334,6 +334,8 @@ pub struct QuickEvaluate {
     pub hovered: bool,
     selected: usize,
     focus_handle: FocusHandle,
+    /// The Fleet skin's rows: a row each, so the selected one is its item.
+    scroll: gpui::ScrollHandle,
     tui_scroll: crate::skin::RowScroll,
     _evaluate: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -402,6 +404,7 @@ impl QuickEvaluate {
             hovered: false,
             selected: 0,
             focus_handle,
+            scroll: gpui::ScrollHandle::new(),
             tui_scroll: crate::skin::RowScroll::default(),
             _evaluate: evaluate,
             _subscriptions: subscriptions,
@@ -463,6 +466,7 @@ impl QuickEvaluate {
 
     fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
         self.selected = self.selected.saturating_sub(1);
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
@@ -470,6 +474,7 @@ impl QuickEvaluate {
         let n = self.rows(cx).len();
         if self.selected + 1 < n {
             self.selected += 1;
+            self.scroll.scroll_to_item(self.selected);
             cx.notify();
         }
     }
@@ -772,14 +777,25 @@ impl Render for QuickEvaluate {
             }])
             .child(
                 div()
-                    .id("quick-evaluate-rows")
-                    .max_h(row_h * shown as f32 + px(2. * m.smart_popup_pad_y))
-                    .overflow_y_scroll()
-                    .px(px(m.smart_popup_pad_x / 2.))
-                    .py(px(m.smart_popup_pad_y))
-                    .flex()
-                    .flex_col()
-                    .children(body),
+                    .relative()
+                    .child(
+                        div()
+                            .id("quick-evaluate-rows")
+                            .max_h(row_h * shown as f32 + px(2. * m.smart_popup_pad_y))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(px(m.smart_popup_pad_x / 2.))
+                            .py(px(m.smart_popup_pad_y))
+                            .flex()
+                            .flex_col()
+                            .children(body),
+                    )
+                    .child(crate::scrollbar::popup_scrollbar(
+                        "quick-evaluate-scrollbar",
+                        &self.scroll,
+                        &theme,
+                        &m,
+                    )),
             )
             .when(footer, |d| {
                 d.child(

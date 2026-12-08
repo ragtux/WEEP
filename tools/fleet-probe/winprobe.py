@@ -439,6 +439,10 @@ def launch(editor, args, size, pos, extra):
         shutil.rmtree(config, ignore_errors=True)
         os.makedirs(config, exist_ok=True)
         os.environ["WEEP_CONFIG_DIR"] = config
+        # The frame rate counter is on by default and draws the window again in every
+        # frame: a probe measures without it unless a scene's `weep-settings` asks.
+        with open(os.path.join(config, "settings.json"), "w") as fh:
+            json.dump({"weep.showFrameRate": False}, fh)
     elif editor == "exe":
         cmd = [*args, *extra]
         timeout = 60
@@ -634,7 +638,7 @@ def do(s, step, out_dir=".", prefix="shot"):
         if not config:
             raise SystemExit("weep-settings needs a WEEP launch (WEEP_CONFIG_DIR)")
         with open(os.path.join(config, "settings.json"), "w") as fh:
-            json.dump(a[0], fh)
+            json.dump({"weep.showFrameRate": False, **a[0]}, fh)
     elif op == "maximize":
         user32.ShowWindow(s["hwnd"], SW_MAXIMIZE)
         time.sleep(0.5)

@@ -13,9 +13,9 @@
 use crate::theme::{metrics, Metrics, Theme};
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, Along, App, Axis, Bounds, Context, Corners,
-    DispatchPhase, DragMoveEvent, ElementId, Entity, Hitbox, HitboxBehavior, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, ScrollHandle,
-    Window,
+    DispatchPhase, Div, DragMoveEvent, ElementId, Entity, Hitbox, HitboxBehavior, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba,
+    ScrollHandle, Stateful, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -79,6 +79,47 @@ pub fn scrollbar(
             .into_any_element()
         }
     })
+}
+
+/// A popup's scrollbar: [`scrollbar`] with the popup's narrower thumb
+/// (`POPUP_SCROLLBAR_THUMB`). Every popup whose list can outgrow it places
+/// this beside the list, so none scrolls without a thumb.
+pub fn popup_scrollbar(
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+) -> impl IntoElement {
+    scrollbar(id, handle, m.popup_scrollbar_thumb, theme, m)
+}
+
+/// A popup's rows as a list that scrolls, with its bar: as tall as its rows
+/// while the popup has room, shrinking under the popup's `max_h` and
+/// scrolling from there. `list` carries the id, the rows (none of them
+/// shrinking) and the pads; a list that fills its popup gets `flex_1` on
+/// itself and on what comes back.
+pub fn popup_list(
+    list: Stateful<Div>,
+    id: impl Into<ElementId>,
+    handle: &ScrollHandle,
+    theme: &Theme,
+    m: &Metrics,
+) -> Div {
+    div()
+        .relative()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(list.min_h_0().overflow_y_scroll().track_scroll(handle))
+        .child(popup_scrollbar(id, handle, theme, m))
+}
+
+/// A popup's height at most: Goto's cap, less in a window too low for it
+/// (the popup's top at `GOTO_TOP`, an island's margin kept under it).
+pub fn popup_max_height(viewport: gpui::Size<Pixels>, m: &Metrics) -> Pixels {
+    px(m.goto_max_height)
+        .min(viewport.height - px(m.goto_top + m.island_margin))
+        .max(px(0.))
 }
 
 /// The tui skin's scrollbar: a one-cell column, the thumb in whole rows,

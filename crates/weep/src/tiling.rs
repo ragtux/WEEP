@@ -473,6 +473,66 @@ pub fn ghost_origin(
     }
 }
 
+/// Whether a dragged tab let go at (`x`, `y`), in its window's own
+/// coordinates, was let go outside the window (`size`): the release that
+/// takes the tab to a window of its own.
+pub fn released_outside(size: (f32, f32), x: f32, y: f32) -> bool {
+    !Rect::new(0., 0., size.0, size.1).contains(x, y)
+}
+
+/// The window a tab let go outside its window opens in, on the screen:
+/// its corner at the pointer, as Fleet's (`docs/fleet-probe.md`, "A tab
+/// dragged out of the window"). `window` is the window it left, on the
+/// screen (where the platform does not say, its corner is (0, 0) and the
+/// new window's place is the system's to choose); `pointer` the release
+/// in that window's coordinates; `size` the new window's.
+pub fn torn_window(window: Rect, pointer: (f32, f32), size: (f32, f32)) -> Rect {
+    Rect::new(window.x + pointer.0, window.y + pointer.1, size.0, size.1)
+}
+
+/// What becomes of the window a tab was torn out of: Fleet closes one
+/// whose last tab left (`tabs_left`: the tabs it still shows, the docked
+/// ones too).
+pub fn torn_closes(tabs_left: usize) -> bool {
+    tabs_left == 0
+}
+
+#[cfg(test)]
+mod torn_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_past_any_edge_is_outside() {
+        let size = (1280., 800.);
+        assert!(!released_outside(size, 0., 0.));
+        assert!(!released_outside(size, 1279., 799.));
+        assert!(released_outside(size, 1280., 400.));
+        assert!(released_outside(size, 640., 800.));
+        assert!(released_outside(size, -1., 400.));
+        assert!(released_outside(size, 640., -40.));
+    }
+
+    #[test]
+    fn the_new_window_has_its_corner_at_the_pointer() {
+        // The probe's: a window at (100, 100), 1280 x 800, the tab let go
+        // at (-45, 300) in it; Fleet's new window was at (55, 400), the
+        // same size.
+        let window = Rect::new(100., 100., 1280., 800.);
+        let new = torn_window(window, (-45., 300.), (1280., 800.));
+        assert_eq!(new, Rect::new(55., 400., 1280., 800.));
+        // Past the right edge, from a maximized window: the size it had before.
+        let window = Rect::new(0., 0., 2560., 1440.);
+        let new = torn_window(window, (2600., 20.), (1280., 800.));
+        assert_eq!(new, Rect::new(2600., 20., 1280., 800.));
+    }
+
+    #[test]
+    fn a_window_whose_last_tab_left_closes() {
+        assert!(torn_closes(0));
+        assert!(!torn_closes(1));
+    }
+}
+
 #[cfg(test)]
 mod ghost_tests {
     use super::*;

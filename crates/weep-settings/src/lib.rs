@@ -344,11 +344,46 @@ impl Settings {
         self.bool("weep.editor.showCodeAuthor").unwrap_or(false)
     }
 
+    /// `animationEnabled` (Fleet's "Enable UI animations", on by default):
+    /// a panel opened or closed slides to its size like a drawer.
+    pub fn animation_enabled(&self) -> bool {
+        self.bool("animationEnabled").unwrap_or(true)
+    }
+
+    /// `smoothScrolling` (Fleet's "Enables animated transition of scroll on
+    /// mouse wheel events"): a wheel's notch glides to its place. Off by
+    /// default: Fleet 1.48 with its defaults lands a notch in one frame
+    /// (`docs/fleet-probe.md`, "Smooth scrolling").
+    pub fn smooth_scrolling(&self) -> bool {
+        self.bool("smoothScrolling").unwrap_or(false)
+    }
+
+    /// `scrollSensitivity` (Fleet's "multiplier to be used on the deltaX and
+    /// deltaY of mouse wheel scroll events"), 1 by default; anything not a
+    /// positive number is 1, and it is kept within 0.05 to 20.
+    pub fn scroll_sensitivity(&self) -> f32 {
+        match self.f64("scrollSensitivity") {
+            Some(v) if v.is_finite() && v > 0. => v.clamp(0.05, 20.) as f32,
+            _ => 1.,
+        }
+    }
+
+    /// `weep.smoothScrolling.duration`: the milliseconds a notch's glide
+    /// takes under `smoothScrolling` (150 by default, kept within 20 to
+    /// 1000; Fleet has no key for it).
+    pub fn weep_smooth_scrolling_duration(&self) -> f32 {
+        match self.f64("weep.smoothScrolling.duration") {
+            Some(v) if v.is_finite() => v.clamp(20., 1000.) as f32,
+            _ => 150.,
+        }
+    }
+
     /// `weep.showFrameRate`: the frame rate counter over the window's corner
     /// (frames painted in the last second, the last frame's time and the
-    /// longest of that second). Off by default; Fleet has no such overlay.
+    /// longest of that second, a graph of the rate). On by default while
+    /// WEEP is in alpha (the owner, 2026-12-08); Fleet has no such overlay.
     pub fn weep_show_frame_rate(&self) -> bool {
-        self.bool("weep.showFrameRate").unwrap_or(false)
+        self.bool("weep.showFrameRate").unwrap_or(true)
     }
 
     /// `weep.coverage.showInGutter`: the last coverage run's stripes in the
@@ -1288,10 +1323,39 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_rate_counter_is_off_until_asked_for() {
-        assert!(!Settings::parse("{}").unwrap().weep_show_frame_rate());
-        let s = Settings::parse(r#"{"weep.showFrameRate": true}"#).unwrap();
-        assert!(s.weep_show_frame_rate());
+    fn animations_are_on_until_turned_off() {
+        assert!(Settings::parse("{}").unwrap().animation_enabled());
+        let s = Settings::parse(r#"{"animationEnabled": false}"#).unwrap();
+        assert!(!s.animation_enabled());
+    }
+
+    #[test]
+    fn smooth_scrolling_has_its_switch_its_time_and_the_wheels_multiplier() {
+        let s = Settings::parse("{}").unwrap();
+        assert!(!s.smooth_scrolling());
+        assert_eq!(s.scroll_sensitivity(), 1.);
+        assert_eq!(s.weep_smooth_scrolling_duration(), 150.);
+        let s = Settings::parse(
+            r#"{"smoothScrolling": true, "scrollSensitivity": 2.5,
+                "weep.smoothScrolling.duration": 80}"#,
+        )
+        .unwrap();
+        assert!(s.smooth_scrolling());
+        assert_eq!(s.scroll_sensitivity(), 2.5);
+        assert_eq!(s.weep_smooth_scrolling_duration(), 80.);
+        let s = Settings::parse(r#"{"scrollSensitivity": 0, "weep.smoothScrolling.duration": 5}"#)
+            .unwrap();
+        assert_eq!(s.scroll_sensitivity(), 1.);
+        assert_eq!(s.weep_smooth_scrolling_duration(), 20.);
+        let s = Settings::parse(r#"{"scrollSensitivity": -3}"#).unwrap();
+        assert_eq!(s.scroll_sensitivity(), 1.);
+    }
+
+    #[test]
+    fn the_frame_rate_counter_is_on_until_turned_off() {
+        assert!(Settings::parse("{}").unwrap().weep_show_frame_rate());
+        let s = Settings::parse(r#"{"weep.showFrameRate": false}"#).unwrap();
+        assert!(!s.weep_show_frame_rate());
     }
 
     #[test]

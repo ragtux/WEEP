@@ -27,7 +27,8 @@ pub mod rename;
 mod selection_shape; // a selection's outline over its rows, as Fleet's
 pub mod smart;
 pub use embed::{follow_in, Embed};
-mod snippet; // M10: snippet sessions (`insert-snippet`, completion snippets)
+mod snippet;
+mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
 use crate::breakpoints::{BreakpointStore, Look};
@@ -1139,6 +1140,8 @@ pub struct EditorView {
     /// it, the problem counts the frame's badge shows (errors, warnings,
     /// all) and the pointer over the blame column.
     scroll_rest: Point<Pixels>,
+    /// A wheel notch's glide under way (`editor/wheel.rs`).
+    wheel: Option<wheel::WheelGlide>,
     tui_bar: TuiBar,
     tui_bar_drag: bool,
     /// The Fleet skin's scroll bar: its drag and fades (`scrollbar.rs`), and
@@ -1303,6 +1306,7 @@ impl EditorView {
             hover_task: None,
             smart: smart::SmartState::default(),
             scroll_rest: Point::default(),
+            wheel: None,
             tui_bar: TuiBar::default(),
             tui_bar_drag: false,
             bar: crate::scrollbar::BarState::default(),
@@ -3551,20 +3555,32 @@ impl EditorView {
         cx.notify();
     }
 
+    /// A press on the scroll bar holds the thumb, or brings it under the
+    /// pointer first; false for a press anywhere else. Apart from the view's
+    /// own presses it serves a host that keeps every other press from the
+    /// view (Goto's preview), which the drag and the release then reach as
+    /// they do here.
+    pub(crate) fn press_bar(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        if !self.on_bar(event.position, cx) {
+            return false;
+        }
+        let Some(thumb) = self.bar_thumb(cx) else {
+            return false;
+        };
+        let at = f32::from(event.position.y - self.last_bounds.origin.y);
+        let (grab, jump) = thumb.press(at);
+        self.bar.drag = Some(grab);
+        if let Some(scroll) = jump {
+            self.bar_scroll_to(scroll, cx);
+        }
+        cx.notify();
+        true
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        // A press on the scroll bar holds the thumb, or brings it under the pointer first.
-        if self.on_bar(event.position, cx) {
-            if let Some(thumb) = self.bar_thumb(cx) {
-                let at = f32::from(event.position.y - self.last_bounds.origin.y);
-                let (grab, jump) = thumb.press(at);
-                self.bar.drag = Some(grab);
-                if let Some(scroll) = jump {
-                    self.bar_scroll_to(scroll, cx);
-                }
-                cx.notify();
-                return;
-            }
+        if self.press_bar(event, cx) {
+            return;
         }
         // M9: a click in the text closes the macro expansion.
         self.close_macro_expansion(cx);
@@ -3942,7 +3958,7 @@ impl EditorView {
     }
 
     fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let mut delta = event.delta.pixel_delta(self.line_height());
+        let mut delta = crate::wheel::pixels(event, self.line_height(), cx);
         if self.embed.is_some() {
             // The host scrolls a hosted view up and down.
             delta.y = px(0.);
@@ -3969,13 +3985,9 @@ impl EditorView {
             cx.notify();
             return;
         }
+        // A notch glides there, a touchpad's delta is there at once.
         let max = self.max_scroll_y(cx);
-        self.scroll_y = (self.scroll_y - delta.y).clamp(self.min_scroll_y(), max);
-        if self.options.soft_wrap {
-            self.scroll_x = px(0.);
-        } else {
-            self.scroll_x = (self.scroll_x - delta.x).max(px(0.));
-        }
+        self.wheel_scroll(event, delta, max, cx);
         cx.notify();
     }
 
@@ -5911,6 +5923,11 @@ impl Element for EditorElement {
                 .update(cx, |doc, _| doc.refresh_indent(&settings));
             editor.sync_map(cx);
             let max = editor.max_scroll_y(cx);
+            // A wheel notch's glide moves on by this frame's time, and asks
+            // for the next while it is under way.
+            if editor.wheel_advance(max, cx) {
+                window.request_animation_frame();
+            }
             if editor.scroll_y > max {
                 editor.scroll_y = max;
             }
@@ -7608,6 +7625,11 @@ impl Element for EditorElement {
         });
         let hitbox = prepaint.hitbox.clone();
         let editor = self.editor.clone();
+        // The editor glides its own scroll; a hosted one leaves the wheel
+        // to its host's list.
+        if self.editor.read(cx).embed.is_none() {
+            crate::wheel::raw(&hitbox, window, cx);
+        }
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 editor.update(cx, |editor, cx| editor.scroll(event, cx));

@@ -733,6 +733,16 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Whether the wheel counts in notches here (reports to a program, the
+    /// alternate screen, whole rows) and not in the scrollback's pixels.
+    fn wheel_in_notches(&self) -> bool {
+        self.wheel_px == 0.
+            || self
+                .terminal
+                .as_ref()
+                .is_some_and(|t| t.modes().alt_screen || t.mouse_mode().reports())
+    }
+
     fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.reporting(&event.modifiers) {
             self.report_wheel(event);
@@ -1812,6 +1822,11 @@ impl Element for TerminalElement {
         });
         let hitbox = prepaint.hitbox.clone();
         let view = self.view.clone();
+        // Notches for a program, the arrow keys or whole rows are read as
+        // they come; the scrollback by pixels glides (`wheel.rs`).
+        if self.view.read(cx).wheel_in_notches() {
+            crate::wheel::raw(&hitbox, window, cx);
+        }
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 view.update(cx, |v, cx| v.scroll_wheel(event, window, cx));

@@ -14,12 +14,13 @@ use crate::actions::{PopupConfirm, PopupDown, PopupUp};
 use crate::assets::icon;
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_cols, tui_input_row, tui_row, tui_top, TuiRow};
+use crate::scrollbar::{popup_list, popup_max_height};
 use crate::search_tool::frame;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Render, SharedString, Window,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Render, ScrollHandle, SharedString, Window,
 };
 
 /// A toolchain row.
@@ -63,6 +64,8 @@ pub struct ToolchainPopup {
     rows: Vec<Row>,
     selected: usize,
     focus_handle: FocusHandle,
+    /// The rows' scroll: a row each, so the selected one is its item.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ToolchainPopupEvent> for ToolchainPopup {}
@@ -111,6 +114,7 @@ impl ToolchainPopup {
             rows: Vec::new(),
             selected: 0,
             focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
         };
         popup.refilter(cx);
         popup
@@ -160,6 +164,7 @@ impl ToolchainPopup {
             .iter()
             .position(|r| matches!(r, Row::Item(ix) if self.items[*ix].current));
         self.selected = current.unwrap_or(if self.rows.len() > 1 { 1 } else { 0 });
+        self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
@@ -167,6 +172,7 @@ impl ToolchainPopup {
         let len = self.rows.len() as isize;
         if len > 0 {
             self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+            self.scroll.scroll_to_item(self.selected);
             cx.notify();
         }
     }
@@ -320,6 +326,9 @@ impl Render for ToolchainPopup {
                 .left(left)
                 .top(px(m.goto_top))
                 .w(width)
+                // In a window too low for its rows the popup ends above the
+                // window's edge and the rows scroll.
+                .max_h(popup_max_height(viewport, &m))
                 .flex()
                 .flex_col()
                 .rounded(px(m.popup_radius))
@@ -355,13 +364,20 @@ impl Render for ToolchainPopup {
                     ),
                 )
                 .child(
-                    div()
-                        .mt(px(m.run_popup_header_gap))
-                        .px(px(m.goto_pad - 1.))
-                        .pb(px(m.run_popup_bottom_pad))
-                        .flex()
-                        .flex_col()
-                        .children(rows),
+                    popup_list(
+                        div()
+                            .id("toolchain-rows")
+                            .px(px(m.goto_pad - 1.))
+                            .pb(px(m.run_popup_bottom_pad))
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                        "toolchain-scrollbar",
+                        &self.scroll,
+                        &theme,
+                        &m,
+                    )
+                    .mt(px(m.run_popup_header_gap)),
                 ),
         )
         .into_any_element()

@@ -78,6 +78,11 @@ pub struct SettingsView {
     collapsed: HashSet<usize>,
     /// The text fields, one per key, made when first shown.
     fields: HashMap<&'static str, Entity<TextInput>>,
+    field_kinds: HashMap<&'static str, Kind>,
+    /// The field that had the focus in the last frame, and its text when
+    /// the focus came: a field left with another text is set, as Enter
+    /// sets it (`follow_field_focus`).
+    focused_field: Option<(&'static str, String)>,
     /// The key of the open dropdown; its list hangs under the control.
     dropdown: Option<&'static str>,
     content_scroll: ScrollHandle,
@@ -156,6 +161,8 @@ impl SettingsView {
             selected: TreeRow::Section(0),
             collapsed: HashSet::new(),
             fields: HashMap::new(),
+            field_kinds: HashMap::new(),
+            focused_field: None,
             dropdown: None,
             content_scroll: ScrollHandle::new(),
             tree_scroll: ScrollHandle::new(),
@@ -390,24 +397,66 @@ impl SettingsView {
             i.set_text_at_end(&text, cx);
             i
         });
-        cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
             if let InputEvent::Submit { .. } = event {
-                let text = input.read(cx).text().trim().to_string();
-                let value = match kind {
-                    Kind::Number => match text.parse::<f64>() {
-                        Ok(n) => serde_json::Number::from_f64(n)
-                            .map(Value::Number)
-                            .unwrap_or(Value::Null),
-                        Err(_) => return,
-                    },
-                    _ => Value::String(text),
-                };
-                this.set(key, value, cx);
+                this.commit_field(key, cx);
             }
         })
         .detach();
         self.fields.insert(item.key, input.clone());
+        self.field_kinds.insert(item.key, kind);
         input
+    }
+
+    /// A field's text into its key: a number field's only when it is one.
+    fn commit_field(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        let (Some(input), Some(kind)) = (self.fields.get(key), self.field_kinds.get(key)) else {
+            return;
+        };
+        let text = input.read(cx).text().trim().to_string();
+        let value = match kind {
+            Kind::Number => match text.parse::<f64>() {
+                Ok(n) => serde_json::Number::from_f64(n)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null),
+                Err(_) => return,
+            },
+            _ => Value::String(text),
+        };
+        if let Some((k, was)) = &mut self.focused_field {
+            if *k == key {
+                *was = input.read(cx).text().to_string();
+            }
+        }
+        self.set(key, value, cx);
+    }
+
+    /// Called each frame: a field the focus has left since the last one is
+    /// set if its text changed, so a value typed and left without Enter is
+    /// not lost (estimate: when Fleet's fields apply was not measured).
+    fn follow_field_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self
+            .fields
+            .iter()
+            .find(|(_, f)| f.read(cx).is_focused(window))
+            .map(|(k, f)| (*k, f.read(cx).text().to_string()));
+        let before = self.focused_field.as_ref().map(|(k, _)| *k);
+        if before == now.as_ref().map(|(k, _)| *k) {
+            return;
+        }
+        let left = std::mem::replace(&mut self.focused_field, now);
+        if let Some((key, was)) = left {
+            let changed = self
+                .fields
+                .get(key)
+                .is_some_and(|f| f.read(cx).text() != was);
+            if changed {
+                let entity = cx.entity();
+                window.defer(cx, move |_, cx| {
+                    entity.update(cx, |this, cx| this.commit_field(key, cx));
+                });
+            }
+        }
     }
 
     // ---- rendering --------------------------------------------------------------------
@@ -1168,6 +1217,7 @@ impl Render for SettingsView {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let focused = self.search.read(cx).is_focused(window);
+        self.follow_field_focus(window, cx);
         // M10: the toolchain kinds in the workspace, for `matches`.
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         let count = (!self.query.is_empty()).then(|| self.total_count());

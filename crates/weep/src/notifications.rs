@@ -93,6 +93,8 @@ pub struct Notifications {
     next_id: u64,
     /// "Mute All Notifications": no toasts (the popup's crossed bell).
     muted: bool,
+    /// The Fleet skin's list, in the tool and in the popup.
+    scroll: gpui::ScrollHandle,
 }
 
 impl EventEmitter<NotificationsEvent> for Notifications {}
@@ -110,6 +112,7 @@ impl Notifications {
             toasts: Vec::new(),
             next_id: 1,
             muted: false,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -420,6 +423,7 @@ impl Notifications {
             .group("notification")
             .flex_shrink_0()
             .relative()
+            .flex_shrink_0()
             .mx(px(m.notification_card_inset))
             .mt(px(m.notification_card_inset))
             .pl(px(m.notification_pad_x))
@@ -990,14 +994,32 @@ impl Render for Notifications {
             .iter()
             .map(|n| self.render_row(n, &theme, &m, &entity))
             .collect();
+        // As tall as its rows up to its host's height (the tool's island, the
+        // popup's cap), scrolling from there with the bar at its edge.
         div()
-            .id("notifications-list")
+            .relative()
             .size_full()
-            .pb(px(m.notification_card_inset))
-            .overflow_y_scroll()
+            .min_h_0()
             .flex()
             .flex_col()
-            .children(rows)
+            .child(
+                div()
+                    .id("notifications-list")
+                    .min_h_0()
+                    .pb(px(m.notification_card_inset))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .child(crate::scrollbar::scrollbar(
+                "notifications-scrollbar",
+                &self.scroll,
+                m.scrollbar_thumb,
+                &theme,
+                &m,
+            ))
             .into_any_element()
     }
 }

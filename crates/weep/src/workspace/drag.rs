@@ -5,8 +5,9 @@
 //! width opens and follows the pointer; over a split's body or a panel the
 //! zone under the pointer is filled and the target framed; the release
 //! moves the tab there (into the row at the gap, among the target's tabs,
-//! or into a new split or panel half on that side), and Escape or a release
-//! outside the window changes nothing. A tool dropped on a split becomes an
+//! or into a new split or panel half on that side), and Escape changes
+//! nothing. A release outside the window opens a file's tab in a window of
+//! its own (`drag_released_out`). A tool dropped on a split becomes an
 //! editor tab, an editor tab dropped on a panel a panel tab; the outer band
 //! of the editor area beside a closed panel opens that panel for the drag.
 //!
@@ -184,6 +185,14 @@ fn covered_tab(
         })
         .child(label(tab.selected))
         .into_any_element()
+}
+
+/// A file's tab on its way to a window of its own.
+pub(super) struct TornTab {
+    path: PathBuf,
+    /// The document's text, when it is unsaved.
+    text: Option<String>,
+    caret: usize,
 }
 
 /// Where a dragged tab is now.
@@ -875,6 +884,161 @@ impl Workspace {
             self.drag = None;
             self.activate_dragged(what, window, cx);
         }
+        self.save_layout();
+        cx.notify();
+    }
+
+    /// gpui dropped the drag and nothing was hit: the button came up
+    /// outside the window (`at`: where, in the window's coordinates). A
+    /// file's tab opens in a window of its own there, on the same
+    /// workspace, and leaves this one (Fleet's, by the user's word;
+    /// `docs/fleet-probe.md`, "A tab dragged out of the window"); any
+    /// other tab, a tool's or Settings', is back in its place as before.
+    pub(super) fn drag_released_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.mouse_position();
+        let torn = self.dragging().and_then(|drag| {
+            let Dragged::Tab(id) = drag.what else {
+                return None;
+            };
+            let view = window.viewport_size();
+            let size = (f32::from(view.width), f32::from(view.height));
+            if !tiling::released_outside(size, f32::from(at.x), f32::from(at.y)) {
+                return None;
+            }
+            self.torn_tab(id, cx)?;
+            Some((id, Self::torn_bounds(at, window, cx)))
+        });
+        self.drag_cancel(false, cx);
+        let Some((id, (bounds, display))) = torn else {
+            return;
+        };
+        // After this frame: the new window's workspace is made outside
+        // this one's update. The tab leaves only once it shows there.
+        let (this, root) = (cx.weak_entity(), self.root.clone());
+        cx.defer(move |cx| {
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let Some(torn) = this.update(cx, |this, cx| this.torn_tab(id, cx)) else {
+                return;
+            };
+            let landed = Rc::new(Cell::new(false));
+            let open = vec![torn.path.clone()];
+            let then = {
+                let landed = landed.clone();
+                move |new: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                    landed.set(new.land_torn(torn, cx));
+                }
+            };
+            crate::open_workspace_window_at(root, open, false, bounds, display, then, cx);
+            if landed.get() {
+                this.update(cx, |this, cx| this.tab_torn_off(id, cx));
+            }
+        });
+    }
+
+    /// What a tab takes to a window of its own: its file, its text when
+    /// that is unsaved, its caret. `None` for a tab that stays: one that
+    /// shows no file, or a file the new window could not read again (gone
+    /// from the disk, too big), whose unsaved text would be lost.
+    fn torn_tab(&self, id: EntityId, cx: &mut Context<Self>) -> Option<TornTab> {
+        let (p, ix) = self.tab_place(id)?;
+        let editor = self.panes[p].tabs[ix].editor()?.clone();
+        let path = editor.read(cx).path(cx)?;
+        let document = editor.read(cx).document.clone();
+        let document = document.read(cx);
+        if document.is_gone() || document.too_big().is_some() || !path.is_file() {
+            return None;
+        }
+        // Unsaved text goes with the document's last tab here; while
+        // another tab shows it, it stays here with that one (the new
+        // window reads the file, and follows this window's save).
+        let alone = self.tabs_showing(&editor.read(cx).document, cx) == 1;
+        let text = (alone && document.is_dirty()).then(|| document.buffer.text());
+        let caret = editor.update(cx, |editor, cx| editor.caret(cx));
+        Some(TornTab { path, text, caret })
+    }
+
+    /// The tabs of this window that show `document`.
+    fn tabs_showing(&self, document: &Entity<Document>, cx: &App) -> usize {
+        self.every_tab()
+            .filter_map(|tab| tab.editor())
+            .filter(|editor| editor.read(cx).document == *document)
+            .count()
+    }
+
+    /// Where the torn tab's window opens: this window's size, its corner
+    /// at the pointer (`tiling::torn_window`).
+    fn torn_bounds(
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
+        // A maximized or full-screen window hands on the size it had before.
+        let size = match window.window_bounds() {
+            gpui::WindowBounds::Windowed(b)
+            | gpui::WindowBounds::Maximized(b)
+            | gpui::WindowBounds::Fullscreen(b) => b.size,
+        };
+        let size = (f32::from(size.width), f32::from(size.height));
+        let pointer = (f32::from(at.x), f32::from(at.y));
+        let new = tiling::torn_window(rect(window.bounds()), pointer, size);
+        // macOS counts a window's place from its display's corner: the
+        // new one is asked for on this window's display.
+        (bounds(new), window.display(cx).map(|d| d.id()))
+    }
+
+    /// In the new window: the torn tab's file is open (the window opened
+    /// with it); its unsaved text and its caret are put back. Says whether
+    /// the tab is there.
+    fn land_torn(&mut self, torn: TornTab, cx: &mut Context<Self>) -> bool {
+        let Some((p, ix)) = self.find_tab(&torn.path, cx) else {
+            return false;
+        };
+        let Some(editor) = self.panes[p].tabs[ix].editor().cloned() else {
+            return false;
+        };
+        if let Some(text) = &torn.text {
+            let document = editor.read(cx).document.clone();
+            document.update(cx, |document, cx| {
+                document.edit(cx, |buffer| buffer.set_text(text));
+            });
+        }
+        editor.update(cx, |editor, cx| {
+            editor.select_range(torn.caret..torn.caret, cx);
+        });
+        true
+    }
+
+    /// The torn tab shows in its own window: it leaves this one, asking
+    /// nothing (its unsaved text went with it). A window whose last tab
+    /// left closes, as Fleet's does.
+    fn tab_torn_off(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some((p, ix)) = self.tab_place(id) else {
+            return;
+        };
+        let document = self.panes[p].tabs[ix]
+            .editor()
+            .map(|editor| editor.read(cx).document.clone());
+        self.remove_tab(p, ix, cx);
+        // Its unsaved text went with it: the document is not kept for it
+        // here, where auto save would write it under the new window's.
+        if let Some(document) = document.filter(|d| self.tabs_showing(d, cx) == 0) {
+            if self.documents.contains(&document) {
+                self.documents.retain(|d| *d != document);
+                if let Some(path) = document.read(cx).path.clone() {
+                    self.smart_document_closed(&path);
+                }
+            }
+        }
+        if tiling::torn_closes(self.every_tab().count()) {
+            // As the close button: what else the window holds is asked about.
+            self.close_window_command(cx);
+            return;
+        }
+        let handle = self.active_focus_handle(cx);
+        self.focus_later(handle, cx);
+        self.after_activate(cx);
         self.save_layout();
         cx.notify();
     }

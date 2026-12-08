@@ -171,8 +171,8 @@ pub const SECTIONS: &[Section] = &[
                 described(
                     "Show the frame rate",
                     "weep.showFrameRate",
-                    "false",
-                    "Count the frames the window paints in a second, with the last frame's time and the longest of that second, in its corner",
+                    "true",
+                    "Count the frames the window paints in a second, with the last frame's time, the longest of that second and a graph of the rate, in its corner",
                 ),
             ],
         }],
@@ -440,6 +440,23 @@ pub const SECTIONS: &[Section] = &[
                 title: Some("Appearance"),
                 items: &[
                     check("Enable UI animations", "animationEnabled", "true"),
+                    // Fleet's keys (its page's place for them was not seen);
+                    // the time is WEEP's own (`smooth_scroll.rs`).
+                    described(
+                        "Smooth scrolling",
+                        "smoothScrolling",
+                        "false",
+                        "Animate the scroll of a mouse wheel's notch; a touchpad's scroll is left as it is",
+                    ),
+                    Item {
+                        label: "Smooth scrolling time, ms",
+                        key: "weep.smoothScrolling.duration",
+                        kind: Kind::Number,
+                        default: "150",
+                        description: None,
+                        indent: true,
+                    },
+                    item("Scroll sensitivity", "scrollSensitivity", Kind::Number, "1.0"),
                     check("Show key combinations when using shortcuts", "showShortcuts", "false"),
                 ],
             },

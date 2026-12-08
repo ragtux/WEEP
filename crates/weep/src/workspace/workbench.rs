@@ -2088,11 +2088,37 @@ impl Workspace {
             exclude,
             search_big_files,
             hidden_actions: [self.goto_hidden_actions(), self.hidden_test_actions()].concat(),
+            // Filled by `open_goto`, which has the window to ask.
+            unavailable_actions: Default::default(),
             // M12: filled by `open_recent_locations` for its list alone.
             locations: Vec::new(),
             changed_only: false,
             here: None,
         }
+    }
+
+    /// The actions nothing would take from where the focus is now (asked
+    /// before the Goto panel takes it): no listener on the focused
+    /// element's path nor a global one, or an editor's action with no
+    /// editor. The Actions list greys them (Fleet's does; seen).
+    fn unavailable_actions(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> std::collections::HashSet<&'static str> {
+        let no_editor = self.active_editor().is_none();
+        crate::keymap::ACTION_IDS
+            .iter()
+            .copied()
+            .filter(|id| match action_for(id) {
+                None => true,
+                Some(action) => {
+                    (no_editor && is_editor_action(id))
+                        || !(window.is_action_available(&*action, cx)
+                            || cx.is_action_available(&*action))
+                }
+            })
+            .collect()
     }
 
     /// Opens the Goto panel in `mode`. While it is open, the chord of the
@@ -2135,7 +2161,8 @@ impl Workspace {
         } else {
             String::new()
         };
-        let sources = self.goto_sources(cx);
+        let mut sources = self.goto_sources(cx);
+        sources.unavailable_actions = self.unavailable_actions(window, cx);
         let open_document = self.open_document_fn(cx);
         let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
@@ -2827,6 +2854,9 @@ impl Workspace {
         } else {
             div()
                 .max_h(px(m.goto_max_height / 2.))
+                .min_h_0()
+                .flex()
+                .flex_col()
                 .child(self.notifications.clone())
                 .into_any_element()
         };

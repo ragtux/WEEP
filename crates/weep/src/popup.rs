@@ -9,6 +9,7 @@
 use crate::actions::{PopupBackspace, PopupCancel, PopupConfirm, PopupDown, PopupUp};
 use crate::input::{InputEvent, TextInput};
 use crate::list_popup::{tui_cols, tui_input_row, tui_row, tui_scrollbar, tui_top, TuiRow};
+use crate::scrollbar::popup_scrollbar;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
@@ -364,6 +365,7 @@ impl Render for Prompt {
                 .left(left)
                 .top(px(PROMPT_TOP * m.zoom))
                 .w(width)
+                .max_h((viewport.height - px(PROMPT_TOP * m.zoom + m.island_margin)).max(px(0.)))
                 .flex()
                 .flex_col()
                 .map(|d| {
@@ -479,16 +481,27 @@ impl Render for Prompt {
                 })
                 .when(!self.items.is_empty(), |d| {
                     d.child(
-                        div().relative().h(list_height).child(
-                            div()
-                                .id("prompt-list")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
-                                .flex()
-                                .flex_col()
-                                .children(rows),
-                        ),
+                        // Ten rows at most, fewer in a window too low for them.
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("prompt-list")
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows),
+                            )
+                            .child(popup_scrollbar(
+                                "prompt-scrollbar",
+                                &self.scroll,
+                                &theme,
+                                &m,
+                            )),
                     )
                 }),
         )

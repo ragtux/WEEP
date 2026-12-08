@@ -58,6 +58,11 @@ pub struct CompletionPopup {
     filtered: Vec<Filtered>,
     selected: usize,
     scroll_top: usize,
+    /// The selection the Fleet skin's rows last scrolled to: they follow it
+    /// when it moves and stay where the wheel or the bar left them otherwise.
+    followed: Option<usize>,
+    /// The wheel's pixels not yet a whole row.
+    wheel: f32,
     /// The tui skin's list scroll: whole rows, the wheel included (rule 6).
     tui_scroll: crate::skin::RowScroll,
     /// The resolved documentation of the selected item, and for which.
@@ -392,6 +397,8 @@ impl EditorView {
             filtered: Vec::new(),
             selected: 0,
             scroll_top: 0,
+            followed: None,
+            wheel: 0.,
             tui_scroll: crate::skin::RowScroll::default(),
             docs: None,
             docs_for: None,
@@ -454,6 +461,8 @@ impl EditorView {
             filtered: Vec::new(),
             selected: 0,
             scroll_top: 0,
+            followed: None,
+            wheel: 0.,
             tui_scroll: crate::skin::RowScroll::default(),
             docs: None,
             docs_for: None,
@@ -986,6 +995,8 @@ impl EditorView {
         popup.filtered = filtered;
         popup.selected = 0;
         popup.scroll_top = 0;
+        popup.followed = None;
+        popup.wheel = 0.;
         popup.tui_scroll.reset();
         popup.docs = None;
         popup.docs_for = None;
@@ -1289,12 +1300,16 @@ impl EditorView {
         let font_size = self.tm.font_size;
         let popup = self.smart.completion.as_mut().expect("open");
         let max_rows = m.completion_max_rows as usize;
-        if popup.selected < popup.scroll_top {
-            popup.scroll_top = popup.selected;
-        } else if popup.selected >= popup.scroll_top + max_rows {
-            popup.scroll_top = popup.selected + 1 - max_rows;
-        }
-        let shown = popup.filtered.len().min(max_rows);
+        let total = popup.filtered.len();
+        popup.scroll_top = completion_top(
+            popup.scroll_top,
+            (popup.followed != Some(popup.selected)).then_some(popup.selected),
+            total,
+            max_rows,
+        );
+        popup.followed = Some(popup.selected);
+        let scroll_top = popup.scroll_top;
+        let shown = total.min(max_rows);
         let height = px(shown as f32 * m.completion_row + 2. * m.completion_pad);
         let width = px(m.completion_width).min(bounds.size.width);
         let gap = px(m.completion_gap_y);
@@ -1436,13 +1451,61 @@ impl EditorView {
                     .into_any_element()
             })
             .collect();
+        // More items than rows: the wheel scrolls them and the popup's bar
+        // shows where, both by whole rows.
+        let row = m.completion_row;
+        let wheel = cx.listener(move |this, e: &gpui::ScrollWheelEvent, _, cx| {
+            cx.stop_propagation();
+            let Some(p) = this.smart.completion.as_mut() else {
+                return;
+            };
+            p.wheel -= f32::from(e.delta.pixel_delta(px(row)).y);
+            let rows = (p.wheel / row).trunc();
+            p.wheel -= rows * row;
+            let top = p.scroll_top.saturating_add_signed(rows as isize);
+            p.scroll_top = completion_top(top, None, p.filtered.len(), max_rows);
+            cx.notify();
+        });
+        let editor = cx.entity();
+        let source = crate::scrollbar::Source::Values {
+            extent: shown as f32 * row,
+            content: total as f32 * row,
+            scroll: scroll_top as f32 * row,
+            set: std::rc::Rc::new(move |scroll, _, cx| {
+                editor.update(cx, |this, cx| {
+                    if let Some(p) = this.smart.completion.as_mut() {
+                        let top = (scroll / row).round().max(0.) as usize;
+                        p.scroll_top = completion_top(top, None, p.filtered.len(), max_rows);
+                        cx.notify();
+                    }
+                })
+            }),
+        };
+        let bar = crate::scrollbar::bar(
+            "completion-scrollbar",
+            source,
+            gpui::Axis::Vertical,
+            m.popup_scrollbar_thumb,
+            false,
+            theme,
+            m,
+            window,
+            cx,
+        )
+        .absolute()
+        .top(px(m.completion_pad))
+        .bottom(px(m.completion_pad))
+        .right_0()
+        .w(px(crate::scrollbar::zone(m.popup_scrollbar_thumb, m)));
         let mut out = vec![Self::frame(theme, m, point(x, y))
             .w(width)
             .h(height)
             .p(px(m.completion_pad))
             .flex()
             .flex_col()
+            .on_scroll_wheel(wheel)
             .children(rows)
+            .child(bar)
             .into_any_element()];
         if let (Some(docs_x), Some(docs)) = (docs_x, popup.docs.clone()) {
             // "No documentation" is Fleet's wording for an item without any.
@@ -1653,6 +1716,25 @@ impl EditorView {
             .children(Self::markup_lines(&lines, theme, m))
             .into_any_element()]
     }
+}
+
+/// The completion list's first shown row: `top` kept inside the list, and
+/// moved just far enough to show `follow`, the selection when it has moved.
+pub(crate) fn completion_top(
+    top: usize,
+    follow: Option<usize>,
+    total: usize,
+    max_rows: usize,
+) -> usize {
+    let mut top = top.min(total.saturating_sub(max_rows));
+    if let Some(selected) = follow {
+        if selected < top {
+            top = selected;
+        } else if selected >= top + max_rows {
+            top = selected + 1 - max_rows;
+        }
+    }
+    top
 }
 
 // ---- the tui skin ------------------------------------------------------------------
@@ -2373,5 +2455,24 @@ mod nav_chain_tests {
     fn two_symbols_on_a_row_show_the_first() {
         assert_eq!(chain("struct A; struct B;\n", "B"), "A");
         assert_eq!(chain("struct A;\rstruct B;\rstruct C;", "C"), "C");
+    }
+}
+
+#[cfg(test)]
+mod completion_scroll_tests {
+    use super::completion_top;
+
+    #[test]
+    fn the_rows_follow_a_moved_selection_and_stay_where_they_were_scrolled() {
+        // Twenty items in eight rows: the selection moving past the last row pulls the rows.
+        assert_eq!(completion_top(0, Some(3), 20, 8), 0);
+        assert_eq!(completion_top(0, Some(8), 20, 8), 1);
+        assert_eq!(completion_top(6, Some(2), 20, 8), 2);
+        // Scrolled by the wheel or the bar, the selection out of view: they stay.
+        assert_eq!(completion_top(9, None, 20, 8), 9);
+        // Never past the last page, nor anywhere in a list that fits.
+        assert_eq!(completion_top(40, None, 20, 8), 12);
+        assert_eq!(completion_top(3, None, 5, 8), 0);
+        assert_eq!(completion_top(3, Some(4), 5, 8), 0);
     }
 }

@@ -187,17 +187,14 @@ impl EditorView {
         let on_wheel = cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
             let lh = this.line_height();
             let dy = event.delta.pixel_delta(lh).y;
-            let rows = (f32::from(dy) / f32::from(lh)).round() as isize;
-            let rows = if rows == 0 && dy != px(0.) {
-                if dy > px(0.) {
-                    1
-                } else {
-                    -1
-                }
-            } else {
-                rows
-            };
-            this.scroll_macro_expansion(-rows, false, cx);
+            // Whole rows: a touchpad's deltas, and the parts a gliding
+            // notch comes in (`wheel.rs`), gather until they make one.
+            let (rows, rest) = super::whole_steps(this.scroll_rest.y, dy, f32::from(lh));
+            this.scroll_rest.y = rest;
+            let rows = rows as isize;
+            if rows != 0 {
+                this.scroll_macro_expansion(-rows, false, cx);
+            }
             cx.stop_propagation();
         });
         let code_rows = |row_h: gpui::Pixels| {
