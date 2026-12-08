@@ -24,7 +24,7 @@ jobs:
     name: rustfmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # GitHub's image has rustup; a runner's bare container (Forgejo's) has not.
       - name: The toolchain rust-toolchain.toml asks for
@@ -55,7 +55,7 @@ jobs:
           - name: windows-x64
             os: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # gpui links libxcb and libxkbcommon, and font-kit freetype and fontconfig.
       - name: Install the build dependencies
@@ -84,7 +84,7 @@ jobs:
       - name: The toolchain rust-toolchain.toml asks for
         run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index

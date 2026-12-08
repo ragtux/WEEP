@@ -43,7 +43,7 @@ jobs:
             os: windows-latest
             package: pwsh -NoProfile -File tools/windows/package.ps1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # gpui links libxcb and libxkbcommon, and font-kit freetype and fontconfig.
       - name: Install the build dependencies
@@ -60,7 +60,7 @@ jobs:
       - name: The toolchain rust-toolchain.toml asks for
         run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: ${{ matrix.package }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
           path: |
@@ -88,7 +88,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
