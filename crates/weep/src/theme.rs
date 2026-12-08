@@ -522,8 +522,10 @@ pub mod metrics {
     /// 400-409 x 112.5-123, the ink 3 into its box as `run-gutter.svg`'s).
     pub const RUN_ICON_MENU_DX: f32 = 1.;
     pub const RUN_ICON_MENU_DY: f32 = 0.67;
-    /// The file status badge at the editor's top right: a 20 px box 6 under
-    /// the editor area's top and 22 in from the island's right edge
+    /// The file status badge at the editor's top right: a 20 px box in the
+    /// middle of the first line (`editor::file_status_top`, WEEP's own:
+    /// Fleet's is 6 under the editor area's top) and 22 in from the island's
+    /// right edge
     /// (ink 1232.67-1252 x 82-102 on a 1274 island), on a 6 px margin in
     /// the island's colour that cuts the current line's wash around it
     /// (1226.67-1258.67) and around the widget's header (1142-1258.67).
@@ -531,7 +533,6 @@ pub mod metrics {
     /// `run-fleet-clean`, M10 merged-tree pass): a platform difference, the
     /// Windows value kept elsewhere.
     pub const FILE_STATUS_SIZE: f32 = 20.;
-    pub const FILE_STATUS_TOP: f32 = 6.;
     pub const FILE_STATUS_RIGHT: f32 = if cfg!(target_os = "linux") { 21. } else { 22. };
     pub const FILE_STATUS_MARGIN: f32 = 6.;
     pub const FILE_STATUS_RADIUS: f32 = 4.;
@@ -1951,7 +1952,6 @@ scaled_metrics!(
     run_icon_menu_dx = RUN_ICON_MENU_DX,
     run_icon_menu_dy = RUN_ICON_MENU_DY,
     file_status_size = FILE_STATUS_SIZE,
-    file_status_top = FILE_STATUS_TOP,
     file_status_right = FILE_STATUS_RIGHT,
     file_status_margin = FILE_STATUS_MARGIN,
     file_status_radius = FILE_STATUS_RADIUS,

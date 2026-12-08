@@ -1624,11 +1624,13 @@ impl EditorView {
             .status_beside
             .get()
             .map_or(px(0.), |gap| self.last_bounds.size.width + gap);
+        // The box in the middle of the first line (`file_status_top`).
+        let box_top = file_status_top(m.file_status_size, self.tm.line_height);
         let cutout = |d: gpui::Div| {
             d.absolute()
                 .top(status_top)
                 .right(px(m.file_status_right - m.file_status_margin) - shift)
-                .pt(px(m.file_status_top))
+                .pt(px(box_top))
                 .px(px(m.file_status_margin))
                 .pb(px(m.file_status_margin))
                 .bg(theme.island_background)
@@ -1799,7 +1801,7 @@ impl EditorView {
                                 let b = this.last_bounds;
                                 let top = b.origin.y
                                     + status_top
-                                    + px(m.file_status_top + m.file_status_size + 3.5);
+                                    + px(box_top + m.file_status_size + 3.5);
                                 let right = b.origin.x + b.size.width + shift - px(4.);
                                 let left = right - px(m.menu_min_width);
                                 cx.emit(EditorEvent::ProblemsSortMenu {
@@ -1827,7 +1829,7 @@ impl EditorView {
                     )
                     .into_any_element();
             out.push(header);
-            let card_top = m.file_status_top + m.file_status_size + m.problems_card_gap;
+            let card_top = box_top + m.file_status_size + m.problems_card_gap;
             // M10: the sliders menu's order ("Sort by"), the problems keep
             // their indices.
             let order = problems::sorted_order(
@@ -5259,6 +5261,14 @@ fn page_rows(height: f32, line_height: f32) -> usize {
     ((height / line_height - 0.01).ceil() as usize).max(1)
 }
 
+/// The file status badge's box under the editor's top: in the middle of the
+/// first line, so the current line's wash shows as much of the box's margin
+/// above it as below (WEEP's own; Fleet's box is 6 under the top, off the
+/// line's middle). A line lower than the box has it at the top.
+fn file_status_top(size: f32, line_height: f32) -> f32 {
+    ((line_height - size) / 2.).max(0.)
+}
+
 fn line_wash(
     left: Pixels,
     right: Pixels,
@@ -8578,6 +8588,14 @@ fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_badge_sits_in_the_middle_of_the_first_line() {
+        assert_eq!(file_status_top(20., 22.), 1.);
+        assert_eq!(file_status_top(20., 30.), 5.);
+        // A line lower than the box: at the top.
+        assert_eq!(file_status_top(20., 16.), 0.);
+    }
 
     #[test]
     fn the_view_scrolls_sideways_only_as_far_as_the_caret_needs() {
