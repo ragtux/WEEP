@@ -129,6 +129,10 @@ pub mod metrics {
     /// Fleet has none) reaches past the 8 x 8 crossing on each side: a 16 x 16 zone, so a
     /// gap is still taken alone 4 px past it. An estimate ("Junctions").
     pub const JUNCTION_REACH: f32 = 4.;
+    /// The strip at the islands' bottom that pulls a closed bottom panel open
+    /// (estimate: Fleet opens a closed panel by a drag from the window's edge,
+    /// user report 2026-12-08; the strip's depth is unmeasured).
+    pub const PANEL_EDGE_GRIP: f32 = 4.;
     /// The window's right margin: 6 on Windows, where the islands and the
     /// scrollbar end at 1274 in a 1280 window (batches 1 and 3); 8 on macOS,
     /// where Fleet's end at 1272 like its left margin (fifteenth pass), and on
@@ -452,6 +456,10 @@ pub mod metrics {
     /// under the text area's top; Ctrl+End on `main.rs` leaves two empty rows under 37).
     pub const EDITOR_SCROLL_MARGIN_TOP_LINES: f32 = 1.;
     pub const EDITOR_SCROLL_MARGIN_BOTTOM_LINES: f32 = 2.;
+    /// Columns kept between the caret and the text area's left and right edges as
+    /// the view scrolls sideways to follow it, without soft wrap (estimate: Fleet
+    /// follows the caret, user report 2026-12-08; its margin is unmeasured).
+    pub const EDITOR_SCROLL_MARGIN_COLUMNS: f32 = 4.;
     pub const CARET_WIDTH: f32 = 2.;
     /// A selection is one shape over its rows, rounded where its outline
     /// turns, convex and concave alike (`editor/selection_shape.rs`). Fitted
@@ -1470,7 +1478,12 @@ pub mod metrics {
     /// row and 24 further per level, a match's text 14 in and 16 further per
     /// level; the count badge a 16 px pill 4 from the row's right end.
     pub const SEARCH_TOOL_TOP: f32 = 1.;
-    pub const SEARCH_TOOL_CHEVRON_X: f32 = 2.;
+    /// The replace chevron's box: 20 square, 6 from the island's edge and 6
+    /// before the field (Linux, 1.48, a user's shot at scale 1.5, 2026-12-08:
+    /// the hovered wash 22.5-51 x 161-191, the island's edge at 13, the
+    /// field's border at 60). It was a 16 px box 2 from the edge.
+    pub const SEARCH_TOOL_CHEVRON_X: f32 = 6.;
+    pub const SEARCH_TOOL_CHEVRON_BOX: f32 = 20.;
     pub const SEARCH_TOOL_FIELD_X: f32 = 32.;
     pub const SEARCH_QUERY_HEIGHT: f32 = 24.;
     pub const SEARCH_FILTER_HEIGHT: f32 = 28.;
@@ -1822,6 +1835,7 @@ scaled_metrics!(
     resize_line = RESIZE_LINE,
     junction_reach = JUNCTION_REACH,
     island_margin_right = ISLAND_MARGIN_RIGHT,
+    panel_edge_grip = PANEL_EDGE_GRIP,
     island_radius = ISLAND_RADIUS,
     left_panel_width = LEFT_PANEL_WIDTH,
     right_panel_width = RIGHT_PANEL_WIDTH,
@@ -2419,6 +2433,7 @@ scaled_metrics!(
     search_indent = SEARCH_INDENT,
     search_tool_top = SEARCH_TOOL_TOP,
     search_tool_chevron_x = SEARCH_TOOL_CHEVRON_X,
+    search_tool_chevron_box = SEARCH_TOOL_CHEVRON_BOX,
     search_tool_field_x = SEARCH_TOOL_FIELD_X,
     search_query_height = SEARCH_QUERY_HEIGHT,
     search_filter_height = SEARCH_FILTER_HEIGHT,

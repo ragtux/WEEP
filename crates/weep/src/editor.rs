@@ -39,7 +39,7 @@ use crate::skin::{self, Cell, Skin};
 use crate::theme::{
     metrics::{
         CARET_BLINK_MS, EDITOR_OVERSCROLL_LINES, EDITOR_SCROLL_MARGIN_BOTTOM_LINES,
-        EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
+        EDITOR_SCROLL_MARGIN_COLUMNS, EDITOR_SCROLL_MARGIN_TOP_LINES, INLAY_HINT_MAX_CHARS,
     },
     Metrics, Theme,
 };
@@ -276,6 +276,32 @@ fn statement_rows(text: &str, driver: &weep_db::Driver) -> Vec<(usize, usize)> {
         }
     }
     rows
+}
+
+/// The sideways scroll that shows a caret `caret` px into its line in a
+/// text area `view` wide: `prev` while the caret is `margin` inside both
+/// edges, else moved only as far as that needs to the right, and to the
+/// left as far as that needs or, where the caret shows from there, to the
+/// line's start. A view too narrow for the margins gives them up.
+fn scroll_x_to_show(prev: f32, caret: f32, view: f32, margin: f32) -> f32 {
+    if view <= 0. {
+        return prev;
+    }
+    let margin = margin.min(view / 4.);
+    let mut x = prev;
+    if caret + margin > x + view {
+        x = caret + margin - view;
+    }
+    if caret - margin < x {
+        // Back at the line's start whenever the caret shows from there
+        // (Home on an indented line shows its indent too).
+        x = if caret + margin <= view {
+            0.
+        } else {
+            caret - margin
+        };
+    }
+    x.max(0.)
 }
 
 fn snap_to(v: f32, pitch: f32) -> f32 {
@@ -1115,6 +1141,9 @@ pub struct EditorView {
     /// `goto` asked to centre before the view had a size: centred on the
     /// first layout.
     center_pending: bool,
+    /// The caret moved: the next frame scrolls sideways to show it (the
+    /// caret's x is known only from a shaped line, so in prepaint).
+    reveal_x: bool,
     /// M6: the rows of `.fleet/run.json`'s configurations (row, index) for
     /// the gutter's run icons, per buffer version.
     run_rows: Option<(u64, Vec<(usize, usize)>)>,
@@ -1276,6 +1305,7 @@ impl EditorView {
             line_wash: None,
             bare: false,
             center_pending: false,
+            reveal_x: false,
             goals: inlay::Goals::default(),
             expand_history: Vec::new(),
             expand_last: None,
@@ -2362,6 +2392,7 @@ impl EditorView {
     /// Scrolls just enough for the caret's display row to be on screen.
     fn scroll_to_cursor(&mut self, cx: &App) {
         self.sync_map(cx);
+        self.reveal_x = true;
         let lh = self.line_height();
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
@@ -2411,10 +2442,35 @@ impl EditorView {
         }
     }
 
+    /// Sideways, without soft wrap: scrolls just enough for the caret to be
+    /// in the text area with `EDITOR_SCROLL_MARGIN_COLUMNS` beside it, so
+    /// what is typed at a long line's end stays in view.
+    fn reveal_caret_x(&mut self, window: &mut Window, cx: &App) {
+        let at = self.cursor_position(cx);
+        let doc = self.document.read(cx);
+        let theme = cx.global::<Theme>();
+        let (line, column) = self.map.display_line_at(&doc.buffer, at);
+        let shaped =
+            shape_display_line(&line, &[], theme, self.tm.font_size, &self.options, window);
+        let x = shaped.x_for_index(line.display_byte_for_char(column));
+        let view = self.last_bounds.size.width
+            - self.text_offset()
+            - px(self.tm.gutter_width)
+            - px(self.tm.wrap_reserve);
+        let margin = self.space_width() * EDITOR_SCROLL_MARGIN_COLUMNS;
+        self.scroll_x = px(scroll_x_to_show(
+            f32::from(self.scroll_x),
+            f32::from(x),
+            f32::from(view),
+            f32::from(margin),
+        ));
+    }
+
     /// Scrolls the caret's row to the middle of the view (a jump: goto, find).
     /// Scrolls the caret's row to the middle of the view, visible or not.
     fn center_cursor_always(&mut self, cx: &App) {
         self.sync_map(cx);
+        self.reveal_x = true;
         let height = self.last_bounds.size.height;
         if height <= px(0.) {
             self.center_pending = true;
@@ -2429,6 +2485,7 @@ impl EditorView {
 
     fn center_cursor(&mut self, cx: &App) {
         self.sync_map(cx);
+        self.reveal_x = true;
         let lh = self.line_height();
         let point = self.cursor_position(cx);
         let row = self.map.display_row(point.row, point.column);
@@ -5931,8 +5988,11 @@ impl Element for EditorElement {
             if editor.scroll_y > max {
                 editor.scroll_y = max;
             }
+            let reveal_x = std::mem::take(&mut editor.reveal_x);
             if options.soft_wrap {
                 editor.scroll_x = px(0.);
+            } else if reveal_x && bounds.size.width > px(0.) {
+                editor.reveal_caret_x(window, cx);
             }
             if let Some(cell) = tm.cell {
                 // The tui grid scrolls by whole rows and columns, whatever
@@ -7143,7 +7203,9 @@ impl Element for EditorElement {
                 // M8: a breakpoint takes the number's place the same way
                 // (batch 13). Fleet draws no execution arrow.
                 // M9: not over a gutter mark, which takes the click there.
-                let hinted = options.show_breakpoints
+                // Once a line: a wrapped line's later rows show no hint.
+                let hinted = !laid.continuation
+                    && options.show_breakpoints
                     && prepaint.gutter_hovered
                     && prepaint.hovered_row == Some(laid.row)
                     && laid.mark.is_none();
@@ -8369,6 +8431,23 @@ fn next_segment_owns(prepaint: &Prepaint, laid: &LaidOutRow, column: usize) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_scrolls_sideways_only_as_far_as_the_caret_needs() {
+        // In view with its margins: nothing moves.
+        assert_eq!(scroll_x_to_show(0., 100., 400., 30.), 0.);
+        assert_eq!(scroll_x_to_show(50., 200., 400., 30.), 50.);
+        // Typed past the right edge: the caret keeps the margin there.
+        assert_eq!(scroll_x_to_show(0., 390., 400., 30.), 20.);
+        assert_eq!(scroll_x_to_show(0., 1000., 400., 30.), 630.);
+        // Back to the left: the margin on that side, the line's start at most.
+        assert_eq!(scroll_x_to_show(630., 500., 400., 30.), 470.);
+        assert_eq!(scroll_x_to_show(630., 10., 400., 30.), 0.);
+        assert_eq!(scroll_x_to_show(630., 200., 400., 30.), 0.);
+        // A view narrower than its margins still shows the caret.
+        assert_eq!(scroll_x_to_show(0., 100., 40., 30.), 70.);
+        assert_eq!(scroll_x_to_show(0., 100., 0., 30.), 0.);
+    }
 
     #[test]
     fn a_sql_statement_has_a_run_icon_on_its_first_line() {

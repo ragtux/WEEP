@@ -413,7 +413,6 @@ impl GotoPanel {
         let item = code.item;
         let digits = number_cols(&self.rows) as f32;
         let entity = cx.entity();
-        let hover = entity.clone();
         div()
             .id(ElementId::NamedInteger("goto-code".into(), ix as u64))
             .h(px(m.goto_code_row_pitch))
@@ -427,7 +426,6 @@ impl GotoPanel {
             .overflow_hidden()
             .cursor_pointer()
             .font_family(theme.mono_font.clone())
-            .on_mouse_move(move |_, _, cx| hover.update(cx, |this, cx| this.hover(item, cx)))
             .on_click(move |event, _, cx| {
                 let shift = event.modifiers().shift;
                 entity.update(cx, |this, cx| {
@@ -477,7 +475,6 @@ impl GotoPanel {
         let lead = 1 + digits + 1;
         let room = cols.saturating_sub(lead + 1);
         let entity = cx.entity();
-        let hover = entity.clone();
         div()
             .id(ElementId::NamedInteger("goto-code".into(), ix as u64))
             .flex_shrink_0()
@@ -487,13 +484,6 @@ impl GotoPanel {
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .on_mouse_move(move |_, _, cx| {
-                hover.update(cx, |this, cx| {
-                    if this.selected != item {
-                        this.select(item, cx);
-                    }
-                })
-            })
             .on_click(move |event, _, cx| {
                 let shift = event.modifiers().shift;
                 entity.update(cx, |this, cx| {

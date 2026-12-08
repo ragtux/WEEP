@@ -243,16 +243,6 @@ impl GotoMode {
                 | GotoMode::RecentLocations
         )
     }
-
-    /// Whether a row the pointer moves over takes the selection. As Fleet
-    /// 1.48 (the 2026-12-07 pass, `goto-hover*`): in Actions it does; in
-    /// the Files list and in Text Search, the preview shown or hidden, the
-    /// row is only washed, and the selection and the preview stay until a
-    /// key or a click. So the lists with a preview keep theirs (the other
-    /// lists without one are taken as Actions: an estimate).
-    fn hover_selects(self) -> bool {
-        !self.has_preview()
-    }
 }
 
 /// Whether a click on a row goes to it. As the owner saw in Fleet
@@ -449,8 +439,7 @@ impl GotoTarget {
 
 /// What keeps the preview's scroll (WEEP's rule, an estimate): the preview
 /// moves only when the selected row shows another place. (Rows the pointer
-/// crosses never take the selection of a list with a preview:
-/// [`GotoMode::hover_selects`].)
+/// crosses never take the selection: they are only washed.)
 #[derive(Debug, Default)]
 struct PreviewPlace {
     shown: Option<(PathBuf, PreviewLocation)>,
@@ -792,21 +781,6 @@ impl GotoPanel {
         } else if self.selected != ix {
             self.select(ix, cx);
         }
-    }
-
-    /// The pointer moved over row `ix`: it takes the selection in a list
-    /// without a preview ([`GotoMode::hover_selects`]); in the others the
-    /// row's wash is all, and nothing is done or drawn again here. The list
-    /// is not scrolled to the row: it is under the pointer, so in view.
-    fn hover(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.selected == ix || !self.mode.hover_selects() {
-            return;
-        }
-        if !matches!(self.rows.get(ix), Some(Row::Item(_))) {
-            return;
-        }
-        self.selected = ix;
-        cx.notify();
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1561,16 +1535,13 @@ impl GotoPanel {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_color(text_color)
+                            // The selection stays where a key or a click
+                            // put it in every list: a row under the pointer
+                            // is only washed. Fleet's Actions gave it the
+                            // selection (`goto-hover`, 2026-12-07); the owner
+                            // has it stay there and in Tools (2026-12-08).
                             .when(selected, |d| d.bg(theme.list_bg_focused))
                             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .on_mouse_move({
-                                let entity = entity.clone();
-                                move |_, _, cx| {
-                                    entity.update(cx, |this, cx| {
-                                        this.hover(ix, cx);
-                                    })
-                                }
-                            })
                             .on_click(move |event, _, cx| {
                                 let shift = event.modifiers().shift;
                                 let clicks = event.click_count();
@@ -2729,7 +2700,6 @@ impl GotoPanel {
                     row.right_tail = item.right_tail.clone();
                     row.dim = item.disabled;
                     row.indent = if outline { item.depth * 2 } else { 0 };
-                    let hover = entity.clone();
                     let click = entity.clone();
                     tui_row(
                         ElementId::NamedInteger("goto-row".into(), ix as u64),
@@ -2739,7 +2709,6 @@ impl GotoPanel {
                         cell,
                         &theme,
                     )
-                    .on_mouse_move(move |_, _, cx| hover.update(cx, |this, cx| this.hover(ix, cx)))
                     .on_click(move |event, _, cx| {
                         let shift = event.modifiers().shift;
                         let clicks = event.click_count();
@@ -3050,24 +3019,6 @@ mod tests {
         // A preview gone and back is placed afresh.
         place.clear();
         assert!(place.place(&b, &PreviewLocation::Symbol(3..5)));
-    }
-
-    #[test]
-    fn rows_the_pointer_crosses_take_the_selection_only_where_no_preview_follows_it() {
-        // Fleet (`goto-hover*`, 2026-12-07): Files and Text Search keep
-        // their selection under the pointer, Actions gives it.
-        for mode in [
-            GotoMode::Everything,
-            GotoMode::Files,
-            GotoMode::Symbols,
-            GotoMode::TextSearch,
-            GotoMode::RecentLocations,
-        ] {
-            assert!(!mode.hover_selects(), "{mode:?}");
-        }
-        for mode in [GotoMode::Actions, GotoMode::Tools, GotoMode::SymbolsInFile] {
-            assert!(mode.hover_selects(), "{mode:?}");
-        }
     }
 
     #[test]

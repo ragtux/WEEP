@@ -1138,6 +1138,9 @@ pub struct Workspace {
     /// The panels' drawers take their place without a slide in the next
     /// frame: the window's first, and the one after a drag ended.
     drawers_hold: bool,
+    /// A panel's gap or its edge of the window is being dragged: the one
+    /// drag the drawers slide under (`follow_drawers`).
+    splitter_dragged: bool,
     /// The tui skin's content area (under the toolbar) as last laid out:
     /// the window grid's origin and extent.
     tui_area: Rc<Cell<Bounds<Pixels>>>,
@@ -1389,6 +1392,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
             drawers_hold: true,
+            splitter_dragged: false,
             tui_area: Rc::new(Cell::new(Bounds::default())),
         };
         this.window_opened(window, cx);
@@ -2962,6 +2966,7 @@ impl Workspace {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.tui_splitter_moved(side, pointer, cx);
         }
+        self.splitter_dragged = true;
         let viewport = window.viewport_size();
         let half = m.island_margin / 2.;
         let (size, min) = match side {
@@ -4614,10 +4619,13 @@ impl Workspace {
     /// Each panel's drawer follows its `open` (whatever set it), once a
     /// frame. No slide in the tui skin (its panels are whole cells), with
     /// `animationEnabled` off, in a window's first frame, nor while
-    /// anything is dragged (a tab holding the layout, a gap resized) or in
-    /// the frame after. While a drawer slides the window is drawn again.
+    /// anything but a panel's gap is dragged (a tab holding the layout, a
+    /// split resized) or in the frame after. While a drawer slides the window is drawn again.
     fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dragging = self.drag.is_some() || cx.has_active_drag();
+        // A panel's own gap dragged past its minimum, or its edge of the
+        // window dragged in, slides shut or open like any other close.
+        self.splitter_dragged &= cx.has_active_drag();
+        let dragging = self.drag.is_some() || (cx.has_active_drag() && !self.splitter_dragged);
         let animate = !dragging
             && !self.drawers_hold
             && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui
@@ -5005,6 +5013,39 @@ impl Workspace {
                 )
                 .lit(self.gap_lit(&crate::tiling::Gap::Panel(side))),
             )
+            .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
+    }
+
+    /// A closed panel's edge of the window: dragged from there the panel
+    /// opens, as its gap dragged back does. The strip is the window's margin
+    /// on the left and right; under the islands, where there is none, it is
+    /// their last `PANEL_EDGE_GRIP` (estimate: Fleet's strip is unmeasured).
+    fn render_edge_grip(&self, side: Side, theme: &Theme, m: &Metrics) -> impl IntoElement {
+        div()
+            .id(ElementId::NamedInteger(
+                "panel-edge".into(),
+                side.index() as u64,
+            ))
+            .absolute()
+            // The bottom strip lies over the islands: a press on it is the
+            // strip's alone, or the editor under it would start a selection
+            // that the drag then stretches.
+            .occlude()
+            .map(|d| match side {
+                Side::Left => d.left_0().top_0().bottom_0().w(px(m.island_margin)),
+                Side::Right => d.right_0().top_0().bottom_0().w(px(m.island_margin_right)),
+                Side::Bottom => d.left_0().right_0().bottom_0().h(px(m.panel_edge_grip)),
+            })
+            .map(|d| match side {
+                Side::Bottom => d.cursor_row_resize(),
+                _ => d.cursor_col_resize(),
+            })
+            .child(crate::resize_line::resize_line(
+                ElementId::NamedInteger("panel-edge-line".into(), side.index() as u64),
+                side != Side::Bottom,
+                theme,
+                m,
+            ))
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
 
@@ -6266,7 +6307,19 @@ impl Workspace {
             .flex_col()
             .pl(px(m.island_margin))
             .pr(px(m.island_margin_right))
+            .relative()
             .child(middle)
+            // A closed panel is pulled open from its edge of the window.
+            .children(
+                [
+                    (Side::Left, left),
+                    (Side::Bottom, bottom),
+                    (Side::Right, right),
+                ]
+                .into_iter()
+                .filter(|(_, shown)| !shown)
+                .map(|(side, _)| self.render_edge_grip(side, &theme, &m)),
+            )
             .into_any_element()
     }
 }

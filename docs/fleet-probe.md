@@ -5884,7 +5884,7 @@ scans), Fleet 1.48 and WEEP on the probe fixture.
 | a click on a row beside the shown preview | a single click selects the row and shows its preview, a double click goes to it (the owner's own use of Fleet, 2026-12-08; not probed) | one click went. Now the same (`click_goes` in `goto.rs`, tested); with the preview hidden or in a list without one a single click still goes, which is an estimate |
 | the same, the preview hidden (Alt+2) | the same: washed, not selected (`search-hidden-hover`, `search-hidden-down`) | the same: the rule goes by the list, not by whether its preview shows |
 | the pointer over a row of the Files list | the same: washed, not selected, the preview stays on the first row (`files-hover`) | the same |
-| the pointer over a row of Actions | the row takes the selection; Down moves on from it (`actions-hover`, `actions-down`) | the same, as before. Tools, Symbols in File and the titled lists without a preview are taken as Actions (estimate: not probed) |
+| the pointer over a row of Actions | the row takes the selection; Down moves on from it (`actions-hover`, `actions-down`) | was the same. Since 2026-12-08, at the owner's word, WEEP departs from this shot: in Actions, Tools and every other list the selection stays where a key or a click put it and the row under the pointer is only washed (`listItem.background.hovered`). Worth a second look at Fleet with a real pointer |
 | the wheel over the preview | not probed | WEEP's rule that a wheel-scrolled preview kept crossed rows from taking the selection is gone with its reason (`PreviewPlace` keeps only the place shown) |
 
 What the lag was. Every row the pointer crossed made a preview document, and
@@ -6033,3 +6033,17 @@ cut at Goto's 100 rows: it ended near "Next Tab" before.
 
 Left: an action the workspace always listens for counts as usable even when it would do nothing
 now (Rerun and Stop with no run, Close Tab with no tab), where Fleet greys these.
+
+## The owner's notes of 2026-12-08: the Search tool's chevron, a long line, a panel's edge, the gutter's hint
+
+From the owner's own shots of Fleet 1.48 and WEEP on Linux (scale 1.5; WEEP zoomed 1.2) and
+their use of Fleet; nothing here was probed with `xprobe.py` in Fleet. WEEP after the change
+was seen on display 93 (scale 2).
+
+| Element | Fleet | WEEP |
+| --- | --- | --- |
+| the Search tool's replace chevron | hovered, a wash 22.5-51 x 161-191 device px with the island's edge at 13 and the field's border at 60: a 20 px box 6 from the island's edge, 6 before the field at 32; a "Toggle Replace" tooltip | a 16 px box 2 from the edge, no tooltip → `SEARCH_TOOL_CHEVRON_X` 6, `SEARCH_TOOL_CHEVRON_BOX` 20, the button's radius, the tooltip (measured from the shot) |
+| typing past the text area's right edge, soft wrap off | the view scrolls sideways so the caret stays in view (the owner's report) | the editor never scrolled sideways for the caret → after every edit and caret move the view scrolls just far enough to keep the caret `EDITOR_SCROLL_MARGIN_COLUMNS` (4, estimate) inside both edges, back to the line's start whenever the caret shows from there (`scroll_x_to_show` in `editor.rs`, tested). Fleet's margin and its way back are unmeasured |
+| a panel's gap dragged under the panel's minimum | the panel collapses, with the slide (the owner's report) | it collapsed in one frame → the drawer slides under this one drag as on any close (`follow_drawers`) |
+| a closed panel's edge of the window | a drag from there opens the panel (the owner's report) | nothing to grab → a strip with the resize cursor and line on the window's left and right margin, and on the last `PANEL_EDGE_GRIP` (4, estimate) of the islands' bottom, starts the same drag as the gap (`render_edge_grip`); the panel opens once the pointer is past its minimum. Fleet's strip is unmeasured; not built in the tui skin |
+| the gutter's breakpoint hint on a wrapped line | not looked at | the dim dot was drawn on every row of the hovered line → on its first row only, where the click takes |

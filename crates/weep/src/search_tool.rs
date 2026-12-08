@@ -22,6 +22,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::settings::AppSettings;
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{metrics, Metrics, Theme};
+use crate::tooltip::Tooltip;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Div,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
@@ -827,14 +828,15 @@ impl Render for SearchTool {
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()
                 })
-                .size(px(m.icon_size))
+                .size(px(m.search_tool_chevron_box))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3. * m.zoom))
+                .rounded(px(m.button_radius))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.ghost_hovered))
+                .tooltip(Tooltip::text("Toggle Replace"))
                 .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle_replace(cx)))
                 .child(icon(
                     if self.replace_mode {
