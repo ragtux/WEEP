@@ -1247,7 +1247,9 @@ fn translate(session: usize, response: Response) -> Response {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        if !self.over {
+        // A start that failed before its first session leaves nothing to
+        // kill but the server, which drops itself.
+        if !self.over && !self.nodes.is_empty() {
             self.root_mut().kill();
             self.end();
         }
