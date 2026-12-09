@@ -618,11 +618,64 @@ impl Buffer {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+
+    /// Makes every undo step above `depth` (an [`Buffer::undo_depth`] taken
+    /// earlier) one step: their changes in order, the selections before the
+    /// first and after the last. For a command made of several edits that
+    /// one undo takes back whole (a modal editor's change and the typing
+    /// after it). Nothing happens with one step or none above `depth`.
+    pub fn merge_undo_steps(&mut self, depth: usize) {
+        if self.undo.len() <= depth + 1 {
+            return;
+        }
+        let mut steps = self.undo.split_off(depth);
+        let mut merged = steps.remove(0);
+        for step in steps {
+            if merged.before.is_empty() {
+                merged.before = step.before;
+            }
+            merged.changes.extend(step.changes);
+            if !step.after.is_empty() {
+                merged.after = step.after;
+            }
+        }
+        self.undo.push(merged);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_steps_undo_as_one() {
+        let mut b = Buffer::new("abc");
+        let mut tx = Transaction::default();
+        b.replace_in(&mut tx, 0..0, "x");
+        b.push_transaction(tx);
+        let depth = b.undo_depth();
+        for (at, text) in [(1, "1"), (2, "2"), (3, "3")] {
+            let mut tx = Transaction {
+                before: vec![(at, at)],
+                after: vec![(at + 1, at + 1)],
+                ..Default::default()
+            };
+            b.replace_in(&mut tx, at..at, text);
+            b.push_transaction(tx);
+        }
+        assert_eq!(b.text(), "x123abc");
+        b.merge_undo_steps(depth);
+        assert_eq!(b.undo_depth(), depth + 1);
+        assert_eq!(b.undo(), Some(vec![(1, 1)]));
+        assert_eq!(b.text(), "xabc");
+        assert_eq!(b.redo(), Some(vec![(4, 4)]));
+        assert_eq!(b.text(), "x123abc");
+        // One step above the depth, or none, stays as it is.
+        let depth = b.undo_depth();
+        b.merge_undo_steps(depth);
+        b.merge_undo_steps(depth - 1);
+        assert_eq!(b.undo_depth(), depth);
+    }
 
     #[test]
     fn set_text_replaces_only_what_differs() {

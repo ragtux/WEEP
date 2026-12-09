@@ -22,6 +22,7 @@ members = [
     "crates/weep-db",
     "crates/weep-format",
     "crates/weep-npm",
+    "crates/weep-vim",
     "crates/ztracing",
 ]
 
@@ -53,6 +54,7 @@ weep-markdown = { path = "crates/weep-markdown" }
 weep-db = { path = "crates/weep-db" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
+weep-vim = { path = "crates/weep-vim" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

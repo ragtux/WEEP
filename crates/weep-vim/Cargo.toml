@@ -1,0 +1,12 @@
+[package]
+name = "weep-vim"
+description = "WEEP's vim mode without gpui: the modal editing engine over weep-text (modes, motions, operators, text objects, registers, macros, marks, the command line and its ex commands)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+weep-text.workspace = true
+regex.workspace = true
