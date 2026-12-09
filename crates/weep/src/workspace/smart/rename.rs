@@ -211,6 +211,36 @@ fn confirmed(name: &str, typed: &str, ended: Option<Why>) -> Result<String, Why>
     Ok(new.to_string())
 }
 
+/// The answer to `prepareRename` WEEP gives itself for a server that does
+/// not answer it: the client's default behaviour ([`name_at`]).
+static DEFAULT_BEHAVIOUR: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| serde_json::json!({ "defaultBehavior": true }));
+
+/// The name at `caret` where the server leaves it to the client: the word
+/// round it, hyphens included, since the servers that leave it are those of
+/// languages whose names hold them (`--accent`, `my-element`), and a name
+/// cut at a hyphen would be renamed whole by the server's edit.
+fn name_at(buffer: &weep_text::Buffer, caret: usize) -> Option<Range<usize>> {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let len = buffer.len_chars();
+    let at = if caret < len && buffer.char_at(caret).is_some_and(part) {
+        caret
+    } else if caret > 0 && buffer.char_at(caret - 1).is_some_and(part) {
+        caret - 1
+    } else {
+        return None;
+    };
+    let mut start = at;
+    while start > 0 && buffer.char_at(start - 1).is_some_and(part) {
+        start -= 1;
+    }
+    let mut end = at + 1;
+    while end < len && buffer.char_at(end).is_some_and(part) {
+        end += 1;
+    }
+    Some(start..end)
+}
+
 /// The name an answer to `prepareRename` at `caret` is about, which is on
 /// one line: its chars in the text it was asked for, and the name to edit.
 fn prepared(
@@ -229,7 +259,7 @@ fn prepared(
             (received(buffer, range, enc), placeholder)
         }
         lsp::PrepareRenameResponse::DefaultBehavior { default_behavior } => {
-            let word = weep_text::analysis::identifier_at(buffer, caret);
+            let word = name_at(buffer, caret);
             let chars = word.filter(|_| default_behavior)?;
             (chars.clone(), buffer.slice(chars))
         }
@@ -350,23 +380,38 @@ impl Workspace {
         self.smart.rename.asked += 1;
         let number = self.smart.rename.asked;
         self.hold_keys(number, &target.editor, cx);
+        let prepares = self
+            .smart
+            .servers
+            .get(located.server)
+            .is_some_and(|s| !s.exited && s.client.provides(method::<PrepareRenameRequest>()));
+        let reply = move |this: &mut Workspace,
+                          answer: Result<Value, ResponseError>,
+                          cx: &mut Context<Workspace>| {
+            // Once this update is over, with the window, for the focus.
+            let (window, workspace) = (this.window, cx.entity());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        this.rename_prepared(number, target, answer, window, cx)
+                    })
+                });
+            });
+        };
+        // A server that renames without `prepareRename` (the HTML and CSS
+        // servers): the name is the word at the caret, as LSP's default
+        // behaviour has it, and the server is asked for the edit alone.
+        if !prepares {
+            reply(self, Ok(DEFAULT_BEHAVIOUR.clone()), cx);
+            return;
+        }
         self.request::<PrepareRenameRequest>(
             located.server,
             lsp::TextDocumentPositionParams {
                 text_document: lsp::TextDocumentIdentifier { uri: located.uri },
                 position: located.position,
             },
-            move |this, answer, cx| {
-                // Once this update is over, with the window, for the focus.
-                let (window, workspace) = (this.window, cx.entity());
-                cx.defer(move |cx| {
-                    let _ = window.update(cx, |_, window, cx| {
-                        workspace.update(cx, |this, cx| {
-                            this.rename_prepared(number, target, answer, window, cx)
-                        })
-                    });
-                });
-            },
+            reply,
         );
     }
 
@@ -737,6 +782,17 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_the_server_leaves_to_weep_takes_its_hyphens() {
+        let buffer = weep_text::Buffer::new("  --accent: red;\n<my-el>");
+        assert_eq!(name_at(&buffer, 4), Some(2..10));
+        assert_eq!(name_at(&buffer, 10), Some(2..10));
+        assert_eq!(name_at(&buffer, 0), None);
+        assert_eq!(name_at(&buffer, 20), Some(18..23));
+        let answer = prepared(Ok(DEFAULT_BEHAVIOUR.clone()), &buffer, 4, Encoding::Utf16);
+        assert_eq!(answer, Some((2..10, "--accent".to_string())));
+    }
     use serde_json::json;
     use weep_text::Buffer;
 
