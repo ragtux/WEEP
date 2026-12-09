@@ -6111,7 +6111,7 @@ A1: what the format lane first took from them was withdrawn).
 | A tool's error in a notification | `MESSAGE_LINES` 6 | `weep-format/src/run.rs` |
 | The "On reformat" modes' JSON values | `"Auto"`, `"Disabled"`, `"Enabled"` | `weep-lang/src/formatters.rs`; no source WEEP may read names them |
 | The third mode's label | "On every file it takes" | WEEP's words; Fleet's dropdown was not opened |
-| Prettier's default mode | `Auto`, where Fleet's page shows "Never" | A departure, beside `showEmptyStateOnLastClosedWindow`'s (the owner's decision 5, WebStorm's default) |
+| Prettier's default mode | `Auto`, where Fleet's page shows "Never" | A departure, beside `showEmptyStateOnLastClosedWindow`'s (the owner's decision 5, WebStorm's default; confirmed by the owner 2026-12-09) |
 | The reformat's notifications ("… not found", "… could not format …", "… did not answer in time", "Node.js not found") | WEEP's words | `workspace/smart/format.rs` |
 | Which HTML and CSS node paints as which of Fleet's keys | `docs/web/markup.md`, "The four grammars" | The keys and their colours are Fleet's; the assignment was set against Fleet by eye ("Seen in Fleet") |
 | The Symbols rows of a page and a style sheet | a tag row `tag#id.class` nested as written; a rule by its selectors (the class badge), an at-rule by its head (the module badge; `@keyframes`, `@mixin`, `@function` the function badge), custom properties and dialect variables (the variable badge) | Fleet's rows unseen |

@@ -89,7 +89,7 @@ mode is not `Disabled`, its glob (relative to the workspace's root) takes the fi
    under autosave was not checked. Explicit saves (`save`, `save-all`) run the steps.
 3. **Prettier's default mode is `Auto`, where Fleet's is "Never"** (Fleet's page, seen). The owner's decision 5 ("Prettier where the project has it") and
    WebStorm's default ("Automatic Prettier configuration", seen) over Fleet's. A departure to
-   list beside `showEmptyStateOnLastClosedWindow`'s. **For the owner:** with it, Reformat
+   list beside `showEmptyStateOnLastClosedWindow`'s, confirmed by the owner on 2026-12-09. With it, Reformat
    Code on a file of a project that lists and installs Prettier gives Prettier's output, as
    WebStorm's did; nothing runs on save until `editor.formatOnSave` is on.
 4. **ESLint's and Stylelint's default is Fleet's `Auto`.** Following Fleet, Reformat Code on a

@@ -93,7 +93,7 @@ Taken in the lanes and the wiring (each lane's document gives the why at length)
    runs is decided by Fleet's keys, the glob and the project, never a language's name. Autosave
    runs none of it.
 9. **Prettier's default mode is `Auto`** where Fleet's page shows "Never" (decision 5 and
-   WebStorm's default over Fleet's): a departure, for the owner to confirm. ESLint's and
+   WebStorm's default over Fleet's): a departure, confirmed by the owner on 2026-12-09. ESLint's and
    Stylelint's are Fleet's `Auto`, so Reformat Code also applies ESLint's fixes where the
    project has ESLint (WebStorm's does not); also for the owner.
 10. **A tool's answer becomes the smallest edits** of the open text (`weep_git`'s Myers over
