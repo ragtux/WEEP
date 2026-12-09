@@ -70,7 +70,13 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - The window is one grid. Islands (panels, editor splits) are `framed`, separated by one empty
   cell, so their frames sit a cell apart and their rows line up across the window. The gap
   column between two islands is the splitter: hovering it draws a `┃` (two strokes) in
-  `border_focused`, and dragging moves it by whole columns. The cell where an upright gap
+  `border_focused`, and dragging moves it by whole columns. A panel's gap dragged inward stops
+  the panel at its minimum (200 px at the cell's pitch, rounded up to whole columns or rows) and
+  holds it there while the pointer goes on through the hold zone, the `┃` kept lit in the gap;
+  the panel collapses when the gap's cell asks for fewer cells than `PANEL_COLLAPSE_SIZE`'s
+  (100 px, rounded up), and dragged back out reopens at its minimum on that same cell
+  (`docs/fleet-probe.md`, "A panel's gap dragged past its minimum"). No slide: the panel goes
+  in one frame. The cell where an upright gap
   meets a level one is a junction (WEEP's own, `docs/fleet-probe.md`, "Junctions"): hovering it
   draws both gaps' strokes, and dragging moves both, each by whole cells along its own axis.
 - A panel or split that is focused has its frame in `border_focused`, the rest in `border`.

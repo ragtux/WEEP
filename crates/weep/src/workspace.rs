@@ -1228,8 +1228,9 @@ pub struct Workspace {
     /// frame: the window's first, and the one after a drag ended.
     drawers_hold: bool,
     /// A panel's gap or its edge of the window is being dragged: the one
-    /// drag the drawers slide under (`follow_drawers`).
-    splitter_dragged: bool,
+    /// drag the drawers slide under (`follow_drawers`), and the side whose
+    /// lines stay lit through it, the gap's and the edge's alike.
+    splitter_dragged: Option<Side>,
     /// The tui skin's content area (under the toolbar) as last laid out:
     /// the window grid's origin and extent.
     tui_area: Rc<Cell<Bounds<Pixels>>>,
@@ -1488,7 +1489,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
             drawers_hold: true,
-            splitter_dragged: false,
+            splitter_dragged: None,
             tui_area: Rc::new(Cell::new(Bounds::default())),
         };
         this.window_opened(window, cx);
@@ -3089,7 +3090,8 @@ impl Workspace {
     // ---- splitters --------------------------------------------------------------
 
     /// The pointer dragging the gap beside a panel: the island's edge follows
-    /// it, and a panel pulled under its minimum collapses (batch 2).
+    /// it down to the panel's minimum, stays there while the pointer goes on,
+    /// and collapses past the hold zone (batch 2; the hold, 2026-12-09).
     fn splitter_moved(
         &mut self,
         side: Side,
@@ -3098,10 +3100,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let m = *cx.global::<Metrics>();
+        self.splitter_dragged = Some(side);
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.tui_splitter_moved(side, pointer, cx);
         }
-        self.splitter_dragged = true;
         let viewport = window.viewport_size();
         let half = m.island_margin / 2.;
         let (size, min) = match side {
@@ -3118,17 +3120,29 @@ impl Workspace {
                 m.panel_min_height,
             ),
         };
-        let panel = self.panel_mut(side);
-        if size < min {
-            if panel.open {
-                panel.open = false;
-                panel.size = min / m.zoom;
-            }
-        } else {
-            panel.open = true;
-            panel.size = size / m.zoom;
-        }
+        self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
         cx.notify();
+    }
+
+    /// A panel's gap dragged so the panel would be `size` (zoomed pixels):
+    /// it follows down to `min`, holds there through the hold zone and
+    /// collapses once the pointer asks for less than `collapse`, with the
+    /// drawer's slide (`tiling::panel_drag`). A collapse keeps `min` as the
+    /// size it reopens at.
+    fn panel_dragged_to(&mut self, side: Side, size: f32, min: f32, collapse: f32, zoom: f32) {
+        let panel = self.panel_mut(side);
+        match crate::tiling::panel_drag(size, min, collapse) {
+            Some(size) => {
+                panel.open = true;
+                panel.size = size / zoom;
+            }
+            None => {
+                if panel.open {
+                    panel.open = false;
+                    panel.size = min / zoom;
+                }
+            }
+        }
     }
 
     /// The tui skin's grid: the content area's origin, columns and rows.
@@ -3183,17 +3197,12 @@ impl Workspace {
                 m.panel_min_height,
             ),
         };
+        // The minimum and the collapse line in whole cells, so the panel
+        // holds at a whole number of columns (rows) and the hold zone is
+        // counted in cells.
+        let whole = |px: f32| (px / pitch).ceil() * pitch;
         let size = cells as f32 * pitch;
-        let panel = self.panel_mut(side);
-        if size < min {
-            if panel.open {
-                panel.open = false;
-                panel.size = min / m.zoom;
-            }
-        } else {
-            panel.open = true;
-            panel.size = size / m.zoom;
-        }
+        self.panel_dragged_to(side, size, whole(min), whole(m.panel_collapse_size), m.zoom);
         cx.notify();
     }
 
@@ -4762,8 +4771,11 @@ impl Workspace {
     fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A panel's own gap dragged past its minimum, or its edge of the
         // window dragged in, slides shut or open like any other close.
-        self.splitter_dragged &= cx.has_active_drag();
-        let dragging = self.drag.is_some() || (cx.has_active_drag() && !self.splitter_dragged);
+        if !cx.has_active_drag() {
+            self.splitter_dragged = None;
+        }
+        let dragging =
+            self.drag.is_some() || (cx.has_active_drag() && self.splitter_dragged.is_none());
         let animate = !dragging
             && !self.drawers_hold
             && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui
@@ -5149,7 +5161,8 @@ impl Workspace {
                     theme,
                     m,
                 )
-                .lit(self.gap_lit(&crate::tiling::Gap::Panel(side))),
+                .lit(self.gap_lit(&crate::tiling::Gap::Panel(side)))
+                .held(self.splitter_dragged == Some(side)),
             )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
@@ -5190,12 +5203,15 @@ impl Workspace {
                 Side::Bottom => d.cursor_row_resize(),
                 _ => d.cursor_col_resize(),
             })
-            .child(crate::resize_line::resize_line(
-                ElementId::NamedInteger("panel-edge-line".into(), side.index() as u64),
-                side != Side::Bottom,
-                theme,
-                m,
-            ))
+            .child(
+                crate::resize_line::resize_line(
+                    ElementId::NamedInteger("panel-edge-line".into(), side.index() as u64),
+                    side != Side::Bottom,
+                    theme,
+                    m,
+                )
+                .held(self.splitter_dragged == Some(side)),
+            )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
 
@@ -5477,7 +5493,8 @@ impl Workspace {
             ));
         }
         for (side, r) in g.splitters.iter().copied() {
-            let lit = self.gap_lit(&crate::tiling::Gap::Panel(side)).is_some();
+            let lit = self.gap_lit(&crate::tiling::Gap::Panel(side)).is_some()
+                || self.splitter_dragged == Some(side);
             children.push(self.render_tui_splitter(
                 ("tui-splitter", side.index() as u64),
                 side != Side::Bottom,
