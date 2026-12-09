@@ -121,23 +121,34 @@ impl Kind {
         }
     }
 
-    /// What parts a test's titles in the name the runner matches a
-    /// pattern against, as a regular expression. Vitest 2 joined them
-    /// with spaces, later ones with ` > `.
-    fn joint(self) -> &'static str {
+    /// How the runner names a test for its pattern where its version is
+    /// not known: Vitest 2 joined the titles with spaces after a leading
+    /// one, later ones with ` > `, so both are taken.
+    pub(crate) fn style(self) -> Style {
         match self {
-            Kind::Vitest => "(?: > | )",
-            _ => " ",
+            Kind::Vitest => Style {
+                joint: "(?: > | )",
+                start: "^ ?",
+            },
+            _ => Style {
+                joint: " ",
+                start: "^",
+            },
         }
     }
 
-    /// What a pattern starts with. Vitest 2 had a space before the first
-    /// title.
-    fn start(self) -> &'static str {
-        match self {
-            Kind::Vitest => "^ ?",
-            _ => "^",
+    /// [`Kind::style`] in the project at `dir`: Vitest 3 and later (its
+    /// `node_modules/vitest/package.json` read) join with ` > ` alone, so
+    /// a group's pattern cannot take a sibling whose title goes on
+    /// (`parse` and `parse errors`).
+    pub(crate) fn style_in(self, dir: &Path) -> Style {
+        if self == Kind::Vitest && vitest_major(dir).is_some_and(|major| major >= 3) {
+            return Style {
+                joint: " > ",
+                start: "^",
+            };
         }
+        self.style()
     }
 
     /// The reporter's file ([`REPORTERS`]).
@@ -340,6 +351,32 @@ pub fn escape(text: &str) -> String {
     out
 }
 
+/// How a runner joins a test's titles into the name its pattern is
+/// matched against, as regular expressions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Style {
+    /// Between two titles.
+    joint: &'static str,
+    /// Before the first.
+    start: &'static str,
+}
+
+/// The major version of the Vitest installed for the project at `dir`.
+fn vitest_major(dir: &Path) -> Option<u64> {
+    let manifest = dir
+        .ancestors()
+        .map(|d| d.join("node_modules/vitest/package.json"))
+        .find(|p| p.is_file())?;
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("version")?
+        .as_str()?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// What a pattern ends with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
@@ -353,21 +390,36 @@ enum End {
 
 /// The pattern for the titles `parts` (each already a regular
 /// expression), outermost first.
-fn pattern(kind: Kind, parts: &[String], end: End) -> String {
-    let joint = kind.joint();
+fn pattern(style: Style, parts: &[String], end: End) -> String {
+    let joint = style.joint;
     let body = parts.join(joint);
     let end = match end {
         End::Test => "$".to_string(),
         End::Group => joint.to_string(),
         End::Either => format!("(?:{joint}|$)"),
     };
-    format!("{}{body}{end}", kind.start())
+    format!("{}{body}{end}", style.start)
+}
+
+/// A group's pattern kept from the siblings whose titles go on from its
+/// own after a space (`parse` beside `parse errors`), where the runner
+/// joins titles with a space: `rests` are what follows in theirs, each
+/// already a regular expression. JavaScript's regular expressions read
+/// the look-ahead. A test of the group whose title starts as a sibling's
+/// rest (`parse` › `errors x`) is left out with them: the name alone
+/// cannot tell them apart.
+fn group_pattern(style: Style, parts: &[String], rests: &[String]) -> String {
+    let base = pattern(style, parts, End::Group);
+    if rests.is_empty() || !style.joint.contains(' ') || style.joint == " > " {
+        return base;
+    }
+    format!("{base}(?!(?:{})(?:{}|$))", rests.join("|"), style.joint)
 }
 
 /// The pattern that matches exactly the tests `names` (their names as
 /// the events carry them, [`SEPARATOR`] between the titles).
-fn pattern_of_tests(kind: Kind, names: &[&str]) -> String {
-    let joint = kind.joint();
+fn pattern_of_tests(style: Style, names: &[&str]) -> String {
+    let joint = style.joint;
     let each: Vec<String> = names
         .iter()
         .map(|name| {
@@ -378,8 +430,8 @@ fn pattern_of_tests(kind: Kind, names: &[&str]) -> String {
         })
         .collect();
     match each.as_slice() {
-        [one] => format!("{}{one}$", kind.start()),
-        many => format!("{}(?:{})$", kind.start(), many.join("|")),
+        [one] => format!("{}{one}$", style.start),
+        many => format!("{}(?:{})$", style.start, many.join("|")),
     }
 }
 
@@ -447,7 +499,10 @@ pub fn row_command(
     let names: Vec<String> = names(row).iter().map(|n| escape(n)).collect();
     let name_pattern = (!names.is_empty()).then(|| {
         let (flag, _) = kind.pattern_flags();
-        format!("{flag}={}", pattern(kind, &names, End::Either))
+        format!(
+            "{flag}={}",
+            pattern(kind.style_in(&project), &names, End::Either)
+        )
     });
     let file_arg = file.as_ref().map(|f| f.to_string_lossy().into_owned());
     let mut args = fields.node_options;
@@ -712,7 +767,8 @@ impl Plan for WebPlan {
             return Some(self.boxed());
         }
         let names: Vec<&str> = failed.iter().map(|t| t.name.as_str()).collect();
-        let source = self.narrowed(&pattern_of_tests(self.kind, &names))?;
+        let style = self.kind.style_in(&self.source.cwd);
+        let source = self.narrowed(&pattern_of_tests(style, &names))?;
         let plan = WebPlan::new(self.kind, &source, &self.setup, self.form)?;
         Some(Box::new(plan))
     }
@@ -814,6 +870,9 @@ fn from_source(
     dir: &Path,
     tests: &[SourceTest],
 ) -> Vec<Option<RunConfig>> {
+    let style = kind.style_in(dir);
+    let texts =
+        |t: &SourceTest| -> Vec<String> { t.titles.iter().map(|t| t.text.clone()).collect() };
     tests
         .iter()
         .map(|test| {
@@ -823,13 +882,31 @@ fn from_source(
                 .iter()
                 .map(|t| t.pattern.clone().unwrap_or_else(|| escape(&t.text)))
                 .collect();
-            let end = if test.group { End::Group } else { End::Test };
+            let pattern = if test.group {
+                // The siblings (the same outer titles) whose own title goes
+                // on from this one's after a space.
+                let depth = test.titles.len() - 1;
+                let outer = &texts(test)[..depth];
+                let lead = format!("{} ", own.text);
+                let mut rests: Vec<String> = tests
+                    .iter()
+                    .filter(|t| t.titles.len() > depth && texts(t)[..depth] == *outer)
+                    .filter_map(|t| t.titles[depth].text.strip_prefix(&lead))
+                    .filter(|rest| !rest.is_empty())
+                    .map(escape)
+                    .collect();
+                rests.sort();
+                rests.dedup();
+                group_pattern(style, &parts, &rests)
+            } else {
+                pattern(style, &parts, End::Test)
+            };
             Some(generated(
                 kind,
                 own.text.clone(),
                 file.path,
                 dir,
-                Some(pattern(kind, &parts, end)),
+                Some(pattern),
             ))
         })
         .collect()
@@ -850,7 +927,7 @@ fn debug_one(kind: Kind, origin: &Command, test: &TestId) -> Option<RunConfig> {
         leaf.to_string(),
         &file,
         &origin.cwd,
-        Some(pattern_of_tests(kind, &[&test.name])),
+        Some(pattern_of_tests(kind.style_in(&origin.cwd), &[&test.name])),
     ))
 }
 

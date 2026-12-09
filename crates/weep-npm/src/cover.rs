@@ -241,6 +241,15 @@ mod tests {
                 #[cfg(not(unix))]
                 return Err("WEEP_TEST_NODE_MODULES needs symbolic links".into());
             }
+            // Installing reaches the registry: only when asked, so that
+            // `cargo test --workspace` and CI download nothing.
+            None if std::env::var_os("WEEP_TEST_NPM_INSTALL").is_none_or(|v| v != "1") => {
+                return Err(
+                    "set WEEP_TEST_NODE_MODULES to a node_modules with the runners, or \
+                     WEEP_TEST_NPM_INSTALL=1 to npm install them into a scratch folder"
+                        .into(),
+                );
+            }
             None => {
                 let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
                 if !has(npm) {

@@ -93,6 +93,15 @@ fn make_fixture() -> Result<Fixture, String> {
             #[cfg(not(unix))]
             return Err("WEEP_TEST_NODE_MODULES needs symbolic links".into());
         }
+        // Installing reaches the registry: only when asked, so that
+        // `cargo test --workspace` and CI download nothing.
+        None if std::env::var_os("WEEP_TEST_NPM_INSTALL").is_none_or(|v| v != "1") => {
+            return Err(
+                "set WEEP_TEST_NODE_MODULES to a node_modules with the runners, or \
+                 WEEP_TEST_NPM_INSTALL=1 to npm install them into a scratch folder"
+                    .into(),
+            );
+        }
         None => {
             let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
             if !has(npm) {
@@ -775,22 +784,125 @@ fn a_rows_fields_are_fleets_and_a_missing_runner_is_an_error() {
     assert!(!(NODE_TEST.is_test)(&command));
 }
 
+/// A group's run icon runs its own tests and not a sibling's whose title
+/// goes on from its own (`parse` beside `parse errors`): Vitest 3 and later
+/// by their ` > ` alone, the runners that join with a space by a
+/// look-ahead.
+#[test]
+fn a_groups_pattern_takes_no_longer_siblings_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.test.ts");
+    let imports = vec!["vitest".to_string()];
+    let source = SourceFile {
+        path: &path,
+        root: dir.path(),
+        imports: &imports,
+    };
+    let title = crate::testing::SourceTitle::exact;
+    let tests = [
+        SourceTest {
+            group: true,
+            titles: vec![title("parse")],
+        },
+        SourceTest {
+            group: true,
+            titles: vec![title("parse errors")],
+        },
+        SourceTest {
+            group: false,
+            titles: vec![title("parse errors"), title("x")],
+        },
+    ];
+    let options = |kind: Kind| -> Vec<String> {
+        let made = (runner(kind.id()).unwrap().from_source)(&source, dir.path(), &tests);
+        made.into_iter()
+            .map(|c| {
+                let c = c.unwrap();
+                let flag = &words(&c, kind.options_key())[0];
+                flag.split_once('=').unwrap().1.to_string()
+            })
+            .collect()
+    };
+    // No Vitest installed: either joint, the sibling kept out.
+    let unknown = options(Kind::Vitest);
+    assert_eq!(unknown[0], "^ ?parse(?: > | )(?!(?:errors)(?:(?: > | )|$))");
+    assert_eq!(unknown[1], "^ ?parse errors(?: > | )");
+    let jest = options(Kind::Jest);
+    assert_eq!(jest[0], "^parse (?!(?:errors)(?: |$))");
+    // Vitest 3: ` > ` alone needs no look-ahead.
+    let vitest = dir.path().join("node_modules/vitest");
+    std::fs::create_dir_all(&vitest).unwrap();
+    std::fs::write(
+        vitest.join("package.json"),
+        r#"{"name":"vitest","version":"3.2.4"}"#,
+    )
+    .unwrap();
+    let three = options(Kind::Vitest);
+    assert_eq!(three[0], "^parse > ");
+    assert_eq!(three[2], "^parse errors > x$");
+    std::fs::write(
+        vitest.join("package.json"),
+        r#"{"name":"vitest","version":"2.1.9"}"#,
+    )
+    .unwrap();
+    assert_eq!(options(Kind::Vitest), unknown);
+    // The patterns as JavaScript reads them, where node is at hand (it
+    // runs nothing but the expressions).
+    if !has("node") {
+        eprintln!("skipped: no node on PATH to read the patterns");
+        return;
+    }
+    let check = |pattern: &str, name: &str| -> bool {
+        let out = std::process::Command::new("node")
+            .args([
+                "-e",
+                "process.stdout.write(String(new RegExp(process.argv[1]).test(process.argv[2])))",
+                pattern,
+                name,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout) == "true"
+    };
+    for (pattern, name, want) in [
+        (&unknown[0], " parse errors x", false),
+        (&unknown[0], " parse y", true),
+        (&unknown[0], "parse > y", true),
+        (&jest[0], "parse errors x", false),
+        (&jest[0], "parse y", true),
+        (&three[0], "parse errors > x", false),
+        (&three[0], "parse > y", true),
+    ] {
+        assert_eq!(check(pattern, name), want, "{pattern} on {name:?}");
+    }
+}
+
 #[test]
 fn patterns_are_anchored_and_escaped() {
     let parts = |names: &[&str]| -> Vec<String> { names.iter().map(|n| escape(n)).collect() };
     assert_eq!(
-        pattern(Kind::Vitest, &parts(&["util", "adds 1+1"]), End::Test),
+        pattern(
+            Kind::Vitest.style(),
+            &parts(&["util", "adds 1+1"]),
+            End::Test
+        ),
         "^ ?util(?: > | )adds 1\\+1$"
     );
     assert_eq!(
-        pattern(Kind::Vitest, &parts(&["util"]), End::Group),
+        pattern(Kind::Vitest.style(), &parts(&["util"]), End::Group),
         "^ ?util(?: > | )"
     );
-    assert_eq!(pattern(Kind::Jest, &parts(&["a", "b"]), End::Test), "^a b$");
-    assert_eq!(pattern(Kind::Mocha, &parts(&["a"]), End::Group), "^a ");
+    assert_eq!(
+        pattern(Kind::Jest.style(), &parts(&["a", "b"]), End::Test),
+        "^a b$"
+    );
+    assert_eq!(
+        pattern(Kind::Mocha.style(), &parts(&["a"]), End::Group),
+        "^a "
+    );
     let sep = SEPARATOR;
     assert_eq!(
-        pattern_of_tests(Kind::Node, &[&format!("a{sep}b"), "c (d)"]),
+        pattern_of_tests(Kind::Node.style(), &[&format!("a{sep}b"), "c (d)"]),
         "^(?:a b|c \\(d\\))$"
     );
     assert_eq!(split_words("a  'b c' \"d\" ''"), ["a", "b c", "d", ""]);

@@ -80,9 +80,16 @@ and a JavaScript run goes through it as a Rust one does.
 6. **Name patterns are anchored regular expressions**, as the probe saw: one test is
    `^math adds$`, a group `^math ` (its tests' names go on), a row's `testNames` either
    (`^math adds(?: |$)`: the field does not say whether its last title is a group's). The
-   titles are escaped. Vitest's is `^ ?math(?: > | )adds$`: Vitest 2 joined the titles with
-   spaces after a leading one (hence WebStorm's `^ ?`), Vitest 5.1.2 joins them with ` > `
-   (found by running it: the probe's pattern matches nothing there).
+   titles are escaped. Vitest's is `^ ?math(?: > | )adds$` where its version is not known:
+   Vitest 2 joined the titles with spaces after a leading one (hence WebStorm's `^ ?`), Vitest
+   5.1.2 joins them with ` > ` (found by running it: the probe's pattern matches nothing
+   there). Where the project's `node_modules/vitest/package.json` says 3 or later, ` > ` alone:
+   `^math > adds$` (review A9). A group's pattern for a runner that joins with a space is kept
+   from a sibling whose title goes on from its own (`parse` beside `parse errors`) by a
+   JavaScript look-ahead: `^parse (?!(?:errors)(?: |$))`; a test of the group whose title starts
+   as a sibling's rest (`parse` › `errors x`) is then left out too, the name alone cannot tell
+   them apart. Checked with node's regular expressions (`a_groups_pattern_takes_no_longer_
+   siblings_tests`), not with the runners themselves.
 7. **A run that watches is not followed.** `--watch` (and Jest's `--watchAll`, Vitest's
    `watch`, `dev`, `bench`, `--ui`) makes a row an ordinary run tab's: the Tests tool reads
    runs that end. A `vitest` row gets `--run` unless it asks to watch.
@@ -328,8 +335,8 @@ side). Seen in the running app: "What was seen".
 
 Next, in order:
 
-1. One run of the library tests with npm's own install (without `WEEP_TEST_NODE_MODULES`),
-   to prove the install-or-skip path.
+1. One run of the library tests with npm's own install (`WEEP_TEST_NPM_INSTALL=1`, without
+   `WEEP_TEST_NODE_MODULES`), to prove the install path; without either variable they skip.
 2. `cargo test --workspace --exclude weep`, `cargo test -p weep`, `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets` on what the lane touched.
 3. Keep "What was seen" and "Tested against" current; commit.
@@ -343,8 +350,10 @@ mkdir -p $S/fx && cd $S/fx && echo '{"private":true}' > package.json && \
   HOME=$S/home XDG_CACHE_HOME=$S/home/.cache XDG_CONFIG_HOME=$S/home/.config \
   XDG_DATA_HOME=$S/home/.local npm_config_cache=$S/npmcache \
   npm install --no-audit --no-fund --save-dev vitest jest mocha @vitest/coverage-v8 c8
-# library tests against them (without the variable the tests run `npm install` themselves
-# into a temporary folder, and are skipped with a message without node, npm or the network)
+# library tests against them (without the variable they are skipped with a message; with
+# WEEP_TEST_NPM_INSTALL=1 instead they run `npm install` themselves into a temporary folder,
+# the only way a test reaches the registry: review A16, so `cargo test --workspace` and CI
+# download nothing)
 WEEP_TEST_NODE_MODULES=$S/fx/node_modules cargo test --offline -p weep-run -p weep-cargo \
   -p weep-syntax -p weep-lang
 # the app (gpui: inside the repo's nix-shell), scratch config folders
