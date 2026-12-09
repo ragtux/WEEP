@@ -306,7 +306,20 @@ impl RunConfig {
         home: Option<&Path>,
     ) -> Result<Command, String> {
         let x = |text: &str| expand_variables(text, root, home);
+        // Where a type's own fields say the row runs, when it names no
+        // `workingDir` (an `npm` row's `packageFile`).
+        let mut type_dir: Option<PathBuf> = None;
         let (program, args) = match self.kind.as_str() {
+            // The web pack: Fleet's `npm` and `node` rows (`node.rs`).
+            "npm" | "node" => {
+                let line = if self.kind == "npm" {
+                    crate::node::npm_line(self, root, &x)?
+                } else {
+                    crate::node::node_line(self, root, &x)?
+                };
+                type_dir = line.dir;
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program
@@ -342,7 +355,7 @@ impl RunConfig {
                     root.join(p)
                 }
             }
-            _ => root.to_path_buf(),
+            _ => type_dir.unwrap_or_else(|| root.to_path_buf()),
         };
         let mut env = Vec::new();
         let env_file = self
