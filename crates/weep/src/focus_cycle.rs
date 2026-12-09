@@ -17,12 +17,18 @@
 //! A [`TextInput`](crate::input::TextInput) with `pass_tab` set lets Tab
 //! go on to its component as `focus-next`, so a field is a stop like any
 //! other.
+//!
+//! A stop Tab reaches inside a scrolled region is brought into its view
+//! ([`step`] marks it, [`stop`] and [`reveal`] move the scroll): the view
+//! puts [`scrolls`] before the region and [`scrolls_end`] after it, gpui
+//! scrolling nothing to a focused element by itself.
 
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, px, App, Bounds, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
     Styled, Window,
 };
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The key context of a stop made by [`stop`].
@@ -52,6 +58,14 @@ pub fn step(stops: &[FocusHandle], forward: bool, window: &mut Window, cx: &mut 
     match next(at, stops.len(), forward) {
         Some(to) => {
             stops[to].focus(window, cx);
+            PENDING.with(|p| *p.borrow_mut() = Some(stops[to].clone()));
+            // Drawn twice: a stop that was out of view (a row-scrolled tui
+            // page) is in the tree only from the next frame on, and what
+            // asks whether the focus is inside its component (the island's
+            // frame) reads the tree of the frame before. A next frame's
+            // callback runs before that frame is drawn, hence two.
+            window.refresh();
+            window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
             true
         }
         None => false,
@@ -60,12 +74,13 @@ pub fn step(stops: &[FocusHandle], forward: bool, window: &mut Window, cx: &mut 
 
 /// `element` as a stop: it takes the focus on `handle` and `press` runs on
 /// Enter and Space while it has it (a click is the caller's own).
-pub fn stop<E: InteractiveElement>(
+pub fn stop<E: InteractiveElement + ParentElement>(
     element: E,
     handle: &FocusHandle,
     press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> E {
     element
+        .child(reveal(handle))
         .track_focus(handle)
         .key_context(STOP)
         .on_action(move |_: &Press, window, cx| press(window, cx))
@@ -97,25 +112,92 @@ pub fn bounds(cell: Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement {
         .size_full()
 }
 
-/// A child of the focused stop that brings its parent into `scroll`'s
-/// view once, when `pending` is set (Tab moved the focus to it): gpui
-/// scrolls nothing to a focused element by itself.
-pub fn reveal(scroll: gpui::ScrollHandle, pending: Rc<std::cell::Cell<bool>>) -> impl IntoElement {
+thread_local! {
+    /// The stop [`step`] last moved the focus to, until it is in view.
+    static PENDING: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+    /// The scrolled regions being laid out around the element now laid out,
+    /// innermost last ([`scrolls`], [`scrolls_end`]).
+    static SCROLLS: RefCell<Vec<gpui::ScrollHandle>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A sibling put just before a region scrolled by `scroll`: while the
+/// region is laid out, a stop inside it that Tab reaches is scrolled into
+/// its view. [`scrolls_end`] goes just after the region.
+pub fn scrolls(scroll: &gpui::ScrollHandle) -> impl IntoElement {
+    let scroll = scroll.clone();
+    gpui::canvas(
+        move |_, _, _| SCROLLS.with(|s| s.borrow_mut().push(scroll.clone())),
+        |_, _, _, _| {},
+    )
+    .absolute()
+}
+
+/// The sibling after a region [`scrolls`] opened.
+pub fn scrolls_end() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {
+            SCROLLS.with(|s| s.borrow_mut().pop());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+}
+
+/// How far a region's scroll moves so that a box `top`..`bottom` (window
+/// y, as laid out) shows in its view `view_top`..`view_bottom`: none when
+/// it does, else the least that brings it in, its top first when it is
+/// taller than the view.
+pub fn reveal_shift(top: f32, bottom: f32, view_top: f32, view_bottom: f32) -> f32 {
+    if top < view_top || bottom - top > view_bottom - view_top {
+        view_top - top
+    } else if bottom > view_bottom {
+        view_bottom - bottom
+    } else {
+        0.
+    }
+}
+
+/// The tui skin's [`reveal_shift`]: the first of `visible` rows a view
+/// scrolled by whole rows shows once `row` is brought into it from `top`.
+pub fn reveal_row(top: usize, row: usize, visible: usize) -> usize {
+    if row < top {
+        row
+    } else if visible > 0 && row >= top + visible {
+        row + 1 - visible
+    } else {
+        top
+    }
+}
+
+/// A child of a stop held by `handle` (a field's frame, or put in by
+/// [`stop`]): when Tab has just moved the focus to it, the scrolled region
+/// round it ([`scrolls`]) brings its parent into view, once.
+pub fn reveal(handle: &FocusHandle) -> impl IntoElement {
+    let handle = handle.clone();
     gpui::canvas(
         move |b, window, _| {
-            if !pending.take() {
+            let pending = PENDING.with(|p| p.borrow().as_ref() == Some(&handle));
+            if !pending {
                 return;
             }
-            let view = scroll.bounds();
-            let offset = scroll.offset();
-            let shift = if b.top() < view.top() {
-                view.top() - b.top()
-            } else if b.bottom() > view.bottom() {
-                view.bottom() - b.bottom()
-            } else {
+            PENDING.with(|p| p.borrow_mut().take());
+            let Some(scroll) = SCROLLS.with(|s| s.borrow().last().cloned()) else {
                 return;
             };
-            scroll.set_offset(gpui::point(offset.x, offset.y + shift));
+            let view = scroll.bounds();
+            let shift = reveal_shift(
+                f32::from(b.top()),
+                f32::from(b.bottom()),
+                f32::from(view.top()),
+                f32::from(view.bottom()),
+            );
+            if shift == 0. {
+                return;
+            }
+            let offset = scroll.offset();
+            let max = f32::from(scroll.max_offset().y);
+            let y = (f32::from(offset.y) + shift).clamp(-max, 0.);
+            scroll.set_offset(gpui::point(offset.x, px(y)));
             window.refresh();
         },
         |_, _, _, _| {},
@@ -221,6 +303,26 @@ mod tests {
         assert!(!is_press_key(&key("ctrl-enter")));
         assert!(!is_press_key(&key("shift-space")));
         assert!(!is_press_key(&key("tab")));
+    }
+
+    #[test]
+    fn a_stop_scrolls_in_by_the_least() {
+        // In view: no move.
+        assert_eq!(reveal_shift(120., 140., 100., 300.), 0.);
+        // Below: its bottom to the view's bottom.
+        assert_eq!(reveal_shift(310., 330., 100., 300.), -30.);
+        // Above: its top to the view's top.
+        assert_eq!(reveal_shift(60., 80., 100., 300.), 40.);
+        // Taller than the view: its top first.
+        assert_eq!(reveal_shift(250., 500., 100., 300.), -150.);
+    }
+
+    #[test]
+    fn a_row_scrolls_in_by_whole_rows() {
+        assert_eq!(reveal_row(10, 12, 5), 10);
+        assert_eq!(reveal_row(10, 15, 5), 11);
+        assert_eq!(reveal_row(10, 3, 5), 3);
+        assert_eq!(reveal_row(0, 40, 0), 0);
     }
 
     #[test]

@@ -1219,6 +1219,7 @@ impl Render for Notifications {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(crate::focus_cycle::scrolls(&self.scroll))
             .child(
                 div()
                     .id("notifications-list")
@@ -1230,6 +1231,7 @@ impl Render for Notifications {
                     .flex_col()
                     .children(rows),
             )
+            .child(crate::focus_cycle::scrolls_end())
             .child(crate::scrollbar::scrollbar(
                 "notifications-scrollbar",
                 &self.scroll,

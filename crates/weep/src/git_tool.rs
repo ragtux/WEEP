@@ -246,6 +246,8 @@ pub struct GitTool {
     refresh_again: bool,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The lower block's Pull & Push form, scrolled (Tab reveals its stops).
+    sync_scroll: ScrollHandle,
     /// The tui skin's body in whole cells, as last laid out.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -390,6 +392,7 @@ impl GitTool {
             refresh_again: false,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            sync_scroll: ScrollHandle::new(),
             tui_grid: Rc::default(),
             tui_bars: Default::default(),
             tui_files: RowScroll::default(),
@@ -1984,6 +1987,7 @@ impl GitTool {
         }
         vec![
             header.into_any_element(),
+            focus_cycle::scrolls(&self.sync_scroll).into_any_element(),
             div()
                 .id("git-sync")
                 .flex_1()
@@ -1991,10 +1995,12 @@ impl GitTool {
                 .mt(px(m.git_sync_gap))
                 .px(px(m.panel_pad_x))
                 .overflow_y_scroll()
+                .track_scroll(&self.sync_scroll)
                 .flex()
                 .flex_col()
                 .children(body)
                 .into_any_element(),
+            focus_cycle::scrolls_end().into_any_element(),
         ]
     }
 }
@@ -3145,6 +3151,11 @@ impl GitTool {
         let files_top = self.tui_files.top;
         let files_cols = cols;
         let mut list: Vec<gpui::AnyElement> = Vec::new();
+        // The list holding the focus: its selected row filled as focused,
+        // and with none selected the first file as the keyboard's cursor
+        // (where Down goes), filled as hovered.
+        let list_focused = self.focus_handle.is_focused(window);
+        let cursor = (list_focused && self.nav_cursor(&self.nav_rows(cx)).is_none()).then_some(0);
 
         let mut ix = 0;
         for (title, section, check_id) in sections {
@@ -3198,7 +3209,7 @@ impl GitTool {
                     .into_any_element(),
             );
             for e in entries {
-                list.push(self.tui_file_row(ix, e, cell, &theme, cx));
+                list.push(self.tui_file_row(ix, e, list_focused, cursor, cell, &theme, cx));
                 ix += 1;
             }
         }
@@ -3328,10 +3339,13 @@ impl GitTool {
 
     /// A changed file's row: `[x] M ◆ name  dir`, the letter and the name
     /// in the git colours, the selected row filled.
+    #[allow(clippy::too_many_arguments)]
     fn tui_file_row(
         &self,
         ix: usize,
         e: &StatusEntry,
+        focused: bool,
+        cursor: Option<usize>,
         cell: Cell,
         theme: &Theme,
         cx: &Context<Self>,
@@ -3378,8 +3392,10 @@ impl GitTool {
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme.list_bg_selected))
+            .when(selected && focused, |d| d.bg(theme.list_bg_focused))
+            .when(selected && !focused, |d| d.bg(theme.list_bg_selected))
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
+            .when(cursor == Some(ix), |d| d.bg(theme.list_bg_hovered))
             .on_click(move |event, window, cx| {
                 open.update(cx, |this, cx| {
                     this.selected = Some(path.clone());

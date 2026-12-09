@@ -1229,7 +1229,7 @@ impl DiffView {
 
     /// `element` as the stop `stop` when card `ix` is the cursor's, else
     /// as it is (only the cursor card's buttons take the focus).
-    pub(crate) fn card_stop<E: InteractiveElement>(
+    pub(crate) fn card_stop<E: InteractiveElement + ParentElement>(
         &self,
         ix: usize,
         stop: DiffStop,
@@ -1478,6 +1478,7 @@ impl Render for DiffView {
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .child(header)
+            .child(focus_cycle::scrolls(&self.scroll))
             .child(
                 div()
                     .id("diff-cards")
@@ -1493,6 +1494,7 @@ impl Render for DiffView {
                     .gap(px(m.diff_card_gap))
                     .children(cards),
             )
+            .child(focus_cycle::scrolls_end())
             .into_any_element()
     }
 }
