@@ -227,8 +227,14 @@ mod tests {
             format!("{key}\nother\n")
         );
         let _ = std::fs::remove_dir_all(&dir);
-        // The three are optional, the type server and the linter are not.
-        for (id, optional) in [("json", true), ("css", true), ("typescript", false)] {
+        // The three are optional, and Tailwind's (it only joins other
+        // languages' files); the type server and the linter are not.
+        for (id, optional) in [
+            ("json", true),
+            ("css", true),
+            ("tailwind", true),
+            ("typescript", false),
+        ] {
             assert_eq!(weep_lang::server(id).unwrap().optional, optional, "{id}");
         }
     }

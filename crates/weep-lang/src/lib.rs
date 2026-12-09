@@ -190,16 +190,50 @@ pub enum Marker {
 }
 
 /// What [`Marker::Text`] looks for in a file's text. Plain patterns, not
-/// regular expressions: the table has no dependency.
+/// regular expressions: the table has no dependency. Comments (`/* */`,
+/// and `//` in the style sheet languages that take it) are no text, and
+/// an at-rule counts only in the form its tool writes it: a Less or SCSS
+/// variable (`@theme: dark;`) or Less's own `@plugin` is not Tailwind's.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Text {
     pub files: &'static [&'static str],
-    /// At-rules: `@name` and then a char that is no part of a name
-    /// (`@apply `, `@theme{`).
-    pub at_rules: &'static [&'static str],
+    pub at_rules: &'static [AtRule],
     /// `@import` of a package, with or without a path inside it:
     /// `@import "tailwindcss"`, `@import 'tailwindcss/theme.css'`.
     pub imports: &'static [&'static str],
+}
+
+/// An at-rule [`Text`] looks for: `@name`, then what its tool writes after
+/// it ([`Then`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct AtRule {
+    pub name: &'static str,
+    pub then: Then,
+    /// File name patterns where the at-rule is another language's own
+    /// (`*.less` for `@plugin`): there it counts for nothing.
+    pub not_in: &'static [&'static str],
+}
+
+/// What follows an at-rule's name. Whatever the form, a char of a name
+/// right after it makes it another at-rule (`@themes`), and a `:` after
+/// the name (whitespace between or not) a Less or SCSS variable
+/// (`@theme: dark;`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// Words (names, `*`, keywords) and then a block: `@theme {`,
+    /// `@theme inline {`, `@utility tab-* {`, `@variant dark {`.
+    Block,
+    /// A name and then a block or a selector in parentheses:
+    /// `@custom-variant dark (&:where(.dark *));`.
+    BlockOrParens,
+    /// A quoted string, not empty: `@plugin "@tailwindcss/forms";`,
+    /// `@config "./tailwind.config.js";`.
+    Quoted,
+    /// One name and then `;`: `@tailwind base;`.
+    Word,
+    /// Whitespace, then a list of names ended by `;` or `}`:
+    /// `@apply px-4 hover:bg-red-500;`.
+    Names,
 }
 
 impl Text {
@@ -217,7 +251,7 @@ pub trait Project {
     fn dependencies(&self, manifest: &Path) -> Option<Vec<String>>;
     /// The workspace's files, relative to its root, `/` between parts:
     /// its index, which leaves out what is ignored.
-    fn files(&self) -> Vec<String>;
+    fn files(&self) -> &[String];
     /// The first `bytes` of a file of [`Project::files`], as text.
     fn head(&self, file: &str, bytes: usize) -> Option<String>;
 }
@@ -557,8 +591,22 @@ impl Server {
 
 impl Marker {
     /// Whether the project holds what the marker asks for, for `file` of
-    /// the workspace at `workspace`; `root_markers` are the row's.
+    /// the workspace at `workspace`; `root_markers` are the row's. The
+    /// same as [`Marker::holds_beside`] or [`Marker::in_index`].
     pub fn holds(
+        &self,
+        root_markers: &[&str],
+        workspace: &Path,
+        file: &Path,
+        project: &dyn Project,
+    ) -> bool {
+        self.holds_beside(root_markers, workspace, file, project) || self.in_index(project)
+    }
+
+    /// The part of the answer that depends on the file's folder (a root
+    /// marker, a manifest's dependencies at or above it); the parts that
+    /// read the index ([`Marker::in_index`]) count for nothing here.
+    pub fn holds_beside(
         &self,
         root_markers: &[&str],
         workspace: &Path,
@@ -583,21 +631,31 @@ impl Marker {
                     })
                 })
             }
+            Marker::Files(_) | Marker::Text(_) => false,
+            Marker::Any(markers) => markers
+                .iter()
+                .any(|m| m.holds_beside(root_markers, workspace, file, project)),
+        }
+    }
+
+    /// The part of the answer that reads the index ([`Marker::Files`],
+    /// [`Marker::Text`]): the same for every file of the workspace, so the
+    /// workspace asks it once an index, off its main thread.
+    pub fn in_index(&self, project: &dyn Project) -> bool {
+        match self {
             Marker::Files(patterns) => project
                 .files()
                 .iter()
                 .filter(|f| !in_node_modules(f))
                 .any(|f| patterns.iter().any(|p| matches_name(p, file_name(f)))),
             Marker::Text(text) => project.files().iter().any(|f| {
-                !in_node_modules(f)
-                    && text.files.iter().any(|p| matches_name(p, file_name(f)))
+                text.reads(f)
                     && project
                         .head(f, Text::HEAD)
-                        .is_some_and(|head| text.finds(&head))
+                        .is_some_and(|head| text.finds(f, &head))
             }),
-            Marker::Any(markers) => markers
-                .iter()
-                .any(|m| m.holds(root_markers, workspace, file, project)),
+            Marker::Any(markers) => markers.iter().any(|m| m.in_index(project)),
+            Marker::Always | Marker::RootMarker | Marker::Dependency { .. } => false,
         }
     }
 
@@ -610,33 +668,80 @@ impl Marker {
             _ => false,
         }
     }
+
+    /// Whether a change to the text of `file` (a path relative to the
+    /// workspace or not, `/` between parts) may change the answer: it is a
+    /// [`Marker::Dependency`]'s manifest, or a file [`Marker::Text`]
+    /// reads. A [`Marker::Files`] answer changes only when files come or
+    /// go.
+    pub fn reads_text_of(&self, file: &str) -> Option<Reads> {
+        match self {
+            Marker::Dependency { manifest, .. } => {
+                (file_name(file) == *manifest && !in_node_modules(file)).then_some(Reads::Manifest)
+            }
+            Marker::Text(text) => text.reads(file).then_some(Reads::Index),
+            Marker::Any(markers) => {
+                let mut reads = markers.iter().filter_map(|m| m.reads_text_of(file));
+                reads.next()
+            }
+            Marker::Always | Marker::RootMarker | Marker::Files(_) => None,
+        }
+    }
+}
+
+/// Which part of a marker's answer a file's text feeds
+/// ([`Marker::reads_text_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// [`Marker::holds_beside`]: a manifest at or above a file's folder.
+    Manifest,
+    /// [`Marker::in_index`]: a file of the index.
+    Index,
+}
+
+/// The index part of every row's marker that reads the index
+/// ([`Marker::in_index`]), by the row's id: what the workspace asks once
+/// an index.
+pub fn markers_in_index(project: &dyn Project) -> Vec<(&'static str, bool)> {
+    SERVERS
+        .iter()
+        .filter(|s| s.marker.reads_index())
+        .map(|s| (s.id, s.marker.in_index(project)))
+        .collect()
 }
 
 impl Text {
-    /// Whether `text` holds one of the patterns.
-    pub fn finds(&self, text: &str) -> bool {
-        let name_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    /// Whether the text of `file` is read: its name is one of
+    /// [`Text::files`], and it is not in `node_modules`.
+    pub fn reads(&self, file: &str) -> bool {
+        !in_node_modules(file) && self.files.iter().any(|p| matches_name(p, file_name(file)))
+    }
+
+    /// Whether `text`, the head of the file `file` (its name or path),
+    /// holds one of the patterns outside a comment.
+    pub fn finds(&self, file: &str, text: &str) -> bool {
+        let name = file_name(file);
+        let text = uncommented(text, line_comments(name));
         for (at, _) in text.match_indices('@') {
+            // `x@apply` is no at-rule (an address, a name).
+            if text[..at].ends_with(name_char) {
+                continue;
+            }
             let rest = &text[at + 1..];
             for rule in self.at_rules {
-                if let Some(after) = rest.strip_prefix(rule) {
-                    if !after.starts_with(name_char) {
-                        return true;
-                    }
+                let Some(after) = rest.strip_prefix(rule.name) else {
+                    continue;
+                };
+                if !rule.not_in.iter().any(|p| matches_name(p, name)) && rule.then.follows(after) {
+                    return true;
                 }
             }
             let Some(after) = rest.strip_prefix("import") else {
                 continue;
             };
-            let after = after.trim_start();
-            let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            let Some(named) = quoted(after.trim_start()) else {
                 continue;
             };
-            let inside = &after[1..];
-            let Some(end) = inside.find(quote) else {
-                continue;
-            };
-            let named = &inside[..end];
             for package in self.imports {
                 if let Some(path) = named.strip_prefix(package) {
                     if path.is_empty() || (path.len() > 1 && path.starts_with('/')) {
@@ -647,6 +752,106 @@ impl Text {
         }
         false
     }
+}
+
+impl Then {
+    /// Whether `after`, the text right after an at-rule's name, is in this
+    /// form.
+    fn follows(self, after: &str) -> bool {
+        if after.starts_with(name_char) {
+            return false;
+        }
+        let rest = after.trim_start();
+        if rest.starts_with(':') {
+            return false;
+        }
+        let name = |s: &str| {
+            s.trim_start_matches(|c: char| name_char(c) || c == '*')
+                .len()
+        };
+        match self {
+            Then::Block => rest
+                .trim_start_matches(|c: char| name_char(c) || c == '*' || c.is_whitespace())
+                .starts_with('{'),
+            Then::BlockOrParens => {
+                let after_name = &rest[rest.len() - name(rest)..];
+                after_name.len() < rest.len() && after_name.trim_start().starts_with(['{', '('])
+            }
+            Then::Quoted => quoted(rest).is_some_and(|q| !q.is_empty()),
+            Then::Word => {
+                let after_name = &rest[rest.len() - name(rest)..];
+                after_name.len() < rest.len() && after_name.trim_start().starts_with(';')
+            }
+            Then::Names => {
+                let list = rest.split([';', '}', '\n']).next().unwrap_or("");
+                after.len() > rest.len()
+                    && !list.trim().is_empty()
+                    && !list.starts_with(['(', '{', '"', '\''])
+                    && rest[list.len()..].starts_with([';', '}'])
+            }
+        }
+    }
+}
+
+/// A char of a CSS name.
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// The quoted string `text` starts with, without its quotes.
+fn quoted(text: &str) -> Option<&str> {
+    let quote = text.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let inside = &text[1..];
+    let end = inside.find(quote)?;
+    Some(&inside[..end])
+}
+
+/// Whether a style sheet named `name` takes `//` line comments (SCSS,
+/// Less, Sass; plain CSS and PostCSS do not).
+fn line_comments(name: &str) -> bool {
+    ["*.scss", "*.sass", "*.less"]
+        .iter()
+        .any(|p| matches_name(p, name))
+}
+
+/// `text` with its comments blanked: `/* */`, and with `line` a `//` at a
+/// line's start or after whitespace or `;`, `{`, `}` (not the one in
+/// `url(https://…)`) up to the line's end. A comment's chars become spaces
+/// (its line breaks kept), so nothing joins across it.
+fn uncommented(text: &str, line: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut last = '\n';
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        if c == '/' && next == Some('*') {
+            chars.next();
+            out.push_str("  ");
+            let mut star = false;
+            for c in chars.by_ref() {
+                out.push(if c == '\n' { '\n' } else { ' ' });
+                if star && c == '/' {
+                    break;
+                }
+                star = c == '*';
+            }
+            last = ' ';
+            continue;
+        }
+        let starts = last.is_whitespace() || matches!(last, ';' | '{' | '}');
+        if line && c == '/' && next == Some('/') && starts {
+            out.push(' ');
+            while chars.peek().is_some_and(|c| *c != '\n') {
+                chars.next();
+                out.push(' ');
+            }
+            last = ' ';
+            continue;
+        }
+        out.push(c);
+        last = c;
+    }
+    out
 }
 
 /// The folders from `file`'s up to the workspace's root, nearest first; a
@@ -669,7 +874,9 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn in_node_modules(path: &str) -> bool {
+/// Whether `path` (`/` between parts) is inside a `node_modules` folder:
+/// a dependency's own files, which say nothing of the project.
+pub fn in_node_modules(path: &str) -> bool {
     path.split('/').any(|part| part == "node_modules")
 }
 
@@ -709,8 +916,8 @@ impl Project for Disk {
     fn dependencies(&self, _: &Path) -> Option<Vec<String>> {
         None
     }
-    fn files(&self) -> Vec<String> {
-        Vec::new()
+    fn files(&self) -> &[String] {
+        &[]
     }
     fn head(&self, _: &str, _: usize) -> Option<String> {
         None
@@ -1009,7 +1216,7 @@ mod tests {
         for s in SERVERS {
             assert_eq!(
                 s.optional,
-                ["html", "css", "json"].contains(&s.id),
+                ["html", "css", "json", "tailwind"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1049,8 +1256,8 @@ mod tests {
         fn dependencies(&self, _: &Path) -> Option<Vec<String>> {
             None
         }
-        fn files(&self) -> Vec<String> {
-            Vec::new()
+        fn files(&self) -> &[String] {
+            &[]
         }
         fn head(&self, _: &str, _: usize) -> Option<String> {
             None
@@ -1278,15 +1485,25 @@ mod frameworks {
             "@import\"tailwindcss\";",
             "@theme { --color-x: red; }",
             "@theme{}",
+            "@theme inline {\n  --font-sans: x;\n}",
+            "@theme static default {}",
             "@plugin \"@tailwindcss/forms\";",
+            "@plugin '@tailwindcss/typography' { strategy: 'class'; }",
             "@utility tab-4 { tab-size: 4; }",
+            "@utility tab-* { tab-size: --value(integer); }",
             "@custom-variant dark (&:where(.dark, .dark *));",
+            "@custom-variant pointer-coarse { @media (pointer: coarse) { @slot; } }",
+            ".x { @variant dark { color: red; } }",
             "@reference \"../app.css\";",
             "@tailwind base;",
+            "@tailwind utilities ;",
             "@config \"./tailwind.config.js\";",
             ".btn { @apply px-4 py-2; }",
+            ".btn { @apply hover:bg-red-500 }",
+            "/* a note */ @tailwind components;",
+            "a { background: url(https://x.test/a.png); }\n@apply p-4;",
         ] {
-            assert!(text.finds(yes), "{yes}");
+            assert!(text.finds("app.css", yes), "{yes}");
         }
         for no in [
             "@import \"tailwindcss-animate-not\";",
@@ -1297,9 +1514,53 @@ mod frameworks {
             "@applying {}",
             "a { color: red }",
             "",
+            // Less and SCSS variables named as Tailwind's at-rules.
+            "@theme: dark;",
+            "@theme : dark;",
+            "@variant: primary;",
+            "@config: 1;",
+            "@apply: none;",
+            "@tailwind: 3;",
+            "@utility: x;",
+            "@custom-variant: x;",
+            "@reference: x;",
+            // A Less detached ruleset or mixin called.
+            "@theme();",
+            "@apply();",
+            // In a comment.
+            "/* x@apply.dev */",
+            "/* @import \"tailwindcss\"; */",
+            "/*\n @theme {\n}\n*/",
+            // Not the at-rule's form.
+            "@tailwind;",
+            "@config;",
+            "@reference \"\";",
+            "@variant dark;",
+            "@apply\n",
+            "mail@apply.dev",
+            "@plugin x;",
         ] {
-            assert!(!text.finds(no), "{no}");
+            assert!(!text.finds("app.css", no), "{no}");
+            assert!(!text.finds("app.less", no), "{no}");
         }
+        // Less's own `@plugin`.
+        let plugin = "@plugin \"my-plugin\";\n.a { width: pi(); }";
+        assert!(!text.finds("site.less", plugin));
+        assert!(!text.finds("src/site.less", plugin));
+        assert!(text.finds("site.scss", plugin));
+        // `//` is a comment in SCSS, Less and Sass, not in CSS (where the
+        // reviewer's case reads as a rule after a stray `//`).
+        let line = "// @apply p-4;\n.a { color: red; }";
+        assert!(!text.finds("a.scss", line));
+        assert!(!text.finds("a.less", line));
+        assert!(!text.finds("a.sass", line));
+        assert!(text.finds("a.css", line));
+        // `//` inside a line is a comment there too, not in an address.
+        assert!(!text.finds("a.scss", ".a { color: red; } // @tailwind base;"));
+        assert!(text.finds("a.scss", ".a{background:url(//x.test/a.png)}@apply p-4;"));
+        // A comment does not hide what follows it.
+        assert!(text.finds("a.scss", "/* @theme */\n@import \"tailwindcss\";"));
+        assert!(text.finds("a.less", "// x\n@tailwind base;"));
     }
 
     /// A workspace in memory: its files with their text, and the
@@ -1307,12 +1568,19 @@ mod frameworks {
     #[derive(Default)]
     struct Fake {
         files: HashMap<String, String>,
+        names: Vec<String>,
         deps: HashMap<PathBuf, Vec<String>>,
     }
 
     impl Fake {
         fn file(mut self, path: &str, text: &str) -> Fake {
-            self.files.insert(path.to_string(), text.to_string());
+            if self
+                .files
+                .insert(path.to_string(), text.to_string())
+                .is_none()
+            {
+                self.names.push(path.to_string());
+            }
             self
         }
         fn manifest(mut self, folder: &str, deps: &[&str]) -> Fake {
@@ -1336,8 +1604,8 @@ mod frameworks {
         fn dependencies(&self, manifest: &Path) -> Option<Vec<String>> {
             self.deps.get(manifest).cloned()
         }
-        fn files(&self) -> Vec<String> {
-            self.files.keys().cloned().collect()
+        fn files(&self) -> &[String] {
+            &self.names
         }
         fn head(&self, file: &str, bytes: usize) -> Option<String> {
             let text = self.files.get(file)?;
@@ -1391,5 +1659,67 @@ mod frameworks {
         assert!(!wanted(Fake::default().file("late.css", &late)));
         assert!(tailwind.marker.reads_index());
         assert!(!server("eslint").unwrap().marker.reads_index());
+    }
+
+    /// The review's case: a Less project with variables named as
+    /// Tailwind's at-rules, Less's own `@plugin` and a comment naming
+    /// `@apply` starts nothing; Tailwind added starts it.
+    #[test]
+    fn a_less_project_without_tailwind_starts_nothing() {
+        let tailwind = server("tailwind").unwrap();
+        let w = Path::new("/w");
+        let less = Fake::default()
+            .file(
+                "src/site.less",
+                "@theme: dark;\n@variant: primary;\n@config: 1;\n@plugin \"less-plugin\";\n\
+                 /* see x@apply.dev */\n// @apply p-4;\n.a { color: @theme; }",
+            )
+            .file("src/index.html", "<p>")
+            .manifest("", &["less"]);
+        for file in ["/w/src/index.html", "/w/src/site.less", "/w/src/main.ts"] {
+            assert!(!tailwind.wanted(w, Path::new(file), &less), "{file}");
+        }
+        let added = less.file("src/app.css", "@import \"tailwindcss\";");
+        assert!(tailwind.wanted(w, Path::new("/w/src/index.html"), &added));
+    }
+
+    /// The two parts of a marker's answer: what the file's folder says
+    /// (asked per folder) and what the index says (asked once an index),
+    /// the answer either; and which files' text feeds which part.
+    #[test]
+    fn a_markers_answer_is_its_folders_part_or_its_index_part() {
+        let tailwind = server("tailwind").unwrap();
+        let (m, w) = (&tailwind.marker, Path::new("/w"));
+        let file = Path::new("/w/app/index.html");
+        let by_dependency = Fake::default().manifest("app", &["tailwindcss"]);
+        assert!(m.holds_beside(&[], w, file, &by_dependency));
+        assert!(!m.in_index(&by_dependency));
+        let by_sheet = Fake::default().file("other/main.css", "@tailwind base;");
+        assert!(!m.holds_beside(&[], w, file, &by_sheet));
+        assert!(m.in_index(&by_sheet));
+        let by_config = Fake::default().file("tailwind.config.ts", "");
+        assert!(m.in_index(&by_config));
+        for p in [&by_dependency, &by_sheet, &by_config] {
+            assert!(m.holds(&[], w, file, p));
+        }
+        // Once an index, for every row that reads it.
+        assert_eq!(markers_in_index(&by_sheet), [("tailwind", true)]);
+        assert_eq!(markers_in_index(&by_dependency), [("tailwind", false)]);
+        // A save of these may change the answer; of others, not.
+        assert_eq!(m.reads_text_of("app/package.json"), Some(Reads::Manifest));
+        assert_eq!(m.reads_text_of("/w/package.json"), Some(Reads::Manifest));
+        assert_eq!(m.reads_text_of("src/app.css"), Some(Reads::Index));
+        assert_eq!(m.reads_text_of("src/theme.less"), Some(Reads::Index));
+        for no in [
+            "src/main.ts",
+            "src/index.html",
+            "tailwind.config.js",
+            "node_modules/x/package.json",
+            "node_modules/x/a.css",
+        ] {
+            assert_eq!(m.reads_text_of(no), None, "{no}");
+        }
+        let eslint = &server("eslint").unwrap().marker;
+        assert_eq!(eslint.reads_text_of("package.json"), None);
     }
 }

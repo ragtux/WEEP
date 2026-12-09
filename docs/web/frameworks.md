@@ -19,6 +19,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Tailwind lane | Built 2026-12-09 (`docs/web/tailwind.md`): decision 6, Fleet's `editor` keys for its `editor` section, watched files through WEEP (no `watchman`), colours asked again on its notifications, colour swatches in completion, the marker checked on version 4, version 3, a monorepo and none. Seen in both skins. No Restart (Fleet has no id) |
 | Svelte lane | Built 2026-12-09 (`docs/web/svelte.md`): the queries on Fleet's keys, every `{…}` a TypeScript fragment layer (`weep.fragment`, shared with Astro) (decision 9, measured), the blocks' folds, the snippets as symbols; the server's nine sections at its start and pushed, `isTrusted`, a script file's unsaved text told; tested against the real server (Svelte 4 and 5, without Svelte, vtsls' plugin); seen in both skins |
 | Astro lane | Built 2026-12-09 (`docs/web/astro.md`): Astro's colours on Fleet's keys, the `{…}` expressions as TSX fragments (decision 9 measured: layers), folds and symbols; the server checked against the real one (tsdk fallbacks, `@astrojs/ts-plugin` in vtsls, the dead proxy, its two warnings said once in WEEP's words), Reformat Code with the project's Prettier and plugin; the completion popup matching each item against its own edit's text. Seen in both skins |
+| The review: start rules and the quiet rule | Fixed 2026-12-09 ("The review" below): Tailwind's marker read strictly, the markers in two parts off the main thread and asked again on a save, servers stopped when their reason goes, watched files by the registered watchers, Svelte told by root after a pause. Checked under `strace` |
 | Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Not started; the base lane's own quiet check is under "The quiet rule" |
 
 ## The owner's decisions (2026-12-09)
@@ -274,7 +275,8 @@ with them; as dependencies built from crates.io nothing more is needed.
   to the servers `told_of` names; `workspace/didChangeWatchedFiles` for a save and for what the
   index gained or lost (`reindex` hands its old entries over, so whatever watcher ends in
   `reindex` feeds it); the open documents offered to the servers wanted after the index
-  changed.
+  changed. (Since the review: the markers in two parts, the documents and servers following
+  only what changed, servers stopped, watchers and roots respected; "The review" below.)
 - The formatters' globs (S1) need nothing here: the reformat reads the row's default.
 
 ### S5 icons
@@ -303,9 +305,47 @@ behaviour lives; anything shared goes back to the base lane's files by agreement
 | Vue's server | A `.vue` file opened with Smart Mode on, vtsls running for the workspace (else said once, not started) |
 | Svelte's, Astro's server | A file of theirs opened with Smart Mode on |
 | vtsls' plugins (`globalPlugins`) | vtsls started (or the index changed) in a workspace holding a file of the plugin's framework, the plugin found in the project, beside its server or in WEEP's folder |
-| Tailwind's server | A file of a host language opened with Smart Mode on, and decision 2's marker holds |
-| `$/onDidChangeTsOrJsFile` | A script file saved, edited (its text) or closed after an edit while Svelte's server runs |
-| `workspace/didChangeWatchedFiles` | A save, or the index rebuilt, while Tailwind's server runs |
+| Tailwind's server | A file of a host language opened with Smart Mode on, and decision 2's marker holds (each at-rule in Tailwind's form, outside comments: "The review"); stopped when it no longer holds |
+| `$/onDidChangeTsOrJsFile` | A script file under a running Svelte server's root saved, edited (its text, 300 ms after the last edit) or closed after an edit |
+| `workspace/didChangeWatchedFiles` | A save, or the index rebuilt, while Tailwind's server runs, for a file one of its registered watchers names |
+
+## The review: the start rules and the quiet rule (2026-12-09)
+
+The step's review found the markers, the servers' start and stop and what they are told
+looser than the quiet rule allows. Fixed in `weep-lang` (`Text`, `Marker`), `weep-lsp`
+(`Client::file_watchers`) and `workspace/smart/frameworks.rs`; Tailwind's side in
+`docs/web/tailwind.md` ("The review's fixes"), Svelte's in `docs/web/svelte.md` ("A script
+file's text: what it costs").
+
+- **Decision 2's (c), read strictly**: an at-rule counts only in the form Tailwind writes it,
+  outside comments; a Less or SCSS variable (`@theme: dark;`) and Less's own `@plugin` count for
+  nothing. Tailwind's row is `optional` (a missing server said once, as information).
+- **The marker in two parts**: the index part (b, c) read once an index off the main thread and
+  kept by row; the folder part (a) kept by row and folder. Asked again on a save of a file a
+  marker reads (a `package.json`, a style sheet; a reload from the disk counts) and on a new
+  index, which also forgets the folder part (a package manager's install renames its lock file
+  into the folder: the folder watcher's reindex). A `package.json` another program changes
+  while it is not open reaches WEEP only so.
+- **Following the answer**: a document is offered to a server only when the server is now
+  wanted for it and does not have it (no text copied otherwise), closed on one no longer wanted;
+  a server without a reason is stopped (`shutdown`, `exit`, killed after 5 s), keeping its place
+  in the list: Tailwind's when its marker stops holding, any server when no file of its
+  languages is left (the index outside `node_modules`, and the open documents). vtsls' plugins
+  follow the index as before; the languages present for them leave `node_modules` out too.
+- **Told only what was asked for**: `workspace/didChangeWatchedFiles` only for the files a
+  server's registered watchers name (globs through `weep_format::find::Glob`), and colours asked
+  again only after one was sent; a script file's text to Svelte's servers whose root holds it,
+  300 ms after the last edit (measured: `docs/web/svelte.md`).
+- **Tests**: `weep-lang`'s `a_style_sheet_that_uses_tailwind_is_known_by_its_text` (with the
+  negatives), `a_less_project_without_tailwind_starts_nothing`,
+  `a_markers_answer_is_its_folders_part_or_its_index_part`; `weep-lsp`'s
+  `registrations_and_folders` (the watchers kept and dropped) and Tailwind's real-server test
+  (its watchers); `weep`'s `smart::frameworks::tests` (`follow`, `has_reason`, `Watchers`, the
+  index part read from a folder).
+- **Seen under `strace`** (`xprobe.py`, the release build): a Less project with `@theme:`
+  variables and no Tailwind started nothing but `git rev-parse` with Tailwind's server on
+  `PATH`; `@import 'tailwindcss';` typed and saved started it; the line deleted and saved ended
+  it with `exit_group(0)`.
 
 ## The network
 
@@ -330,8 +370,9 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
   Prettier and ESLint; WEEP's default adds `vue,svelte,astro`.
 - **The dead proxy** (decision 3): `http://127.0.0.1:9`, an estimate (the discard port, closed
   on a usual machine).
-- `Text::HEAD` 64 KB (decision 2's), the plugins' and markers' answers kept until the index
-  changes, completion of several servers waiting as the code actions do (1.5 s), the
+- `Text::HEAD` 64 KB (decision 2's), the markers' answers kept as "The review" says, the
+  plugins' until the index changes, a script file's text told 300 ms after the last edit, a
+  stopped server killed after 5 s, completion of several servers waiting as the code actions do (1.5 s), the
   components' names in the status bar ("Vue", "Svelte", "Astro", not measured in Fleet), their
   colours as HTML's, the icons: estimates in `docs/fleet-probe.md`, "The web pack, step 7".
 - **Several servers**: rename, links and inlay hints still go to the first server that answers

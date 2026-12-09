@@ -3,10 +3,17 @@
 //! has. Nothing here names a framework: each thing is a field of a row of
 //! the language table.
 //!
-//! - **Markers against the index** (`weep_lang::Marker`): a server that
-//!   runs only where the project uses its tool (Tailwind's: a dependency, a
-//!   configuration file, a style sheet's text) is asked about with the
-//!   workspace's file index; the answer is kept until the index changes.
+//! - **Markers** (`weep_lang::Marker`): a server that runs only where the
+//!   project uses its tool (Tailwind's: a dependency, a configuration
+//!   file, a style sheet's text) is asked about in two parts. The part
+//!   that reads the index is the same for every file: it is read once an
+//!   index, off the main thread, and kept by row. The part that reads a
+//!   file's folder (a manifest's dependencies) is kept by row and folder.
+//!   A save of a file a marker reads (a manifest, a style sheet) asks
+//!   again; so does a new index. Then each open document gets the servers
+//!   wanted for it now and leaves those no longer wanted, and a server
+//!   whose reason went away (its marker, the last file of its languages)
+//!   is stopped.
 //! - **Plugins in the TypeScript server**: a program that loads plugins
 //!   (`Program::plugins_at`, vtsls) is started with those of every row
 //!   whose language is in the workspace and whose plugin is found
@@ -17,18 +24,30 @@
 //!   server through its client (Vue's) is passed on to the one running
 //!   with plugins, and runs only beside one (decision 7: said once).
 //! - **Files told of** (`Server::told_of`) and **watched files**
-//!   (`Server::watched_files`): a save, and the files the index gained or
-//!   lost, sent to the servers that want them.
+//!   (`Server::watched_files`): a script file's unsaved text a while after
+//!   the typing stops, a save, and the files the index gained or lost,
+//!   each sent to the servers that want them: under their root, and for
+//!   watched files only those their registered watchers name.
 
 use super::*;
 use std::collections::HashSet;
+use weep_format::find::Glob;
 use weep_lsp::relay;
 
 /// What the workspace keeps for the frameworks' servers.
 #[derive(Default)]
 pub(in crate::workspace) struct FrameworkState {
-    /// A marker's answer per row and file folder, until the index changes.
-    markers: HashMap<(&'static str, PathBuf), bool>,
+    /// The part of each marker that reads the index
+    /// (`weep_lang::Marker::in_index`), by row, from the last index; `None`
+    /// before the first answer.
+    indexed: Option<HashMap<&'static str, bool>>,
+    /// The number of the last asking of `indexed`: an older answer that
+    /// lands later is dropped.
+    asked: u64,
+    /// The part that reads a file's folder
+    /// (`weep_lang::Marker::holds_beside`), by row and folder, until a
+    /// manifest is saved or the index is built again.
+    beside: HashMap<(&'static str, PathBuf), bool>,
     /// Rows whose server could not start beside the TypeScript server
     /// running, said once a session.
     said: HashSet<&'static str>,
@@ -37,6 +56,10 @@ pub(in crate::workspace) struct FrameworkState {
     /// the buffer's version sent; a save or a close sends them back to the
     /// disk.
     told: HashMap<PathBuf, u64>,
+    /// The files whose text waits to be told ([`TOLD_AFTER`]), by the
+    /// number of their last edit.
+    telling: HashMap<PathBuf, u64>,
+    edits: u64,
     /// The servers' messages said in WEEP's words (`Server::messages`),
     /// each once a session: by row and the message's start.
     reworded: HashSet<(&'static str, &'static str)>,
@@ -64,8 +87,8 @@ impl weep_lang::Project for Indexed<'_> {
         Some(names)
     }
 
-    fn files(&self) -> Vec<String> {
-        self.files.to_vec()
+    fn files(&self) -> &[String] {
+        self.files
     }
 
     fn head(&self, file: &str, bytes: usize) -> Option<String> {
@@ -80,6 +103,14 @@ impl weep_lang::Project for Indexed<'_> {
     }
 }
 
+/// The index part of every marker that reads the index, by row: what
+/// [`Workspace::ask_index_markers`] runs off the main thread.
+fn index_markers(root: &Path, files: &[String]) -> HashMap<&'static str, bool> {
+    weep_lang::markers_in_index(&Indexed { root, files })
+        .into_iter()
+        .collect()
+}
+
 /// The `workspace/didChangeWatchedFiles` kinds.
 const CREATED: u32 = 1;
 const CHANGED: u32 = 2;
@@ -90,33 +121,319 @@ const DELETED: u32 = 3;
 /// version 4 project in about 0.5 s on a usual machine).
 const REBUILT_AFTER: Duration = Duration::from_millis(1500);
 
+/// How long after the last edit of a script file its unsaved text is told
+/// to the servers that want it (Svelte's): typing sends the text once a
+/// pause, not once a keystroke. An estimate (`docs/fleet-probe.md`;
+/// measured cost in `docs/web/svelte.md`).
+const TOLD_AFTER: Duration = Duration::from_millis(300);
+
+/// How long a server stopped because its reason went away has to answer
+/// `shutdown` and exit before it is killed (an estimate).
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// What an open document and a server whose marker reads the project do
+/// after the marker was asked again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Follow {
+    /// The server is wanted for the file and does not have it: the file is
+    /// offered (the server starts if it does not run).
+    Offer,
+    /// The server has the file and is not wanted for it now: `didClose`.
+    Close,
+    /// Nothing changed.
+    Keep,
+}
+
+/// [`Follow`] from the marker's answer for the file (`wanted`), whether
+/// the server has the file open (`on`), and whether the server failed or
+/// is missing at that root (`tried`: not tried again until the mode is
+/// toggled).
+fn follow(wanted: bool, on: bool, tried: bool) -> Follow {
+    match (wanted, on) {
+        (true, false) if !tried => Follow::Offer,
+        (false, true) => Follow::Close,
+        _ => Follow::Keep,
+    }
+}
+
+/// Whether a server of `row` still has a reason to run: one of its
+/// languages is present (`present`, from the index outside `node_modules`
+/// and the open documents), and for a row whose marker reads the project,
+/// the marker holds for a file it has open or at its root (`marker`).
+fn has_reason(
+    row: &weep_lang::Server,
+    present: &[&'static weep_lang::Language],
+    marker: bool,
+) -> bool {
+    let serves = present.iter().any(|l| l.servers().any(|s| s.id == row.id));
+    serves && (!row.marker.reads_index() || marker)
+}
+
+/// The watchers a server registered for `workspace/didChangeWatchedFiles`,
+/// compiled: which changes it asked to hear of.
+struct Watchers {
+    globs: Vec<(Option<PathBuf>, Glob, u8)>,
+}
+
+impl Watchers {
+    fn new<'a>(watchers: impl IntoIterator<Item = &'a lsp::FileSystemWatcher>) -> Watchers {
+        let globs = watchers
+            .into_iter()
+            .filter_map(|w| {
+                let (base, pattern) = match &w.glob_pattern {
+                    lsp::GlobPattern::String(p) => (None, p.as_str()),
+                    lsp::GlobPattern::Relative(r) => {
+                        let base = match &r.base_uri {
+                            lsp::OneOf::Left(folder) => &folder.uri,
+                            lsp::OneOf::Right(uri) => uri,
+                        };
+                        (Some(base.to_file_path().ok()?), r.pattern.as_str())
+                    }
+                };
+                // Create, change and delete when it names none.
+                let kinds = w.kind.map_or(7, |k| k.bits());
+                Some((base, Glob::new(pattern)?, kinds))
+            })
+            .collect();
+        Watchers { globs }
+    }
+
+    /// Whether a change of `kind` ([`CREATED`], [`CHANGED`], [`DELETED`])
+    /// to `path` is one a watcher asked for: a string pattern against the
+    /// whole path, a relative one against the path under its base.
+    fn take(&self, path: &Path, kind: u32) -> bool {
+        let bit = match kind {
+            CREATED => 1,
+            CHANGED => 2,
+            _ => 4,
+        };
+        self.globs.iter().any(|(base, glob, kinds)| {
+            kinds & bit != 0
+                && match base {
+                    None => glob.matches(Path::new(""), path),
+                    Some(base) => path.starts_with(base) && glob.matches(base, path),
+                }
+        })
+    }
+}
+
+/// `path` as the markers read it: under the workspace's root, `/` between
+/// parts; a file outside it whole.
+fn marker_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 impl Workspace {
-    /// Whether `row`'s server is wanted for `path` (its marker), kept per
-    /// folder until the index changes.
+    /// Whether `row`'s server is wanted for `path` (its marker): the index
+    /// part as last read, else the folder part, kept per folder.
     pub(super) fn marker_holds(&mut self, row: &'static weep_lang::Server, path: &Path) -> bool {
         if !row.marker.reads_index() {
             return row.wanted(&self.root, path, &weep_lang::Disk);
         }
+        let frameworks = &mut self.smart.frameworks;
+        if frameworks
+            .indexed
+            .as_ref()
+            .and_then(|known| known.get(row.id))
+            .copied()
+            .unwrap_or(false)
+        {
+            return true;
+        }
         let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        if let Some(known) = self.smart.frameworks.markers.get(&(row.id, folder.clone())) {
+        if let Some(known) = frameworks.beside.get(&(row.id, folder.clone())) {
             return *known;
         }
-        let files = self.file_index.entries();
+        // The folder part reads manifests, never the index.
         let project = Indexed {
             root: &self.root,
-            files,
+            files: &[],
         };
-        let holds = row.wanted(&self.root, path, &project);
-        // Before the index is built its answer would be kept wrong.
-        if !files.is_empty() {
-            self.smart
-                .frameworks
-                .markers
-                .insert((row.id, folder), holds);
-        }
+        let holds = row
+            .marker
+            .holds_beside(row.root_markers, &self.root, path, &project);
+        frameworks.beside.insert((row.id, folder), holds);
         holds
     }
 
+    /// The index part of the markers asked again off the main thread, on
+    /// the index as it is; [`Workspace::markers_landed`] takes the answer.
+    fn ask_index_markers(&mut self, cx: &mut Context<Self>) {
+        let frameworks = &mut self.smart.frameworks;
+        frameworks.asked += 1;
+        let asked = frameworks.asked;
+        let index = self.file_index.clone();
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let answers = cx
+                .background_spawn(async move { index_markers(&root, index.entries()) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.markers_landed(asked, answers, cx));
+        })
+        .detach();
+    }
+
+    /// The index part of the markers arrived: the open documents and the
+    /// servers follow what changed.
+    fn markers_landed(
+        &mut self,
+        asked: u64,
+        answers: HashMap<&'static str, bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if asked != self.smart.frameworks.asked {
+            return;
+        }
+        self.smart.frameworks.indexed = Some(answers);
+        self.markers_again(cx);
+    }
+
+    /// The markers' answers again for every open document: a server now
+    /// wanted for it gets it (started if need be), one no longer wanted
+    /// for it hears `didClose`, and a server left without a reason stops.
+    /// A document whose answers did not change is not offered again.
+    fn markers_again(&mut self, cx: &mut Context<Self>) {
+        if !self.smart.enabled {
+            return;
+        }
+        for doc in self.documents.clone() {
+            let Some(path) = doc.read(cx).path.clone() else {
+                continue;
+            };
+            let Some(language) = weep_lang::of_path(&path) else {
+                continue;
+            };
+            let mut offer = false;
+            for row in language.servers().filter(|r| r.marker.reads_index()) {
+                let root = row.root_on_disk(&self.root, &path);
+                let wanted = self.marker_holds(row, &path);
+                let running = self.server_at(row, &root);
+                let on = running.is_some_and(|ix| self.smart.servers[ix].open.contains_key(&path));
+                let key = (row.id, root);
+                let tried =
+                    self.smart.failed.contains_key(&key) || self.smart.absent.contains(&key);
+                match follow(wanted, on, tried) {
+                    Follow::Offer => offer = true,
+                    Follow::Close => {
+                        if let Some(ix) = running {
+                            self.close_on(ix, &path, cx);
+                        }
+                    }
+                    Follow::Keep => {}
+                }
+            }
+            if offer {
+                self.smart_document_opened(&doc, cx);
+            }
+        }
+        self.stop_unwanted(cx);
+    }
+
+    /// `didClose` for `path` to the server at `ix` alone; what it gave the
+    /// file goes.
+    fn close_on(&mut self, ix: usize, path: &Path, cx: &mut Context<Self>) {
+        let server = &mut self.smart.servers[ix];
+        if server.open.remove(path).is_none() {
+            return;
+        }
+        self.smart.versions.close(path);
+        if let Some(uri) = weep_lsp::uri(path) {
+            server
+                .client
+                .notify::<DidCloseTextDocument>(lsp::DidCloseTextDocumentParams {
+                    text_document: lsp::TextDocumentIdentifier { uri },
+                });
+        }
+        let row = server.row;
+        self.files_left_by(row, &[path.to_path_buf()], cx);
+    }
+
+    /// The languages present: the index's files outside `node_modules`
+    /// (a dependency's own files say nothing of the project, and outside
+    /// git the index holds them) and the open documents (before the index
+    /// is built, the file being opened is what says a language is here).
+    fn languages_present(&self, cx: &App) -> Vec<&'static weep_lang::Language> {
+        let open: Vec<String> = self
+            .documents
+            .iter()
+            .filter_map(|d| d.read(cx).path.as_ref().map(|p| p.display().to_string()))
+            .collect();
+        let entries = self.file_index.entries().iter().chain(&open);
+        weep_lang::present(
+            entries
+                .map(String::as_str)
+                .filter(|p| !weep_lang::in_node_modules(p)),
+        )
+    }
+
+    /// Every running server that has no reason left ([`has_reason`])
+    /// stopped: its marker no longer holds, or the last file of its
+    /// languages is gone. A TypeScript server's plugins follow the index
+    /// as before (`frameworks_indexed`).
+    fn stop_unwanted(&mut self, cx: &mut Context<Self>) {
+        let present = self.languages_present(cx);
+        for ix in 0..self.smart.servers.len() {
+            let server = &self.smart.servers[ix];
+            if server.exited {
+                continue;
+            }
+            let row = server.row;
+            let marker = !row.marker.reads_index() || {
+                let mut files: Vec<PathBuf> = server.open.keys().cloned().collect();
+                // At its root, for a server left with no file open.
+                files.push(server.root.join(row.root_markers.first().unwrap_or(&"_")));
+                files.iter().any(|f| self.marker_holds(row, f))
+            };
+            if !has_reason(row, &present, marker) {
+                self.stop_server(ix, cx);
+            }
+        }
+    }
+
+    /// Stops the server at `ix` as Smart Mode's toggle does (`shutdown`,
+    /// then `exit` on its answer), keeping its place so the indexes
+    /// replies hold still name the same servers. It is polled until it
+    /// exits, and killed after [`STOP_GRACE`]; what it gave its files
+    /// goes. Its start is not refused: a reason that comes back starts
+    /// another.
+    fn stop_server(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let server = &mut self.smart.servers[ix];
+        if server.exited {
+            return;
+        }
+        server.exited = true;
+        server.stopping = true;
+        server.client.shutdown();
+        let pid = server.client.pid();
+        let open: Vec<PathBuf> = std::mem::take(&mut server.open).into_keys().collect();
+        let pending = std::mem::take(&mut server.pending);
+        let (row, root) = (server.row, server.root.clone());
+        eprintln!(
+            "weep: Smart Mode: {} stopped: no file of the workspace wants it now",
+            row.name
+        );
+        for path in &open {
+            self.smart.versions.close(path);
+        }
+        self.problems_server_stopped(row.id, &root, cx);
+        self.files_left_by(row, &open, cx);
+        self.server_gone(pending, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STOP_GRACE).await;
+            let _ = this.update(cx, |this, _| {
+                let server = this.smart.servers.get_mut(ix);
+                if let Some(server) = server.filter(|s| s.stopping && s.client.pid() == pid) {
+                    server.client.kill();
+                    server.stopping = false;
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     /// What a server's start needs beyond its row's settings: the
     /// TypeScript it is told of, the plugins of a TypeScript server, and
     /// for a server that relays, the TypeScript server it relays to. `Err`
@@ -168,15 +485,8 @@ impl Workspace {
     /// found (the project's, beside its server, WEEP's folder). None in a
     /// workspace without a framework's file (the quiet rule).
     fn plugins_for(&self, root: &Path, own: Option<&Path>, cx: &App) -> Value {
-        // The index, and the open documents: before the index is built the
-        // file being opened is what says a framework is here.
-        let open: Vec<String> = self
-            .documents
-            .iter()
-            .filter_map(|d| d.read(cx).path.as_ref().map(|p| p.display().to_string()))
-            .collect();
-        let entries = self.file_index.entries().iter().chain(&open);
-        let present = weep_lang::present(entries.map(String::as_str));
+        // The index outside `node_modules`, and the open documents.
+        let present = self.languages_present(cx);
         let mut found = Vec::new();
         for row in weep_lsp::servers::plugin_rows(&present) {
             let Some(plugin) = &row.ts_plugin else {
@@ -306,23 +616,57 @@ impl Workspace {
         }
     }
 
-    /// A file edited and not saved: the servers told of its language get
-    /// its text (Svelte's server reads a script file a component imports
-    /// from the disk otherwise: `docs/web/svelte.md`). Once a version.
-    pub(super) fn frameworks_changed(&mut self, path: &Path, text: &str, version: u64) {
+    /// The running servers told of the files of `path`'s language
+    /// (`Server::told_of`) whose root holds it.
+    fn told_to(&self, path: &Path) -> Vec<usize> {
         let language = weep_lsp::language_id(path);
-        let told: Vec<usize> = (0..self.smart.servers.len())
+        (0..self.smart.servers.len())
             .filter(|&ix| {
                 let server = &self.smart.servers[ix];
-                !server.exited && server.row.is_told_of(language)
+                !server.exited && server.row.is_told_of(language) && path.starts_with(&server.root)
             })
-            .collect();
+            .collect()
+    }
+
+    /// A file edited and not saved: the servers told of its language get
+    /// its text (Svelte's server reads a script file a component imports
+    /// from the disk otherwise: `docs/web/svelte.md`), [`TOLD_AFTER`] after
+    /// the last edit, so typing sends it once a pause.
+    pub(super) fn frameworks_changed(&mut self, path: &Path, version: u64, cx: &mut Context<Self>) {
+        if self.smart.frameworks.told.get(path) == Some(&version) || self.told_to(path).is_empty() {
+            return;
+        }
+        let frameworks = &mut self.smart.frameworks;
+        frameworks.edits += 1;
+        let edit = frameworks.edits;
+        frameworks.telling.insert(path.to_path_buf(), edit);
+        let path = path.to_path_buf();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOLD_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.smart.frameworks.telling.get(&path) == Some(&edit) {
+                    this.smart.frameworks.telling.remove(&path);
+                    this.tell_text(&path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The open text of `path` to the servers told of it, once a version.
+    fn tell_text(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(doc) = self.document_at(path, cx) else {
+            return;
+        };
+        let version = doc.read(cx).buffer.version();
+        let told = self.told_to(path);
         if told.is_empty() || self.smart.frameworks.told.get(path) == Some(&version) {
             return;
         }
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };
+        let text = doc.read(cx).buffer.text();
         self.smart
             .frameworks
             .told
@@ -341,14 +685,16 @@ impl Workspace {
     /// A file closed: if its unsaved text was told, the servers read it
     /// from the disk again (its edits may have been dropped).
     pub(super) fn frameworks_closed(&mut self, path: &Path) {
+        self.smart.frameworks.telling.remove(path);
         if self.smart.frameworks.told.remove(path).is_some() {
             self.tell_of(path);
         }
     }
 
     /// A file saved: the servers told of its language hear of it, and the
-    /// servers that watch files.
+    /// servers that watch it.
     pub(super) fn frameworks_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.smart.frameworks.telling.remove(path);
         self.smart.frameworks.told.remove(path);
         self.tell_of(path);
         self.files_watched(vec![(path.to_path_buf(), CHANGED)], cx);
@@ -359,27 +705,86 @@ impl Workspace {
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };
-        let language = weep_lsp::language_id(path);
-        for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
+        for ix in self.told_to(path) {
+            let server = &mut self.smart.servers[ix];
             if let Some(told) = &server.row.told_of {
-                if server.row.is_told_of(language) {
-                    server
-                        .client
-                        .notify_raw(told.method, serde_json::json!({ "uri": uri }));
-                }
+                server
+                    .client
+                    .notify_raw(told.method, serde_json::json!({ "uri": uri }));
             }
         }
     }
 
+    /// A document opened: when a marker reads its text (a manifest, a
+    /// style sheet), its saves ask the marker again, whatever server runs
+    /// on it (none may: a `package.json` without the JSON server).
+    pub(in crate::workspace) fn frameworks_document_opened(
+        &mut self,
+        doc: &Entity<Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = doc.read(cx).path.clone() else {
+            return;
+        };
+        let file = marker_path(&self.root, &path);
+        let read = weep_lang::SERVERS
+            .iter()
+            .any(|row| row.marker.reads_text_of(&file).is_some());
+        if !read {
+            return;
+        }
+        // A reload from the disk (another program wrote the file while it
+        // was open) is a save too.
+        cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::Saved) {
+                if let Some(path) = doc.read(cx).path.clone() {
+                    this.marker_text_saved(&path, cx);
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A file a marker reads was saved: the part of the answer it feeds is
+    /// forgotten and asked again (a manifest's at once, the index's off the
+    /// main thread), then the documents and servers follow.
+    fn marker_text_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let file = marker_path(&self.root, path);
+        let (mut manifest, mut index) = (false, false);
+        for row in weep_lang::SERVERS {
+            match row.marker.reads_text_of(&file) {
+                Some(weep_lang::Reads::Manifest) => {
+                    self.smart
+                        .frameworks
+                        .beside
+                        .retain(|(id, _), _| *id != row.id);
+                    manifest = true;
+                }
+                Some(weep_lang::Reads::Index) => index = true,
+                None => {}
+            }
+        }
+        if index {
+            self.ask_index_markers(cx);
+        } else if manifest {
+            self.markers_again(cx);
+        }
+    }
+
     /// The index was built again (`reindex`): what it gained and lost goes
-    /// to the servers that watch files, the markers are asked again, and
-    /// the open documents get the servers that are wanted now.
+    /// to the servers that watch it, the markers are asked again (the
+    /// answer then moves the documents and servers), and a TypeScript
+    /// server's plugins follow. The folder part of the markers is
+    /// forgotten too: a package manager's install renames its lock file
+    /// into the manifest's folder, which the folder watcher sees and
+    /// rebuilds the index for (a manifest changed by another program
+    /// reaches WEEP only so, or as a save of its open document).
     pub(in crate::workspace) fn frameworks_indexed(
         &mut self,
         before: &[String],
         cx: &mut Context<Self>,
     ) {
-        self.smart.frameworks.markers.clear();
+        self.smart.frameworks.beside.clear();
         // A framework's file came or went: the TypeScript server's plugins
         // follow, sent whole with its settings.
         if let Some(host) = self.plugin_host() {
@@ -414,18 +819,15 @@ impl Workspace {
             );
             self.files_watched(changes, cx);
         }
-        if self.smart.enabled {
-            for doc in self.documents.clone() {
-                self.smart_document_opened(&doc, cx);
-            }
-        }
+        self.ask_index_markers(cx);
     }
 
     /// `workspace/didChangeWatchedFiles` to the servers that watch files,
-    /// each for the files under its root. A server whose colours follow
-    /// its project (`Server::colours_again`) is asked for them again a
-    /// while later: Tailwind's rebuilds its project on a style sheet's
-    /// change and says nothing when done.
+    /// each for the files under its root its registered watchers name. A
+    /// server whose colours follow its project (`Server::colours_again`)
+    /// is asked for them again a while later, when it was told of a
+    /// change: Tailwind's rebuilds its project on a style sheet's change
+    /// and says nothing when done.
     fn files_watched(&mut self, changes: Vec<(PathBuf, u32)>, cx: &mut Context<Self>) {
         if changes.is_empty() {
             return;
@@ -435,9 +837,10 @@ impl Workspace {
             if server.exited || !server.row.watched_files {
                 continue;
             }
+            let watchers = Watchers::new(server.client.file_watchers());
             let events: Vec<Value> = changes
                 .iter()
-                .filter(|(p, _)| p.starts_with(&server.root))
+                .filter(|(p, kind)| p.starts_with(&server.root) && watchers.take(p, *kind))
                 .filter_map(|(p, kind)| {
                     let uri = weep_lsp::uri(p)?;
                     Some(serde_json::json!({ "uri": uri, "type": kind }))
@@ -466,5 +869,145 @@ impl Workspace {
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_follows_the_markers_answer() {
+        // Wanted now and not open on the server: offered, unless the
+        // server failed or is missing there.
+        assert_eq!(follow(true, false, false), Follow::Offer);
+        assert_eq!(follow(true, false, true), Follow::Keep);
+        // Open and still wanted: nothing (no text copied, nothing sent).
+        assert_eq!(follow(true, true, false), Follow::Keep);
+        // Open and no longer wanted: closed on that server.
+        assert_eq!(follow(false, true, false), Follow::Close);
+        assert_eq!(follow(false, false, false), Follow::Keep);
+    }
+
+    #[test]
+    fn a_server_runs_while_its_reason_holds() {
+        let row = |id| weep_lang::server(id).unwrap();
+        let present = |files: &[&str]| weep_lang::present(files.iter().copied());
+        // A framework's server: while a file of its language is here.
+        let svelte = present(&["src/App.svelte", "src/main.ts"]);
+        assert!(has_reason(row("svelte"), &svelte, true));
+        let gone = present(&["src/main.ts"]);
+        assert!(!has_reason(row("svelte"), &gone, true));
+        assert!(!has_reason(row("vue"), &gone, true));
+        assert!(!has_reason(row("astro"), &gone, true));
+        // The TypeScript server stays for the script files.
+        assert!(has_reason(row("typescript"), &gone, true));
+        // Tailwind: a host file present and its marker holding.
+        let page = present(&["index.html", "site.less"]);
+        assert!(has_reason(row("tailwind"), &page, true));
+        assert!(!has_reason(row("tailwind"), &page, false));
+        assert!(!has_reason(row("tailwind"), &present(&["a.rs"]), true));
+        // rust-analyzer by its manifest alone.
+        assert!(has_reason(
+            row("rust-analyzer"),
+            &present(&["Cargo.toml"]),
+            true
+        ));
+    }
+
+    fn watchers(json: Value) -> Watchers {
+        let list: Vec<lsp::FileSystemWatcher> = serde_json::from_value(json).unwrap();
+        Watchers::new(&list)
+    }
+
+    /// Tailwind's own first registration (its server's source: the
+    /// configuration files, lock files, style sheets and `tsconfig`s
+    /// anywhere), then a project's own files and a relative pattern.
+    #[test]
+    fn a_watched_file_is_one_a_watcher_names() {
+        let w = watchers(serde_json::json!([
+            {"globPattern": "**/{tailwind,tailwind.config,tailwind.*.config,tailwind.config.*}.{js,cjs,ts,mjs,mts,cts}"},
+            {"globPattern": "**/{package-lock.json,yarn.lock,pnpm-lock.yaml}"},
+            {"globPattern": "**/*.{css,scss,sass,less,pcss}"},
+            {"globPattern": "**/{tsconfig,tsconfig.*,jsconfig,jsconfig.*}.json"},
+        ]));
+        let p = |s: &str| PathBuf::from(s);
+        for yes in [
+            "/w/src/app.css",
+            "/w/a/b/theme.scss",
+            "/w/tailwind.config.ts",
+            "/w/web/tailwind.site.config.mjs",
+            "/w/package-lock.json",
+            "/w/tsconfig.app.json",
+        ] {
+            for kind in [CREATED, CHANGED, DELETED] {
+                assert!(w.take(&p(yes), kind), "{yes}");
+            }
+        }
+        for no in [
+            "/w/src/main.ts",
+            "/w/README.md",
+            "/w/src/App.vue",
+            "/w/package.json",
+            "/w/src/app.css.map",
+        ] {
+            assert!(!w.take(&p(no), CHANGED), "{no}");
+        }
+        // A kind of its own: only changes.
+        let changes = watchers(serde_json::json!([{"globPattern": "**/package.json", "kind": 2}]));
+        assert!(changes.take(&p("/w/package.json"), CHANGED));
+        assert!(!changes.take(&p("/w/package.json"), CREATED));
+        assert!(!changes.take(&p("/w/package.json"), DELETED));
+        // A relative pattern: under its base alone.
+        let relative = watchers(serde_json::json!([{
+            "globPattern": {"baseUri": "file:///w/app", "pattern": "src/**/*.html"}
+        }]));
+        assert!(relative.take(&p("/w/app/src/a/index.html"), CHANGED));
+        assert!(!relative.take(&p("/w/other/src/index.html"), CHANGED));
+        assert!(!relative.take(&p("/w/app/index.html"), CHANGED));
+        // A project's own, as Tailwind 0.16 registers them: its style sheet
+        // and folders by their whole path, each that path alone (as VS Code
+        // reads a pattern without a wildcard).
+        let project = watchers(serde_json::json!([
+            {"globPattern": "/w/src/app.css"},
+            {"globPattern": "/w/src"},
+        ]));
+        assert!(project.take(&p("/w/src/app.css"), CHANGED));
+        assert!(project.take(&p("/w/src"), DELETED));
+        assert!(!project.take(&p("/w/src/index.html"), CREATED));
+        // None registered: nothing is sent.
+        let none = watchers(serde_json::json!([]));
+        assert!(!none.take(&p("/w/src/app.css"), CHANGED));
+    }
+
+    /// The index part of the markers, read from a real folder as the
+    /// workspace reads it off its main thread: a Less project whose
+    /// variables are named as Tailwind's at-rules holds nothing; a style
+    /// sheet importing Tailwind holds.
+    #[test]
+    fn the_index_part_is_read_once_for_every_row() {
+        let dir = std::env::temp_dir().join(format!("weep-markers-{}", std::process::id()));
+        let root = dir.as_path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/site.less"),
+            "@theme: dark;\n@plugin \"p\";\n/* x@apply.dev */\n",
+        )
+        .unwrap();
+        let mut files = vec!["src/site.less".to_string()];
+        assert_eq!(index_markers(root, &files).get("tailwind"), Some(&false));
+        std::fs::write(root.join("src/app.css"), "@import \"tailwindcss\";\n").unwrap();
+        files.push("src/app.css".to_string());
+        assert_eq!(index_markers(root, &files).get("tailwind"), Some(&true));
+        // Only the rows whose marker reads the index.
+        assert!(index_markers(root, &files)
+            .keys()
+            .all(|id| { weep_lang::server(id).is_some_and(|row| row.marker.reads_index()) }));
+        assert_eq!(marker_path(root, &root.join("src/app.css")), "src/app.css");
+        assert_eq!(
+            marker_path(root, Path::new("/x/package.json")),
+            "/x/package.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

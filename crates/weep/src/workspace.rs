@@ -1644,6 +1644,8 @@ impl Workspace {
         self.diff_follow_document(&doc, cx);
         self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
+        // The web pack's step 7: a save of a file a marker reads.
+        self.frameworks_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
         // The web pack: a `package.json`'s scripts as run icons.
