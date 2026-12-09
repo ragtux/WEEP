@@ -910,7 +910,9 @@ impl SyntaxTree {
                 crate::script::walk(root, text, &mut out)
             }
             Language::Sql => crate::sql::walk(root, text, true, &mut out),
-            Language::Html => crate::markup::walk_html(root, text, 0, &mut out),
+            Language::Html | Language::Vue | Language::Svelte | Language::Astro => {
+                crate::markup::walk_html(root, text, 0, &mut out)
+            }
             Language::Css | Language::Scss | Language::Less => {
                 crate::markup::walk_css(root, text, 0, None, &mut out)
             }

@@ -58,6 +58,9 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
         | Language::Sql => None,
     }
 }
@@ -98,6 +101,9 @@ impl SyntaxTree {
             | Language::Css
             | Language::Scss
             | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro
             | Language::Sql => {}
         }
         out.sort_by_key(|d| (d.name_range.start, d.role as u8));

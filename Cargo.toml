@@ -78,6 +78,13 @@ tree-sitter-html = "0.23"
 tree-sitter-css = "0.25"
 tree-sitter-scss = "1.0"
 tree-sitter-less = "1.0"
+# The web pack's step 7 (`docs/web/frameworks.md`): the components' grammars. Each parser.c was
+# generated again from its pinned upstream grammar.js and came out byte for byte the same
+# (tree-sitter-grammars/tree-sitter-vue ce8011a, MIT; tree-sitter-grammars/tree-sitter-svelte
+# v1.0.2, MIT; virchau13/tree-sitter-astro 213f6e6, MIT).
+tree-sitter-vue-next = "=0.1.0"
+tree-sitter-svelte-ng = "=1.0.2"
+tree-sitter-astro-next = "=0.1.1"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).

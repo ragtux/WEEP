@@ -135,7 +135,10 @@ fn inside_string_or_comment(
             | Language::Html
             | Language::Css
             | Language::Scss
-            | Language::Less => false,
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro => false,
         };
         if string {
             if !(a < caret && caret < b) {
@@ -262,6 +265,9 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
         | Language::Sql => return None,
     };
     let mut node = tree
@@ -314,6 +320,9 @@ fn statement_start(
             | Language::Css
             | Language::Scss
             | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro
             | Language::Sql => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
@@ -515,6 +524,9 @@ fn several_lines(
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
         | Language::Sql => {}
     }
     let caret = insert.len() + tail_len;
@@ -674,6 +686,9 @@ fn complete_line(
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
         | Language::Sql => {}
     }
     if insert.is_empty() {
@@ -717,9 +732,14 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
-        Language::Markdown | Language::Html | Language::Css | Language::Scss | Language::Less => {
-            false
-        }
+        Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro => false,
     }
 }
 
@@ -789,6 +809,9 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
         | Language::Css
         | Language::Scss
         | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
         | Language::Sql => false,
     }
 }
@@ -931,7 +954,10 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Html
             | Language::Css
             | Language::Scss
-            | Language::Less => false,
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro => false,
         };
         if comment {
             code_end = i;
