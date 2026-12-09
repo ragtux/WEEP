@@ -304,7 +304,7 @@ fn table_pattern(title: &str) -> Option<String> {
 }
 
 /// The test call `node` is, if it is one.
-fn test_call(node: Node<'_>, text: &str, parent: Option<usize>) -> Option<TestCall> {
+pub(crate) fn test_call(node: Node<'_>, text: &str, parent: Option<usize>) -> Option<TestCall> {
     let callee = callee(node.child_by_field_name("function")?, text)?;
     let name = &text[callee.name.byte_range()];
     let group = GROUPS.contains(&name);

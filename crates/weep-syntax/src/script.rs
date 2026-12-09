@@ -396,10 +396,65 @@ impl<'t> Walk<'t> {
                 // An object's method met outside a listed object.
                 self.method(node, SymbolKind::Function, place, Shows::TOOL, true);
             }
+            "call_expression" if crate::testcalls::test_call(node, self.text, None).is_some() => {
+                self.test_call(node, place);
+            }
             _ if is_function(kind) => self.function_value(node, None, place, Shows::TOOL),
             // No declaration stands in a type.
             "type_annotation" | "type_arguments" | "type_parameters" | "object_type" => {}
             _ => self.deep(node, place),
+        }
+    }
+
+    /// A test call (`describe`, `it` and their kin, as
+    /// [`crate::testcalls`] reads them): a row named by its callee and its
+    /// title as written, `describe('x')`, with its callback's rows under
+    /// it and no row for the callback itself (one more `function()` said
+    /// nothing). WEEP's: Fleet 1.48's tool lists the callback as
+    /// `function()`. A table's call (`it.each(rows)`) is left out of the
+    /// name, its own functions standing beside the row.
+    fn test_call(&mut self, node: Node<'_>, place: Place<'_>) {
+        let (Some(function), Some(arguments)) = (
+            node.child_by_field_name("function"),
+            node.child_by_field_name("arguments"),
+        ) else {
+            return;
+        };
+        let Some(title) = arguments.named_child(0) else {
+            return;
+        };
+        let callee = match function.kind() {
+            "call_expression" => function.child_by_field_name("function").unwrap_or(function),
+            _ => function,
+        };
+        let name = format!(
+            "{}({})",
+            squeeze(self.text(callee)),
+            squeeze(self.text(title))
+        );
+        self.push(
+            &name,
+            name.clone(),
+            SymbolKind::Function,
+            callee.byte_range(),
+            node,
+            place,
+            Shows::TOOL,
+            Crumb::Blank,
+        );
+        self.deep(function, place);
+        let inside = place.inside(&name);
+        let mut cursor = arguments.walk();
+        for argument in arguments.named_children(&mut cursor).skip(1) {
+            if !is_function(argument.kind()) {
+                self.visit(argument, place, Scope::Body, None);
+                continue;
+            }
+            match argument.child_by_field_name("body") {
+                Some(body) if body.kind() == "statement_block" => self.deep(body, inside),
+                Some(body) => self.visit(body, inside, Scope::Body, None),
+                None => {}
+            }
         }
     }
 
@@ -1038,5 +1093,29 @@ mod tests {
         let names = view_names(&goto);
         assert!(names.contains(&"Memo") && names.contains(&"Header"));
         assert!(!names.contains(&"div") && !names.contains(&"function"));
+    }
+
+    #[test]
+    fn test_calls_are_named_by_their_call() {
+        let js = "import { describe, it } from 'vitest';\n\
+                  describe('math', () => {\n  const helper = () => 1;\n  it('adds', function () {\n    function local() {}\n  });\n  it.each([[1, 2]])('doubles %i', (a, b) => {});\n  test.skip(`later`, async () => {});\n});\n\
+                  setTimeout(() => {}, 1);\n";
+        assert_eq!(
+            tool_rows(Language::JavaScript, js),
+            [
+                "f describe('math')",
+                "  f helper()",
+                "  f it('adds')",
+                "    f local()",
+                "  f it.each('doubles %i')",
+                "  f test.skip(`later`)",
+                "f function()",
+            ]
+        );
+        // Goto and the declarations' readers see none of them.
+        let symbols = SyntaxTree::parse(Language::JavaScript, js)
+            .unwrap()
+            .symbols(js);
+        assert!(!view_names(&searched(&symbols)).contains(&"describe('math')"));
     }
 }
