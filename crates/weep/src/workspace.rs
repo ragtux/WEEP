@@ -544,6 +544,14 @@ pub(crate) fn tool_title(titles: &ToolTitles, tool: Tool) -> (SharedString, &'st
         .unwrap_or_else(|| (tool.label().into(), tool.icon()))
 }
 
+/// `tools` in the order of the names they show under `titles`, ignoring
+/// case, as Fleet's chooser lists them: the build tool's tool called "npm"
+/// stands between Notifications and Parallel Stacks, not in Cargo's place.
+fn by_title(mut tools: Vec<Tool>, titles: &ToolTitles) -> Vec<Tool> {
+    tools.sort_by_cached_key(|t| tool_title(titles, *t).0.to_lowercase());
+    tools
+}
+
 /// The value carried while a splitter is dragged.
 struct SplitterDrag {
     side: Side,
@@ -3201,7 +3209,7 @@ impl Workspace {
     /// build tool's tool before a file of a language with a test runner or
     /// a build tool is here).
     pub(in crate::workspace) fn offered_tools(&self) -> Vec<Tool> {
-        Tool::ALL
+        let tools = Tool::ALL
             .iter()
             .copied()
             .filter(|t| self.present.offers(*t))
@@ -3209,7 +3217,8 @@ impl Workspace {
             .filter(|t| *t != Tool::Database || self.offers_databases())
             // The console's output is offered once something ran.
             .filter(|t| *t != Tool::QueryOutput || self.offers_query_output())
-            .collect()
+            .collect();
+        by_title(tools, &self.tool_titles())
     }
 
     fn choose_tool(&mut self, side: Side, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -6961,6 +6970,25 @@ fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>
         })
     });
     first.collect()
+}
+
+#[cfg(test)]
+mod chooser_order_tests {
+    use super::{by_title, Tool, ToolTitles};
+
+    #[test]
+    fn the_build_tools_tool_stands_where_its_name_sorts() {
+        let tools = Tool::ALL.to_vec();
+        let titled = |name: &str| -> ToolTitles { vec![(Tool::Cargo, name.into(), "weep/npm")] };
+        // Its own names keep the table's order.
+        assert_eq!(by_title(tools.clone(), &Vec::new()), tools);
+        assert_eq!(by_title(tools.clone(), &titled("Cargo and npm")), tools);
+        let npm = by_title(tools, &titled("npm"));
+        let at = |tool| npm.iter().position(|t| *t == tool).unwrap();
+        assert_eq!(at(Tool::Cargo), at(Tool::Notifications) + 1);
+        assert_eq!(at(Tool::ParallelStacks), at(Tool::Cargo) + 1);
+        assert_eq!(at(Tool::Coverage), at(Tool::BuildOutput) + 1);
+    }
 }
 
 #[cfg(test)]
