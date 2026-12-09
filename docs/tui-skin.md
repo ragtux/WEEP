@@ -482,13 +482,14 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   has `●` in `settings_modified` before its label. Group headings are rules with a title set in.
 - Reset to default: on a modified row under the pointer the `●` turns into `↩` in
   `text_primary` (an arrow the font has; it lacks `↻`), a cell that resets on a click with Fleet's
-  tooltip ("Reset to default: On focus change"); it is a Tab stop before the row's control,
-  filled while focused, showing `↩` then too.
+  tooltip ("Reset to default: On focus change"); it is a Tab stop before the row's control
+  (`tui_stops`; a link row's mark is its only stop), filled while focused, showing `↩` then
+  too. Enter or Space on it resets and hands the focus to the stop after it.
 - The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
   shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
   `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.
 - The keyboard (2026-12-09): Tab walks the Fleet skin's order, the search field, the page
-  list, then every check box, drop-down and field of the page top to bottom, the page scrolled
+  list, then every reset mark, check box, drop-down and field of the page top to bottom, the page scrolled
   by whole rows to bring the one reached into view. A check box or drop-down holding the
   focus has its cells (`[x]`, `[ dark ▾ ]`) filled with `list_bg_focused` in
   `list_text_focused`, as a focused stop; a field shows its `›`; the page list holding it

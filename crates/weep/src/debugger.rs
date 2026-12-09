@@ -1033,7 +1033,9 @@ impl DebugSession {
         match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
                 self.exit_code_due = client.gives_exit_code();
-                self.thread_ids = client.is_lldb();
+                // Only js-debug's are its own numbering; any other
+                // adapter's are shown.
+                self.thread_ids = adapter.name != weep_dap::JS_DEBUG;
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.

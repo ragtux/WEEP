@@ -229,6 +229,15 @@ impl Focusable for SettingsView {
     }
 }
 
+/// The stop after `at` among `stops` in Tab's order, around the end: where
+/// the focus goes from a reset button that goes with its reset. `None`
+/// when `at` is not a stop or is the only one.
+fn after_stop<'a, T: PartialEq>(stops: &'a [T], at: &T) -> Option<&'a T> {
+    let ix = stops.iter().position(|s| s == at)?;
+    let next = crate::focus_cycle::next(Some(ix), stops.len(), true)?;
+    (next != ix).then(|| &stops[next])
+}
+
 /// Fleet's default of a row, as JSON (`null`: unknown).
 fn default_of(item: &Item) -> Value {
     serde_json::from_str(item.default).unwrap_or(Value::Null)
@@ -373,35 +382,43 @@ impl SettingsView {
         }
     }
 
+    fn reset_scope(&self) -> reset::Scope {
+        match self.scope {
+            Scope::Global => reset::Scope::Global,
+            Scope::Workspace => reset::Scope::Workspace,
+        }
+    }
+
     /// The modified mark and the reset button: the scope's value differs
     /// from Fleet's default (the user's settings, or the workspace's own
-    /// file; Linux probe 2026-12-09, "Reset to default").
+    /// file; Linux probe 2026-12-09, "Reset to default"); in the global
+    /// scope, a key WEEP has no default to write for by WEEP's own file
+    /// alone (`reset::marked_value`).
     fn modified(&self, item: &Item, cx: &App) -> bool {
         if matches!(item.kind, Kind::Toolchain(_)) {
             return false;
         }
-        let own = match self.scope {
-            Scope::Global => cx.global::<AppSettings>().settings.get(item.key),
-            Scope::Workspace => settings::workspace_value(cx, &self.root, item.key),
-        };
-        reset::modified(own, &default_of(item))
+        reset::marked(
+            self.reset_scope(),
+            &cx.global::<AppSettings>().settings,
+            settings::workspace_keys(cx, &self.root),
+            item.key,
+            &default_of(item),
+        )
     }
 
     /// "Reset to default": Fleet's default written into the scope's file,
     /// or the key taken out where WEEP has no default to write
-    /// (`reset::reset`); a field shows the value now in force.
+    /// (`reset::apply_global`, `reset::apply_workspace`); a field shows
+    /// the value now in force.
     fn reset(&mut self, item: &'static Item, cx: &mut Context<Self>) {
         let key = item.key;
-        match reset::reset(key, &default_of(item)) {
-            reset::Reset::Write(value) => self.set(key, value, cx),
-            reset::Reset::Remove => {
-                match self.scope {
-                    Scope::Global => settings::unset_value(key, cx),
-                    Scope::Workspace => settings::set_workspace_value(&self.root, key, None, cx),
-                }
-                cx.notify();
-            }
+        let default = default_of(item);
+        match self.scope {
+            Scope::Global => settings::reset_value(key, &default, cx),
+            Scope::Workspace => settings::reset_workspace_value(&self.root, key, &default, cx),
         }
+        cx.notify();
         if self.dropdown == Some(key) {
             self.dropdown = None;
         }
@@ -419,29 +436,52 @@ impl SettingsView {
         }
     }
 
-    /// Enter or Space on the reset button: the reset, then the row's
-    /// control takes the focus, as the button is gone with the mark.
+    /// Enter or Space on the reset button: the reset, then the stop after
+    /// the button takes the focus, as the button is gone with the mark: the
+    /// row's control, or on a row with none (a link's) the next row's stop.
     fn reset_by_key(&mut self, item: &'static Item, window: &mut Window, cx: &mut Context<Self>) {
+        let after = self.stop_after_reset(item.key, cx);
         self.reset(item, cx);
-        let control = match self.fields.get(item.key) {
-            Some(field) => Some(field.read(cx).focus_handle(cx)),
-            None => self.control_focus.get(item.key).cloned(),
-        };
-        if let Some(handle) = control {
+        if let Some(handle) = after {
             window.focus(&handle, cx);
         }
     }
 
+    /// The stop after `key`'s reset button in Tab's order, around the end
+    /// (`after_stop`).
+    fn stop_after_reset(
+        &mut self,
+        key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        let button = self.reset_focus.get(key)?.clone();
+        let tui = if Skin::current(cx) == Skin::Tui {
+            self.tui_stops(cx)
+        } else {
+            Vec::new()
+        };
+        let stops = self.focus_stops(&tui, cx);
+        after_stop(&stops, &button).cloned()
+    }
+
     /// The reset button's tooltip: "Reset to default: " and the default as
-    /// the row shows it (a drop-down's option, else its JSON).
-    fn reset_tooltip(item: &Item) -> String {
+    /// the row shows it (a drop-down's option, else its JSON); WEEP's own
+    /// words where a global reset brings Fleet's file's value back
+    /// (`reset::tooltip_in`).
+    fn reset_tooltip(&self, item: &Item, cx: &App) -> String {
         let default = default_of(item);
         let named = match item.kind {
             Kind::Dropdown(options) => Some(option_label(options, &default)),
             _ if default.is_null() || reset::PLATFORM_DEFAULTS.contains(&item.key) => None,
             _ => Some(reset::value_text(&default)),
         };
-        reset::tooltip(named.as_deref())
+        reset::tooltip_in(
+            self.reset_scope(),
+            &cx.global::<AppSettings>().settings,
+            item.key,
+            &default,
+            named.as_deref(),
+        )
     }
 
     /// Whether a modified row's reset button shows: under the pointer (the
@@ -522,7 +562,7 @@ impl SettingsView {
             .active(|s| s.bg(theme.ghost_pressed))
             .on_hover(self.hover_reset(key, true, cx))
             .on_click(move |_, _, cx| click.update(cx, |this, cx| this.reset(item, cx)))
-            .tooltip(crate::tooltip::Tooltip::text(Self::reset_tooltip(item)))
+            .tooltip(crate::tooltip::Tooltip::text(self.reset_tooltip(item, cx)))
             .when(self.reset_shown(key), |d| {
                 d.child(icon("weep/reset", m.icon_size, theme.icon_primary))
             });
@@ -536,9 +576,13 @@ impl SettingsView {
                 .left(px(-(m.settings_reset_gap + m.settings_reset_box)))
                 .top(px((m.settings_row - m.settings_reset_box) / 2.))
                 .size(px(m.settings_reset_box))
-                .child(
-                    crate::focus_cycle::ring(button, focused, m.settings_reset_radius, theme, m),
-                )
+                .child(crate::focus_cycle::ring(
+                    button,
+                    focused,
+                    m.settings_reset_radius,
+                    theme,
+                    m,
+                ))
                 .into_any_element(),
         )
     }
@@ -1721,8 +1765,9 @@ impl SettingsView {
         out
     }
 
-    /// The tui page's check boxes, drop-downs and fields with the page row
-    /// each is on, every one and not only those in view.
+    /// The tui page's stops with the page row each is on, every one and
+    /// not only those in view: a modified row's mark (the reset button,
+    /// `docs/tui-skin.md`) and then its check box, drop-down or field.
     fn tui_stops(&mut self, cx: &mut Context<Self>) -> Vec<(FocusHandle, usize)> {
         let width = self.tui_content_cols(Cell::current(cx));
         let lines = self.tui_lines(width);
@@ -1731,6 +1776,14 @@ impl SettingsView {
             let TuiLine::Item(item) = line else {
                 continue;
             };
+            if self.modified(item, cx) {
+                let reset = self
+                    .reset_focus
+                    .entry(item.key)
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone();
+                out.push((reset, row));
+            }
             let handle = match item.kind {
                 Kind::Checkbox | Kind::Dropdown(_) => self
                     .control_focus
@@ -2976,7 +3029,7 @@ impl SettingsView {
                             cx.stop_propagation();
                             click.update(cx, |this, cx| this.reset(item, cx))
                         })
-                        .tooltip(crate::tooltip::Tooltip::text(Self::reset_tooltip(item)))
+                        .tooltip(crate::tooltip::Tooltip::text(self.reset_tooltip(item, cx)))
                         .child("↩")
                 } else {
                     d.text_color(theme.settings_modified).child("●")
@@ -3078,6 +3131,27 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyboard_reset_hands_the_focus_to_the_stop_after_the_button() {
+        // search, list, [reset, field], [reset of a link row], check box
+        let stops = [
+            "search",
+            "list",
+            "reset-a",
+            "field-a",
+            "reset-link",
+            "box-c",
+        ];
+        // A row with a control: its control.
+        assert_eq!(after_stop(&stops, &"reset-a"), Some(&"field-a"));
+        // A link row (no stop of its own): the next row's stop.
+        assert_eq!(after_stop(&stops, &"reset-link"), Some(&"box-c"));
+        // The last stop goes around to the first.
+        assert_eq!(after_stop(&stops, &"box-c"), Some(&"search"));
+        assert_eq!(after_stop(&stops, &"gone"), None);
+        assert_eq!(after_stop(&["reset"], &"reset"), None);
+    }
 
     #[test]
     fn a_search_finds_a_label_or_its_groups_title() {
