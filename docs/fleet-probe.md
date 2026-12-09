@@ -6165,6 +6165,20 @@ measures Fleet (`docs/web/frameworks.md`).
 | Colours asked again after a watched file's change (the Tailwind lane) | 1.5 s (`REBUILT_AFTER`) | `workspace/smart/frameworks.rs`; Tailwind's server rebuilt a version 4 project in about 0.5 s here and says nothing when done |
 | Tailwind's `editor` section | Fleet's `editor.*` keys, `tabSize` 4 (Fleet's default) where the server's own default is 2 | `weep-lang/src/table.rs` |
 
+### The Svelte lane (2026-12-09)
+
+Nothing of Fleet measured either (`docs/web/svelte.md`); each value is WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A block's or a tag's word with its sigil (`{#if`, `{:else`, `{/each`, `{@html`), `as` | `keyword`; the braces `punctuation` | `weep-syntax/src/svelte.rs` |
+| A component (`<Button>`, a capital first) and Svelte's own elements (`<svelte:head>`) | `tagName.custom.html`, as HTML's custom elements | The same |
+| A snippet's name; the names a block binds (`as item, i`, `{:then v}`, `{:catch e}`, a snippet's parameters); a shorthand attribute (`{name}`, `{...rest}`) | `identifier.function.call` (the key a declaration paints as in WEEP's scripts too), `identifier.parameter`, `identifier.variable` | The same |
+| A directive (`on:click`, `bind:value`, `class:x`, `use:x`) | `attributeName.html`, whole: the grammar has one node for it | The same |
+| The `{…}` expressions' language | TypeScript in every component (TypeScript's grammar reads a script's JavaScript), each a quiet layer | Decision 9, measured (`docs/web/svelte.md`) |
+| `isTrusted` | `true` | Decision 5: the server runs only with Smart Mode on |
+| A script file's unsaved text to Svelte's server | the whole text, once a buffer version | `workspace/smart/frameworks.rs`; VS Code's extension sends the edits |
+
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
 Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each

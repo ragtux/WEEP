@@ -167,56 +167,69 @@ pub(crate) fn walk_html(node: Node<'_>, text: &str, depth: usize, out: &mut Vec<
         if !matches!(child.kind(), "element" | "script_element" | "style_element") {
             continue;
         }
-        let Some(tag) = child
-            .named_child(0)
-            .filter(|t| matches!(t.kind(), "start_tag" | "self_closing_tag"))
-        else {
-            walk_html(child, text, depth, out);
-            continue;
-        };
-        let Some(name) = tag.named_child(0).filter(|n| n.kind() == "tag_name") else {
-            continue;
-        };
-        let mut label = text[name.byte_range()].to_string();
-        let mut has_id = false;
-        let mut attributes = tag.walk();
-        for attribute in tag.named_children(&mut attributes) {
-            if attribute.kind() != "attribute" {
-                continue;
-            }
-            let key = attribute
-                .named_child(0)
-                .map(|n| text[n.byte_range()].to_ascii_lowercase());
-            let value = attribute.named_child(1).map(|v| {
-                text[v.byte_range()]
-                    .trim_matches(|c| c == '"' || c == '\'')
-                    .to_string()
-            });
-            match (key.as_deref(), value) {
-                (Some("id"), Some(id)) if !id.trim().is_empty() => {
-                    has_id = true;
-                    label.push('#');
-                    label.push_str(id.trim());
-                }
-                (Some("class"), Some(classes)) => {
-                    for class in classes.split_whitespace() {
-                        label.push('.');
-                        label.push_str(class);
-                    }
-                }
-                _ => {}
-            }
+        if let Some(inner) = html_element(child, text, depth, out) {
+            walk_html(child, text, inner, out);
         }
-        let mut row = symbol(name, label, None, SymbolKind::Tag, child, depth, None);
-        row.shows = Shows {
-            goto: has_id,
-            ..Shows::TOOL
-        };
-        // Fleet's status bar names the element by its tag alone (seen).
-        row.crumb = Crumb::Text(text[name.byte_range()].to_string());
-        out.push(row);
-        walk_html(child, text, depth + 1, out);
     }
+}
+
+/// One element's row (an `element`, `script_element` or `style_element`
+/// node at `depth`), pushed when it has a start tag with a name; the depth
+/// its children stand at (its own without a start tag), `None` when they
+/// have no rows (a start tag without a name). The step 7 hosts walk their
+/// own nodes round it (`svelte::walk`).
+pub(crate) fn html_element(
+    child: Node<'_>,
+    text: &str,
+    depth: usize,
+    out: &mut Vec<Symbol>,
+) -> Option<usize> {
+    let Some(tag) = child
+        .named_child(0)
+        .filter(|t| matches!(t.kind(), "start_tag" | "self_closing_tag"))
+    else {
+        return Some(depth);
+    };
+    let name = tag.named_child(0).filter(|n| n.kind() == "tag_name")?;
+    let mut label = text[name.byte_range()].to_string();
+    let mut has_id = false;
+    let mut attributes = tag.walk();
+    for attribute in tag.named_children(&mut attributes) {
+        if attribute.kind() != "attribute" {
+            continue;
+        }
+        let key = attribute
+            .named_child(0)
+            .map(|n| text[n.byte_range()].to_ascii_lowercase());
+        let value = attribute.named_child(1).map(|v| {
+            text[v.byte_range()]
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_string()
+        });
+        match (key.as_deref(), value) {
+            (Some("id"), Some(id)) if !id.trim().is_empty() => {
+                has_id = true;
+                label.push('#');
+                label.push_str(id.trim());
+            }
+            (Some("class"), Some(classes)) => {
+                for class in classes.split_whitespace() {
+                    label.push('.');
+                    label.push_str(class);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut row = symbol(name, label, None, SymbolKind::Tag, child, depth, None);
+    row.shows = Shows {
+        goto: has_id,
+        ..Shows::TOOL
+    };
+    // Fleet's status bar names the element by its tag alone (seen).
+    row.crumb = Crumb::Text(text[name.byte_range()].to_string());
+    out.push(row);
+    Some(depth + 1)
 }
 
 /// A style sheet's symbols, for CSS, SCSS and Less: a rule by its

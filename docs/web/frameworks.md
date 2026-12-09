@@ -17,7 +17,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Base lane (S1–S5) | Built 2026-12-09 on `keyboard`. Each framework has a working minimum: its files open with HTML's colours and script and style layers, its server starts under its rule with its arguments, tsdk and plugins, Vue's relay works, Tailwind starts only by decision 2. Seen on screen ("What was seen") |
 | Vue lane | Not started. Seams below |
 | Tailwind lane | Built 2026-12-09 (`docs/web/tailwind.md`): decision 6, Fleet's `editor` keys for its `editor` section, watched files through WEEP (no `watchman`), colours asked again on its notifications, colour swatches in completion, the marker checked on version 4, version 3, a monorepo and none. Seen in both skins. No Restart (Fleet has no id) |
-| Svelte lane | Not started |
+| Svelte lane | Built 2026-12-09 (`docs/web/svelte.md`): the queries on Fleet's keys, every `{…}` a quiet TypeScript layer (decision 9, measured), the blocks' folds, the snippets as symbols; the server's nine sections at its start and pushed, `isTrusted`, a script file's unsaved text told; tested against the real server (Svelte 4 and 5, without Svelte, vtsls' plugin); seen in both skins |
 | Astro lane | Not started |
 | Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Not started; the base lane's own quiet check is under "The quiet rule" |
 
@@ -304,7 +304,7 @@ behaviour lives; anything shared goes back to the base lane's files by agreement
 | Svelte's, Astro's server | A file of theirs opened with Smart Mode on |
 | vtsls' plugins (`globalPlugins`) | vtsls started (or the index changed) in a workspace holding a file of the plugin's framework, the plugin found in the project, beside its server or in WEEP's folder |
 | Tailwind's server | A file of a host language opened with Smart Mode on, and decision 2's marker holds |
-| `$/onDidChangeTsOrJsFile` | A script file saved while Svelte's server runs |
+| `$/onDidChangeTsOrJsFile` | A script file saved, edited (its text) or closed after an edit while Svelte's server runs |
 | `workspace/didChangeWatchedFiles` | A save, or the index rebuilt, while Tailwind's server runs |
 
 ## The network

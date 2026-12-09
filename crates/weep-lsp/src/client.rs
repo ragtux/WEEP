@@ -416,14 +416,7 @@ impl Client {
     /// server that asks.
     fn pushed_settings(&self) -> Option<Value> {
         self.push_settings
-            .then(|| configuration(&self.config, &self.section, &self.sections, None))
-            .map(|all| {
-                if self.sections.is_empty() && !self.section.is_empty() {
-                    json!({ self.section.clone(): all })
-                } else {
-                    all
-                }
-            })
+            .then(|| pushed(&self.config, &self.section, &self.sections))
     }
 
     /// What the server's checks (`cargo check`, `cargo clippy`) are doing,
@@ -815,6 +808,17 @@ impl Client {
 /// one the same, or every section by its name where there are further
 /// ones (vtsls asks for all of them at once); a further section's tree or
 /// the dotted path into it; else the dotted path into the server's own.
+/// The settings a server that takes them pushed is sent: its own section
+/// (`config`, named `own`) and the further ones, each under its name.
+pub(crate) fn pushed(config: &Value, own: &str, sections: &[(String, Value)]) -> Value {
+    let all = configuration(config, own, sections, None);
+    if sections.is_empty() && !own.is_empty() {
+        json!({ own: all })
+    } else {
+        all
+    }
+}
+
 fn configuration(
     config: &Value,
     own: &str,

@@ -613,8 +613,15 @@ const VUE_SERVER: Server = Server {
 /// Svelte's server (`svelte-language-server`), with a TypeScript of its
 /// own inside, no relay. `typescript-svelte-plugin` in the TypeScript
 /// server teaches `.ts` files the `.svelte` ones they import; the server
-/// is told of `.ts` and `.js` files saved. The Svelte lane's row
-/// (`docs/web/svelte.md`).
+/// is told of `.ts` and `.js` files saved and edited. The Svelte lane's
+/// row (`docs/web/svelte.md`).
+///
+/// It never asks for its settings: they are pushed, each section under its
+/// name, and sent at the start as `initializationOptions.configuration`.
+/// `isTrusted` (decision 5): it runs the project's `svelte.config.js`,
+/// preprocessors and Prettier, as ESLint runs the project's configuration,
+/// and it runs only with Smart Mode on. It watches the workspace's script
+/// and component files itself (WEEP registers no file watchers).
 const SVELTE_SERVER: Server = Server {
     id: "svelte",
     name: "Svelte",
@@ -622,7 +629,52 @@ const SVELTE_SERVER: Server = Server {
     root_markers: &["package.json"],
     settings: "weep.svelte",
     section: "svelte",
+    more_sections: &[
+        Section {
+            settings: "weep.typescript",
+            section: "typescript",
+            defaults: r#"{"disableAutomaticTypeAcquisition": true}"#,
+        },
+        Section {
+            settings: "weep.javascript",
+            section: "javascript",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.css",
+            section: "css",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.scss",
+            section: "scss",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.less",
+            section: "less",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.html",
+            section: "html",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.emmet",
+            section: "emmet",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.prettier",
+            section: "prettier",
+            defaults: "{}",
+        },
+    ],
     defaults: "{}",
+    init_options: r#"{"isTrusted": true}"#,
+    init_settings_at: Some("configuration"),
+    push_settings: true,
     install: Some(Install {
         line: "npm install -g svelte-language-server typescript-svelte-plugin typescript@6",
         into_folder: Some(Package {

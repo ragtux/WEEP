@@ -1,0 +1,42 @@
+{
+  "name": "web-svelte",
+  "about": "The web pack's step 7, Svelte lane (docs/web/svelte.md), WEEP only. The fixture: a Svelte 5 project (package.json listing svelte, node_modules/svelte linked to an installed svelte 5), tsconfig.json, src/App.svelte (runes, {#each} with {:else}, {#if}, a snippet, {@html}, {@render}, a directive, a component with an attribute expression, an img without alt, a style with a colour and an unused rule), src/Child.svelte, src/lib.ts, src/Counter.svelte (a module script exporting makeCounter) and src/main.ts importing it. Run it with vtsls and svelteserver (svelte-language-server 0.18 with typescript-svelte-plugin and typescript@6) on PATH, under a scratch HOME and npm cache. Shots: the page (colours, layers, problems); the markup's completion after lib.; the style's completion; Ctrl+B from main.ts into Counter.svelte (the TypeScript plugin); lib.ts edited and not saved, and the page completing its new export; the page folded; the page in the tui skin.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["weep-settings", {"autoSave": "Off"}], ["wait", 2000],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "App.svelte"], ["wait", 1500],
+      ["key", "enter"], ["wait", 20000], ["key", "ctrl+home"], ["wait", 500], ["shot", "svelte-page"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "20:11"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+space"], ["wait", 4000], ["shot", "svelte-markup-completion"],
+      ["key", "escape"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "30:8"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["type", "back"], ["wait", 3000], ["shot", "svelte-style-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "main.ts"], ["wait", 1500],
+      ["key", "enter"], ["wait", 12000], ["key", "ctrl+l"], ["wait", 800], ["type", "2:25"], ["wait", 500],
+      ["key", "enter"], ["wait", 500], ["key", "ctrl+b"], ["wait", 5000], ["shot", "svelte-plugin-definition"],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "lib.ts"], ["wait", 1500],
+      ["key", "enter"], ["wait", 3000], ["key", "ctrl+end"], ["wait", 300],
+      ["type", "export const bee = 2;"], ["wait", 2000],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "App.svelte"], ["wait", 1500],
+      ["key", "enter"], ["wait", 2000],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "20:11"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["type", "b"], ["wait", 4000], ["shot", "svelte-unsaved-export"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "17:3"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+shift+openbracket"], ["wait", 800],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "11:3"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+shift+openbracket"], ["wait", 800], ["key", "ctrl+home"], ["wait", 500], ["shot", "svelte-folded"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "11:3"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+shift+closebracket"], ["wait", 800],
+      ["weep-settings", {"weep.skin": "tui"}], ["wait", 2500], ["key", "ctrl+home"], ["wait", 500],
+      ["shot", "tui-svelte-page"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "20:11"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+space"], ["wait", 4000], ["shot", "tui-svelte-completion"],
+      ["key", "escape"]
+    ]
+  }
+}
