@@ -6146,6 +6146,22 @@ A1: what the format lane first took from them was withdrawn).
 | The run.json list fields' type (`nodeOptions`, `appOptions`, `commandLineOptions`, the runners' options) | A list of strings, or one string split as a shell splits it | Fleet's documentation gives each a sentence and no type |
 | The debugger's words: the missing adapter, the install link and its toasts, the refusals of a row, the attach check's, a missing node's ("js-debug runs on Node.js: install it, or choose a Node.js toolchain") | WEEP's words | `weep-dap/src/adapters.rs`, `js.rs`, `server.rs`, `crates/weep/src/js_debug.rs`, `workspace/debug.rs` |
 
+## The web pack, step 7: the frameworks (base lane, 2026-12-09)
+
+Nothing of Fleet was measured by the base lane; every value below is WEEP's own until a lane
+measures Fleet (`docs/web/frameworks.md`).
+
+| What | Value | Where, and why |
+|---|---|---|
+| The components' names | "Vue", "Svelte", "Astro" | `weep-lang/src/table.rs`; Fleet's status bar not looked at |
+| The components' colours | HTML's keys for the markup; Vue's `{{ }}` and Svelte's and Astro's braces `punctuation`, Svelte's block words `keyword`, Vue's directives `attributeName.html` | `weep-syntax/src/{vue,svelte,astro}.rs`; Fleet's not compared |
+| The components' icons | `weep/file-vue` (a V), `weep/file-svelte` (an S curve), `weep/file-astro` (an A), outline letters on the 16 grid with 1 px strokes; in the tui skin `V` green, `S` red, `A` yellow | WEEP's own drawings; Fleet's pictures are not usable |
+| How much of a style sheet Tailwind's marker reads | 64 KB (`Text::HEAD`) | The owner's decision 2 |
+| A marker's and the plugins' answers | kept until the index is built again | `workspace/smart/frameworks.rs` |
+| Several servers' completion | gathered, a server that has not answered after 1.5 s left out (`CODE_ACTIONS_WAIT`) | `workspace/smart.rs`, as the code actions |
+| Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
+| A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
+
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
 Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each

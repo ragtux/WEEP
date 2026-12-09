@@ -164,6 +164,23 @@ is present.
 | `WEEP_TEST_NPM_INSTALL` | environment variable, for tests | `1`: those tests `npm install` the runners into a temporary folder themselves. The only way a test fetches the runners (the review's A16), so `cargo test --workspace` and CI download nothing |
 | `WEEP_NPM_ONLINE` | environment variable, for tests | Set: `weep-npm`'s tests against the real registry and each package manager's real lock file run |
 
+### Step 7: the frameworks (`docs/web/frameworks.md`)
+
+Fleet has `tailwindcss.languageServerPath` (its bundled Tailwind server's path), read verbatim
+(from the user's own settings only, decision 6; the Tailwind lane's). Fleet has no key for Vue's,
+Svelte's or Astro's servers, nor for Tailwind's settings: those below are WEEP's own. No action
+id was added.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.vue.*` | settings, a prefix | Vue's server's `vue` section. The server also asks for `html`, `css`, `typescript`, `javascript` and `emmet`, answered from `weep.html.*`, `weep.css.*`, `weep.typescript.*` (type acquisition off), `weep.javascript.*` and `weep.emmet.*` |
+| `weep.emmet.*` | settings, a prefix | The `emmet` section Vue's server asks for |
+| `weep.svelte.*` | settings, a prefix | Svelte's server's `svelte` section |
+| `weep.astro.*` | settings, a prefix | Astro's server's `astro` section |
+| `weep.tailwindCSS.*` | settings, a prefix | Tailwind's server's `tailwindCSS` section (VS Code's keys: `weep.tailwindCSS.classAttributes`); `weep.tailwindCSS.editor.*` its `editor` section (`tabSize` 2) |
+| `weep.http.*` | settings, a prefix | The `http` section Vue's and Astro's servers read a component's `http:`/`https:` files through: `weep.http.proxy` defaults to a proxy no one listens on (`http://127.0.0.1:9`), dropped when the user's own `weep.json.schemaDownload.enable` is on. `weep.http.proxy` is taken from the user's own settings only (`USER_ONLY`) |
+| `WEEP_TEST_NODE_MODULES` | environment variable, for tests (the web pack's) | Also: a `node_modules` holding a framework's server (`@vue/language-server`, `svelte-language-server`, `@astrojs/language-server`, `@tailwindcss/language-server`, each with `typescript@6`) for `weep-lsp`'s `frameworks::*` tests; without it they look on `PATH`, else skip |
+
 ## Databases (the pack so far)
 
 Fleet 1.48 has no data source, connection or SQL execution id, key or file

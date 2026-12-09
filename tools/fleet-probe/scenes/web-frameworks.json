@@ -1,0 +1,34 @@
+{
+  "name": "web-frameworks",
+  "about": "The web pack's step 7, base lane (docs/web/frameworks.md), WEEP only. The fixture (made by the base lane's make_fwws.py, recorded in frameworks.md) is a folder with package.json listing tailwindcss, tsconfig.json, src/App.vue and src/MyButton.vue, src/main.ts, src/Counter.svelte, src/index.astro, src/app.css (@import \"tailwindcss\") and src/index.html with a half-typed class. Run it with vtsls, vue-language-server, svelteserver, astro-ls and tailwindcss-language-server on PATH, under a scratch HOME and npm cache. Shots: the Vue component (its script, template and SCSS style coloured, the servers starting); a completion in its script; Tailwind's completion of bg-red- in the page; the Svelte component and a completion in its script; the Astro component; then the Vue component and Tailwind's completion in the tui skin.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["wait", 2000], ["key", "ctrl+k"], ["wait", 1500], ["type", "App.vue"], ["wait", 1500],
+      ["key", "enter"], ["wait", 15000], ["key", "ctrl+home"], ["wait", 500], ["shot", "vue"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "4:24"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "end"], ["key", "enter"], ["type", "title."], ["wait", 3000], ["shot", "vue-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "index.html"], ["wait", 1500],
+      ["key", "enter"], ["wait", 8000], ["key", "ctrl+l"], ["wait", 800], ["type", "4:24"], ["wait", 500],
+      ["key", "enter"], ["wait", 500], ["key", "ctrl+space"], ["wait", 4000], ["shot", "tailwind-completion"],
+      ["key", "escape"], ["wait", 300],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "Counter.svelte"], ["wait", 1500],
+      ["key", "enter"], ["wait", 8000], ["key", "ctrl+home"], ["wait", 500], ["shot", "svelte"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "3:34"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "end"], ["key", "enter"], ["type", "count.to"], ["wait", 3000], ["shot", "svelte-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "index.astro"], ["wait", 1500],
+      ["key", "enter"], ["wait", 8000], ["key", "ctrl+home"], ["wait", 500], ["shot", "astro"],
+      ["weep-settings", {"weep.skin": "tui"}], ["wait", 2500], ["key", "ctrl+k"], ["wait", 1500],
+      ["type", "App.vue"], ["wait", 1500], ["key", "enter"], ["wait", 3000],
+      ["key", "ctrl+home"], ["wait", 500], ["shot", "tui-vue"],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "index.html"], ["wait", 1500],
+      ["key", "enter"], ["wait", 3000], ["key", "ctrl+l"], ["wait", 800], ["type", "4:24"], ["wait", 500],
+      ["key", "enter"], ["wait", 500], ["key", "ctrl+space"], ["wait", 4000], ["shot", "tui-tailwind-completion"],
+      ["key", "escape"]
+    ]
+  }
+}
