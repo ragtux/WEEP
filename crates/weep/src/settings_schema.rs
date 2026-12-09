@@ -452,6 +452,13 @@ pub const SECTIONS: &[Section] = &[
                         "false",
                         "On: the crate names you type or list in Cargo.toml are sent to crates.io to complete them and to show their versions. Off: WEEP sends nothing",
                     ),
+                    // The web pack, WEEP's own row (`docs/web/package.md`).
+                    described(
+                        "Look up packages on the npm registry",
+                        "weep.npm.registryLookups",
+                        "false",
+                        "On: the package names you type or list in package.json are sent to registry.npmjs.org to complete them and to show their versions. Off: WEEP sends nothing",
+                    ),
                 ],
             },
             Group {

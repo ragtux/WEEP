@@ -128,9 +128,14 @@ fn cache_dir(folder: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> 
 
 /// The text of the lock file that covers a manifest (`Cargo.lock`, as its
 /// build tool's help names it): beside it, or in the nearest folder above
-/// (a workspace's).
+/// (a workspace's). None for a help that names no lock file: its helper
+/// finds its own (npm's kind: which file it is depends on the package
+/// manager).
 fn lock_for(manifest: &Path) -> Option<String> {
     let name = crate::pack::manifest_help(manifest)?.lock_file;
+    if name.is_empty() {
+        return None;
+    }
     manifest
         .ancestors()
         .skip(1)
@@ -318,7 +323,10 @@ impl Workspace {
                 let survey = cx
                     .background_spawn(async move {
                         let lock: &Option<String> = lock.get_or_init(|| lock_for(&path));
-                        helper.survey(&text, lock.as_deref(), pass)
+                        // By its path: a helper may read what lies
+                        // beside the manifest (the web pack's reads what
+                        // is installed and its own lock file).
+                        helper.survey_at(&path, &text, lock.as_deref(), pass)
                     })
                     .await;
                 let current = this
@@ -506,8 +514,10 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        let path = editor.read(cx).document.read(cx).path.clone();
-        let Some((help, helper)) = path.and_then(|p| self.manifest_helper(&p)) else {
+        let Some(path) = editor.read(cx).document.read(cx).path.clone() else {
+            return;
+        };
+        let Some((help, helper)) = self.manifest_helper(&path) else {
             return;
         };
         let (text, caret, version) = editor.update(cx, |e, cx| {
@@ -538,7 +548,7 @@ impl Workspace {
             }
             let candidates = cx
                 .background_spawn(async move {
-                    let done = helper.complete(&text, caret, net, search);
+                    let done = helper.complete_at(&path, &text, caret, net, search);
                     candidates(done.items, |label| helper.filter_text(label, &done.typed))
                 })
                 .await;

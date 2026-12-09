@@ -21,6 +21,7 @@ members = [
     "crates/weep-markdown",
     "crates/weep-db",
     "crates/weep-format",
+    "crates/weep-npm",
     "crates/ztracing",
 ]
 
@@ -51,6 +52,7 @@ weep-history = { path = "crates/weep-history" }
 weep-markdown = { path = "crates/weep-markdown" }
 weep-db = { path = "crates/weep-db" }
 weep-format = { path = "crates/weep-format" }
+weep-npm = { path = "crates/weep-npm" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -102,6 +104,10 @@ semver = "1"
 # The crates.io sparse index over HTTPS for weep-crates (MIT/Apache-2.0; rustls with ring and
 # webpki-roots, CDLA-Permissive-2.0). Blocking, small, no async runtime.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+# npm's own cache read for weep-npm (both MIT/Apache-2.0, both in the tree already through
+# gpui): an entry's file is named by a SHA-256, its content by a base64 hash.
+sha2 = "0.10"
+base64 = "0.22"
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.

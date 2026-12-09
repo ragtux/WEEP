@@ -102,6 +102,16 @@ pub static LANGUAGES: &[Language] = &[
         name: "JavaScript",
         extensions: &["js", "mjs", "cjs"],
         grammar: Some("javascript"),
+        // The web pack's step 4 (`docs/web/package.md`): `package.json`
+        // is the manifest of npm's kind of project, whichever package
+        // manager the project uses, and Fleet's `npm` and `node` rows are
+        // its run types. They hang on this one row of the four: a
+        // `package.json` makes it present, and a row of these types shows
+        // its file icon.
+        build_tool: Some("npm"),
+        manifests: &["package.json"],
+        // The tests lane's types join them (`docs/web/tests.md`).
+        run_types: &["npm", "node", "vitest", "jest", "mocha"],
         ..WEB
     },
     Language {
@@ -203,15 +213,18 @@ const WEB: Language = Language {
     servers: &["typescript", "eslint"],
     // The web pack's tests lane: Fleet's three test types, each its
     // runner's, and Fleet's `node` type, whose rows are Node's own test
-    // runner's when they pass `--test`.
-    // web pack merge: lane `package` adds `npm` (and owns `node`) here.
+    // runner's when they pass `--test`. On all four rows, so a test file
+    // of any of them finds its runners; the types themselves are the
+    // JavaScript row's (`run_types` there).
     test_runners: &[
         ("vitest", "vitest"),
         ("jest", "jest"),
         ("mocha", "mocha"),
         ("node", "node-test"),
     ],
-    run_types: &["vitest", "jest", "mocha", "node"],
+    // The web pack's step 4: their tools run under the Node.js runtime
+    // (`weep_toolchain::node`).
+    toolchain: Some("node"),
     ..TEXT
 };
 

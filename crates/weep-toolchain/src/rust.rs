@@ -43,6 +43,9 @@ pub const KIND: Kind = Kind {
     opt_out,
     programs: &["cargo", "rustc"],
     install,
+    noun: "Toolchain",
+    list_key: None,
+    follows_pin: false,
 };
 
 /// rustup's line for a toolchain it does not have.

@@ -487,7 +487,13 @@ mod tests {
         assert_eq!(manifest("/w/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/Cargo.lock"), None);
-        assert_eq!(manifest("/w/package.json"), None);
+        // The web pack: `package.json` and Fleet's `npm` and `node` rows
+        // are JavaScript's row's, for all four web languages.
+        assert_eq!(manifest("/w/package.json"), Some("javascript"));
+        assert_eq!(manifest("/w/web/package.json"), Some("javascript"));
+        assert_eq!(manifest("/w/package-lock.json"), None);
+        assert_eq!(of_run_type("npm").map(|l| l.id), Some("javascript"));
+        assert_eq!(of_run_type("node").map(|l| l.id), Some("javascript"));
         // A runner hangs on a run type of its own language, one a type.
         assert_eq!(test_runner_of_run_type("cargo"), Some("libtest"));
         assert_eq!(test_runner_of_run_type("command"), None);
@@ -498,19 +504,16 @@ mod tests {
         assert_eq!(test_runner_of_run_type("gradle"), None);
         for l in LANGUAGES {
             for (i, (kind, _)) in l.test_runners.iter().enumerate() {
-                assert!(l.run_types.contains(kind), "{}: {kind}", l.id);
+                assert!(of_run_type(kind).is_some(), "{}: {kind}", l.id);
                 assert!(l.test_runners[..i].iter().all(|(k, _)| k != kind), "{kind}");
             }
         }
-        // A run type is one language's, or of languages that are one
-        // family with the same tools (the four the web's rows are).
-        let mut seen: std::collections::HashMap<&str, &Language> = Default::default();
+        // A run type is one language's: the web's are the JavaScript
+        // row's, whose `package.json` makes it present.
+        let mut seen = std::collections::HashSet::new();
         for l in LANGUAGES {
             for t in l.run_types {
-                let first = seen.entry(*t).or_insert(l);
-                assert_eq!(first.run_types, l.run_types, "{t}");
-                assert_eq!(first.test_runners, l.test_runners, "{t}");
-                assert_eq!(first.build_tool, l.build_tool, "{t}");
+                assert!(seen.insert(*t), "{t} is on two rows");
             }
         }
     }
@@ -532,7 +535,18 @@ mod tests {
         );
         // A manifest alone makes its build tool's language present.
         assert_eq!(ids(&["Cargo.toml"]), ["rust", "toml"]);
-        assert_eq!(ids(&["package.json"]), ["json"]);
+        assert_eq!(ids(&["package.json"]), ["json", "javascript"]);
+        // Its lock alone does not, nor another JSON file.
+        assert_eq!(ids(&["package-lock.json", "tsconfig.json"]), ["json"]);
+        // The four web languages share one toolchain kind.
+        for id in [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ] {
+            assert_eq!(language(id).unwrap().toolchain, Some("node"), "{id}");
+        }
     }
 
     #[test]

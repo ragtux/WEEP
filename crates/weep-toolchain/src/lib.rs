@@ -6,8 +6,9 @@
 //!   that make it present in a workspace, how its toolchains are found
 //!   ([`Kind::discover`], file reads only), how one is asked for its version
 //!   ([`Kind::probe`], which runs it) and when a command line picks its own
-//!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table; Rust is its one
-//!   row ([`rust`]). M11's language table takes the rows over.
+//!   toolchain ([`Kind::opt_out`]). [`kinds`] is the table: Rust's row
+//!   ([`rust`]) and Node.js's ([`node`], the web pack). The language
+//!   table's rows name them.
 //! - [`Toolchain`]: one found, as the list shows it (name, version, where
 //!   it was found) and as a process gets it (its programs by name, the
 //!   folders put first on `PATH`, the variables set).
@@ -27,6 +28,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+pub mod node;
 pub mod rust;
 
 /// A kind of toolchain, supplied by a language.
@@ -60,11 +62,25 @@ pub struct Kind {
     /// The line that installs a toolchain the workspace names and the
     /// machine lacks (WEEP installs none; M12).
     pub install: fn(&str) -> String,
+    /// What the language calls one of its toolchains, in the status item's
+    /// tooltip and the selector's add row ("Select Rust Toolchain...",
+    /// Fleet's "Select Node.js Interpreter...").
+    pub noun: &'static str,
+    /// Fleet's settings key that lists further toolchains of the kind by
+    /// their paths (`nodejs.interpreters`), where Fleet has one: each
+    /// entry is read with [`Kind::from_folder`], and the selector's "Edit
+    /// in settings.json" opens the user's file at it, as Fleet's does.
+    pub list_key: Option<&'static str>,
+    /// A bare program of the kind does not read the workspace's pin by
+    /// itself (`node` knows nothing of an `.nvmrc`; `cargo` through rustup
+    /// reads `rust-toolchain.toml`), so the detected toolchain is applied
+    /// where the user chose none.
+    pub follows_pin: bool,
 }
 
 /// Every kind WEEP knows (M11 moves this table into the language table).
 pub fn kinds() -> &'static [Kind] {
-    static KINDS: [Kind; 1] = [rust::KIND];
+    static KINDS: [Kind; 2] = [rust::KIND, node::KIND];
     &KINDS
 }
 

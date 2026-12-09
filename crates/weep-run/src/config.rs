@@ -306,9 +306,20 @@ impl RunConfig {
         home: Option<&Path>,
     ) -> Result<Command, String> {
         let x = |text: &str| expand_variables(text, root, home);
-        // Where a row runs that names no `workingDir`, when not the root.
+        // Where a row runs that names no `workingDir`, when not the root
+        // (an `npm` row's `packageFile`, a test row's project).
         let mut default_cwd: Option<PathBuf> = None;
         let (program, args) = match self.kind.as_str() {
+            // The web pack: Fleet's `npm` and `node` rows (`node.rs`).
+            "npm" | "node" => {
+                let line = if self.kind == "npm" {
+                    crate::node::npm_line(self, root, &x)?
+                } else {
+                    crate::node::node_line(self, root, &x)?
+                };
+                default_cwd = line.dir;
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program

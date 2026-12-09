@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `package.json`'s `engines` and `volta`, Volta's own default (the Node.js kind).
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

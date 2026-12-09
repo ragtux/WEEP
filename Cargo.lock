@@ -7156,6 +7156,7 @@ dependencies = [
  "weep-lang",
  "weep-lsp",
  "weep-markdown",
+ "weep-npm",
  "weep-run",
  "weep-search",
  "weep-settings",
@@ -7286,6 +7287,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-npm"
+version = "0.4.2"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "weep-cargo",
+ "weep-crates",
+ "weep-run",
+ "weep-toolchain",
+]
+
+[[package]]
 name = "weep-run"
 version = "0.4.2"
 dependencies = [
@@ -7370,6 +7387,7 @@ dependencies = [
 name = "weep-toolchain"
 version = "0.4.2"
 dependencies = [
+ "serde_json",
  "tempfile",
 ]
 

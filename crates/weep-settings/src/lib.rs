@@ -325,6 +325,21 @@ impl Settings {
         self.bool("weep.cargo.registryLookups").unwrap_or(false)
     }
 
+    /// `weep.npm.registryLookups` (the web pack): whether WEEP may ask the
+    /// npm registry for package names and versions (`package.json`
+    /// completion and version hints). Off by default: WEEP sends nothing
+    /// by itself.
+    pub fn weep_npm_registry_lookups(&self) -> bool {
+        self.bool("weep.npm.registryLookups").unwrap_or(false)
+    }
+
+    /// `nodejs.interpreters` (Fleet's key, "Node.js interpreters"): the
+    /// list as it is written; what an entry is, is the Node.js toolchain
+    /// kind's to read.
+    pub fn nodejs_interpreters(&self) -> Option<&Value> {
+        self.get("nodejs.interpreters")
+    }
+
     /// `weep.editor.showInlineProblems`: a problem's message after the end
     /// of its line, and the labels on its related spans. On by default.
     pub fn weep_editor_show_inline_problems(&self) -> bool {
@@ -1293,6 +1308,19 @@ mod tests {
         )
         .unwrap();
         assert!(s.weep_cargo_registry_lookups());
+        // The web pack's two: off and absent by default.
+        assert!(!s.weep_npm_registry_lookups() && s.nodejs_interpreters().is_none());
+        let web = Settings::parse(
+            r#"{"weep.npm.registryLookups": true, "nodejs.interpreters": ["/opt/node/bin/node"]}"#,
+        )
+        .unwrap();
+        assert!(web.weep_npm_registry_lookups());
+        assert_eq!(
+            web.nodejs_interpreters()
+                .and_then(|v| v.as_array())
+                .map(Vec::len),
+            Some(1)
+        );
         assert!(!s.weep_editor_show_inline_problems());
         assert_eq!(s.weep_tests_runner(), TestRunner::Nextest);
         assert_eq!(s.rust_analyzer_check_command(), "clippy");
