@@ -431,7 +431,13 @@ mod tests {
 
     #[test]
     fn attaching_names_a_port_or_a_process() {
-        let (attach, a) = arguments(node_attach_port("a", "127.0.0.1", 9229, Path::new("/w"), &[]));
+        let (attach, a) = arguments(node_attach_port(
+            "a",
+            "127.0.0.1",
+            9229,
+            Path::new("/w"),
+            &[],
+        ));
         assert!(attach);
         assert_eq!(a["request"], json!("attach"));
         assert_eq!(a["port"], json!(9229));

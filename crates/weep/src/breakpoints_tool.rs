@@ -1542,7 +1542,13 @@ mod tests {
         let native: Vec<&str> = shown_exceptions(&exceptions, true)
             .iter()
             .map(|e| e.filter.as_str())
-            .map(|f| if f == crate::breakpoints::RUST_PANIC { "panic" } else { "other" })
+            .map(|f| {
+                if f == crate::breakpoints::RUST_PANIC {
+                    "panic"
+                } else {
+                    "other"
+                }
+            })
             .collect();
         assert_eq!(native.len(), exceptions.len());
         assert!(shown_exceptions(&exceptions, false)

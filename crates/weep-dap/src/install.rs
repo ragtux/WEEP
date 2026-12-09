@@ -80,10 +80,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .user_agent(USER_AGENT)
         .build()
         .into();
-    let mut response = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    let mut response = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -125,7 +122,11 @@ pub fn unpack(release: &Release, bytes: &[u8], own: &Path) -> Result<PathBuf, St
     let folder = release.folder(own);
     let parent = folder.parent().unwrap_or(own);
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let partial = parent.join(format!("{}.partial-{}", release.version, std::process::id()));
+    let partial = parent.join(format!(
+        "{}.partial-{}",
+        release.version,
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&partial);
     let unpacked = (|| -> Result<(), String> {
         std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
@@ -226,8 +227,12 @@ mod tests {
     #[test]
     fn the_pin_is_js_debugs() {
         let r = release(crate::JS_DEBUG).unwrap();
-        assert!(r.url.ends_with(&format!("js-debug-dap-v{}.tar.gz", r.version)));
-        assert!(r.url.starts_with("https://github.com/microsoft/vscode-js-debug/releases/"));
+        assert!(r
+            .url
+            .ends_with(&format!("js-debug-dap-v{}.tar.gz", r.version)));
+        assert!(r
+            .url
+            .starts_with("https://github.com/microsoft/vscode-js-debug/releases/"));
         assert_eq!(r.sha256.len(), 64);
         assert_eq!(release(crate::LLDB_DAP), None);
     }

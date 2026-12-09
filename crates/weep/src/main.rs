@@ -31,7 +31,6 @@ mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
 mod debugger;
-mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod dialog;
 mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)
@@ -49,6 +48,7 @@ mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
+mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;
 mod keymap;
 mod label; // a label cut only when its box is narrower than its text

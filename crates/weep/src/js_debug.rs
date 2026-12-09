@@ -139,8 +139,8 @@ pub fn start(config: &RunConfig, cx: &Context) -> Result<Start, String> {
                 ));
             }
             if let Some(port) = number(config, "weep.port") {
-                let port = u16::try_from(port)
-                    .map_err(|_| format!("'{name}': {port} is no port"))?;
+                let port =
+                    u16::try_from(port).map_err(|_| format!("'{name}': {port} is no port"))?;
                 let host = text(config, "weep.host").unwrap_or("127.0.0.1");
                 return Ok(js::node_attach_port(name, host, port, &cwd, &skip));
             }
@@ -160,8 +160,8 @@ pub fn start(config: &RunConfig, cx: &Context) -> Result<Start, String> {
             };
             let url = text(config, "url");
             if let Some(port) = number(config, "weep.port") {
-                let port = u16::try_from(port)
-                    .map_err(|_| format!("'{name}': {port} is no port"))?;
+                let port =
+                    u16::try_from(port).map_err(|_| format!("'{name}': {port} is no port"))?;
                 let host = text(config, "weep.host").unwrap_or("127.0.0.1");
                 return Ok(js::browser_attach(
                     name, browser, host, port, url, &web_root, &skip,
@@ -264,7 +264,8 @@ mod tests {
         assert_eq!(a["env"], json!({"MODE": "dev"}));
         assert_eq!(a["skipFiles"], json!(["<node_internals>/**"]));
         // Options written as one string are split.
-        let config = row(r#"{"type": "node", "name": "x", "file": "a.js", "appOptions": "-a  -b"}"#);
+        let config =
+            row(r#"{"type": "node", "name": "x", "file": "a.js", "appOptions": "-a  -b"}"#);
         let (_, a) = arguments(start(&config, &cx(Path::new("/w"))).unwrap());
         assert_eq!(a["args"], json!(["-a", "-b"]));
         assert_eq!(a["program"], json!("/w/a.js"));
@@ -289,7 +290,10 @@ mod tests {
         assert_eq!(a["port"], json!(9229));
         let config = row(r#"{"type": "nodeAttach", "name": "a", "weep.port": 9229}"#);
         let (_, a) = arguments(start(&config, &cx(root)).unwrap());
-        assert_eq!((&a["port"], &a["address"]), (&json!(9229), &json!("127.0.0.1")));
+        assert_eq!(
+            (&a["port"], &a["address"]),
+            (&json!(9229), &json!("127.0.0.1"))
+        );
         let config = row(r#"{"type": "nodeAttach", "name": "a"}"#);
         assert_eq!(
             start(&config, &cx(root)).unwrap_err(),
@@ -321,9 +325,8 @@ mod tests {
         assert_eq!(a["webRoot"], json!("/w/public"));
         assert_eq!(a["userDataDir"], json!("/c/weep/browser-profiles/chrome"));
         // Attached to by its debugging port, no browser is looked for.
-        let config = row(
-            r#"{"type": "browser", "name": "page", "browserKind": "edge", "weep.port": 9222}"#,
-        );
+        let config =
+            row(r#"{"type": "browser", "name": "page", "browserKind": "edge", "weep.port": 9222}"#);
         let (attach, a) = arguments(start(&config, &cx(root)).unwrap());
         assert!(attach);
         assert_eq!(a["type"], json!("pwa-msedge"));
@@ -347,7 +350,10 @@ mod tests {
         let mut context = cx(Path::new("/w"));
         context.skip_dependencies = true;
         let (_, a) = arguments(start(&config, &context).unwrap());
-        assert_eq!(a["skipFiles"], json!(["<node_internals>/**", "**/node_modules/**"]));
+        assert_eq!(
+            a["skipFiles"],
+            json!(["<node_internals>/**", "**/node_modules/**"])
+        );
     }
 
     #[test]

@@ -28,12 +28,13 @@ mod client;
 mod eval;
 pub mod install;
 pub mod js;
-mod server;
-mod tree;
 pub mod memory;
 pub mod protocol;
+mod server;
 pub mod transport;
+mod tree;
 
+pub use adapters::{attach_to, find_in as find_adapter_in, JS_DEBUG};
 pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,
     NATIVE as NATIVE_ADAPTER,
@@ -41,10 +42,9 @@ pub use adapters::{
 pub use adapters::{
     find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };
-pub use adapters::{attach_to, find_in as find_adapter_in, JS_DEBUG};
-pub use tree::{session_of, Client};
 pub use eval::{clean_error, rust_path};
 pub use protocol::exception_filters;
+pub use tree::{session_of, Client};
 
 use std::path::PathBuf;
 

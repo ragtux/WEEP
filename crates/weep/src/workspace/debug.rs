@@ -131,8 +131,7 @@ impl Workspace {
                 root: &self.root,
                 env_file: env_file.as_deref(),
                 config_dir: config_dir.as_deref(),
-                skip_dependencies: Self::settings(cx)
-                    .weep_debugger_skip_dependencies_in_stepping(),
+                skip_dependencies: Self::settings(cx).weep_debugger_skip_dependencies_in_stepping(),
             };
             let start = match start_of(config, &context) {
                 Ok(start) => start,
@@ -224,13 +223,7 @@ impl Workspace {
         });
         self.notifications.update(cx, |n, cx| {
             let link = (ADAPTER_INSTALL_LINK.into(), install);
-            n.push_linked(
-                Level::Error,
-                "No debug adapter found",
-                Some(text),
-                link,
-                cx,
-            )
+            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
         });
     }
 

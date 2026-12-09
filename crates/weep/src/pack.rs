@@ -803,7 +803,12 @@ mod tests {
     /// Web pack, lane `debug`.
     #[test]
     fn the_web_rows_are_debugged_by_their_own_adapter() {
-        for id in ["typescript", "typescriptreact", "javascript", "javascriptreact"] {
+        for id in [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ] {
             let row = weep_lang::language(id).unwrap();
             assert_eq!(row.adapter, Some(weep_dap::JS_DEBUG), "{id}");
         }
@@ -849,7 +854,10 @@ mod tests {
             .any(|start| "weep/debug/parallel-stacks/jump-to-tool".starts_with(start)));
         let rust = present(&["src/lib.rs"]);
         assert!(rust.offers(Tool::Memory) && rust.offers(Tool::Disassembly));
-        assert!(!rust.hidden_actions().iter().any(|s| s.starts_with("weep/debug/")));
+        assert!(!rust
+            .hidden_actions()
+            .iter()
+            .any(|s| s.starts_with("weep/debug/")));
     }
 
     #[test]

@@ -277,7 +277,10 @@ impl Session {
             other => panic!("scopes: {other:?}"),
         };
         let local = scopes.first().expect("a scope");
-        assert_eq!(weep_dap::session_of(local.variables_reference), weep_dap::session_of(frame));
+        assert_eq!(
+            weep_dap::session_of(local.variables_reference),
+            weep_dap::session_of(frame)
+        );
         let id = self.client.variables(local.variables_reference);
         match self.answer(id) {
             Ok(Response::Variables { variables, .. }) => {
@@ -407,7 +410,10 @@ fn a_script_stops_in_a_child_session_and_its_fork_in_another() {
     assert_eq!(s.evaluate("a + b", frame, EvalContext::Watch), "3");
     // A request for the parent's thread goes to the parent's session.
     let id = s.client.stack_trace(thread);
-    assert!(matches!(s.answer(id), Err(_) | Ok(Response::StackTrace { .. })));
+    assert!(matches!(
+        s.answer(id),
+        Err(_) | Ok(Response::StackTrace { .. })
+    ));
 
     let id = s.client.resume(child_thread);
     assert_eq!(s.answer(id), Ok(Response::Ack));
@@ -480,7 +486,9 @@ fn the_adapter_declares_its_exception_filters_and_stops_on_them() {
     let start = js::node_launch(&launch(&root, "throws.js"));
     let mut s = Session::start(&adapter, start, Vec::new());
     // Queued into the configuration, and into each child's.
-    let set = s.client.set_exception_breakpoints(&["uncaught".to_string()]);
+    let set = s
+        .client
+        .set_exception_breakpoints(&["uncaught".to_string()]);
     let filters = s.next("the filters", |e| match e {
         Event::ExceptionFilters(f) => Some(f.clone()),
         _ => None,
@@ -488,13 +496,19 @@ fn the_adapter_declares_its_exception_filters_and_stops_on_them() {
     let ids: Vec<&str> = filters.iter().map(|f| f.filter.as_str()).collect();
     assert_eq!(ids, vec!["all", "uncaught"], "{filters:?}");
     assert!(filters.iter().all(|f| !f.label.is_empty()));
-    assert!(matches!(s.answer(set), Ok(Response::SetExceptionBreakpoints(_))));
+    assert!(matches!(
+        s.answer(set),
+        Ok(Response::SetExceptionBreakpoints(_))
+    ));
 
     // The caught one is passed; the uncaught one stops.
     let (reason, thread, _) = s.stopped();
     assert_eq!(reason, "exception");
     let (frame, _, path, line) = s.top_frame(thread);
-    assert_eq!((path.as_deref(), line), (Some(source.as_path()), THROW_LINE));
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), THROW_LINE)
+    );
     assert_eq!(s.evaluate("n", frame, EvalContext::Watch), "2");
     let id = s.client.exception_info(thread);
     match s.answer(id) {
@@ -524,12 +538,19 @@ fn a_typescript_file_stops_where_it_was_written() {
         return;
     }
     let start = js::node_launch(&launch(&root, "area.ts"));
-    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TYPED_LINE)])]);
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(TYPED_LINE)])],
+    );
     let (reason, thread, _) = s.stopped();
     assert_eq!(reason, "breakpoint");
     let (frame, name, path, line) = s.top_frame(thread);
     assert!(name.ends_with("area"), "{name}");
-    assert_eq!((path.as_deref(), line), (Some(source.as_path()), TYPED_LINE));
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), TYPED_LINE)
+    );
     assert_eq!(s.evaluate("p.x * p.y", frame, EvalContext::Watch), "12");
     let id = s.client.resume(thread);
     assert_eq!(s.answer(id), Ok(Response::Ack));
@@ -561,11 +582,18 @@ fn compiled_typescript_stops_in_its_source_through_the_map() {
     assert!(root.join("out/area.js.map").is_file());
     // The compiled file is launched; the breakpoint is the source's.
     let start = js::node_launch(&launch(&root, "out/area.js"));
-    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(TYPED_LINE)])]);
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(TYPED_LINE)])],
+    );
     let (reason, thread, _) = s.stopped();
     assert_eq!(reason, "breakpoint");
     let (frame, _, path, line) = s.top_frame(thread);
-    assert_eq!((path.as_deref(), line), (Some(source.as_path()), TYPED_LINE));
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), TYPED_LINE)
+    );
     assert_eq!(s.evaluate("p.x * p.y", frame, EvalContext::Watch), "12");
     s.client.stop();
     s.terminated();
@@ -671,7 +699,8 @@ fn a_command_line_is_debugged_through_its_node_children() {
         eprintln!("skipped: no npm on PATH");
         return;
     };
-    let package = r#"{"name": "probe", "version": "1.0.0", "scripts": {"start": "node main.js child"}}"#;
+    let package =
+        r#"{"name": "probe", "version": "1.0.0", "scripts": {"start": "node main.js child"}}"#;
     let (_dir, root) = fixture(&[("main.js", MAIN), ("package.json", package)]);
     let source = root.join("main.js");
     let start = js::command_under_node(
@@ -702,7 +731,11 @@ fn a_frame_is_restarted() {
     let (_dir, root) = fixture(&[("main.js", MAIN)]);
     let source = root.join("main.js");
     let start = js::node_launch(&launch(&root, "main.js"));
-    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(SUM_LINE + 1)])]);
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(SUM_LINE + 1)])],
+    );
     let (_, thread, _) = s.stopped();
     assert!(s.client.can_drop_frame());
     let (frame, _, _, line) = s.top_frame(thread);
@@ -828,7 +861,11 @@ fn serve(root: PathBuf) -> u16 {
 fn processes_naming(needle: &str) -> Vec<u32> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
             continue;
         };
         let Ok(line) = std::fs::read(entry.path().join("cmdline")) else {
@@ -871,7 +908,11 @@ fn a_page_stops_in_a_headless_browser() {
         env: scratch_env(&root),
         skip_files: Vec::new(),
     });
-    let mut s = Session::start(&adapter, start, vec![(source.clone(), vec![at(PAGE_SUM_LINE)])]);
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(PAGE_SUM_LINE)])],
+    );
     // The page is a target with a session of its own.
     let (reason, thread, _) = s.stopped();
     assert_eq!(reason, "breakpoint");
@@ -879,10 +920,17 @@ fn a_page_stops_in_a_headless_browser() {
     let (frame, name, path, line) = s.top_frame(thread);
     assert!(name.ends_with("add"), "{name}");
     // The served script is the file under the web root.
-    assert_eq!((path.as_deref(), line), (Some(source.as_path()), PAGE_SUM_LINE));
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), PAGE_SUM_LINE)
+    );
     assert_eq!(s.evaluate("a + b", frame, EvalContext::Watch), "3");
     assert_eq!(
-        s.evaluate("document.getElementById('p').textContent", frame, EvalContext::Repl),
+        s.evaluate(
+            "document.getElementById('p').textContent",
+            frame,
+            EvalContext::Repl
+        ),
         "'probe'"
     );
     let id = s.client.resume(thread);
@@ -914,7 +962,10 @@ fn a_page_stops_in_a_headless_browser() {
             if left.is_empty() {
                 break;
             }
-            assert!(Instant::now() < deadline, "browser processes left: {left:?}");
+            assert!(
+                Instant::now() < deadline,
+                "browser processes left: {left:?}"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -959,7 +1010,9 @@ fn a_running_process_is_attached_to_by_its_id() {
     assert_eq!(stopped, thread);
     // Paused in the timer's callback or in the event loop: `n` is the
     // script's either way, read in the top frame or globally.
-    let id = s.client.evaluate("typeof process.pid", None, EvalContext::Repl);
+    let id = s
+        .client
+        .evaluate("typeof process.pid", None, EvalContext::Repl);
     assert!(matches!(s.answer(id), Ok(Response::Evaluate { result, .. }) if result == "'number'"));
     // A stop detaches and leaves the process running.
     s.client.stop();
