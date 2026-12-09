@@ -152,15 +152,22 @@ fn each_range_is_coloured_by_its_grammar() {
     assert_eq!(html("\"app\""), ["attributeValue.html"]);
     assert_eq!(html("app\""), ["attributeValue.html"]);
     assert_eq!(html("<!-- note"), ["comment"]);
-    assert_eq!(html("&amp;"), ["string.escape"]);
-    assert_eq!(html("<div"), ["punctuation"]);
-    assert_eq!(html("<!doctype"), ["identifier.constant"]);
+    assert_eq!(html("&amp;"), ["entityReference.html"]);
+    assert_eq!(html("<div"), ["tag.html"]);
+    assert_eq!(html("<!doctype"), ["tag.html"]);
     assert_eq!(html("Hello"), [] as [&str; 0]);
+    let custom = "<my-card kind=x></my-card>";
+    assert_eq!(
+        attr(custom, Language::Html, "my-card"),
+        ["tagName.custom.html"]
+    );
+    assert_eq!(attr(custom, Language::Html, "x>"), ["attributeValue.html"]);
     // The style's CSS.
     assert_eq!(html("/* look"), ["comment"]);
-    assert_eq!(html("card {"), ["identifier.type"]);
-    assert_eq!(html("color:"), ["identifier.field"]);
-    assert_eq!(html("#3366cc"), ["number"]);
+    assert_eq!(html("card {"), ["selector.class.css"]);
+    assert_eq!(html("color:"), ["propertyName.css"]);
+    assert_eq!(html("#3366cc"), ["hex.css"]);
+    assert_eq!(html("3366cc"), ["hex.css"]);
     // The script's JavaScript.
     assert_eq!(html("// count"), ["comment"]);
     assert_eq!(html("function"), ["keyword"]);
@@ -329,6 +336,13 @@ fn the_symbols_of_a_page_are_its_elements_with_the_embedded_ones_inside() {
     // Source order, as the outline needs it.
     let starts: Vec<usize> = tree.symbols(PAGE).iter().map(|s| s.start).collect();
     assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
+    // The crumb inside an element is its tag's name, inside a style's
+    // rule the rule's selectors, inside a script's function its name.
+    let crumb = |needle: &str| weep_syntax::crumb_at(&tree.symbols(PAGE), at(PAGE, needle));
+    assert_eq!(crumb("Hello"), Some("p".to_string()));
+    assert_eq!(crumb("    <p>"), Some("div".to_string()));
+    assert_eq!(crumb("color:"), Some(".card".to_string()));
+    assert_eq!(crumb("return"), Some("add".to_string()));
     // An element with an id is found by Goto; the others are the tool's.
     let symbols = tree.symbols(PAGE);
     let found: Vec<&str> = symbols
@@ -427,22 +441,25 @@ fn layers_follow_the_edits_before_and_after_a_parse() {
 fn style_sheets_are_coloured_folded_and_outlined() {
     let css = "@import \"a.css\";\n:root { --main: #3366cc; }\n/* c */\n.card, #app > p:hover {\n  color: var(--main);\n  margin: 0 1.5em !important;\n}\n@media (min-width: 40em) {\n  .card { display: grid; }\n}\n@keyframes spin {\n  from { top: 0 }\n}\n";
     let a = |needle: &str| attr(css, Language::Css, needle);
-    assert_eq!(a("@import"), ["keyword"]);
-    assert_eq!(a("\"a.css\""), ["string"]);
-    assert_eq!(a("--main:"), ["identifier.variable"]);
+    assert_eq!(a("@import"), ["keyword.css"]);
+    assert_eq!(a("\"a.css\""), ["string.css"]);
+    assert_eq!(a("--main:"), ["propertyName.css"]);
+    assert_eq!(a("min-width"), ["attributeName.css"]);
     assert_eq!(a("/* c */"), ["comment"]);
-    assert_eq!(a("card,"), ["identifier.type"]);
-    assert_eq!(a("app >"), ["identifier.type"]);
-    assert_eq!(a("p:hover"), ["tagName.html"]);
-    assert_eq!(a("hover"), ["attributeName.html"]);
-    assert_eq!(a("color:"), ["identifier.field"]);
-    assert_eq!(a("var("), ["identifier.function.call"]);
-    assert_eq!(a("--main)"), ["identifier.variable"]);
-    assert_eq!(a("1.5em"), ["number"]);
-    assert_eq!(a("em !"), ["number"]);
-    assert_eq!(a("!important"), ["keyword"]);
-    assert_eq!(a("@media"), ["keyword"]);
-    assert_eq!(a("from"), ["keyword"]);
+    assert_eq!(a("card,"), ["selector.class.css"]);
+    assert_eq!(a("app >"), ["selector.id.css"]);
+    assert_eq!(a("p:hover"), ["selector.tag.css"]);
+    assert_eq!(a("hover"), ["selector.pseudo.css"]);
+    assert_eq!(a("color:"), ["propertyName.css"]);
+    assert_eq!(a("var("), ["identifier.function.css"]);
+    assert_eq!(a("--main)"), ["identifier.variable.css"]);
+    assert_eq!(a("1.5em"), ["number.css"]);
+    assert_eq!(a("em !"), ["number.unit.css"]);
+    assert_eq!(a("!important"), ["keyword.important.css"]);
+    assert_eq!(a("@media"), ["keyword.css"]);
+    assert_eq!(a("from"), ["keyword.css"]);
+    assert_eq!(a("grid"), ["propertyValue.css"]);
+    assert_eq!(a("{\n  color"), ["punctuation.css"]);
     let tree = SyntaxTree::parse(Language::Css, css).unwrap();
     let folds: Vec<(usize, usize)> = tree
         .folds(css)
@@ -472,12 +489,14 @@ fn style_sheets_are_coloured_folded_and_outlined() {
     let scss = "// note\n$main: #3366cc;\n@mixin card($r) { border-radius: $r; }\n.card {\n  color: $main;\n  @include card(2px);\n  &:hover { color: red; }\n}\n";
     let s = |needle: &str| attr(scss, Language::Scss, needle);
     assert_eq!(s("// note"), ["comment"]);
-    assert_eq!(s("@mixin"), ["keyword"]);
-    assert_eq!(s("@include"), ["keyword"]);
-    assert_eq!(s("card {"), ["identifier.type"]);
-    assert_eq!(s("color:"), ["identifier.field"]);
-    assert_eq!(s("$main;"), ["identifier.variable"]);
-    assert_eq!(s("red"), [] as [&str; 0]);
+    assert_eq!(s("@mixin"), ["keyword.css"]);
+    assert_eq!(s("@include"), ["keyword.css"]);
+    assert_eq!(s("card($r)"), ["mixin.css"]);
+    assert_eq!(s("card(2px)"), ["mixin.css"]);
+    assert_eq!(s("card {"), ["selector.class.css"]);
+    assert_eq!(s("color:"), ["propertyName.css"]);
+    assert_eq!(s("$main;"), ["identifier.variable.css"]);
+    assert_eq!(s("red"), ["propertyValue.css"]);
     assert_eq!(
         rows(Language::Scss, scss),
         [
@@ -490,8 +509,9 @@ fn style_sheets_are_coloured_folded_and_outlined() {
     let less = "// note\n@main: #3366cc;\n.card {\n  color: @main;\n  &:hover { color: red; }\n}\n";
     let l = |needle: &str| attr(less, Language::Less, needle);
     assert_eq!(l("// note"), ["comment"]);
-    assert_eq!(l("card {"), ["identifier.type"]);
-    assert_eq!(l("color:"), ["identifier.field"]);
+    assert_eq!(l("card {"), ["selector.class.css"]);
+    assert_eq!(l("color:"), ["propertyName.css"]);
+    assert_eq!(l("@main;"), ["identifier.variable.css"]);
     assert_eq!(
         rows(Language::Less, less),
         [

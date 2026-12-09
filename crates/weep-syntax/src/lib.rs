@@ -211,9 +211,32 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("text.uri", "link"),
     ("text.emphasis", "markup.italic"),
     ("text.strong", "markup.bold"),
-    // The web pack: HTML's attributes have Fleet keys of their own.
+    // The web pack: Fleet's keys for HTML and for CSS, which its theme
+    // files name (`tools/fleet-probe/out/theme-text-attributes.txt`). The
+    // capture names are WEEP's own, written by `markup`'s queries.
     ("attribute.html", "attributeName.html"),
     ("string.html", "attributeValue.html"),
+    ("html.bracket", "tag.html"),
+    ("html.tag.custom", "tagName.custom.html"),
+    ("html.entity", "entityReference.html"),
+    ("css.selector", "selector.css"),
+    ("css.selector.tag", "selector.tag.css"),
+    ("css.selector.class", "selector.class.css"),
+    ("css.selector.id", "selector.id.css"),
+    ("css.selector.pseudo", "selector.pseudo.css"),
+    ("css.attribute", "attributeName.css"),
+    ("css.property", "propertyName.css"),
+    ("css.value", "propertyValue.css"),
+    ("css.keyword", "keyword.css"),
+    ("css.keyword.important", "keyword.important.css"),
+    ("css.number", "number.css"),
+    ("css.number.unit", "number.unit.css"),
+    ("css.hex", "hex.css"),
+    ("css.string", "string.css"),
+    ("css.function", "identifier.function.css"),
+    ("css.mixin", "mixin.css"),
+    ("css.variable", "identifier.variable.css"),
+    ("css.punctuation", "punctuation.css"),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.

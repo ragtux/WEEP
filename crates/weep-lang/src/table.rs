@@ -43,8 +43,10 @@ pub static LANGUAGES: &[Language] = &[
     },
     // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
     // that is opened. `jsonc` is JSON with comments, which the server
-    // takes by the id; the two configuration files TypeScript reads with
-    // comments are in it by name.
+    // takes by the id; the configuration files TypeScript reads with
+    // comments are in it by name, under the names they usually have (a
+    // file is in a language by its whole name or its extension, so one
+    // named otherwise is plain JSON and its comments are errors).
     Language {
         id: "json",
         name: "JSON",
@@ -57,7 +59,16 @@ pub static LANGUAGES: &[Language] = &[
         id: "jsonc",
         name: "JSON",
         extensions: &["jsonc"],
-        file_names: &["tsconfig.json", "jsconfig.json"],
+        file_names: &[
+            "tsconfig.json",
+            "jsconfig.json",
+            "tsconfig.base.json",
+            "tsconfig.app.json",
+            "tsconfig.node.json",
+            "tsconfig.build.json",
+            "tsconfig.lib.json",
+            "tsconfig.spec.json",
+        ],
         grammar: Some("json"),
         line_comment: Some("// "),
         block_comment: Some(("/*", "*/")),

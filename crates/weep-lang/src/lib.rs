@@ -579,6 +579,67 @@ mod tests {
         }
     }
 
+    /// The web pack's markup (`docs/web/markup.md`).
+    #[test]
+    fn the_markup_languages_have_their_servers() {
+        let servers =
+            |id: &str| -> Vec<&str> { language(id).unwrap().servers().map(|s| s.id).collect() };
+        assert_eq!(servers("html"), ["html"]);
+        for id in ["css", "scss", "less"] {
+            assert_eq!(servers(id), ["css"], "{id}");
+        }
+        for id in ["json", "jsonc"] {
+            assert_eq!(servers(id), ["json"], "{id}");
+        }
+        let id = |p: &str| of_path(Path::new(p)).map(|l| l.id);
+        assert_eq!(id("site/index.HTML"), Some("html"));
+        assert_eq!(id("a.htm"), Some("html"));
+        assert_eq!(id("a.scss"), Some("scss"));
+        assert_eq!(id("a.less"), Some("less"));
+        // TypeScript's configuration files take comments.
+        assert_eq!(id("app/tsconfig.json"), Some("jsonc"));
+        assert_eq!(id("jsconfig.json"), Some("jsonc"));
+        assert_eq!(id("tsconfig.build.json"), Some("jsonc"));
+        assert_eq!(id("tsconfig.mine.json"), Some("json"));
+        assert_eq!(id("package.json"), Some("json"));
+        for id in ["html", "css", "json"] {
+            let row = server(id).unwrap();
+            // A file of theirs is read well without: a missing one is no
+            // error (rule 4 of admission).
+            assert!(row.optional, "{id}");
+            assert!(!row.needs_marker && row.roots == Roots::Workspace, "{id}");
+            // One install serves the three and ESLint: its package's.
+            assert_eq!(row.install_folder(), "eslint", "{id}");
+            // Each is told to offer its formatter and to read `file:` alone.
+            assert!(row.init_options.contains("\"provideFormatter\": true"));
+            assert!(row.init_options.contains("[\"file\"]"), "{id}");
+        }
+        // A row alone in its package keeps its own folder, as one that
+        // installs into none does.
+        assert_eq!(server("eslint").unwrap().install_folder(), "eslint");
+        assert_eq!(server("typescript").unwrap().install_folder(), "typescript");
+        assert_eq!(
+            server("rust-analyzer").unwrap().install_folder(),
+            "rust-analyzer"
+        );
+        for s in SERVERS {
+            assert_eq!(
+                s.optional,
+                ["html", "css", "json"].contains(&s.id),
+                "{}",
+                s.id
+            );
+            // Only the JSON server never asks for its settings.
+            assert_eq!(s.push_settings, s.id == "json", "{}", s.id);
+        }
+        // Nothing of a schema is fetched unless the user's key says so.
+        let json = server("json").unwrap();
+        assert!(json
+            .defaults
+            .contains("\"schemaDownload\": {\"enable\": false}"));
+        assert!(json.init_options.contains("handledSchemaProtocols"));
+    }
+
     const MARKED: Server = Server {
         id: "m",
         name: "m",

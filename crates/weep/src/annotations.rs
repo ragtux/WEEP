@@ -96,6 +96,21 @@ impl Follow for GutterMark {
     }
 }
 
+/// The web pack: a colour written in the text, as a server found it
+/// (`weep_lsp::color`): its char range and its red, green, blue and alpha.
+/// The editor underlines the text in the colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColourSwatch {
+    pub range: Range<usize>,
+    pub rgba: [u8; 4],
+}
+
+impl Follow for ColourSwatch {
+    fn follow(&mut self, edit: &Edit) {
+        follow_range(&mut self.range, edit);
+    }
+}
+
 /// One kind of annotation for a document: the items with the buffer
 /// version their offsets are in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,13 +247,15 @@ pub struct Annotations {
     /// M11: per server, since each labels its own diagnostics' spans.
     pub labels: Sourced<SpanLabel>,
     pub marks: Layer<GutterMark>,
+    /// The web pack: the colours a server found in the text.
+    pub colours: Layer<ColourSwatch>,
 }
 
 impl Annotations {
     /// Forgets everything. Whether there was anything.
     pub fn clear(&mut self) -> bool {
         // Each must run: `|`, not `||`.
-        self.labels.clear() | self.marks.clear()
+        self.labels.clear() | self.marks.clear() | self.colours.clear()
     }
 }
 

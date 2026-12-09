@@ -864,6 +864,72 @@
     },
     "string.formatItem": {
       "foregroundColor": "#EBC88D"
+    },
+    "attributeName.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "entityReference.html": {
+      "foregroundColor": "#E09B70"
+    },
+    "hex.css": {
+      "foregroundColor": "#EBC88D"
+    },
+    "identifier.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "identifier.function.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "identifier.variable.css": {
+      "foregroundColor": "#87C3FF"
+    },
+    "keyword.css": {
+      "foregroundColor": "#A8CC7C"
+    },
+    "keyword.important.css": {
+      "foregroundColor": "#A8CC7C"
+    },
+    "mixin.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "number.css": {
+      "foregroundColor": "#EBC88D"
+    },
+    "number.unit.css": {
+      "foregroundColor": "#EBC88D"
+    },
+    "propertyName.css": {
+      "foregroundColor": "#82D2CE"
+    },
+    "propertyValue.css": {
+      "foregroundColor": "#E394DC"
+    },
+    "punctuation.css": {
+      "foregroundColor": "#E0E1E4"
+    },
+    "selector.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "selector.class.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "selector.id.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "selector.pseudo.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "selector.tag.css": {
+      "foregroundColor": "#AF9CFF"
+    },
+    "string.css": {
+      "foregroundColor": "#E394DC"
+    },
+    "tag.html": {
+      "foregroundColor": "#FFFFFF43"
+    },
+    "tagName.custom.html": {
+      "foregroundColor": "#E09B70"
     }
   }
 }

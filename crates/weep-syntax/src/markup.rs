@@ -2,86 +2,151 @@
 //! HTML, CSS, SCSS and Less on Fleet's `textAttributes` keys, and the
 //! symbols their files declare.
 //!
-//! Fleet 1.48's own colours and Symbols rows for these four were not
-//! seen: the keys each node paints as and the rows below are estimates
-//! (HTML's three are Fleet's keys for exactly these: `tagName.html`,
-//! `attributeName.html`, `attributeValue.html`).
+//! The keys are Fleet's own: its theme files name a set for HTML
+//! (`tagName.html`, `tagName.custom.html`, `tag.html`, `attributeName.html`,
+//! `attributeValue.html`, `entityReference.html`) and one for CSS
+//! (`selector.*.css`, `propertyName.css`, `propertyValue.css`,
+//! `keyword.css`, `number.css`, `hex.css`, ...), with a colour each in
+//! every bundled theme. Which node paints as which key is WEEP's reading
+//! of the names: Fleet 1.48's own HTML and CSS files were not seen on a
+//! screen. The Symbols rows below are estimates the same way.
 
 use crate::symbols::{symbol, Crumb, Shows, Symbol, SymbolKind};
 use tree_sitter::Node;
 
-/// HTML: WEEP's own patterns on the grammar's seven, with the attribute's
-/// two keys, the quotes of a value painted with it, and entities.
+/// HTML: WEEP's own patterns on the grammar's seven: a tag's name (a
+/// custom element's its own key), its brackets, an attribute's name and
+/// its value with the quotes, an entity, a comment.
 pub(crate) const HTML_HIGHLIGHTS: &str = r#"
 (tag_name) @tag
+((tag_name) @html.tag.custom
+ (#match? @html.tag.custom "-"))
 (erroneous_end_tag_name) @tag
-(doctype) @constant
+(doctype) @html.bracket
 (attribute_name) @attribute.html
 (quoted_attribute_value) @string.html
 (attribute_value) @string.html
-(entity) @escape
+(entity) @html.entity
 (comment) @comment
-["<" ">" "</" "/>"] @punctuation.bracket
-"=" @punctuation.delimiter
+["<" ">" "</" "/>"] @html.bracket
 "#;
 
-/// CSS: the grammar's own query with its captures set on Fleet's keys
-/// (a class or an id is a type, a property a field, a pseudo-class or an
-/// attribute an attribute name, a unit part of its number, `and` and
-/// `not` keywords, a colour a number with its `#`), and its two
-/// custom-property patterns again at the end: the last matching pattern
-/// wins, and they stand before `(property_name) @property` in the
-/// grammar's file.
-pub(crate) fn css_highlights() -> String {
-    let mut query = tree_sitter_css::HIGHLIGHTS_QUERY.to_string();
-    for (theirs, ours) in [
-        ("(class_name) @property", "(class_name) @type"),
-        ("(id_name) @property", "(id_name) @type"),
-        ("(unit) @type", "(unit) @number"),
-        ("\"and\" @operator", "\"and\" @keyword"),
-        ("\"or\" @operator", "\"or\" @keyword"),
-        ("\"not\" @operator", "\"not\" @keyword"),
-        ("\"only\" @operator", "\"only\" @keyword"),
-        ("@attribute", "@attribute.html"),
-        ("(color_value) @string.special", "(color_value) @number"),
-    ] {
+/// The captures of the style sheet grammars' own queries, each set on the
+/// capture that paints as Fleet's key for it. In order: a longer name
+/// before the one it starts with. The bare names carry the space before
+/// them: `"@function"` is a token of SCSS, not a capture.
+const CSS_CAPTURES: &[(&str, &str)] = &[
+    // An attribute selector's text, before the dialects' plain values go.
+    ("(plain_value) @string)", "(plain_value) @css.string)"),
+    // The dialects' queries (Neovim's names). A plain value stays for
+    // WEEP's own pattern below.
+    (" @spell", ""),
+    ("(plain_value) @string", ""),
+    ("@keyword.function", "@css.keyword"),
+    ("@keyword.return", "@css.keyword"),
+    ("@keyword.import", "@css.keyword"),
+    ("@keyword.repeat", "@css.keyword"),
+    ("@variable.parameter", "@css.variable"),
+    ("@punctuation.bracket", "@css.punctuation"),
+    ("@punctuation.delimiter", "@css.punctuation"),
+    // CSS's.
+    ("(tag_name) @tag", "(tag_name) @css.selector.tag"),
+    (
+        "(nesting_selector) @tag",
+        "(nesting_selector) @css.selector",
+    ),
+    (
+        "(universal_selector) @tag",
+        "(universal_selector) @css.selector",
+    ),
+    ("\"and\" @operator", "\"and\" @css.keyword"),
+    ("\"or\" @operator", "\"or\" @css.keyword"),
+    ("\"not\" @operator", "\"not\" @css.keyword"),
+    ("\"only\" @operator", "\"only\" @css.keyword"),
+    ("(class_name) @property", "(class_name) @css.selector.class"),
+    ("(id_name) @property", "(id_name) @css.selector.id"),
+    (
+        "(namespace_name) @property",
+        "(namespace_name) @css.selector",
+    ),
+    ("(tag_name) @attribute)", "(tag_name) @css.selector.pseudo)"),
+    (
+        "(class_name) @attribute)",
+        "(class_name) @css.selector.pseudo)",
+    ),
+    (
+        "(attribute_name) @attribute",
+        "(attribute_name) @css.attribute",
+    ),
+    ("(important) @keyword", "(important) @css.keyword.important"),
+    ("(color_value) @string.special", "(color_value) @css.hex"),
+    ("(unit) @type", "(unit) @css.number.unit"),
+    (" @property", " @css.property"),
+    (" @function", " @css.function"),
+    (" @keyword", " @css.keyword"),
+    (" @string", " @css.string"),
+    (" @number", " @css.number"),
+    (" @operator", " @css.punctuation"),
+    (" @variable", " @css.variable"),
+];
+
+fn on_fleets_keys(query: &str) -> String {
+    let mut query = query.to_string();
+    for (theirs, ours) in CSS_CAPTURES {
         query = query.replace(theirs, ours);
     }
-    query.push_str(CSS_VARIABLES);
     query
 }
 
-const CSS_VARIABLES: &str = r##"
-((property_name) @variable
- (#match? @variable "^--"))
-((plain_value) @variable
- (#match? @variable "^--"))
-(color_value "#" @number)
+/// WEEP's patterns after the grammars' (the last matching pattern wins),
+/// by what Fleet 1.48 was seen to paint (`docs/web/markup.md`): a value's
+/// word (`red`, `grid`) is a property's value, the text of an attribute
+/// selector a string again, a media feature's name an attribute's, a
+/// custom property a variable where it is used (`var(--main)`; where it
+/// is declared it is a property's name, as the grammar's later pattern
+/// already has it), a colour its `#` too.
+const CSS_OWN: &str = r##"
+(plain_value) @css.value
+(attribute_selector (plain_value) @css.string)
+(feature_name) @css.attribute
+((plain_value) @css.variable
+ (#match? @css.variable "^--"))
+(color_value "#" @css.hex)
 "##;
 
-/// A dialect's own query after CSS's, its Neovim capture names set on the
-/// ones `CAPTURES` knows. A plain value stays text, as in CSS.
+/// CSS: the grammar's own query with its captures on Fleet's keys, then
+/// WEEP's patterns.
+pub(crate) fn css_highlights() -> String {
+    format!(
+        "{}\n{CSS_OWN}",
+        on_fleets_keys(tree_sitter_css::HIGHLIGHTS_QUERY)
+    )
+}
+
+/// A dialect: CSS's query, the grammar's own (`$variables`, mixins,
+/// functions, the control rules, `//` comments), then WEEP's patterns.
 fn dialect(own: &str) -> String {
-    let mut own = own.replace(" @spell", "");
-    for (theirs, ours) in [
-        ("@keyword.function", "@keyword"),
-        ("@keyword.return", "@keyword"),
-        ("@keyword.import", "@keyword"),
-        ("@keyword.repeat", "@keyword"),
-        ("(plain_value) @string", ""),
-    ] {
-        own = own.replace(theirs, ours);
-    }
-    format!("{}\n{own}\n{CSS_VARIABLES}", css_highlights())
+    format!(
+        "{}\n{}\n{CSS_OWN}",
+        on_fleets_keys(tree_sitter_css::HIGHLIGHTS_QUERY),
+        on_fleets_keys(own)
+    )
 }
 
-/// SCSS: CSS's query, then the grammar's own (`$variables`, mixins,
-/// functions, the control rules, `//` comments).
 pub(crate) fn scss_highlights() -> String {
-    dialect(tree_sitter_scss::HIGHLIGHTS_QUERY)
+    format!(
+        "{}\n{SCSS_OWN}",
+        dialect(tree_sitter_scss::HIGHLIGHTS_QUERY)
+    )
 }
 
-/// Less: the same with its grammar's own.
+/// SCSS's own: a mixin's name where it is declared and where it is
+/// included paints with Fleet's `mixin.css`.
+const SCSS_OWN: &str = r#"
+(mixin_statement name: (identifier) @css.mixin)
+(include_statement (identifier) @css.mixin)
+"#;
+
 pub(crate) fn less_highlights() -> String {
     dialect(tree_sitter_less::HIGHLIGHTS_QUERY)
 }
@@ -93,7 +158,8 @@ fn collapsed(text: &str) -> String {
 
 /// HTML's symbols: every element as a tag row with its id and classes
 /// (`div#app.card`), nested as the elements are. Rows of the Symbols tool;
-/// one with an id is found by Goto too. No crumb.
+/// one with an id is found by Goto too. The crumb is the tag's name alone,
+/// as Fleet's status bar has it (seen: `index.html / div`).
 pub(crate) fn walk_html(node: Node<'_>, text: &str, depth: usize, out: &mut Vec<Symbol>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -145,7 +211,8 @@ pub(crate) fn walk_html(node: Node<'_>, text: &str, depth: usize, out: &mut Vec<
             goto: has_id,
             ..Shows::TOOL
         };
-        row.crumb = Crumb::Skip;
+        // Fleet's status bar names the element by its tag alone (seen).
+        row.crumb = Crumb::Text(text[name.byte_range()].to_string());
         out.push(row);
         walk_html(child, text, depth + 1, out);
     }

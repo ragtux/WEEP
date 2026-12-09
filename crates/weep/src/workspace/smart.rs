@@ -57,6 +57,7 @@ use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
 mod inlay;
 mod install; // M11: a missing server, and its install on a click
+mod markup; // the web pack: schemas, colours, links
 mod rename;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
@@ -253,6 +254,12 @@ pub(super) struct SmartMode {
     failed: HashMap<(&'static str, PathBuf), String>,
     /// M11: the servers an install is running for (`smart/install.rs`).
     installing: std::collections::HashSet<&'static str>,
+    /// The web pack: optional servers (their row's id and root) that are
+    /// not on this machine. Not looked for again until the mode is toggled
+    /// or the servers restart, and no error (`smart/install.rs`).
+    absent: std::collections::HashSet<(&'static str, PathBuf)>,
+    /// The web pack: the colours asked for (`smart/markup.rs`).
+    colours: markup::ColourRequests,
     /// `back` and `forward`: positions jumped from, and where in them we are
     /// (`history.len()` is the present).
     history: Vec<(PathBuf, usize)>,
@@ -302,6 +309,8 @@ impl SmartMode {
             versions: Versions::default(),
             failed: HashMap::new(),
             installing: Default::default(),
+            absent: Default::default(),
+            colours: Default::default(),
             history: Vec::new(),
             history_ix: 0,
             tokens_epoch: HashMap::new(),
@@ -772,6 +781,10 @@ impl Workspace {
         self.save_layout();
         if self.smart.enabled {
             self.smart.failed.clear();
+            // Turned on by hand: an optional server that is missing is
+            // said again.
+            self.smart.absent.clear();
+            install::forget_said();
             let docs = self.documents.clone();
             for doc in docs {
                 self.smart_document_opened(&doc, cx);
@@ -791,6 +804,7 @@ impl Workspace {
         }
         self.stop_servers(cx);
         self.smart.failed.clear();
+        self.smart.absent.clear();
         let docs = self.documents.clone();
         for doc in docs {
             self.smart_document_opened(&doc, cx);
@@ -896,7 +910,9 @@ impl Workspace {
             let root = row.root_on_disk(&self.root, path);
             if let Some(ix) = self.server_at(row, &root) {
                 servers.push(ix);
-            } else if !self.smart.failed.contains_key(&(row.id, root.clone())) {
+            } else if !self.smart.failed.contains_key(&(row.id, root.clone()))
+                && !self.smart.absent.contains(&(row.id, root.clone()))
+            {
                 servers.extend(self.start_server(row, root, cx));
             }
         }
@@ -994,6 +1010,7 @@ impl Workspace {
                     self.request_code_vision(&path, cx);
                     self.request_gutter_marks(&path, cx);
                     self.request_inlay_hints(&path, cx);
+                    self.request_colours(&path, cx);
                     self.request_pulled_diagnostics(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
@@ -1093,6 +1110,7 @@ impl Workspace {
                     self.request_inlay_hints(&path, cx);
                 }
             }
+            Event::Content { id, uri } => self.content_requested(ix, id, uri, cx),
             Event::Exited(code) => {
                 let server = &mut self.smart.servers[ix];
                 server.exited = true;
@@ -1253,6 +1271,7 @@ impl Workspace {
             self.request_code_vision(&path, cx);
             self.request_gutter_marks(&path, cx);
             self.request_inlay_hints(&path, cx);
+            self.request_colours(&path, cx);
             self.request_pulled_diagnostics(&path, cx);
         }
     }
@@ -1304,6 +1323,7 @@ impl Workspace {
         self.request_code_vision(&path, cx);
         self.request_gutter_marks(&path, cx);
         self.request_inlay_hints(&path, cx);
+        self.request_colours(&path, cx);
         self.request_pulled_diagnostics(&path, cx);
     }
 
@@ -1350,6 +1370,7 @@ impl Workspace {
         self.smart.lens_order.remove(path);
         self.smart.inlay.forget(path);
         self.smart.marks.forget(path);
+        self.smart.colours.forget(path);
     }
 
     /// A file or folder moved: the servers hear `didClose` for the open
@@ -2451,6 +2472,8 @@ impl Workspace {
         // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
         let asked =
             (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
+        // The web pack: where there is no declaration, a link is followed.
+        let link = (!type_def).then(|| (located.path.clone(), located.position));
         let params = lsp::GotoDefinitionParams {
             text_document_position_params: lsp::TextDocumentPositionParams {
                 text_document: lsp::TextDocumentIdentifier { uri: located.uri },
@@ -2488,6 +2511,10 @@ impl Workspace {
                     this.find_usages_at_caret(cx);
                     return;
                 }
+            }
+            if let (Some((path, position)), true) = (link, targets.is_empty()) {
+                this.follow_link(path, position, cx);
+                return;
             }
             let enc = this.encoding_of(server);
             this.open_targets(title, targets, enc, cx);

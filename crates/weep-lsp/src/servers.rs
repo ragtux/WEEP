@@ -37,6 +37,12 @@ impl ServerCommand {
         serde_json::from_str(self.row?.init_options).ok()
     }
 
+    /// Whether the settings are pushed to the server, not asked for (the
+    /// web pack: the JSON server's row).
+    pub fn push_settings(&self) -> bool {
+        self.row.is_some_and(|r| r.push_settings)
+    }
+
     /// Whether rust-analyzer's experimental client capabilities are sent.
     pub fn rust_analyzer(&self) -> bool {
         self.row.is_none_or(|r| r.rust_analyzer)
@@ -181,8 +187,12 @@ pub fn find(
 
 /// WEEP's own folder for `server` under `own` (its servers folder): where
 /// an install on the user's click puts it, and where [`find`] looks.
+///
+/// The web pack: rows that install the same packages share one folder,
+/// the first such row's (`weep_lang::Server::install_folder`): the HTML,
+/// CSS and JSON servers come in the package ESLint's does.
 pub fn own_folder(own: &Path, server: &weep_lang::Server) -> PathBuf {
-    own.join(server.id)
+    own.join(server.install_folder())
 }
 
 /// The command that installs `server` into its [`own_folder`]: the row's
@@ -364,6 +374,8 @@ mod tests {
             root_markers: &[],
             roots: weep_lang::Roots::Workspace,
             needs_marker: false,
+            push_settings: false,
+            optional: false,
             settings: "weep.nowhere",
             section: "nowhere",
             more_sections: &[],
@@ -418,6 +430,8 @@ mod tests {
             root_markers: &[],
             roots: weep_lang::Roots::Workspace,
             needs_marker: false,
+            push_settings: false,
+            optional: false,
             settings: "weep.c",
             section: "c",
             more_sections: &[],
@@ -556,6 +570,8 @@ mod tests {
             root_markers: &["project.marker"],
             roots: weep_lang::Roots::Marker,
             needs_marker: false,
+            push_settings: false,
+            optional: false,
             settings: "weep.marked",
             section: "marked",
             more_sections: &[],

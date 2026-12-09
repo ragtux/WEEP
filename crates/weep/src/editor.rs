@@ -2835,15 +2835,54 @@ impl EditorView {
         self.go(cx, |c, b| c.select_all(b));
         cx.notify();
     }
+    /// The language a comment toggle takes its marks from (the web pack),
+    /// as its row of the language table: the one the first selection's
+    /// text starts in, which inside a file with embedded languages is the
+    /// embedded range's own (a `<style>`'s CSS, a `<script>`'s JavaScript
+    /// inside HTML: `weep_syntax::SyntaxTree::language_at`), else the
+    /// file's own row (two languages may share a grammar: JSON, and JSON
+    /// with comments). A bare caret goes by its line's first char that is
+    /// not white space.
+    fn comment_language(&mut self, cx: &mut Context<Self>) -> Option<&'static weep_lang::Language> {
+        let document = self.document.clone();
+        let cursor = &mut self.cursor;
+        document.update(cx, |doc, _| {
+            let language = doc.language?;
+            cursor.sync(&doc.buffer);
+            let first = cursor.selections().into_iter().map(|s| s.range()).next()?;
+            let from = if first.is_empty() {
+                doc.buffer
+                    .line_to_char(doc.buffer.offset_to_point(first.start).row)
+            } else {
+                first.start
+            };
+            let blank = doc.buffer.slice(from..doc.buffer.len_chars());
+            let blank = blank.chars().take_while(|c| *c == ' ' || *c == '\t');
+            let byte = doc.buffer.char_to_byte(from + blank.count());
+            let at = doc.syntax().map_or(language, |t| t.language_at(byte));
+            if at != language {
+                return Some(at.row());
+            }
+            let own = doc.path.as_deref().and_then(weep_lang::of_path);
+            Some(own.unwrap_or(language.row()))
+        })
+    }
     fn comment_line(&mut self, _: &CommentLine, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(prefix) = self.language(cx).and_then(Language::line_comment) else {
+        let language = self.comment_language(cx);
+        if let Some(prefix) = language.and_then(|l| l.line_comment) {
+            self.edit(cx, |c, b| c.toggle_line_comment(b, prefix));
+        } else if let Some((open, close)) = language.and_then(|l| l.block_comment) {
+            // A language with block comments alone (CSS, HTML): the line
+            // is set between its marks.
+            self.edit(cx, |c, b| c.toggle_block_comment(b, open, close));
+        } else {
             return;
-        };
-        self.edit(cx, |c, b| c.toggle_line_comment(b, prefix));
+        }
         self.after_edit(cx);
     }
     fn comment_block(&mut self, _: &CommentBlock, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((open, close)) = self.language(cx).and_then(Language::block_comment) else {
+        let language = self.comment_language(cx);
+        let Some((open, close)) = language.and_then(|l| l.block_comment) else {
             return;
         };
         self.edit(cx, |c, b| c.toggle_block_comment(b, open, close));
@@ -5779,6 +5818,16 @@ enum BoxKind {
     /// M10: the name being renamed, framed over the rows
     /// (`rename::paint_rename`).
     Rename,
+    /// The web pack: a colour written in the text
+    /// (`annotations::ColourSwatch`), underlined in itself: red, green,
+    /// blue and alpha.
+    Colour([u8; 4]),
+}
+
+/// A swatch's bytes as the colour it is painted in.
+fn swatch_color(rgba: [u8; 4]) -> Hsla {
+    let [r, g, b, a] = rgba.map(|part| f32::from(part) / 255.);
+    Hsla::from(gpui::Rgba { r, g, b, a })
 }
 
 /// The folded mark on a head row: the display byte it sits after, and the
@@ -6322,6 +6371,14 @@ impl Element for EditorElement {
                 }
             }
             mark_rows.extend(search_marks.iter().copied());
+            // The web pack: the colours a server found in the text, each
+            // underlined in itself (before the problems, whose underline
+            // lies over a colour's on the same text).
+            for swatch in doc.colour_swatches() {
+                if swatch.range.start <= shown_chars.end && shown_chars.start <= swatch.range.end {
+                    boxes.push((swatch.range, BoxKind::Colour(swatch.rgba)));
+                }
+            }
             // The problems (M6, M7): a 2 px underline under each, one cell
             // wide when the parser's missing token has no width, and a mark
             // on the scrollbar; the server's diagnostics once it published,
@@ -7139,6 +7196,17 @@ impl Element for EditorElement {
                     for (range, kind) in &laid.boxes {
                         let x0 = laid.shaped.x_for_index(range.start);
                         let x1 = laid.shaped.x_for_index(range.end);
+                        // The web pack: a colour's underline, a problem's
+                        // thickness and place.
+                        if let BoxKind::Colour(rgba) = kind {
+                            let thickness = px(tm.problem_underline);
+                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                swatch_color(*rgba),
+                            ));
+                            continue;
+                        }
                         let underline = match kind {
                             BoxKind::Problem(severity) => Some((severity, false)),
                             BoxKind::Related(severity) => Some((severity, true)),
@@ -7237,7 +7305,8 @@ impl Element for EditorElement {
                             BoxKind::Problem(_)
                             | BoxKind::Related(_)
                             | BoxKind::Snippet(_)
-                            | BoxKind::Rename => unreachable!(),
+                            | BoxKind::Rename
+                            | BoxKind::Colour(_) => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -8065,7 +8134,8 @@ fn paint_tui(
                     BoxKind::Problem(_)
                     | BoxKind::Related(_)
                     | BoxKind::Snippet(_)
-                    | BoxKind::Rename => continue,
+                    | BoxKind::Rename
+                    | BoxKind::Colour(_) => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -8338,6 +8408,26 @@ fn paint_tui(
                     None,
                     window,
                     cx,
+                );
+            }
+            // The web pack: a colour's stroke along the bottom of its cells,
+            // in the colour itself, under a problem's on the same cells.
+            for (range, kind) in &laid.boxes {
+                let BoxKind::Colour(rgba) = kind else {
+                    continue;
+                };
+                let x0 = laid.shaped.x_for_index(range.start);
+                let x1 = laid.shaped.x_for_index(range.end);
+                let line_y = sn(window, y + lh) - t;
+                paint_underline(
+                    window,
+                    row_text_x + x0,
+                    row_text_x + x1,
+                    line_y,
+                    cell,
+                    t,
+                    Severity::Error,
+                    swatch_color(*rgba),
                 );
             }
             // Problems: a stroke along the bottom of their cells; a related
