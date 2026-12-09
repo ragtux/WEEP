@@ -151,26 +151,62 @@ Windows.
   own words, an estimate for `docs/fleet-probe.md`). The tui skin draws it through the same
   empty state.
 
+## The leftovers fixed (2026-12-09, after the pass)
+
+Six points of "What is left" below, fixed on a branch off `keyboard`, each seen under
+`xprobe.py` (scale 2, every home scratch) in both skins unless said:
+
+- **The coverage target.** Run with Coverage now measures the project of the configuration it
+  runs (the run icon at the caret, else the last run: the first a coverer takes), by the
+  row's `file`, else `packageFile`, else `workingDir`; the active file decides only when the
+  row names no place (`workspace/cargo.rs`, `coverage_anchor`, tested). Seen: `nodet/`'s
+  `describe('math')` run from its icon, then `style.css` (the root project's) active, Run with
+  Coverage: "'math', through node --experimental-test-coverage", `calc.js nodet 9/11 81.8%`
+  (Fleet skin; the tool's drawing is unchanged in the tui skin).
+- **The thread rows.** js-debug's ids (0 or 1 in every process) are no longer shown; its
+  thread names carry the process id: `1: "main.js [200877]"` (Fleet skin) and
+  `1: "main.js [202545]"` (tui skin), a `node` row stopped on its breakpoint. lldb-dap's rows
+  keep `tid=` (`DebugSession::thread_ids`, `debug_tool.rs`'s `thread_label`, tested).
+- **The browser's order.** Decided: the user's own choice first (the row's
+  `browserExecutablePath`), then `PATH` in its own order, so a Chromium in a folder before
+  Chrome's is the one started, then the usual install places (`weep-dap`'s `js.rs`,
+  `Browser::find` and `first_in`, tested on folders of stand-in programs). WebStorm starts the
+  browser its settings name (the probe's `02-run-tools.md`, 5.4), Fleet the one its row names;
+  neither puts an installed Chrome over a choice. Not seen on screen: a browser session would
+  start whatever is found on this machine's `PATH`, its Chrome among them; the order is the
+  unit test's alone. `debug.md` records the rule.
+- **The JS Symbols tool** names a test call's row by the call and its title as written,
+  `describe('util')`, `it('adds areas')`, ``test.skip(`later`)``, `it.each('doubles %i')` (a
+  table's call left out), the callback's own rows under it and no `function()` row for it
+  (`weep-syntax`'s `script.rs`, `test_call`, on `testcalls`' reading; tested). Goto and the
+  declarations' readers see none of them. WEEP's: Fleet 1.48 lists the callback as
+  `function()`. Seen in both skins on `test/util.test.js` and `nodet/math.test.js`.
+- **Settings search** finds a group by its title: "reformat" shows "Reformat code on save"
+  and the whole "On reformat" group (count 8), the title's match lit as a label's is, in both
+  skins (`settings_view.rs`, `found`, tested). "lookups" still finds neither lookups row: their
+  labels say "Look up", and keys are not searched.
+- **The `+` chooser** lists the tools by the names they show, so the build tool's tool called
+  "npm" stands between Notifications and Parallel Stacks, not in Cargo's place; "Cargo" and
+  "Cargo and npm" keep it where it was (`workspace.rs`, `by_title`, for the chooser and Goto's
+  Tools; tested). Seen in both skins. Only the build tools present name it, as before.
+
+Seen on the way: with a `TMPDIR` of 150-odd characters (the lane's scratch folder) a `node`
+row's Debug started js-debug and nothing more: no session, no output, no error, the run tab
+left with the adapter's command line. With `TMPDIR=/tmp/...` the same row stopped at once.
+WEEP's own socket falls back to `/tmp` (`server.rs`); js-debug's own sockets under the
+temporary folder are the likely cause. Not looked into further.
+
 ## What is left
 
-- **The coverage target and the last run disagree.** Run with Coverage away from a test runs
-  the last run's configuration under the coverer of the project the active file is in: a
-  `node --test` run in `nodet/` and then `util.js` active ran it at the root, measuring nothing.
-  The words now say so; choosing the last run's own project is not built.
 - **"Starting…"** was not seen: js-debug had a session within 150 ms of the key.
-- **The thread rows** read `1: tid=0 "npm [pid]"` (`debug.md`'s "Left"); the `tid=` is the
-  native debugger's form and says nothing for js-debug's sessions.
-- **A browser session takes the machine's Chrome** before a Chromium on `PATH` (js-debug's own
-  order); its profile is WEEP's (`browser-profiles/`). Keys sent while it is up go to the
-  browser's window (Shift+F5 did not stop the session; the Stop button did).
-- **The JS Symbols tool** names every test callback `function()` (the outline of
-  `weep-syntax`), so a test file's tree says nothing; Vitest's, Jest's and Mocha's `describe`
-  and `it` titles are not used.
+- **A browser session's keys** go to the browser's window while it is up (Shift+F5 did not
+  stop the session; the Stop button did); its profile is WEEP's (`browser-profiles/`).
+- **A long `TMPDIR` leaves a js-debug session unstarted** and unsaid (above).
 - **The Tests tool** shows four rows of its tree above the output in the default bottom
   panel; the fifth (the second test) is below the fold until scrolled (Fleet skin; the tui
   skin shows it). Older than the pack, by its look; not compared with `c1e3df4`.
-- **Settings search** "reformat" finds "Reformat code on save" but not the "On reformat" group
-  (titles are not searched); "lookups" finds neither lookups row (their labels say "Look up").
+- **Settings search** "lookups" finds neither lookups row (their labels say "Look up"; keys
+  are not searched).
 - **Ctrl+Alt+F8** sent by `xdotool` did not open quick evaluate; the action from Goto did. Not
   looked into (a key the X server may take).
 - **The JSON notification in a Rust workspace** for the project's own JSON file (the quiet
