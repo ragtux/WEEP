@@ -4,6 +4,7 @@
 //! ranked against a query with the fuzzy matcher.
 
 use crate::fuzzy::{fuzzy_match_path, FuzzyMatch};
+use crate::watch::{DirStamp, Stamps};
 use ignore::WalkBuilder;
 use std::path::{Path, PathBuf};
 
@@ -48,8 +49,29 @@ pub fn walk(root: &Path, exclude: &[String]) -> ignore::Walk {
 impl FileIndex {
     /// Reads the tree once; the caller re-indexes when the disk changes.
     pub fn build(root: &Path, exclude: &[String]) -> FileIndex {
+        Self::walk(root, exclude, None)
+    }
+
+    /// [`build`](Self::build), with a stamp of every folder walked, each
+    /// taken as the walk reaches it, for the disk poll to look at
+    /// (`watch`): a file another program creates, deletes or renames in
+    /// one of them is noticed, and the index built again.
+    pub fn build_stamped(root: &Path, exclude: &[String]) -> (FileIndex, Stamps) {
+        let mut stamps = Stamps::default();
+        let index = Self::walk(root, exclude, Some(&mut stamps));
+        (index, stamps)
+    }
+
+    fn walk(root: &Path, exclude: &[String], mut stamps: Option<&mut Stamps>) -> FileIndex {
         let mut entries = Vec::new();
         for entry in walk(root, exclude).flatten() {
+            if let Some(stamps) = stamps.as_deref_mut() {
+                if entry.file_type().is_some_and(|t| t.is_dir()) {
+                    if let Some(stamp) = DirStamp::read(entry.path()) {
+                        stamps.insert(entry.path().to_path_buf(), stamp);
+                    }
+                }
+            }
             if entry.file_type().is_some_and(|t| t.is_file()) {
                 if let Ok(rel) = entry.path().strip_prefix(root) {
                     entries.push(rel.to_string_lossy().replace('\\', "/"));
@@ -137,5 +159,23 @@ mod tests {
         assert_eq!(m[0].0, "src/main.rs");
         let all = index.matches("", 100);
         assert_eq!(all.len(), entries.len());
+    }
+
+    #[test]
+    fn the_stamped_walk_watches_the_folders_it_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::write(root.join("src/main.rs"), "").unwrap();
+        let (index, mut stamps) = FileIndex::build_stamped(root, &["**/node_modules".to_string()]);
+        assert_eq!(index.entries(), ["src/main.rs"]);
+        // The root, src and the hidden folder (the index takes hidden
+        // files); not what `files.exclude` names.
+        assert_eq!(stamps.len(), 3);
+        fs::write(root.join(".hidden/new.txt"), "").unwrap();
+        fs::write(root.join("node_modules/pkg/x.js"), "").unwrap();
+        assert_eq!(stamps.check(), vec![root.join(".hidden")]);
     }
 }

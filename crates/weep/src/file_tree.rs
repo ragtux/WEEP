@@ -41,6 +41,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use weep_git::Status;
+use weep_search::watch::DirStamp;
 use weep_settings::{ClickMode, KeyboardNavigation};
 
 #[derive(Clone, Debug)]
@@ -123,6 +124,11 @@ struct Node {
     is_dir: bool,
     expanded: bool,
     children: Option<Vec<Node>>,
+    /// The folder as its children were read (`weep_search::watch`), and
+    /// each folder of a compact chain as it was read for the chain: what
+    /// the disk poll looks at for files other programs create.
+    stamp: Option<DirStamp>,
+    chain: Vec<(PathBuf, DirStamp)>,
 }
 
 /// What the tree reads from the settings when it (re)loads.
@@ -167,18 +173,37 @@ impl Node {
         self.names.join(" / ")
     }
 
+    /// The stamps of the folders read at and below this node, for the disk
+    /// poll: the ones whose children are loaded, and the compact chains'.
+    fn stamps(&self, out: &mut Vec<(PathBuf, DirStamp)>) {
+        out.extend(self.chain.iter().cloned());
+        let Some(children) = &self.children else {
+            return;
+        };
+        if let Some(stamp) = self.stamp {
+            out.push((self.path.clone(), stamp));
+        }
+        for child in children {
+            child.stamps(out);
+        }
+    }
+
     fn load(&mut self, options: &Options) {
         if self.children.is_some() || !self.is_dir {
             return;
         }
-        let mut entries = read_dir_sorted(&self.path, options);
+        let (mut entries, stamp) = read_dir_sorted(&self.path, options);
+        self.stamp = stamp;
         // Fleet's compact folders: a folder whose only entry is a folder is
         // shown as one row, `outer / inner`, until a branch appears.
         if options.compact {
             for child in &mut entries {
                 if child.is_dir {
                     loop {
-                        let inner = read_dir_sorted(&child.path, options);
+                        let (inner, stamp) = read_dir_sorted(&child.path, options);
+                        if let Some(stamp) = stamp {
+                            child.chain.push((child.path.clone(), stamp));
+                        }
                         match inner.as_slice() {
                             [only] if only.is_dir => {
                                 child.names.push(only.names[0].clone());
@@ -194,12 +219,19 @@ impl Node {
     }
 }
 
-fn read_dir_sorted(dir: &Path, options: &Options) -> Vec<Node> {
+/// A folder's entries as the tree shows them, and a stamp of the folder
+/// read before them, of every name in it, shown or not.
+fn read_dir_sorted(dir: &Path, options: &Options) -> (Vec<Node>, Option<DirStamp>) {
+    let taken = std::time::SystemTime::now();
+    let mtime = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
     let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let mut nodes: Vec<Node> = read
-        .flatten()
+    let entries: Vec<_> = read.flatten().collect();
+    let names: Vec<_> = entries.iter().map(|e| e.file_name()).collect();
+    let stamp = DirStamp::of(mtime, names.iter().map(|n| n.as_os_str()), taken);
+    let mut nodes: Vec<Node> = entries
+        .into_iter()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             if options.excluded(&name) {
@@ -212,6 +244,8 @@ fn read_dir_sorted(dir: &Path, options: &Options) -> Vec<Node> {
                 is_dir,
                 expanded: false,
                 children: None,
+                stamp: None,
+                chain: Vec::new(),
             })
         })
         .collect();
@@ -220,7 +254,7 @@ fn read_dir_sorted(dir: &Path, options: &Options) -> Vec<Node> {
             .cmp(&a.is_dir)
             .then_with(|| a.names[0].to_lowercase().cmp(&b.names[0].to_lowercase()))
     });
-    nodes
+    (nodes, Some(stamp))
 }
 
 /// One visible row, flattened from the tree for the list.
@@ -477,6 +511,8 @@ impl FileTree {
             is_dir: true,
             expanded: true,
             children: None,
+            stamp: None,
+            chain: Vec::new(),
         };
         root_node.load(&options);
         let mut tree = FileTree {
@@ -580,6 +616,17 @@ impl FileTree {
             }
         }
         cx.notify();
+    }
+
+    /// The folders whose entries the tree has read, each stamped as it was
+    /// read, for the disk poll (`Workspace::watch_folders`): a file another
+    /// program creates, deletes or renames in one of them reloads the tree.
+    /// Folders the tree has not opened are not looked at: what is in them
+    /// does not show.
+    pub fn watched(&self) -> Vec<(PathBuf, DirStamp)> {
+        let mut out = Vec::new();
+        self.root.stamps(&mut out);
+        out
     }
 
     /// Expands the folders down to `path` (itself included when it is a folder).

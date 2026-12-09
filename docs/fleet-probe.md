@@ -6257,9 +6257,23 @@ chain; Ctrl+W `h` into the Files tree and `l` back. Fixed on the way: the select
 below the view in the TODO and Search tools (older than the milestone), and the Search tool's
 Tab in the tui skin.
 
-Left: the tui skin's Settings controls are no Tab stops; the first Alt+P after opening a file
-through Goto or Ctrl+O is lost; files created while WEEP runs did not show in the tree or Goto
-(not checked against the baseline); Memory's Home goes to the loaded range's top, not the
+Left: the tui skin's Settings controls are no Tab stops; ~~the first Alt+P after opening a file
+through Goto or Ctrl+O is lost~~ (no bug of its own: the file, `longdoc.md`, was made while WEEP
+ran, so Goto found nothing, Enter left Goto open and Alt+P went to its field; through Ctrl+O the
+file opened with its preview shown, as Fleet's does, and Alt+P hid it, which read as nothing
+happening; seen again in both skins: Alt+P acts on the first press after either open, with vim on
+and off, 150 ms after Enter too, and Ctrl+F right after a Goto open);
+~~files created while WEEP runs did not show in the tree or Goto~~ (never built, not a regression:
+v0.4.2 and 1eeb885 read the folders only when WEEP itself created, renamed or deleted a file.
+Now the disk poll looks at the folders the index walked and the folders the tree has open,
+`weep_search::watch` and `workspace/folders.rs`: a `stat` each, a listing only where the time
+moved, and the names decide, so content writes and saves through a rename do nothing. A change
+in the index's folders is `files_changed`, one only in a tree folder the index skips, as a
+git-ignored `big/`, reloads the tree. Seen in both skins: a file, a new folder two deep, a hidden
+folder's file (in Goto too), a file in an opened git-ignored folder (in the tree, not Goto), a
+delete and a rename, each within the poll's second. WEEP's own estimates: a folder whose time is
+younger than 2 s (`watch::SETTLE`, FAT's tick) is listed on every look, and a look that took
+longer than 100 ms waits ten times as long before the next (`next_look`)); Memory's Home goes to the loaded range's top, not the
 address; the Git tool's list stop in the tui skin shows no cursor with nothing selected; with
 vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from
 the editor; Parallel Stacks not scrolled (one thread fitted); Fleet's ringless Tab stops not

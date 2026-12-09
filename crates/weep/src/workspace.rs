@@ -25,6 +25,7 @@ mod debug;
 mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod folders; // files other programs create, delete or rename: the tree and Goto follow
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
@@ -1080,6 +1081,9 @@ pub struct Workspace {
     /// Polls the open files' modification times once a second (Fleet's
     /// "File has been changed on disk").
     disk_poll: Option<gpui::Task<()>>,
+    /// The folders the disk poll looks at for files other programs create,
+    /// delete or rename (`workspace/folders.rs`).
+    folders: folders::Folders,
     chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
@@ -1393,6 +1397,7 @@ impl Workspace {
             closed: Vec::new(),
             documents: Vec::new(),
             disk_poll: None,
+            folders: Default::default(),
             chooser: None,
             prompt: None,
             jump_to: None,
