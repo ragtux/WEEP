@@ -28,11 +28,19 @@ pub mod metrics {
     pub const TOOLBAR_HEIGHT: f32 = if cfg!(target_os = "macos") { 37. } else { 36. };
     pub const TOOLBAR_BUTTON: f32 = 28.;
     pub const TOOLBAR_GAP: f32 = 4.;
-    /// Window edge to the logo's 24 px box (Windows probe: logo centred at 16.7).
+    /// Window edge to the logo's button-sized box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
     /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
     pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
-    pub const LOGO_SIZE: f32 = 24.;
+    /// The separator's height: 20, 8 to 28 in the 36 px bar (Linux probe, 2026-12-09).
+    pub const TOOLBAR_SEPARATOR_HEIGHT: f32 = 20.;
+    /// The logo: Fleet's is 16 px of ink, centred at 17 across and 18 down
+    /// (Linux probe, 2026-12-09; 16.7 across on Windows), the other icons'
+    /// 16 px boxes centred on their 28 px buttons. WEEP's colour face fills
+    /// a 16 px box, held this far in from its box's right so its centre
+    /// lands 1 left of the button's.
+    pub const LOGO_SIZE: f32 = 16.;
+    pub const LOGO_INSET_RIGHT: f32 = 2.;
     pub const ICON_SIZE: f32 = 16.;
     /// The Markdown preview (`markdown_preview.rs`). Fleet's is Chromium with
     /// its own stylesheet, and its JCEF never painted on the probe's display
@@ -1835,7 +1843,9 @@ scaled_metrics!(
     toolbar_gap = TOOLBAR_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
+    toolbar_separator_height = TOOLBAR_SEPARATOR_HEIGHT,
     logo_size = LOGO_SIZE,
+    logo_inset_right = LOGO_INSET_RIGHT,
     icon_size = ICON_SIZE,
     md_padding_x = MD_PADDING_X,
     md_padding_y = MD_PADDING_Y,
