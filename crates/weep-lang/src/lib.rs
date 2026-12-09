@@ -20,6 +20,8 @@
 //! present.
 
 mod table;
+// The web pack's step 2: the tools that format or fix a file beside its server.
+pub mod formatters;
 
 use std::path::{Path, PathBuf};
 

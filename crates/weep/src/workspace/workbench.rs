@@ -190,6 +190,8 @@ impl Workspace {
                 this.build_tools_indexed(cx);
                 // The databases pack: its tool shows once a file of it is here.
                 this.databases_indexed(cx);
+                // The web pack's step 2: the "On reformat" settings rows.
+                this.formatting_indexed();
                 cx.notify();
             });
         })
@@ -2681,7 +2683,17 @@ impl Workspace {
             })
         };
         let root = self.root.clone();
-        let view = cx.new(|cx| SettingsView::new(root_name, root, Some(rows), cx));
+        // The web pack's step 2: the "On reformat" rows, where a tool may run.
+        let formatting: std::rc::Rc<dyn Fn(&App) -> bool> = {
+            let this = cx.weak_entity();
+            std::rc::Rc::new(move |cx: &App| {
+                this.upgrade()
+                    .is_some_and(|w| w.read(cx).formatting_present())
+            })
+        };
+        let view = cx.new(|cx| {
+            SettingsView::new(root_name, root, Some(rows), cx).with_formatting(formatting)
+        });
         cx.subscribe(
             &view,
             |this, _, event: &crate::settings_view::SettingsViewEvent, cx| {
