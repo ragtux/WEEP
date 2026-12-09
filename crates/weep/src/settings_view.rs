@@ -115,6 +115,9 @@ pub struct ToolchainRow {
 /// The workspace's toolchain rows, asked for at each frame.
 pub type ToolchainRows = Rc<dyn Fn(&App) -> Vec<ToolchainRow>>;
 
+/// The web pack's step 2: whether the "On reformat" rows show, asked at each frame.
+pub type FormattingPresent = Rc<dyn Fn(&App) -> bool>;
+
 pub struct SettingsView {
     search: Entity<TextInput>,
     /// M10: the workspace's folder, and the scope shown.
@@ -126,7 +129,7 @@ pub struct SettingsView {
     /// The web pack's step 2: whether the workspace holds a file a
     /// formatter row runs on, asked at each frame, and the last answer:
     /// the "On reformat" rows show only then.
-    formatting: Option<Rc<dyn Fn(&App) -> bool>>,
+    formatting: Option<FormattingPresent>,
     formatting_present: bool,
     query: String,
     root_name: SharedString,
@@ -285,7 +288,7 @@ impl SettingsView {
 
     /// The web pack's step 2: what says whether the "On reformat" rows
     /// show (rule 4 of admission); without it they never do.
-    pub fn with_formatting(mut self, present: Rc<dyn Fn(&App) -> bool>) -> Self {
+    pub fn with_formatting(mut self, present: FormattingPresent) -> Self {
         self.formatting = Some(present);
         self
     }
