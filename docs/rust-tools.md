@@ -1110,15 +1110,16 @@ Done in `cargo_tool.rs`, `coverage.rs`, `workspace/cargo.rs`, `run_tool.rs`, wit
 `workspace_root_of`, `Fix::file_change`, `coverage::test_args`, `run_blocking`, `Outcome`).
 
 - **Cargo tool.** `cargo metadata --no-deps` on the background executor when the workspace
-  opens with a root `Cargo.toml`, on `weep/cargo/refresh` (and the tool's Refresh), and when an
-  open `Cargo.toml` is saved (the workspace observes itself and subscribes to each such
-  document's `Saved`). Tree from `cargo_tool::tree_rows` (tested): packages > targets by kind >
+  opens with a root `Cargo.toml`, on `weep/cargo/refresh` (`weep/build/refresh` since
+  2026-12-09) and the tool's Refresh, and when an open `Cargo.toml` is saved (the workspace
+  observes itself and subscribes to each such document's `Saved`). Tree from `cargo_tool::tree_rows` (tested): packages > targets by kind >
   a Features group of check boxes from `FeatureState::rows`, a locked one dimmed with its
   reason. A target's row (double click, Enter, its Run and Debug buttons, its right-click
   menu) becomes a `type: cargo` `RunConfig` (`workspace::cargo::run_config`) and goes through
   `run_generated` / `debug_generated`, the run icons' path; so the tests lane's `run_as_tests`
   takes a test target's run (seen: it opened the Tests tool). The "⋯" menu holds the presets.
-- **Features.** Kept per workspace in `layout.json` under `cargoFeatures`. A change writes
+- **Features.** Kept per workspace in `layout.json` under `cargoFeatures` (`buildChoices` since
+  2026-12-09, the old name still read). A change writes
   `rust-analyzer.cargo.features` / `.noDefaultFeatures` with `settings::set_value` (only keys
   that differ, `settings_writes`, tested) and calls `rust_analyzer_config_changed`, **a stub
   until the lsp lane fills it**: until then rust-analyzer reads the new keys only when it

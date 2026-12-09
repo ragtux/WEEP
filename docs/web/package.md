@@ -293,7 +293,7 @@ workspace's root, Yarn's `npmRegistries`.
 | `packageManagerKind: "bun"` | WEEP's own value | Fleet documents npm, yarn and pnpm |
 | `node` rows: `file`, `nodeOptions`, `appOptions`, `nodeExecutablePath` | Fleet's (`:1508`) | The same |
 | `weep.npm.registryLookups` | **WEEP's own** setting | Boolean, default `false`. In the Settings page beside cargo's |
-| `weep/cargo/jump-to-tool`, `weep/cargo/refresh` | WEEP's own (M9) | Now answer where a `package.json` is; titled by the build tool in Goto |
+| `weep/cargo/jump-to-tool`, `weep/cargo/refresh` | WEEP's own (M9) | Now answer where a `package.json` is; titled by the build tool in Goto. Renamed `weep/build/*` on 2026-12-09, the old ids aliases (`docs/weep-ids.md`) |
 
 No action id was added. Fleet's `run/run-anything/npm run` is not built (see "Left").
 

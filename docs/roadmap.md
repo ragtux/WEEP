@@ -1459,7 +1459,8 @@ each lane took what both do and looked at Fleet first for a form. Ids are in
   checker's status item is a `weep_lsp::checker::Checker` named by the
   row's new `checker` field; the toolchain's item and the Settings rows
   take their words from the kind. Neither IDE shows a toolchain item, so
-  that one rests on Fleet's `toolchains` alone. `weep/cargo/*`,
+  that one rests on Fleet's `toolchains` alone. `weep/cargo/*` (now
+  `weep/build/*`),
   `weep/coverage/*` and `weep/linter/*` are gated by presence.
 - **Problems for the workspace** (`problem_store.rs`, `problems_tool.rs`,
   `workspace/problems.rs`). One store: what servers publish for any file,
@@ -1647,6 +1648,10 @@ typed (the same program, a new subcommand; not narrowed to its call).
   `weep/cargo/jump-to-tool`, `weep/cargo/refresh`,
   `weep.cargo.registryLookups`, `weep/linter/use-check`,
   `weep/linter/use-clippy`, `layout.json`'s `cargoFeatures`.
+  **Decided** 2026-12-09: neutral ids with the old ones as aliases;
+  `weep/build/jump-to-tool`, `weep/build/refresh` and `buildChoices`,
+  `weep.cargo.registryLookups` kept as crates.io's own
+  (`docs/weep-ids.md`).
   The second user came with the web pack (2026-12-08, `docs/web.md`):
   four test runners, npm's build tool with its coverage and manifest help,
   the Node.js toolchain kind. The tab and Goto's titles now name the build

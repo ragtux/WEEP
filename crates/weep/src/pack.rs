@@ -211,12 +211,11 @@ pub fn build_tool_title(tools: &[&'static BuildTool]) -> Option<(String, &'stati
 }
 
 /// The titles of the build tool's tool's actions under that name, by
-/// their ids (Goto's Actions; the ids keep cargo's name,
-/// `docs/weep-ids.md`).
+/// their ids (Goto's Actions).
 pub fn build_tool_action_titles(name: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("weep/cargo/jump-to-tool", format!("Jump to {name} Tool")),
-        ("weep/cargo/refresh", format!("Refresh {name} Projects")),
+        ("weep/build/jump-to-tool", format!("Jump to {name} Tool")),
+        ("weep/build/refresh", format!("Refresh {name} Projects")),
     ]
 }
 
@@ -425,10 +424,10 @@ pub enum Rung {
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
 /// the keymap to leave them out of a workspace where no language present
-/// has the rung (rule 4 of admission; the ids keep cargo's name, see
-/// `docs/weep-ids.md`).
+/// has the rung (rule 4 of admission). An old id (`weep/cargo/*`) is
+/// an alias of its new one, the same action gated where it is handled.
 pub const RUNG_ACTIONS: &[(&str, Rung)] = &[
-    ("weep/cargo/", Rung::BuildTool),
+    ("weep/build/", Rung::BuildTool),
     ("weep/coverage/", Rung::Coverage),
     ("weep/linter/", Rung::Checker),
     ("weep/debug/memory/", Rung::NativeDebug),
@@ -758,8 +757,8 @@ mod tests {
         assert_eq!(
             build_tool_action_titles("npm"),
             [
-                ("weep/cargo/jump-to-tool", "Jump to npm Tool".to_string()),
-                ("weep/cargo/refresh", "Refresh npm Projects".to_string()),
+                ("weep/build/jump-to-tool", "Jump to npm Tool".to_string()),
+                ("weep/build/refresh", "Refresh npm Projects".to_string()),
             ]
         );
         // Every id it retitles is an action.
@@ -941,7 +940,7 @@ mod tests {
             let hidden = here.hidden_actions();
             assert_eq!(
                 hidden[..3],
-                ["weep/cargo/", "weep/coverage/", "weep/linter/"]
+                ["weep/build/", "weep/coverage/", "weep/linter/"]
             );
             assert_eq!(hidden.len(), if web { 7 } else { 3 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
@@ -978,8 +977,8 @@ mod tests {
                 "weep/debug/disassembly/jump-to-tool",
                 "weep/debug/add-data-breakpoint",
                 "weep/debug/show-in-memory",
-                "weep/cargo/jump-to-tool",
-                "weep/cargo/refresh",
+                "weep/build/jump-to-tool",
+                "weep/build/refresh",
                 "weep/coverage/jump-to-tool",
                 "weep/coverage/run",
                 "weep/coverage/clear"

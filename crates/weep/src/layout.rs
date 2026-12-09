@@ -139,6 +139,19 @@ fn locations_from_json(value: Option<&Value>) -> Vec<crate::recent_locations::Pl
         .collect()
 }
 
+/// The name the build tool's choices had in an entry until 2026-12-09,
+/// when the cargo-named ids of common things were renamed.
+const OLD_BUILD_CHOICES: &str = "cargoFeatures";
+
+/// The entry's build tool's choices: `buildChoices`, else what an older
+/// WEEP wrote under [`OLD_BUILD_CHOICES`].
+fn build_choices(entry: &Value) -> Option<Value> {
+    entry
+        .get("buildChoices")
+        .or_else(|| entry.get(OLD_BUILD_CHOICES))
+        .cloned()
+}
+
 /// The entry's `exceptionBreakpoints` array: `filter`, `label`, `enabled`.
 fn exceptions_to_json(list: &[ExceptionBreakpoint]) -> Value {
     Value::Array(
@@ -342,7 +355,6 @@ impl Layout {
         for key in [
             "breakpoints",
             "exceptionBreakpoints",
-            "cargoFeatures",
             "notificationsMuted",
             "sqlConnections",
             "databaseTree",
@@ -353,6 +365,11 @@ impl Layout {
             if let Some(b) = previous.and_then(|p| p.get(key)) {
                 entry[key] = b.clone();
             }
+        }
+        // The build tool's choices, under the name they had until
+        // 2026-12-09 too.
+        if let Some(choices) = previous.and_then(build_choices) {
+            entry["buildChoices"] = choices;
         }
         entry
     }
@@ -386,19 +403,23 @@ impl Layout {
         Self::save_key(root, "exceptionBreakpoints", exceptions_to_json(list));
     }
 
-    /// The Cargo tool's feature choices `layout.json` holds for `root`
-    /// (M9), as `weep_cargo::features::FeatureState::to_json` wrote them;
-    /// `None` while the user has chosen none.
+    /// The build tool's tool's choices `layout.json` holds for `root`
+    /// (M9's feature choices, since M12 any build tool's); `None` while
+    /// the user has chosen none.
     pub fn load_cargo_features(root: &Path) -> Option<Value> {
         let all = Self::read_all();
-        all.get(&root.display().to_string())?
-            .get("cargoFeatures")
-            .cloned()
+        build_choices(all.get(&root.display().to_string())?)
     }
 
-    /// Writes `root`'s feature choices, as [`Self::save_breakpoints`].
+    /// Writes `root`'s build choices, as [`Self::save_breakpoints`], under
+    /// `buildChoices` alone: the old name goes.
     pub fn save_cargo_features(root: &Path, value: Value) {
-        Self::save_key(root, "cargoFeatures", value);
+        Self::edit_entry(root, |entry| {
+            entry["buildChoices"] = value;
+            if let Value::Object(m) = entry {
+                m.remove(OLD_BUILD_CHOICES);
+            }
+        });
     }
 
     /// M10: "Mute All Notifications" as the workspace was left with it
@@ -494,6 +515,12 @@ impl Layout {
     }
 
     fn save_key(root: &Path, name: &str, value: Value) {
+        Self::edit_entry(root, |entry| entry[name] = value);
+    }
+
+    /// Changes `root`'s entry (a fresh layout for a root the file did not
+    /// know) and writes the file.
+    fn edit_entry(root: &Path, edit: impl FnOnce(&mut Value)) {
         let Some(path) = Self::file() else { return };
         let mut all = Self::read_all();
         let key = root.display().to_string();
@@ -501,7 +528,7 @@ impl Layout {
             Some(Value::Object(m)) => Value::Object(m),
             _ => Layout::fresh().entry_json(None),
         };
-        entry[name] = value;
+        edit(&mut entry);
         all.insert(key, entry);
         Self::write_all(&path, all);
     }
@@ -703,12 +730,12 @@ mod tests {
             "left": {},
             "breakpoints": breakpoints_to_json(&saved()),
             "exceptionBreakpoints": exceptions_to_json(&exceptions()),
-            "cargoFeatures": {"all": false, "enabled": ["serde"]},
+            "buildChoices": {"all": false, "enabled": ["serde"]},
             "notificationsMuted": true,
         });
         let entry = Layout::fresh().entry_json(Some(&previous));
-        // M9: the Cargo tool's feature choices are kept as they are.
-        assert_eq!(entry.get("cargoFeatures"), previous.get("cargoFeatures"));
+        // M9: the build tool's choices are kept as they are.
+        assert_eq!(entry.get("buildChoices"), previous.get("buildChoices"));
         // M10: so is the notifications' mute.
         assert_eq!(entry.get("notificationsMuted"), Some(&Value::Bool(true)));
         assert_eq!(breakpoints_from_json(entry.get("breakpoints")), saved());
@@ -720,5 +747,21 @@ mod tests {
             .entry_json(None)
             .get("breakpoints")
             .is_none());
+    }
+
+    /// 2026-12-09: `cargoFeatures` became `buildChoices`; an entry an older
+    /// WEEP wrote keeps its choices, read and carried under the new name.
+    #[test]
+    fn the_old_name_of_the_build_choices_still_loads() {
+        let choices = json!({"all": false, "enabled": ["serde"]});
+        let old = json!({"left": {}, "cargoFeatures": choices});
+        assert_eq!(build_choices(&old), Some(choices.clone()));
+        let entry = Layout::fresh().entry_json(Some(&old));
+        assert_eq!(entry.get("buildChoices"), Some(&choices));
+        assert!(entry.get("cargoFeatures").is_none());
+        // Both: the new name's wins.
+        let both = json!({"cargoFeatures": {"all": true}, "buildChoices": choices});
+        assert_eq!(build_choices(&both), Some(choices));
+        assert_eq!(build_choices(&json!({})), None);
     }
 }

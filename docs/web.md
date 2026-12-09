@@ -273,7 +273,7 @@ it on ("The network", below).
 |---|---|
 | The Node.js status item, the "Toolchains" selector's Node.js rows, the Settings page's Node.js row; reading the version managers' folders and the pin files; applying the detected toolchain | A file of a script language (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`) is in the index. A `package.json` alone does not (Fleet shows the item in those files and in no JSON file) |
 | `node --version` | Smart Mode on with a web file present, or the selector opened; never on a version manager's shim |
-| The build tool's tool in the `+` chooser and Goto's Tools, `weep/cargo/*` in Goto's Actions and the keymap | A `package.json` in the index or the root folder (or a `Cargo.toml`); never one under what git ignores, so none in `node_modules` |
+| The build tool's tool in the `+` chooser and Goto's Tools, `weep/build/*` (until 2026-12-09 `weep/cargo/*`, now an alias) in Goto's Actions and the keymap | A `package.json` in the index or the root folder (or a `Cargo.toml`); never one under what git ignores, so none in `node_modules` |
 | Tests and `weep/tests/*` | A language present with a test runner: any web script file, or a `package.json` |
 | Coverage and `weep/coverage/*` | JavaScript present with its build tool (npm's kind measures coverage through the test runner) |
 | Memory, Disassembly, data breakpoints, Show in Memory | Not in a folder whose every language with an adapter has another adapter than the native one (a JavaScript-only folder); a folder of no known language keeps them |
@@ -578,9 +578,10 @@ the pack:
 - macOS and Windows: nothing of the pack run there. On Windows the debug server's port and its
   reaping (B5, B6), a formatter's leftovers once the tool has exited, `npm.cmd` in the server
   install.
-- The ids that name cargo for something common (`weep/cargo/*`, `weep.cargo.registryLookups`):
-  the owner's to decide, as M12 left them; the tab and Goto's titles now name the build tools
-  present.
+- The ids that named cargo for something common: renamed on 2026-12-09, the old ones kept as
+  aliases (`weep/cargo/*` is `weep/build/*`, `layout.json`'s `cargoFeatures` is
+  `buildChoices`); `weep.cargo.registryLookups` stays, crates.io's alone beside npm's key
+  (`docs/weep-ids.md`). The tab and Goto's titles name the build tools present.
 - Step 7.
 
 ## Out, and why
