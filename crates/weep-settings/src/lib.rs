@@ -731,11 +731,29 @@ impl Settings {
         }
     }
 
-    /// Whether WEEP's own file sets the key (the Settings tool's modified mark).
-    /// Set and not written yet counts too.
+    /// Whether WEEP's own file sets the key. Set and not written yet
+    /// counts too; taken out and not written yet does not.
     pub fn is_own(&self, key: &str) -> bool {
-        (self.own.contains_key(key) && !self.removed.iter().any(|k| k == key))
-            || self.unsaved.contains_key(key)
+        self.own_value(key).is_some()
+    }
+
+    /// The value WEEP's own file gives the key (set and not written yet
+    /// included, taken out and not written yet excluded); `None` where only
+    /// Fleet's file, or neither, sets it. The Settings tool's mark of a key
+    /// WEEP has no default to write for (`reset::marked_value`).
+    pub fn own_value(&self, key: &str) -> Option<&Value> {
+        if let Some(v) = self.unsaved.get(key) {
+            return Some(v);
+        }
+        if self.removed.iter().any(|k| k == key) {
+            return None;
+        }
+        self.own.get(key)
+    }
+
+    /// Whether Fleet's own file, as last read, sets the key.
+    pub fn in_fleets_file(&self, key: &str) -> bool {
+        self.fleet.contains_key(key)
     }
 
     /// `autoSave.delay`: "Automatically save the edited file after a specified
