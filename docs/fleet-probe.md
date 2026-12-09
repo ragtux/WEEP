@@ -201,7 +201,7 @@ the resolved theme files. "Estimate" marks a value the shots do not pin down.
 | Gap between islands | 8 (368–376, 464–472, 906–914) | `ISLAND_MARGIN` 8 |
 | Splitter hit zone | the 8 px gap itself (a drag from x=364 or y=540 did nothing, from 372 and 468 it resized); no hover highlight within 800 ms | `SPLITTER_WIDTH` = gap |
 | Left panel minimum | 200 (reopened at 200 after a drag to 0) | `PANEL_MIN_WIDTH` 200 |
-| Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | |
+| Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | measured since ("A panel's gap dragged past its minimum", 2026-12-09): the panel holds at its minimum through a 100 px hold zone first, `PANEL_COLLAPSE_SIZE`; the bottom panel's minimum is 200 too, `PANEL_MIN_HEIGHT` (was 100, an estimate) |
 | Bottom panel after a drag to y=250 | island 254–772 (518 tall) | the gap follows the pointer |
 | Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical`. Measured since ("A panel's tab row too narrow for its tabs", 2026-12-07): there is no glyph, the row scrolls and its cut end fades; what read as a glyph was the faded label |
 
@@ -6278,3 +6278,35 @@ address; the Git tool's list stop in the tui skin shows no cursor with nothing s
 vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from
 the editor; Parallel Stacks not scrolled (one thread fitted); Fleet's ringless Tab stops not
 copied; the new stops are not scrolled into view.
+
+## A panel's gap dragged past its minimum (Linux, `xprobe.py` displays 221 and 222, scale 2, 2026-12-09)
+
+The owner's report: "When dragging the edge of a panel to collapse, in Fleet the panel will stop
+at the smallest position momentarily while the user's mouse continues to move." Fleet 1.48 at
+1280 x 800, no zoom, the fixture's workspace; the gap pressed and the pointer moved with
+`xdotool` on the probe's display (a script over `xprobe.py`'s own `Run`: `mousedown`, then
+`mousemove` in steps of 1 to 10 px with 0.05 to 0.6 s between them, `mouseup`), and after each
+step one row (or column) of the window read back with `import` and run-length coded, so the
+island's edge, the gap and the resize line's colour read to half a pixel. Sizes below are the
+size the pointer asks for: the pointer less half the gap and the window's margin (left), the
+window less its margin and the pointer plus half the gap (right), the islands' bottom less the
+pointer plus half the gap (bottom).
+
+| What | Fleet | WEEP |
+| --- | --- | --- |
+| left panel, dragged in 4 px steps every 0.45 s | the edge follows the pointer down to 200 (island 8-208, pointer 212), stays there while the pointer goes on for 100 px and 9.5 s (pointer 208 to 112), and collapses at 108 | `tiling::panel_drag`: the same |
+| the hold's line | the panel holds while the pointer asks for 100 (pointer 112), and collapses at 98 (110); at 99 (111) it flickers, collapsing and reopening while the pointer rests, frame after frame (the slide's own layout feeding back, as it seems) | holds at 100, collapses under it, no flicker (the pointer reads half a pixel in under gpui, so the right panel goes at 1168 where Fleet's held: within one device pixel) |
+| right panel | minimum 200 (island 1072-1272); held through pointer 1168 (100), collapsed at 1170 (98) | the same |
+| bottom panel | minimum **200** (island 572-772, pointer 568); held through 665 (103), collapsed by 670 (98) | the same; `PANEL_MIN_HEIGHT` was 100 (an estimate) → 200 |
+| a distance or a time | a distance: a pointer resting in the hold zone for 1 to 10 s changes nothing, and a single jump of the pointer to far past the line (212 to 60 in one motion) collapses at once | the same (`PANEL_COLLAPSE_SIZE` 100: half the minimum on every side, which of the two Fleet means is not told apart) |
+| dragged back out before the release | a collapsed panel reopens at its minimum (200) when the pointer asks for 100 again, the same line both ways (the edge read 8-10, 8-122, 8-180 on the way: the drawer slides open), then follows the pointer past 200 | the same, with the drawer's slide (`follow_drawers`) |
+| released in the hold zone | the panel stays at its minimum | the same |
+| the resize line | pressed (`#0870e4`) in the gap through the whole drag, held at the panel's edge while the pointer is away in the hold zone; once collapsed, at the window's edge (3.5-5.5, bottom 775.5-777.5); back in the reopened gap after; dimmed to hover (`#08284b`) on release | the line lost its press when the panel collapsed and reopened (a new element) → `ResizeLine::held` keeps the gap's line and the edge's line pressed for the whole drag of that side (`splitter_dragged`) |
+| editor splits | no hold and no collapse: the left split stopped at 75 wide (304-379) with the pointer on to 310 | unchanged: WEEP's splits stop at `SPLIT_MIN` 73 (an estimate; this reads 75, left for a pass of its own) |
+| a quirk, not followed | from the window's edge, a single jump of the pointer to 300 opened the panel, and the release then shut it again; with steps between, the release kept it open | not followed |
+
+The tui skin counts the hold zone in cells: the panel holds at its minimum's whole columns (rows)
+and collapses when the gap's column asks for fewer than `PANEL_COLLAPSE_SIZE`'s whole cells
+(`docs/tui-skin.md`, "Window and islands"). Shots: Fleet's left panel held with the pointer at
+130 and collapsed with the pointer held at 100; WEEP's the same in both skins (the lane's scratch
+folder).

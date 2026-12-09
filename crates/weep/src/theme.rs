@@ -149,10 +149,20 @@ pub mod metrics {
     /// is 300 tall in an 800 window (batch 2).
     pub const RIGHT_PANEL_WIDTH: f32 = 360.;
     pub const BOTTOM_PANEL_HEIGHT: f32 = 300.;
-    /// A panel dragged narrower than this collapses; it reopens at this width (batch 2).
+    /// A side panel's gap dragged inward stops the panel at this width and
+    /// holds it there while the pointer goes on; it reopens at this width
+    /// (batch 2; the hold measured on Linux, "A panel's gap dragged past its
+    /// minimum", 2026-12-09).
     pub const PANEL_MIN_WIDTH: f32 = 200.;
-    /// Estimate: the bottom panel's minimum was not measured (batch 2 hid it below 254 px tall).
-    pub const PANEL_MIN_HEIGHT: f32 = 100.;
+    /// The bottom panel's least height, held as the side panels' width is
+    /// (measured on Linux, 2026-12-09: the island stopped at 572-772).
+    pub const PANEL_MIN_HEIGHT: f32 = 200.;
+    /// A panel held at its minimum collapses once the pointer asks for less
+    /// than this, and a collapsed one dragged back out opens at its minimum
+    /// once the pointer asks for this much: the left, right and bottom panels
+    /// all held to 100 and collapsed at 98 (Linux, 2026-12-09). Half the
+    /// minimum on every side; which of the two Fleet means is not told apart.
+    pub const PANEL_COLLAPSE_SIZE: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
     pub const PANEL_TAB_RADIUS: f32 = 6.;
@@ -1884,6 +1894,7 @@ scaled_metrics!(
     bottom_panel_height = BOTTOM_PANEL_HEIGHT,
     panel_min_width = PANEL_MIN_WIDTH,
     panel_min_height = PANEL_MIN_HEIGHT,
+    panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
