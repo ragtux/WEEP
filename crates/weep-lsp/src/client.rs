@@ -270,7 +270,13 @@ impl Client {
             } else {
                 command.init_options()
             },
-            capabilities: client_capabilities(command.rust_analyzer()),
+            capabilities: {
+                let mut capabilities = client_capabilities(command.rust_analyzer());
+                if command.watched_files() {
+                    watches_files(&mut capabilities);
+                }
+                capabilities
+            },
             workspace_folders: root_uri.map(|uri| {
                 vec![WorkspaceFolder {
                     name: root
@@ -974,6 +980,21 @@ pub fn config_from_settings(prefix: &str, settings: &serde_json::Map<String, Val
     Value::Object(root)
 }
 
+/// The web pack's step 7: `capabilities` say WEEP reports the files a
+/// server registers watchers for (`workspace/didChangeWatchedFiles` with
+/// dynamic registration), for a row with `watched_files` only: Tailwind's
+/// server then registers its watchers and reads WEEP's notifications
+/// instead of watching the workspace itself (`@parcel/watcher`, which
+/// first runs `sh -c "watchman … get-sockname"`). rust-analyzer and the
+/// others keep their own watching.
+pub fn watches_files(capabilities: &mut ClientCapabilities) {
+    let workspace = capabilities.workspace.get_or_insert_with(Default::default);
+    workspace.did_change_watched_files = Some(lsp_types::DidChangeWatchedFilesClientCapabilities {
+        dynamic_registration: Some(true),
+        relative_pattern_support: Some(false),
+    });
+}
+
 /// What WEEP can do with a server's answers, as the handshake declares it;
 /// `rust_analyzer` adds the experimental capabilities only that server
 /// reads (the language table's `Server::rust_analyzer`).
@@ -1288,6 +1309,16 @@ mod tests {
         assert_eq!(
             v["textDocument"]["inlayHint"],
             json!({"dynamicRegistration": false})
+        );
+        // No server is told WEEP watches files for it, but one whose row
+        // asks (Tailwind's: step 7).
+        assert!(v["workspace"].get("didChangeWatchedFiles").is_none());
+        let mut caps = client_capabilities(false);
+        watches_files(&mut caps);
+        let v = serde_json::to_value(caps).unwrap();
+        assert_eq!(
+            v["workspace"]["didChangeWatchedFiles"],
+            json!({"dynamicRegistration": true, "relativePatternSupport": false})
         );
     }
 

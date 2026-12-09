@@ -748,10 +748,12 @@ const TAILWIND_SERVER: Server = Server {
     ]),
     settings: "weep.tailwindCSS",
     section: "tailwindCSS",
+    // The `editor` section is Fleet's own keys (`editor.tabSize`, the
+    // indent of the CSS a hover shows), with Fleet's default.
     more_sections: &[Section {
-        settings: "weep.tailwindCSS.editor",
+        settings: "editor",
         section: "editor",
-        defaults: r#"{"tabSize": 2}"#,
+        defaults: r#"{"tabSize": 4}"#,
     }],
     defaults: "{}",
     install: Some(Install {
@@ -762,5 +764,14 @@ const TAILWIND_SERVER: Server = Server {
         }),
     }),
     watched_files: true,
+    program_key: Some("tailwindcss.languageServerPath"),
+    // Its project is built after the first file opened (that file's
+    // colours came back empty); `clearColors` follows a settings change,
+    // `projectReloaded` a rebuild.
+    colours_again: &[
+        "@/tailwindCSS/projectInitialized",
+        "@/tailwindCSS/projectReloaded",
+        "@/tailwindCSS/clearColors",
+    ],
     ..Server::BLANK
 };

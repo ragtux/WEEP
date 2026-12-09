@@ -153,7 +153,12 @@ impl Workspace {
         }
     }
 
-    fn send_colours_request_to(&mut self, ix: usize, path: &Path, _cx: &mut Context<Self>) {
+    pub(super) fn send_colours_request_to(
+        &mut self,
+        ix: usize,
+        path: &Path,
+        _cx: &mut Context<Self>,
+    ) {
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };

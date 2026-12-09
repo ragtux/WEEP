@@ -77,6 +77,11 @@ const CREATED: u32 = 1;
 const CHANGED: u32 = 2;
 const DELETED: u32 = 3;
 
+/// How long after a watched file's change a server's colours are asked
+/// again (an estimate, `docs/fleet-probe.md`: Tailwind's server rebuilt a
+/// version 4 project in about 0.5 s on a usual machine).
+const REBUILT_AFTER: Duration = Duration::from_millis(1500);
+
 impl Workspace {
     /// Whether `row`'s server is wanted for `path` (its marker), kept per
     /// folder until the index changes.
@@ -215,10 +220,25 @@ impl Workspace {
         ix: usize,
         method: &str,
         params: Value,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if method == relay::REQUEST && self.smart.servers[ix].row.type_server_relay {
             self.relay(ix, &params);
+        }
+        if self.smart.servers[ix].row.colours_again.contains(&method) {
+            self.colours_again(ix, cx);
+        }
+    }
+
+    /// The colours of every file open on the server at `ix` asked of it
+    /// again (its project was built or changed: `Server::colours_again`).
+    fn colours_again(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(server) = self.smart.servers.get(ix).filter(|s| !s.exited) else {
+            return;
+        };
+        let paths: Vec<PathBuf> = server.open.keys().cloned().collect();
+        for path in paths {
+            self.send_colours_request_to(ix, &path, cx);
         }
     }
 
@@ -262,7 +282,7 @@ impl Workspace {
 
     /// A file saved: the servers told of its language hear of it, and the
     /// servers that watch files.
-    pub(super) fn frameworks_saved(&mut self, path: &Path) {
+    pub(super) fn frameworks_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };
@@ -276,7 +296,7 @@ impl Workspace {
                 }
             }
         }
-        self.files_watched(vec![(path.to_path_buf(), CHANGED)]);
+        self.files_watched(vec![(path.to_path_buf(), CHANGED)], cx);
     }
 
     /// The index was built again (`reindex`): what it gained and lost goes
@@ -320,7 +340,7 @@ impl Workspace {
                     .filter(|f| !new.contains(f))
                     .map(|f| (self.root.join(f), DELETED)),
             );
-            self.files_watched(changes);
+            self.files_watched(changes, cx);
         }
         if self.smart.enabled {
             for doc in self.documents.clone() {
@@ -330,12 +350,16 @@ impl Workspace {
     }
 
     /// `workspace/didChangeWatchedFiles` to the servers that watch files,
-    /// each for the files under its root.
-    fn files_watched(&mut self, changes: Vec<(PathBuf, u32)>) {
+    /// each for the files under its root. A server whose colours follow
+    /// its project (`Server::colours_again`) is asked for them again a
+    /// while later: Tailwind's rebuilds its project on a style sheet's
+    /// change and says nothing when done.
+    fn files_watched(&mut self, changes: Vec<(PathBuf, u32)>, cx: &mut Context<Self>) {
         if changes.is_empty() {
             return;
         }
-        for server in self.smart.servers.iter_mut() {
+        let mut told = Vec::new();
+        for (ix, server) in self.smart.servers.iter_mut().enumerate() {
             if server.exited || !server.row.watched_files {
                 continue;
             }
@@ -352,7 +376,23 @@ impl Workspace {
                     "workspace/didChangeWatchedFiles",
                     serde_json::json!({ "changes": events }),
                 );
+                if !server.row.colours_again.is_empty() {
+                    told.push((ix, server.client.pid()));
+                }
             }
+        }
+        for (ix, pid) in told {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REBUILT_AFTER).await;
+                let _ = this.update(cx, |this, cx| {
+                    // The same server, still running.
+                    let same = this.smart.servers.get(ix).map(|s| s.client.pid());
+                    if same == Some(pid) {
+                        this.colours_again(ix, cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 }

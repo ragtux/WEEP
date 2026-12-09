@@ -89,6 +89,12 @@ impl ServerCommand {
         self.row.is_some_and(|r| r.push_settings)
     }
 
+    /// Whether the server is sent the files it watches (step 7:
+    /// Tailwind's; [`crate::client::watches_files`]).
+    pub fn watched_files(&self) -> bool {
+        self.row.is_some_and(|r| r.watched_files)
+    }
+
     /// Whether rust-analyzer's experimental client capabilities are sent.
     pub fn rust_analyzer(&self) -> bool {
         self.row.is_none_or(|r| r.rust_analyzer)
@@ -230,6 +236,45 @@ pub fn find(
         }
     }
     Err(missing)
+}
+
+/// The web pack's step 7 (the owner's decision 6): the program the
+/// user's own settings name for `server` under Fleet's key for it
+/// ([`weep_lang::Server::program_key`], `tailwindcss.languageServerPath`:
+/// "Path to the tailwindcss language server executable"), started with
+/// the row's first program's arguments. `user` is the user's settings
+/// alone: a workspace's `.fleet/settings.json` never names a program WEEP
+/// runs. A leading `~` is the home folder. A path that is not there is
+/// still returned, so the start fails with the path in its words rather
+/// than another server starting in its place.
+pub fn configured(
+    server: &'static weep_lang::Server,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> Option<ServerCommand> {
+    let key = server.program_key?;
+    let value = user
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    let program = match value.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(value),
+    };
+    Some(ServerCommand {
+        name: server.name.into(),
+        program,
+        args: server
+            .programs
+            .first()
+            .map(program_args)
+            .unwrap_or_default(),
+        row: Some(server),
+        init_patch: None,
+    })
 }
 
 /// WEEP's own folder for `server` under `own` (its servers folder): where
