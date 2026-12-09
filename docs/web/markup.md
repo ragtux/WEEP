@@ -129,14 +129,14 @@ no grammar for (`text/x-template`) stays HTML's text.
   `$variable`, an `@variable`), `mixin.css` (SCSS), `punctuation.css`. The 22 keys WEEP's
   bundled themes lacked were added to the three, with Fleet's values, and to
   `make-weep-themes.py`'s list. **Which node paints as which key is WEEP's reading of the key
-  names**: Fleet's own HTML and CSS files were not seen on a screen (an estimate; see "What was
-  seen").
+  names**, set against Fleet's own screen by eye, not by pixel ("What was seen" lists what
+  agrees and the three places that do not).
 - **Folds**: an element from the end of its start tag to its end tag, a `<!-- -->` comment
   between its marks, a `{ }` block of a style sheet, a `/* */` comment; inside HTML the style's
   blocks and the script's by their own grammars.
 - **Symbols** (estimates; Fleet's rows unseen): a page's elements as tag rows (`<>`) named
   `tag#id.class`, nested as written, rows of the Symbols tool, one with an id found by Goto
-  too, no crumb; a style sheet's rules by their selectors (the class badge), at-rules with a
+  too, the crumb the tag's name alone (Fleet's, seen); a style sheet's rules by their selectors (the class badge), at-rules with a
   block by their head (`@media (min-width: 40em)`, the module badge; `@keyframes`, `@mixin`,
   `@function` the function badge), custom properties and dialect variables (the variable
   badge). Inside a page, a style's rules and a script's declarations stand under the `style`
@@ -146,8 +146,8 @@ no grammar for (`text/x-template`) stays HTML's text.
   first selection starts in (a bare caret: its line's first char that is not white space), so
   Ctrl+/ inside a `<style>` writes `/* */` and inside a `<script>` `// `. **`comment-line` in a
   language with block marks alone now sets the line between them** (CSS, HTML, and with them
-  Markdown, where the action did nothing before; what Fleet does there was not looked at: an
-  estimate).
+  Markdown, where the action did nothing before). Fleet does the same in CSS and HTML (seen);
+  Markdown was not looked at.
 
 ## Rung 1: the three servers
 
@@ -275,19 +275,19 @@ No action id was added. Fleet's `comment-line`, `comment-block`, `reformat-code`
 
 | What | Value | Why |
 |---|---|---|
-| Which HTML and CSS node paints as which of Fleet's keys | "The four grammars", above | Fleet's files unseen; the keys and their colours are Fleet's |
+| Which HTML and CSS node paints as which of Fleet's keys | "The four grammars", above | The keys and their colours are Fleet's; the assignment was compared with Fleet by eye only |
 | The Symbols rows of a page and of a style sheet | above | Fleet's unseen |
 | A colour's swatch | An underline in the colour, `problem_underline` thick, at its place | Fleet has no form |
-| `comment-line` with block marks alone | The line set between the marks | Fleet unseen |
+| `comment-line` with block marks alone | The line set between the marks, after the indent, a space inside each | Fleet's form seen; its exact columns differ ("What was seen") |
 | A schema fetch | 10 s, 8 MB | none measured |
 | The refusal's words | "schema downloads are off (weep.json.schemaDownload.enable turns them on)" | WEEP's own |
 | A missing optional server | Information, once on a machine | WEEP's own (the roadmap's quiet rule) |
-| File icons | Angle brackets with a slash for HTML, a hash for CSS, SCSS and Less (WEEP's own outline drawings, `weep/file-html`, `weep/file-css`) | Fleet's are tiles (`file-types/html.svg`, `css.svg`, `less.svg`, `sass.svg` in its icon list), unseen |
+| File icons | `<>` for HTML as Fleet's; a hash for CSS, SCSS and Less (WEEP's own outline drawings, `weep/file-html`, `weep/file-css`) | Fleet marks the style sheets with coloured braces and a swirl; gpui paints an icon in one colour, where braces would be JSON's |
 | The layers' depth | 3 | a bound |
 
 ## The tui skin (for `docs/tui-skin.md`)
 
-- `file_glyph`: `<` red for HTML, `#` blue for CSS, `#` red for SCSS, `#` yellow for Less (all
+- `file_glyph`: `<` green for HTML, `#` blue for CSS, `#` red for SCSS, `#` yellow for Less (all
   ASCII, in the mono font).
 - A colour's underline: a straight stroke along the bottom of its cells in the colour, drawn
   before a problem's stroke on the same cells.
@@ -362,27 +362,12 @@ The CSS rows: one server row `css` on three language rows. A setting for one dia
 
 Kept current while the lane is open; whoever continues starts here.
 
-**Done and tested** (library tests green, against the real servers): everything in "What was
-built" above. `cargo test -p weep` passed (675 tests) with all of it but the last small step
-below.
+**Done**: everything in "What was built" above, tested as "Tested" and the server tests say,
+and seen on a screen as "What was seen" says. Nothing is half done.
 
-**Half done** (edited, committed as work in progress, tests not yet run again after it):
-
-- `crates/weep-syntax/src/markup.rs` and `tests/markup.rs`: three corrections from Fleet's own
-  screen (see "What was seen"): an element's crumb is its tag name (`Crumb::Text`), a custom
-  property's name where it is declared is `propertyName.css`, a media feature's name
-  `attributeName.css`. Run `cargo test -p weep-syntax` and fix the expectations if one is off.
-- `crates/weep/assets/icons/weep/file-html.svg` redrawn as `<>` (Fleet's HTML mark has no
-  slash), `skin.rs`: HTML's tui glyph green as Fleet's mark is.
-
-**Next, in order:**
-
-1. `cargo test -p weep-syntax`, `cargo fmt --all`, `cargo check -p weep`, `cargo test -p weep`.
-2. Release build and the scene on a virtual display, with the servers and without (below);
-   look at every shot in both skins; write "What was seen".
-3. The quiet check: a Rust-only fixture starts no `node` process (see the M11 notes in the
-   roadmap for how it was traced).
-4. `cargo clippy` on the touched crates; the final commit.
+**Next, in the order it would be worth taking**: the "Left" list under "The app side"; then
+the unmatched colours and the caret's step in "What was seen"; then the quiet check as a
+process trace (below).
 
 **Commands.** Nothing may write the real `~/.cargo`, `~/.config/weep`, `~/.npm` or `~/.cache`:
 every run sets scratch folders. `S` is a scratch folder of your own.
@@ -437,4 +422,34 @@ fixture; by eye, not by pixel), 2026-12-08:
 - Fleet marks problems in the fixture's page without Smart Mode (6 in its widget, an
   underline on the style's comment and in the script).
 
-**WEEP**: not yet seen on a screen (step 2 of "Next").
+**WEEP** (`xprobe.py`, release build, scratch profile, the scene
+`tools/fleet-probe/scenes/web-markup.json` on displays 232 and 233, 2026-12-08). Looked at:
+the page as opened, the comment inside the style, the link followed, `package.json`, the page
+in the tui skin, and the style sheet with no server on `PATH`. The scene's other shots were
+taken and not looked at.
+
+| What | Fleet skin | tui skin |
+|---|---|---|
+| A page's colours, with the style's CSS and the script's JavaScript by their own grammars | seen | seen |
+| The file marks in the tree and on the tabs (`<>`, `#`, braces) | seen | seen (`<` green, `#` blue, yellow, red, `{` green) |
+| The HTML server's problems in a page: the style's unknown property (warning, with its words after the line), the script's syntax error | seen | seen |
+| A colour's underline in the colour (`red`, `#3366cc`, `rgb(…)`) | seen | seen |
+| `comment-line` inside a `<style>`: `/* colr: red; */` after the indent; the crumb `.card` | seen | not looked at |
+| `comment-line` inside a `<script>` and on a tag, `reformat-code` on the page | shots taken, not looked at | no |
+| `go-to-declaration` on an `@import` opens the file | seen | no |
+| `package.json`: the JSON server's "Value expected", and nothing about a schema | seen | no |
+| The style sheet, SCSS, Less, `data.json` (a schema beside it), `tsconfig.json` (comments) with their servers | shots taken, not looked at | no |
+| No server on `PATH`: the lightning stays blue, one notification counted on the bell after a JSON and then a CSS file were opened | seen (the bell's count; the toast itself not looked at) | no |
+| The notification said once across launches, the install from its link, a schema fetched with the key on | not seen (the first is unit-tested; the fetch is tested against a server on this machine) | no |
+| Completion, hover, rename, usages in the three languages | not seen in the app (asked of the real servers in `web_markup.rs`) | no |
+| The Symbols tool's rows for a page and a style sheet | not seen | no |
+
+Against Fleet, by eye: the style sheet's colours agree but a bare number inside a function;
+the page's agree but the doctype and the entity; the script's differ as a `.js` file's do
+(M11's grammar: a constant's name and a parameter are not coloured as Fleet's are).
+
+**The quiet rule.** Seen: with no server installed nothing is started and nothing is said
+until a file of the three languages is opened. Not done: a process trace on a Rust-only
+fixture with the servers installed (the M11 way, `tools/fleet-probe/quiet.py`); by the code a
+server is started only from `Workspace::ensure_servers` for an opened document's own
+language.

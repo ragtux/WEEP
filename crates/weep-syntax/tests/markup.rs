@@ -79,8 +79,8 @@ fn a_style_and_a_script_are_layers_of_their_own_grammars() {
     // A layer is the element's text, between its tags.
     let style = at(PAGE, "<style>") + "<style>".len()..at(PAGE, "</style>");
     let script = at(PAGE, "<script>") + "<script>".len()..at(PAGE, "</script>");
-    assert_eq!(layers[0].ranges(), [style.clone()]);
-    assert_eq!(layers[1].ranges(), [script.clone()]);
+    assert_eq!(layers[0].ranges(), std::slice::from_ref(&style));
+    assert_eq!(layers[1].ranges(), std::slice::from_ref(&script));
     // The grammar a place is written in: what a comment toggle goes by.
     assert_eq!(tree.language_at(at(PAGE, "<html>")), Language::Html);
     assert_eq!(tree.language_at(at(PAGE, ".card")), Language::Css);
@@ -197,7 +197,7 @@ fn a_range_of_a_page_is_painted_as_the_whole_is() {
             .iter()
             .filter_map(|s| {
                 let r = s.range.start.max(start)..s.range.end.min(end);
-                (r.start < r.end).then(|| (r, s.attribute))
+                (r.start < r.end).then_some((r, s.attribute))
             })
             .collect();
         let got: Vec<_> = h

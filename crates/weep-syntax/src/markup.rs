@@ -8,8 +8,9 @@
 //! (`selector.*.css`, `propertyName.css`, `propertyValue.css`,
 //! `keyword.css`, `number.css`, `hex.css`, ...), with a colour each in
 //! every bundled theme. Which node paints as which key is WEEP's reading
-//! of the names: Fleet 1.48's own HTML and CSS files were not seen on a
-//! screen. The Symbols rows below are estimates the same way.
+//! of the names, set against Fleet 1.48's own screen by eye
+//! (`docs/web/markup.md`, "What was seen"). The Symbols rows below are
+//! estimates: Fleet's were not seen.
 
 use crate::symbols::{symbol, Crumb, Shows, Symbol, SymbolKind};
 use tree_sitter::Node;
