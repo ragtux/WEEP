@@ -404,6 +404,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   chip `[ ≡ ▾ ]` opens Fleet's options menu ("Group by / Directory", "Amend Commit"), whose
   button then reads `[ Amend Commit ]`. Grouping by directory is not drawn in cells yet (the
   tui list stays flat).
+- The keyboard (2026-12-09): the files list holding the focus fills its selected row with
+  `list_bg_focused` (`list_bg_selected` otherwise); with no row selected its first file, where
+  Down goes, is the cursor, filled with `list_bg_hovered` as the Files tree's highlighted row.
 - History tool: a graph column painted as geometry (`│` rails, `●` commits, merges as diagonals
   through cell centres), then `3aa57f3  subject…  author  2h` columns. Chips (branch, path,
   author filters) are `[ label ▾ ]` segments, filled while their menu is open. A chip's menu is
@@ -473,6 +476,13 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
   shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
   `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.
+- The keyboard (2026-12-09): Tab walks the Fleet skin's order, the search field, the page
+  list, then every check box, drop-down and field of the page top to bottom, the page scrolled
+  by whole rows to bring the one reached into view. A check box or drop-down holding the
+  focus has its cells (`[x]`, `[ dark ▾ ]`) filled with `list_bg_focused` in
+  `list_text_focused`, as a focused stop; a field shows its `›`; the page list holding it
+  fills its selected row with `list_bg_focused`. Space and Enter press, Up and Down set a
+  drop-down's option.
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
