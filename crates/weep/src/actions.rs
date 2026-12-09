@@ -125,6 +125,13 @@ actions!(
         OpenPath,
         ToggleNotifications,
         ClearNotifications,
+        // WEEP's own (`docs/weep-ids.md`): the toolbar's lightning and the
+        // workspace's name by keys, a panel's tool tabs.
+        ShowSmartMode,
+        ShowWorkspaceMenu,
+        NextToolTab,
+        PrevToolTab,
+        CloseToolTab,
         MakeSnapshot,
         CloseAllTabs,
         CopyRelativePath,

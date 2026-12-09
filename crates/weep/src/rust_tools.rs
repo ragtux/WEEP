@@ -55,6 +55,8 @@ pub struct ToolShell {
     /// The tui skin's grid as last measured, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     tui_bars: FrameBars,
+    /// Where the selected row was laid out, for its menu by keys.
+    pub anchor: crate::list::Anchor,
 }
 
 impl ToolShell {
@@ -63,6 +65,7 @@ impl ToolShell {
             focus_handle: cx.focus_handle(),
             tui_grid: Default::default(),
             tui_bars: Default::default(),
+            anchor: Default::default(),
         }
     }
 

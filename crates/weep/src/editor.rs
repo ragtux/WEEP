@@ -5399,6 +5399,7 @@ fn execution_wash(theme: &Theme, top: bool) -> Hsla {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_smart_blur(window, cx);
         // M10: a file too big to read shows Fleet's empty state instead.
         if let Some(state) = self.render_big_file(window, cx) {
             return div().relative().size_full().child(state);

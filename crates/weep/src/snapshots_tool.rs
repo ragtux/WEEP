@@ -210,6 +210,12 @@ impl crate::list::ListKeys for SnapshotsTool {
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.confirm(cx);
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected < self.snapshots.len() {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.menu(self.selected, at, cx);
+        }
+    }
 }
 
 impl Render for SnapshotsTool {
@@ -241,6 +247,7 @@ impl SnapshotsTool {
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         if self.reveal {
             self.reveal = false;
             self.scroll.scroll_to_item(self.selected);
@@ -275,6 +282,7 @@ impl SnapshotsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.menu(ix, at, cx));
                     })
+                    .when(is_selected, |d| d.child(anchor.child()))
                     .child(
                         div()
                             .absolute()
@@ -352,6 +360,7 @@ impl SnapshotsTool {
         let (cols, rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         let total = self.snapshots.len();
         if self.reveal {
             self.reveal = false;
@@ -398,6 +407,7 @@ impl SnapshotsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.menu(ix, at, cx));
                     })
+                    .when(is_selected, |d| d.child(anchor.child()))
                     .child(
                         div()
                             .w(cell.cols(3))

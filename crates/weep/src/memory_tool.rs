@@ -304,6 +304,8 @@ pub struct MemoryTool {
     field: Entity<TextInput>,
     scroll: UniformListScrollHandle,
     tui_scroll: RowScroll,
+    /// The tui skin's (total, visible) rows as last laid out, for the keys.
+    tui_extent: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
 }
 
 impl EventEmitter<ToolEvent> for MemoryTool {}
@@ -347,6 +349,7 @@ impl MemoryTool {
             field,
             scroll: UniformListScrollHandle::new(),
             tui_scroll: RowScroll::default(),
+            tui_extent: Default::default(),
         }
     }
 
@@ -559,7 +562,22 @@ impl Render for MemoryTool {
         } else {
             self.render_fleet(window, cx)
         };
-        self.shell.root("MemoryTool", cx).child(body)
+        // The rows scroll by Fleet's list keys while the tool itself has
+        // the focus, not its address field (the sweep: nothing moved).
+        let m = *cx.global::<Metrics>();
+        let (_, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
+        let scroller = crate::list::skin_scroller(
+            cx.entity(),
+            self.scroll.0.borrow().base_handle.clone(),
+            line_height,
+            self.tui_extent.clone(),
+            |t: &mut MemoryTool| &mut t.tui_scroll,
+        );
+        let focus = self.shell.focus_handle();
+        self.shell
+            .list_root("MemoryTool", cx)
+            .map(|d| crate::list::scroll_keys(d, Some(focus), scroller))
+            .child(body)
     }
 }
 
@@ -694,6 +712,7 @@ impl MemoryTool {
         );
         if self.location.is_some() {
             let total = LIST_ROWS;
+            self.tui_extent.set((total, visible));
             self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
             let top = self.tui_scroll.top;
             self.load_rows(top..(top + visible).min(total), cx);

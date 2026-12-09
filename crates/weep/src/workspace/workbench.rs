@@ -2153,7 +2153,7 @@ impl Workspace {
             match goto.read(cx).mode().reopen(mode) {
                 crate::goto::Reopen::Close => {
                     self.goto = None;
-                    self.focus_editor_now(window, cx);
+                    self.leave_goto(window, cx);
                     cx.notify();
                 }
                 crate::goto::Reopen::Switch => {
@@ -2183,10 +2183,20 @@ impl Workspace {
         let open_document = self.open_document_fn(cx);
         let goto = cx.new(|cx| GotoPanel::new(mode, sources, &initial, open_document, cx));
         cx.subscribe_in(&goto, window, Self::on_goto_event).detach();
+        self.goto_return = window.focused(cx);
         goto.read(cx).focus_handle(cx).focus(window, cx);
         self.goto = Some(goto);
         self.jump_to = None;
         cx.notify();
+    }
+
+    /// Goto closed: the focus goes back where it was opened from (the
+    /// keyboard probe, §6), or to the editor.
+    fn leave_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.goto_return.take() {
+            Some(handle) => handle.focus(window, cx),
+            None => self.focus_editor_now(window, cx),
+        }
     }
 
     /// How a preview (Goto's, the inline usages') reads a file: an open
@@ -2251,7 +2261,7 @@ impl Workspace {
             }
             GotoEvent::Cancel => {
                 self.goto = None;
-                self.focus_editor_now(window, cx);
+                self.leave_goto(window, cx);
             }
             GotoEvent::RemoveLocation { path, line } => self.forget_location(path, *line),
             GotoEvent::PreviewToggled(hidden) => {
@@ -2333,7 +2343,15 @@ impl Workspace {
                 self.focus_editor_now(window, cx);
             }
             GotoTarget::Action(id) => {
-                self.focus_editor_now(window, cx);
+                // An editor's action runs in the editor; any other where
+                // Goto was opened from (a panel's tool tab keys need the
+                // panel's focus), as Fleet's do.
+                if is_editor_action(&id) {
+                    self.goto_return = None;
+                    self.focus_editor_now(window, cx);
+                } else {
+                    self.leave_goto(window, cx);
+                }
                 if let Some(action) = action_for(&id) {
                     if is_editor_action(&id) && self.active_editor().is_none() {
                         return;
@@ -2614,7 +2632,8 @@ impl Workspace {
         );
     }
 
-    /// `show-context-menu` from the keyboard: the focused view's menu at the pointer.
+    /// `show-context-menu` from the keyboard: the focused view's menu by its
+    /// row, caret or tab.
     pub(super) fn show_context_menu(
         &mut self,
         _: &ShowContextMenu,
@@ -2622,27 +2641,62 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let position = window.mouse_position();
+        // The Run & Debug popup: its selected row's "…" menu.
+        if let Some(popup) = self.run_popup.clone() {
+            if popup.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                popup.update(cx, |p, cx| p.more_selected(window, cx));
+                return;
+            }
+        }
         let tree = self.file_tree.clone();
         if tree.read(cx).focus_handle(cx).contains_focused(window, cx) {
             tree.update(cx, |tree, cx| tree.request_context_menu(position, cx));
-        } else if let Some(editor) = self.active_editor().cloned() {
-            // The focused view's own menu, not the editor's under another
-            // view (the sweep saw the editor's open over the Git tool); the
-            // editor's hangs under the caret, not at the pointer (the
-            // keyboard probe: by the row, nothing highlighted).
-            if !editor
+            return;
+        }
+        // The focused view's own menu, not the editor's under another view
+        // (the sweep saw the editor's open over the Git tool). A list's
+        // own menu went first (`list::ContextMenu`); here are the editor's,
+        // a tab's, a panel tab's.
+        if let Some(editor) = self.active_editor().cloned() {
+            if editor
                 .read(cx)
                 .focus_handle(cx)
                 .contains_focused(window, cx)
             {
+                // Under the caret, not at the pointer (the keyboard probe:
+                // by the row, nothing highlighted).
+                let position = editor.update(cx, |e, cx| {
+                    let caret = e.caret(cx);
+                    e.eval_char_window_bounds(caret, window, cx).bottom_left()
+                });
+                self.editor_context_menu(&editor, position, cx);
                 return;
             }
-            let position = editor.update(cx, |e, cx| {
-                let caret = e.caret(cx);
-                e.eval_char_window_bounds(caret, window, cx).bottom_left()
-            });
-            self.editor_context_menu(&editor, position, cx);
         }
+        // A tool in a panel with no menu of its own: its tab's.
+        if self.panel_tab_menu_by_key(window, cx) {
+            return;
+        }
+        // A tab that is no editor (Settings, Changed Files, a preview):
+        // the tab's menu, under the tab.
+        let Some(p) = self
+            .panes
+            .iter()
+            .position(|pane| pane.focus_handle.contains_focused(window, cx))
+        else {
+            return;
+        };
+        let Some(ix) = self.panes[p].active else {
+            return;
+        };
+        let at = self.panes[p]
+            .slots
+            .borrow()
+            .iter()
+            .find(|(i, _)| *i == Some(ix))
+            .map(|(_, b)| b.bottom_left())
+            .unwrap_or(position);
+        self.tab_context_menu(p, ix, at, window, cx);
     }
     /// The main menu, under the toolbar's menu button (batch 7: its left edge
     /// on the button's, 2 px below the toolbar).
@@ -2778,6 +2832,15 @@ impl Workspace {
         {
             self.notifications_return = window.focused(cx);
             self.notifications_focus.focus(window, cx);
+            // Its buttons are stops for Tab from the start (`focus_cycle.rs`),
+            // and the toasts go: the cards show them, with their buttons.
+            let home = self.notifications_focus.clone();
+            let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
+            self.notifications.update(cx, |n, cx| {
+                n.home = Some(home);
+                n.dismiss_toasts(cx);
+                n.popup_stops(tui, cx);
+            });
             self.notifications_opened += 1;
             let opened = self.notifications_opened;
             cx.spawn(async move |this, cx| {
@@ -2825,14 +2888,37 @@ impl Workspace {
 
     /// The Notifications popup: a 32 px header (title, two icon buttons), a
     /// separator, then the rows or the empty state.
-    fn render_notifications_popup(&self, theme: &Theme, m: &Metrics, cx: &App) -> AnyElement {
+    fn render_notifications_popup(
+        &self,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.render_notifications_popup_tui(theme, m);
         }
         let empty = self.notifications.read(cx).is_empty();
+        // A header button as a stop with Fleet's ring while it has the focus.
+        let header_stop = |el: gpui::Stateful<gpui::Div>,
+                           ix: usize,
+                           press: crate::notifications::LinkFn|
+         -> AnyElement {
+            match self.notifications.read(cx).header_stop(ix, window) {
+                Some((handle, focused)) => crate::focus_cycle::ring(
+                    crate::focus_cycle::stop(el, &handle, move |w, cx| press(w, cx)),
+                    focused,
+                    m.button_radius,
+                    theme,
+                    m,
+                )
+                .into_any_element(),
+                None => el.into_any_element(),
+            }
+        };
         let icon_button =
-            |id: &'static str, path: &'static str, action: fn() -> Box<dyn Action>| {
-                div()
+            |id: &'static str, path: &'static str, action: fn() -> Box<dyn Action>, ix: usize| {
+                let el = div()
                     .id(id)
                     .size(px(m.goto_icon_button))
                     .flex()
@@ -2842,7 +2928,12 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.ghost_hovered))
                     .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
-                    .child(icon(path, m.icon_size, theme.icon_primary))
+                    .child(icon(path, m.icon_size, theme.icon_primary));
+                header_stop(
+                    el,
+                    ix,
+                    Rc::new(move |window, cx| window.dispatch_action(action(), cx)),
+                )
             };
         let header = div()
             .h(px(m.notifications_header - 1.))
@@ -2859,7 +2950,14 @@ impl Workspace {
                 let notifications = self.notifications.clone();
                 let root = self.root.clone();
                 let muted = self.notifications.read(cx).muted();
-                div()
+                let toggle: crate::notifications::LinkFn = Rc::new(move |_, cx| {
+                    notifications.update(cx, |n, cx| n.toggle_muted(cx));
+                    // M10: kept across a restart.
+                    let muted = notifications.read(cx).muted();
+                    crate::layout::Layout::save_notifications_muted(&root, muted);
+                });
+                let click = toggle.clone();
+                let el = div()
                     .id("notifications-mute")
                     .size(px(m.goto_icon_button))
                     .flex()
@@ -2873,27 +2971,25 @@ impl Workspace {
                     } else {
                         "Mute All Notifications"
                     }))
-                    .on_click(move |_, _, cx| {
-                        notifications.update(cx, |n, cx| n.toggle_muted(cx));
-                        // M10: kept across a restart.
-                        let muted = notifications.read(cx).muted();
-                        crate::layout::Layout::save_notifications_muted(&root, muted);
-                    })
+                    .on_click(move |_, window, cx| click(window, cx))
                     .child(icon(
                         "weep/notifications-off",
                         m.icon_size,
                         theme.icon_primary,
-                    ))
+                    ));
+                header_stop(el, crate::notifications::MUTE, toggle)
             })
             .child(icon_button(
                 "notifications-settings",
                 "weep/sliders-outline",
                 || Box::new(OpenSettings),
+                crate::notifications::SETTINGS,
             ))
             .child(icon_button(
                 "notifications-clear",
                 "expui/general/delete",
                 || Box::new(ClearNotifications),
+                crate::notifications::CLEAR,
             ));
         let body: AnyElement = if empty {
             div()
@@ -2915,6 +3011,8 @@ impl Workspace {
         };
         notifications_backdrop(
             &self.notifications_focus,
+            &self.notifications,
+            false,
             div()
                 .id("notifications-popup")
                 .occlude()
@@ -2967,9 +3065,12 @@ impl Workspace {
                 &notifications,
                 &theme,
                 &m,
+                window,
             );
             notifications_backdrop(
                 &focus,
+                &notifications,
+                true,
                 popup
                     .id("notifications-popup")
                     .occlude()
@@ -3005,7 +3106,24 @@ impl Workspace {
                 path,
                 row,
                 range,
+                split: _,
+                preview: true,
+            } => {
+                // In the preview tab; the results keep the focus.
+                self.open_path(path.clone(), true, cx);
+                if let Some(editor) = self.active_editor().cloned() {
+                    editor.update(cx, |e, cx| {
+                        let text = e.document.read(cx).buffer.text();
+                        e.select_range(match_chars(&text, *row, range), cx);
+                    });
+                }
+            }
+            SearchToolEvent::OpenMatch {
+                path,
+                row,
+                range,
                 split,
+                preview: false,
             } => {
                 self.open_goto_target(
                     GotoTarget::TextMatch {
@@ -3091,6 +3209,7 @@ impl Workspace {
         theme: &Theme,
         m: &Metrics,
         self_entity: Entity<Workspace>,
+        window: &Window,
         cx: &App,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -3100,7 +3219,7 @@ impl Workspace {
         if let Some(popup) = &self.run_popup {
             out.push(popup.clone().into_any_element());
         }
-        out.extend(self.smart_overlays(theme, m, self_entity.clone()));
+        out.extend(self.smart_overlays(theme, m, self_entity.clone(), window));
         out.extend(self.toolchain_overlays()); // M10: the toolchain list
         out.extend(self.console_overlays()); // a SQL file's connection list
         if let Some(menu) = &self.menu {
@@ -3118,7 +3237,7 @@ impl Workspace {
             out.push(toasts.into_any_element());
         }
         if self.notifications_open {
-            out.push(self.render_notifications_popup(theme, m, cx));
+            out.push(self.render_notifications_popup(theme, m, window, cx));
         }
         out.extend(self.render_shortcut_overlay(theme, m));
         out.extend(debug_tooltips());
@@ -3135,8 +3254,20 @@ impl Workspace {
 /// any click outside it and only closes the popup (Fleet's: a click on the
 /// bell or on the toolbar's search icon closed it and did nothing else,
 /// `fixes/f12-bell-twice.png`, `f16.png`); the popup holds `focus`, where
-/// Escape closes it.
-fn notifications_backdrop(focus: &FocusHandle, popup: impl IntoElement) -> AnyElement {
+/// Escape closes it. Tab and Shift+Tab walk its buttons and its cards'
+/// links and crosses (`focus_cycle.rs`), Enter and Space press them.
+fn notifications_backdrop(
+    focus: &FocusHandle,
+    notifications: &Entity<Notifications>,
+    tui: bool,
+    popup: impl IntoElement,
+) -> AnyElement {
+    let (next, prev) = (notifications.clone(), notifications.clone());
+    let step =
+        move |n: &Entity<Notifications>, forward: bool, window: &mut Window, cx: &mut App| {
+            let stops = n.update(cx, |n, cx| n.popup_stops(tui, cx));
+            crate::focus_cycle::step(&stops, forward, window, cx);
+        };
     deferred(
         div()
             .id("notifications-backdrop")
@@ -3147,6 +3278,12 @@ fn notifications_backdrop(focus: &FocusHandle, popup: impl IntoElement) -> AnyEl
             .occlude()
             .track_focus(focus)
             .key_context("Popup")
+            .on_action(move |_: &crate::actions::PopupTab, window, cx| {
+                step(&next, true, window, cx)
+            })
+            .on_action(move |_: &crate::actions::PopupBackTab, window, cx| {
+                step(&prev, false, window, cx)
+            })
             .on_action(|_: &crate::actions::PopupCancel, window, cx| {
                 window.dispatch_action(Box::new(ToggleNotifications), cx)
             })

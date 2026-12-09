@@ -31,6 +31,7 @@ mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, 
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod problems; // M12: the Problems tool's side (the common tools)
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
@@ -1105,6 +1106,9 @@ pub struct Workspace {
     history_tool: Entity<HistoryTool>,
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
+    /// What had the focus when Goto opened: it gets it back on Escape and
+    /// for an action that is not the editor's.
+    goto_return: Option<FocusHandle>,
     menu: Option<Entity<ContextMenu>>,
     /// The toolbar button the open menu hangs under, if one opened it.
     menu_button: Option<toolbar::Button>,
@@ -1409,6 +1413,7 @@ impl Workspace {
                 n
             }),
             goto: None,
+            goto_return: None,
             menu: None,
             menu_button: None,
             name_menu,
@@ -6736,6 +6741,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::toggle_notifications))
             .on_action(cx.listener(Self::clear_notifications))
+            .on_action(cx.listener(Self::next_tool_tab))
+            .on_action(cx.listener(Self::prev_tool_tab))
+            .on_action(cx.listener(Self::close_active_tool_tab))
+            .on_action(cx.listener(|this, _: &ShowSmartMode, _, cx| this.lightning_clicked(cx)))
+            .on_action(cx.listener(|this, _: &ShowWorkspaceMenu, window, cx| {
+                this.show_workspace_menu(window, cx)
+            }))
             .on_action(cx.listener(Self::make_snapshot))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::copy_relative_path))
@@ -6863,7 +6875,7 @@ impl Render for Workspace {
             .children(chooser)
             .children(prompt)
             .children(jump_to)
-            .children(self.render_workbench_overlays(&theme, &m, cx.entity(), cx))
+            .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
             .children(frame_meter)
     }
 }

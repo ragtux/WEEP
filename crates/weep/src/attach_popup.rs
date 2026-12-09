@@ -352,17 +352,23 @@ impl AttachPopup {
         cx.notify();
     }
 
+    /// The arrows around the ends, a page stopping at them (`list.rs`).
     fn step(&mut self, delta: isize, wrap: bool, cx: &mut Context<Self>) {
-        if self.rows.is_empty() {
-            return;
-        }
-        let len = self.rows.len() as isize;
+        let len = self.rows.len();
         let next = if wrap {
-            (self.selected as isize + delta).rem_euclid(len)
+            crate::list::wrap(Some(self.selected), len, delta > 0)
         } else {
-            (self.selected as isize + delta).clamp(0, len - 1)
+            let mv = if delta < 0 {
+                crate::list::Move::PageUp
+            } else {
+                crate::list::Move::PageDown
+            };
+            crate::list::step(Some(self.selected), len, mv, delta.unsigned_abs())
         };
-        self.selected = next as usize;
+        let Some(next) = next else {
+            return;
+        };
+        self.selected = next;
         // The list's first child is the `LLDB` header (shown with any rows).
         self.scroll.scroll_to_item(self.selected + 1);
         cx.notify();

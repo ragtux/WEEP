@@ -41,12 +41,15 @@ pub fn recent_rows(recent: &[PathBuf], exists: impl Fn(&Path) -> bool, max: usiz
 }
 
 /// The selection after Up (`-1`) or Down (`+1`) in a list of `len` rows:
-/// it stops at either end, as Fleet's lists do.
+/// it stops at either end, as Fleet's lists do (the lists' one stepping,
+/// `list.rs`; the startup page's rows step so too).
 pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    (selected as isize + delta).clamp(0, len as isize - 1) as usize
+    let mv = if delta < 0 {
+        crate::list::Move::Up
+    } else {
+        crate::list::Move::Down
+    };
+    crate::list::step(Some(selected), len, mv, 1).unwrap_or(0)
 }
 
 /// `text` cut in two at its middle char: Fleet shortens a path in the
@@ -520,7 +523,8 @@ mod tests {
         assert_eq!(step_selection(0, -1, 3), 0);
         assert_eq!(step_selection(0, 1, 3), 1);
         assert_eq!(step_selection(2, 1, 3), 2);
-        assert_eq!(step_selection(5, -1, 3), 2);
+        // A selection past the rows (they shrank) comes back in first.
+        assert_eq!(step_selection(5, -1, 3), 1);
         assert_eq!(step_selection(0, 1, 0), 0);
     }
 

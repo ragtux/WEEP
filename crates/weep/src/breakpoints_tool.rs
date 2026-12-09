@@ -52,9 +52,7 @@
 //! fields sit outside that context (`BreakpointProperties`), so Space and
 //! Backspace type there.
 
-use crate::actions::{
-    DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint, PopupConfirm, PopupDown, PopupUp,
-};
+use crate::actions::{DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint};
 use crate::assets::icon;
 use crate::breakpoints::{BreakpointStore, ExceptionBreakpoint, LineBreakpoint, Look, Properties};
 use crate::debug_tool::{relative_path, section_title, DebugViewEvent, Follow};
@@ -298,6 +296,8 @@ pub struct BreakpointsTool {
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     reveal: bool,
+    /// Where the selected row was laid out, for its menu by keys.
+    anchor: crate::list::Anchor,
     /// The selected line breakpoint's Condition, Log message and Hit count.
     fields: [Entity<TextInput>; 3],
     /// The breakpoint the fields were loaded from (and are applied to).
@@ -341,6 +341,7 @@ impl BreakpointsTool {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             reveal: false,
+            anchor: Default::default(),
             fields,
             editing: None,
             focused_fields: 0,
@@ -538,21 +539,6 @@ impl BreakpointsTool {
         }
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.reveal = true;
-        self.select(self.selected.saturating_sub(1), cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let n = self.items(cx).len();
-        self.reveal = true;
-        self.select((self.selected + 1).min(n.saturating_sub(1)), cx);
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, cx);
-    }
-
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(Item::Line(row)) = self.items(cx).get(ix).cloned() {
             cx.emit(DebugViewEvent::Open {
@@ -732,15 +718,41 @@ impl Render for BreakpointsTool {
     }
 }
 
+impl crate::list::ListKeys for BreakpointsTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.items(cx).len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = true;
+        self.select(ix, cx);
+    }
+    /// The properties' fields sit beside the rows: the list's keys only
+    /// while the rows have the focus.
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(self.selected, cx);
+    }
+    /// Space ticks the row's check box (the tool's since M8).
+    fn list_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_enabled(&DebugToggleEnabledBreakpoint, window, cx);
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.anchor.at(window.mouse_position());
+        self.row_menu(self.selected, at, window, cx);
+    }
+}
+
 impl BreakpointsTool {
     /// The list's key context and focus, around the rows only (not the
     /// properties' fields).
     fn list_keys(&self, d: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        d.key_context("BreakpointsTool")
+        crate::list::keys(d.key_context(crate::list::context("BreakpointsTool")), cx)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::toggle_enabled))
             .on_action(cx.listener(Self::remove))
     }
@@ -826,6 +838,7 @@ impl BreakpointsTool {
                    text: Vec<AnyElement>,
                    item: Item| {
             let selected = ix == selected_ix;
+            let anchor = self.anchor.clone();
             let click = entity.clone();
             let menu = entity.clone();
             let on = item.enabled();
@@ -842,6 +855,7 @@ impl BreakpointsTool {
                     let at = e.position;
                     menu.update(cx, |this, cx| this.row_menu(ix, at, window, cx));
                 })
+                .when(selected, |d| d.child(anchor.child()))
                 .child(
                     div()
                         .size_full()
@@ -1266,6 +1280,7 @@ impl BreakpointsTool {
             )
             .child(gap())
         });
+        let anchor = self.anchor.clone();
         let children: Vec<AnyElement> = shown
             .into_iter()
             .enumerate()
@@ -1328,6 +1343,7 @@ impl BreakpointsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(ix, at, window, cx));
                     })
+                    .when(selected, |d| d.child(anchor.child()))
                     .child(gap())
                     .child(
                         div()

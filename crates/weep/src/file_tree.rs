@@ -280,6 +280,8 @@ pub struct FileTree {
     vim_g: bool,
     /// The matched chars of each matching row, as of the last render.
     match_marks: HashMap<usize, Vec<usize>>,
+    /// Where the keyboard's row was laid out, for its menu by keys.
+    menu_anchor: crate::list::Anchor,
 }
 
 /// The path of name `segment` (0 = the outermost) of a compact chain of
@@ -483,6 +485,7 @@ impl FileTree {
             selected: Some(0),
             selection: vec![0],
             anchor: None,
+            menu_anchor: Default::default(),
             highlight: None,
             options,
             renaming: None,
@@ -884,10 +887,13 @@ impl FileTree {
         cx.notify();
     }
 
-    /// `show-context-menu` from the keyboard: the lead row, at `position`.
+    /// `show-context-menu` from the keyboard: the lead row's menu, under
+    /// the row (the keyboard probe, §6: by the row, nothing highlighted),
+    /// at `position` before the row was ever laid out.
     pub fn request_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(ix) = self.highlight.or(self.selected) {
-            self.right_click(ix, position, cx);
+            let at = self.menu_anchor.at(position);
+            self.right_click(ix, at, cx);
         }
     }
 
@@ -1659,8 +1665,10 @@ impl FileTree {
         };
         // The row keeps the 26 px pitch; the background inside it is 24 tall
         // (Windows probe), so the hover and selection washes sit 1 px in.
+        let lead = self.highlight.or(self.selected) == Some(ix);
         div()
             .id(id)
+            .when(lead, |d| d.child(self.menu_anchor.child()))
             .h(px(tui.map_or(m.tree_row_height, |(cell, _, _)| cell.h)))
             .when(tui.is_none(), |d| d.py(px(m.tree_row_inset)))
             .w_full()

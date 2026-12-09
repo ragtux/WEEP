@@ -5,7 +5,9 @@
 //! first; the row shows it last, Cancel first, as Fleet's Delete Folder and
 //! Git Revert dialogs do (M10 pass, `docs/fleet-probe.md`). Enter presses the
 //! focused button (the action at first), Escape and the cross cancel, the
-//! arrows and Tab move between buttons. Used for a folder's delete, the
+//! arrows move between buttons, Tab and Shift+Tab also to the cross and the
+//! check box in the keyboard probe's order ([`stops`]), Space presses or
+//! ticks what has the focus. Used for a folder's delete, the
 //! big-file question, `warn.before.quitting`, unsaved changes, Push and Revert.
 //! Git Revert's (and Push's) carries Fleet's "Do not ask again" check box
 //! between the message and the buttons (M10 forms, `confirm-revert.png`).
@@ -26,6 +28,44 @@ gpui::actions!(dialog, [ConfirmDialogAction]);
 
 /// The close cross in the dialog's corner (`popup.closeIcon.default`).
 const CLOSE_ICON: &str = "expui/general/close";
+
+/// What holds a dialog's keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// A button by its place in the callers' list (the action is 0).
+    Button(usize),
+    Close,
+    Check,
+}
+
+/// Tab's order in a dialog of `buttons` buttons, with or without its close
+/// cross and check box (the keyboard probe, §1): the action, the cross,
+/// the check box, then the other buttons (Delete Folder: Delete, the
+/// cross, Cancel; the trust dialog: Trust and Open, the check box,
+/// Preview). The probe saw one more stop with no ring in Delete Folder,
+/// between the cross and Cancel; what it is was not found, so WEEP has none.
+fn stops(buttons: usize, close: bool, check: bool) -> Vec<Stop> {
+    let mut out = Vec::new();
+    if buttons > 0 {
+        out.push(Stop::Button(0));
+    }
+    if close {
+        out.push(Stop::Close);
+    }
+    if check {
+        out.push(Stop::Check);
+    }
+    out.extend((1..buttons).map(Stop::Button));
+    out
+}
+
+/// The stop after (`forward`) or before `at` in `order`, around the ends.
+fn step_stop(order: &[Stop], at: Stop, forward: bool) -> Stop {
+    let ix = order.iter().position(|s| *s == at);
+    crate::list::wrap(ix, order.len(), forward)
+        .map(|i| order[i])
+        .unwrap_or(at)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -74,6 +114,9 @@ pub struct ConfirmDialog {
     message: Option<SharedString>,
     buttons: Vec<DialogButton>,
     focused: usize,
+    /// What Tab has the keys on: a button (then `focused`), the cross or
+    /// the check box.
+    at: Stop,
     focus_handle: FocusHandle,
     /// A check box's label and whether it is ticked ("Do not ask again").
     check: Option<(SharedString, bool)>,
@@ -102,6 +145,7 @@ impl ConfirmDialog {
             message,
             buttons,
             focused: 0,
+            at: Stop::Button(0),
             focus_handle: cx.focus_handle(),
             check: None,
             field: None,
@@ -202,16 +246,49 @@ impl ConfirmDialog {
         }
     }
 
+    /// The arrows: from button to button.
     fn move_focus(&mut self, delta: isize, cx: &mut Context<Self>) {
         let n = self.buttons.len() as isize;
         if n > 0 {
             self.focused = ((self.focused as isize + delta).rem_euclid(n)) as usize;
+            self.at = Stop::Button(self.focused);
             cx.notify();
         }
     }
 
+    /// Tab and Shift+Tab: through [`stops`] (the tui skin's box has no
+    /// cross).
+    fn tab_stop(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let tui = crate::skin::Skin::current(cx) == crate::skin::Skin::Tui;
+        let order = stops(self.buttons.len(), !tui, self.check.is_some());
+        self.at = step_stop(&order, self.at, forward);
+        if let Stop::Button(ix) = self.at {
+            self.focused = ix;
+        }
+        cx.notify();
+    }
+
+    /// Enter or Space on what has the focus.
+    fn press(&mut self, cx: &mut Context<Self>) {
+        match self.at {
+            Stop::Button(ix) => self.choose(ix, cx),
+            Stop::Close => cx.emit(DialogEvent::Cancelled),
+            Stop::Check => self.toggle_check(cx),
+        }
+    }
+
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.choose(self.focused, cx);
+        // With a field the keys are its: Enter presses the focused button.
+        if self.field.is_some() {
+            self.choose(self.focused, cx);
+        } else {
+            self.press(cx);
+        }
+    }
+
+    /// Space (Fleet's `select` and `toggle`, `focus_cycle::Press`).
+    fn space(&mut self, _: &crate::focus_cycle::Press, _: &mut Window, cx: &mut Context<Self>) {
+        self.press(cx);
     }
     /// Fleet's `confirm-dialog` (Ctrl+Enter): the dialog's action, whatever
     /// holds the focus, even Cancel (the keyboard probe deleted a folder so).
@@ -229,10 +306,21 @@ impl ConfirmDialog {
         self.move_focus(-1, cx);
     }
     fn tab(&mut self, _: &PopupTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_focus(1, cx);
+        self.tab_stop(true, cx);
     }
     fn back_tab(&mut self, _: &PopupBackTab, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_focus(-1, cx);
+        self.tab_stop(false, cx);
+    }
+
+    /// The root's key context: Space presses a stop unless a field has the
+    /// keys (`focus_cycle::STOP`'s `Press`).
+    fn key_context(&self) -> gpui::KeyContext {
+        let stop = if self.field.is_some() {
+            ""
+        } else {
+            crate::focus_cycle::STOP
+        };
+        gpui::KeyContext::parse(&format!("Popup {CONTEXT} {stop}")).unwrap_or_default()
     }
 }
 
@@ -428,9 +516,10 @@ impl ConfirmDialog {
                 .child(div().h(px(cell.h)).mx(px(cell.w)).child(input.clone()))
                 .child(div().h(px(cell.h)))
         });
+        let check_focused = self.at == Stop::Check;
         let check_row = self.check.as_ref().map(|(label, on)| {
             let entity = entity.clone();
-            div()
+            let row = div()
                 .id("dialog-check")
                 .h(px(cell.h))
                 .flex_shrink_0()
@@ -442,7 +531,8 @@ impl ConfirmDialog {
                 .child(SharedString::from(format!(
                     "{} {label}",
                     skin::checkbox(*on)
-                )))
+                )));
+            crate::focus_cycle::tui_fill(row, check_focused, &theme)
         });
         let left = cell.cols(win_cols.saturating_sub(cols) / 2);
         let top = cell.rows(win_rows.saturating_sub(rows) / 2);
@@ -454,7 +544,7 @@ impl ConfirmDialog {
                 ElementId::NamedInteger("dialog-button".into(), ix as u64),
                 &b.label,
                 b.kind,
-                ix == self.focused,
+                self.at == Stop::Button(ix),
                 &theme,
                 cell,
             )
@@ -511,8 +601,9 @@ impl ConfirmDialog {
         deferred(
             div()
                 .id("confirm-dialog")
-                .key_context(gpui::KeyContext::parse("Popup Dialog").unwrap_or_default())
+                .key_context(self.key_context())
                 .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::space))
                 .on_action(cx.listener(Self::confirm_dialog))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
@@ -550,7 +641,7 @@ impl Render for ConfirmDialog {
             let entity = entity.clone();
             // With a field the keys are in it: no button shows the focus
             // (more-05), though Enter presses the action.
-            let focused = ix == self.focused && self.field.is_none();
+            let focused = self.at == Stop::Button(ix) && self.field.is_none();
             button(
                 ElementId::NamedInteger("dialog-button".into(), ix as u64),
                 b.label.clone(),
@@ -564,11 +655,10 @@ impl Render for ConfirmDialog {
             .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.choose(ix, cx)))
         });
         let closing = entity.clone();
+        let close_focused = self.at == Stop::Close && self.field.is_none();
+        let check_focused = self.at == Stop::Check && self.field.is_none();
         let close = div()
             .id("dialog-close")
-            .absolute()
-            .top(px(m.dialog_pad))
-            .right(px(m.dialog_pad))
             .size(px(m.dialog_close_box))
             .flex()
             .items_center()
@@ -580,11 +670,25 @@ impl Render for ConfirmDialog {
                 m.icon_size,
                 theme.popup_close_icon,
             ));
+        // The cross's place is its holder's, so the ring's own place
+        // (relative) leaves it where it is.
+        let close = div()
+            .absolute()
+            .top(px(m.dialog_pad))
+            .right(px(m.dialog_pad))
+            .child(crate::focus_cycle::ring(
+                close,
+                close_focused,
+                m.button_radius,
+                &theme,
+                &m,
+            ));
         deferred(
             div()
                 .id("confirm-dialog")
-                .key_context(gpui::KeyContext::parse("Popup Dialog").unwrap_or_default())
+                .key_context(self.key_context())
                 .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::space))
                 .on_action(cx.listener(Self::confirm_dialog))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
@@ -688,7 +792,14 @@ impl Render for ConfirmDialog {
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, |this, cx| this.toggle_check(cx))
                                 })
-                                .child(check_box(on, &theme, &m))
+                                .child(crate::focus_cycle::check_ring(
+                                    check_box(on, &theme, &m),
+                                    check_focused,
+                                    on,
+                                    3. * m.zoom,
+                                    &theme,
+                                    &m,
+                                ))
                                 .child(label)
                         }))
                         .child(
@@ -702,5 +813,35 @@ impl Render for ConfirmDialog {
                 ),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_goes_as_the_probe_saw() {
+        // Delete Folder: Delete, the cross, Cancel, around.
+        let order = stops(2, true, false);
+        assert_eq!(order, vec![Stop::Button(0), Stop::Close, Stop::Button(1)]);
+        assert_eq!(step_stop(&order, Stop::Button(0), true), Stop::Close);
+        assert_eq!(step_stop(&order, Stop::Close, true), Stop::Button(1));
+        assert_eq!(step_stop(&order, Stop::Button(1), true), Stop::Button(0));
+        assert_eq!(step_stop(&order, Stop::Button(0), false), Stop::Button(1));
+        // The trust dialog: the action, the check box, the other button.
+        let order = stops(2, false, true);
+        assert_eq!(order, vec![Stop::Button(0), Stop::Check, Stop::Button(1)]);
+        // Both.
+        assert_eq!(
+            stops(3, true, true),
+            vec![
+                Stop::Button(0),
+                Stop::Close,
+                Stop::Check,
+                Stop::Button(1),
+                Stop::Button(2)
+            ]
+        );
     }
 }

@@ -41,8 +41,7 @@
 use crate::actions::{
     DebugAddWatch, DebugDeleteWatch, DebugDropFrame, DebugEditWatch, DebugPause,
     DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut, DebugStepOver,
-    DebugStop, DebugToggleEnabledBreakpoint, PopupConfirm, PopupDown, PopupLeft, PopupRight,
-    PopupTab, PopupUp, RunAndDebug,
+    DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp, RunAndDebug,
 };
 use crate::assets::icon;
 use crate::breakpoints_tool::BreakpointsTool;
@@ -114,8 +113,9 @@ impl DebugViews {
     }
 }
 
-/// The tools' own keys: the lists' arrows and Enter, Delete on a watch or a
-/// breakpoint, Space on a breakpoint's check box. The chords Fleet gives
+/// The tools' own keys: Tab between the Debug tool's parts, Delete on a
+/// watch or a breakpoint. The lists' arrows, Enter and Space are Fleet's
+/// list ids (`list.rs`). The chords Fleet gives
 /// the watch actions (`debug/add-watch`, `debug/edit-watch`) come from the
 /// keymap, in the `DebugTool` context.
 pub fn bind_keys(cx: &mut App) {
@@ -123,18 +123,9 @@ pub fn bind_keys(cx: &mut App) {
     let breakpoints = Some("BreakpointsTool");
     let console = Some("DebuggerConsole");
     cx.bind_keys([
-        KeyBinding::new("up", PopupUp, debug),
-        KeyBinding::new("down", PopupDown, debug),
-        KeyBinding::new("left", PopupLeft, debug),
-        KeyBinding::new("right", PopupRight, debug),
-        KeyBinding::new("enter", PopupConfirm, debug),
         KeyBinding::new("tab", PopupTab, debug),
         KeyBinding::new("delete", DebugDeleteWatch, debug),
         KeyBinding::new("backspace", DebugDeleteWatch, debug),
-        KeyBinding::new("up", PopupUp, breakpoints),
-        KeyBinding::new("down", PopupDown, breakpoints),
-        KeyBinding::new("enter", PopupConfirm, breakpoints),
-        KeyBinding::new("space", DebugToggleEnabledBreakpoint, breakpoints),
         KeyBinding::new("delete", DebugRemoveBreakpoint, breakpoints),
         KeyBinding::new("backspace", DebugRemoveBreakpoint, breakpoints),
         KeyBinding::new("up", PopupUp, console),
@@ -983,59 +974,43 @@ impl DebugTool {
 
     // ---- keys ----
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(false, cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(true, cx);
-    }
-
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            return;
-        }
-        let next = |ix: usize, n: usize| {
-            if forward {
-                (ix + 1).min(n.saturating_sub(1))
-            } else {
-                ix.saturating_sub(1)
-            }
-        };
+    /// The focused part's rows and its selected one (`list.rs`).
+    fn part_rows(&self, cx: &App) -> (usize, Option<usize>) {
         match self.part {
             Part::Processes => {
-                let debugger = Debugger::global(cx);
-                let d = debugger.read(cx);
-                let n = d.sessions().len();
+                let d = Debugger::global(cx).read(cx);
                 let active = self
                     .session()
                     .and_then(|a| d.sessions().iter().position(|s| *s == a));
-                if let Some(ix) = active {
-                    let to = next(ix, n);
-                    if to != ix {
-                        debugger.update(cx, |d, cx| d.set_active(to, cx));
-                    }
-                }
+                (d.sessions().len(), active)
             }
             Part::Threads => {
                 let (rows, selected) = self.frame_rows(cx);
-                if rows.is_empty() {
-                    return;
+                (rows.len(), selected)
+            }
+            Part::Variables => (self.rows(cx).len(), Some(self.selected)),
+        }
+    }
+
+    /// Puts the focused part's selection on row `to`.
+    fn select_part_row(&mut self, to: usize, cx: &mut Context<Self>) {
+        match self.part {
+            Part::Processes => {
+                let debugger = Debugger::global(cx);
+                if self.part_rows(cx).1 != Some(to) {
+                    debugger.update(cx, |d, cx| d.set_active(to, cx));
                 }
-                let to = match selected {
-                    Some(ix) => next(ix, rows.len()),
-                    None => 0,
-                };
-                self.select_frame_row(&rows[to], cx);
+            }
+            Part::Threads => {
+                let (rows, _) = self.frame_rows(cx);
+                if let Some(row) = rows.get(to) {
+                    self.select_frame_row(row, cx);
+                }
                 self.reveal = true;
                 cx.notify();
             }
             Part::Variables => {
-                let n = self.rows(cx).len();
-                if n == 0 {
-                    return;
-                }
-                self.selected = next(self.selected, n);
+                self.selected = to;
                 self.reveal = true;
                 cx.notify();
             }
@@ -1558,6 +1533,33 @@ fn fleet_chevron(expanded: Option<bool>, theme: &Theme, m: &Metrics) -> Div {
     }
 }
 
+impl crate::list::ListKeys for DebugTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.part_rows(cx).0
+    }
+    fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        self.part_rows(cx).1
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() {
+            self.select_part_row(ix, cx);
+        }
+    }
+    /// The watch field sits in the tool: its keys are its own.
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    fn list_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.left(&PopupLeft, window, cx);
+    }
+    fn list_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.right(&PopupRight, window, cx);
+    }
+    fn list_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(&PopupConfirm, window, cx);
+    }
+}
+
 impl Render for DebugTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A restarted session (the same entity, back to Starting with its
@@ -1575,14 +1577,9 @@ impl Render for DebugTool {
         }
         let root = div()
             .id("debug-tool")
-            .key_context("DebugTool")
+            .key_context(crate::list::context("DebugTool"))
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::tab))
-            .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::add_watch))
             .on_action(cx.listener(Self::edit_watch))
             .on_action(cx.listener(Self::delete_watch))
@@ -1590,6 +1587,7 @@ impl Render for DebugTool {
             .size_full()
             .relative()
             .overflow_hidden();
+        let root = crate::list::keys(root, cx);
         if Skin::current(cx) == Skin::Tui {
             let body = self.render_tui(rows, window, cx);
             return root.child(body);

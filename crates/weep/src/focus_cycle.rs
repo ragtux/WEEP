@@ -69,6 +69,21 @@ pub fn stop<E: InteractiveElement>(
         .track_focus(handle)
         .key_context(STOP)
         .on_action(move |_: &Press, window, cx| press(window, cx))
+        // gpui clicks a focused element on the release of Enter or Space
+        // too: with `Press` already done on the key's press, that second
+        // press shut a drop-down as it opened and ticked a check box twice
+        // (the sweep's Settings drop-down that "did not draw"). The key's
+        // release is the element's no more.
+        .capture_key_up(|event: &gpui::KeyUpEvent, window, _| {
+            if is_press_key(&event.keystroke) {
+                window.prevent_default();
+            }
+        })
+}
+
+/// Enter or Space with no modifier: the keys gpui's keyboard click takes.
+fn is_press_key(stroke: &gpui::Keystroke) -> bool {
+    matches!(stroke.key.as_str(), "enter" | "space") && !stroke.modifiers.modified()
 }
 
 /// A child that keeps where its parent was last laid out in `cell`: a
@@ -197,6 +212,16 @@ fn ring_in<E: Styled + ParentElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bare_enter_and_space_are_gpuis_clicks() {
+        let key = |s: &str| gpui::Keystroke::parse(s).unwrap();
+        assert!(is_press_key(&key("enter")));
+        assert!(is_press_key(&key("space")));
+        assert!(!is_press_key(&key("ctrl-enter")));
+        assert!(!is_press_key(&key("shift-space")));
+        assert!(!is_press_key(&key("tab")));
+    }
 
     #[test]
     fn tab_goes_around_the_component() {

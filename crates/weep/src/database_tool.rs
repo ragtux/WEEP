@@ -1306,6 +1306,13 @@ impl crate::list::ListKeys for DatabaseTool {
     fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.confirm(cx);
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(ix) = self.selected_ix(&rows) {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.row_menu(&rows[ix], at, cx);
+        }
+    }
 }
 
 impl Render for DatabaseTool {
@@ -1341,6 +1348,7 @@ impl DatabaseTool {
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         let selected = self.selected_ix(&rows);
         if std::mem::take(&mut self.reveal) {
             if let Some(ix) = selected {
@@ -1423,6 +1431,7 @@ impl DatabaseTool {
                         &list_theme,
                         &m,
                         &entity,
+                        &anchor,
                     )
                 })
                 .collect()
@@ -1468,6 +1477,7 @@ impl DatabaseTool {
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let cell = Cell::current(cx);
+        let anchor = self.shell.anchor.clone();
         let (cols, grid_rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
@@ -1540,6 +1550,7 @@ impl DatabaseTool {
                     cell,
                     &theme,
                     &entity,
+                    &anchor,
                 )
             })
             .collect();
@@ -1589,6 +1600,7 @@ fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla
 /// in, 16 px a level), a chevron's box where the row folds, the kind's
 /// icon, the label, the note in the secondary colour, and on a
 /// connection's row its button, shown under the pointer or when selected.
+#[allow(clippy::too_many_arguments)]
 fn fleet_row(
     ix: usize,
     row: &Row,
@@ -1597,6 +1609,7 @@ fn fleet_row(
     theme: &Theme,
     m: &Metrics,
     entity: &Entity<DatabaseTool>,
+    anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
     let indent = m.tree_pad_left + row.node.depth() as f32 * m.tree_indent;
@@ -1664,6 +1677,7 @@ fn fleet_row(
         .then(|| format!("{} {}", row.label, row.note));
     div()
         .id(ElementId::NamedInteger("database-row".into(), ix as u64))
+        .when(selected, |d| d.child(anchor.child()))
         .h(px(m.tree_row_height))
         .py(px(m.tree_row_inset))
         .w_full()
@@ -1729,6 +1743,7 @@ fn tui_row(
     cell: Cell,
     theme: &Theme,
     entity: &Entity<DatabaseTool>,
+    anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
     let indent = 1 + 2 * row.node.depth();
@@ -1772,6 +1787,7 @@ fn tui_row(
         // Named by its place on screen, so the hover stays with the pointer
         // when the rows scroll under it (as the file tree's rows are).
         .id(ElementId::NamedInteger("database-row".into(), slot as u64))
+        .when(selected, |d| d.child(anchor.child()))
         .h(px(cell.h))
         .w(cell.cols(cols))
         .flex_shrink_0()

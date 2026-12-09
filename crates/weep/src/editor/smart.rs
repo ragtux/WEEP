@@ -113,6 +113,11 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+    /// Closes the completion and parameter info when the focus leaves the
+    /// view (the sweep, live 19-24: the completion stayed drawn over the
+    /// editor after the focus went to the terminal and the file reloaded).
+    /// Made on the first frame, the first place a window is at hand.
+    blur: Option<gpui::Subscription>,
 }
 
 impl SmartState {
@@ -606,6 +611,22 @@ impl EditorView {
         }
         cx.notify();
         true
+    }
+
+    /// Watches the view's focus once (see [`SmartState::blur`]).
+    pub(super) fn watch_smart_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.smart.blur.is_some() {
+            return;
+        }
+        let handle = self.focus_handle.clone();
+        self.smart.blur = Some(cx.on_focus_out(&handle, window, |this, _, _, cx| {
+            if this.smart.completion.is_some() || this.smart.signature.is_some() {
+                this.smart.completion = None;
+                this.smart.signature = None;
+                this.smart.auto_epoch += 1;
+                cx.notify();
+            }
+        }));
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {

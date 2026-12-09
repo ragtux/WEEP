@@ -613,6 +613,10 @@ impl crate::list::ListKeys for CargoTool {
     fn list_toggle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.confirm(cx);
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.shell.anchor.at(window.mouse_position());
+        self.row_menu(self.selected, at, cx);
+    }
 }
 
 impl Render for CargoTool {
@@ -661,6 +665,7 @@ impl CargoTool {
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         if self.reveal {
             self.reveal = false;
             self.scroll.scroll_to_item(self.selected);
@@ -857,6 +862,7 @@ impl CargoTool {
                     let at = e.position;
                     menu.update(cx, |this, cx| this.row_menu(ix, at, cx));
                 })
+                .when(selected, |d| d.child(anchor.child()))
                 .when_some(tip, |d, t| d.tooltip(Tooltip::text(t)))
                 .child(
                     div()
@@ -947,6 +953,7 @@ impl CargoTool {
         let (cols, grid_rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         let gap = || div().w(px(cell.w)).flex_shrink_0();
         let count = self.count();
         let words = self.words();
@@ -1133,6 +1140,7 @@ impl CargoTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(ix, at, cx));
                     })
+                    .when(selected, |d| d.child(anchor.child()))
                     .child(div().w(cell.cols(indent)).flex_shrink_0())
                     .child(mark_el)
                     .child(

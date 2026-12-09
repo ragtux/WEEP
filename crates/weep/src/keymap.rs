@@ -77,6 +77,9 @@ fn component_bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
         "alternative-confirm" => vec![KeyBinding::new(keystroke, list::AlternativeConfirm, LIST)],
         "open-in-tab" => vec![KeyBinding::new(keystroke, list::OpenInTab, LIST)],
         "navigate/edit" => vec![KeyBinding::new(keystroke, list::NavigateEdit, LIST)],
+        // A list's own menu, under its row; a list without one passes it on
+        // to the workspace's (`show_context_menu`).
+        "show-context-menu" => vec![KeyBinding::new(keystroke, list::ContextMenu, LIST)],
         // Within the focused component only (`focus_cycle.rs`); the
         // editor's, a popup's and a field's own Tab bind deeper and go first.
         "focus-next" => vec![
@@ -248,6 +251,11 @@ action_table! {
     "open" | "empty-workspace/initiate-opening-file-or-folder" => OpenPath, WORKSPACE + START_PAGE;
     "notifications/toggle" => ToggleNotifications, WORKSPACE;
     "notifications/clear-all" => ClearNotifications, WORKSPACE;
+    "weep/show-smart-mode" => ShowSmartMode, WORKSPACE;
+    "weep/show-workspace-menu" => ShowWorkspaceMenu, WORKSPACE;
+    "weep/next-tool-tab" => NextToolTab, WORKSPACE;
+    "weep/prev-tool-tab" => PrevToolTab, WORKSPACE;
+    "weep/close-tool-tab" => CloseToolTab, WORKSPACE;
     "run-and-debug" => RunAndDebug, WORKSPACE;
     "run/run-in-context" => RunInContext, WORKSPACE;
     "run/rerun" => Rerun, WORKSPACE;
@@ -583,6 +591,11 @@ pub fn action_title(id: &str) -> String {
         }
         "notifications/toggle" => Some("Notifications"),
         "notifications/clear-all" => Some("Clear All Notifications"),
+        "weep/show-smart-mode" => Some("Smart Mode"),
+        "weep/show-workspace-menu" => Some("Workspace Menu"),
+        "weep/next-tool-tab" => Some("Next Tool Tab"),
+        "weep/prev-tool-tab" => Some("Previous Tool Tab"),
+        "weep/close-tool-tab" => Some("Close Tool Tab"),
         "git/commit/jump-to-tool" => Some("Commit"),
         "git/commit/new-tool" => Some("New Commit Tool"),
         "git/history/jump-to-tool" => Some("History"),
@@ -1088,8 +1101,9 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4; the frame rate counter's toggle.
-        assert_eq!(own.len(), 72);
+        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 5
+        // (the lightning, the workspace menu, a panel's tool tabs).
+        assert_eq!(own.len(), 77);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

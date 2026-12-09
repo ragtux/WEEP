@@ -513,6 +513,10 @@ impl crate::list::ListKeys for QueryOutput {
             self.open(ix, cx);
         }
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.shell.anchor.at(window.mouse_position());
+        self.entry_menu(self.selected, at, cx);
+    }
 }
 
 impl Render for QueryOutput {
@@ -678,6 +682,7 @@ impl QueryOutput {
                     }
                 }
                 let entries = Rc::new(self.entries.clone());
+                let anchor = self.shell.anchor.clone();
                 let selected = self.selected;
                 let row_theme = theme.clone();
                 let rows = lines.clone();
@@ -720,6 +725,7 @@ impl QueryOutput {
                                         });
                                     },
                                 )
+                                .when(chosen, |d| d.child(anchor.child()))
                                 .child(
                                     div()
                                         .w(px(TIME_COLUMNS * font_size * 0.6))
@@ -903,6 +909,7 @@ impl QueryOutput {
                 }
                 self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
                 let top = self.tui_scroll.top;
+                let anchor = self.shell.anchor.clone();
                 let time_cols = TIME_COLUMNS as usize;
                 let children: Vec<AnyElement> = lines
                     .iter()
@@ -940,6 +947,7 @@ impl QueryOutput {
                                     });
                                 },
                             )
+                            .when(chosen, |d| d.child(anchor.child()))
                             .child(gap())
                             .child(
                                 div()

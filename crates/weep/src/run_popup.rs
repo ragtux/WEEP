@@ -86,6 +86,8 @@ pub struct RunPopup {
     focus_handle: FocusHandle,
     /// The rows' scroll: a row each, so the selected one is its item.
     scroll: ScrollHandle,
+    /// Where the selected row's "…" was laid out, for its menu by keys.
+    more_anchor: crate::list::Anchor,
 }
 
 impl EventEmitter<RunPopupEvent> for RunPopup {}
@@ -281,6 +283,7 @@ impl RunPopup {
             selected: 0,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            more_anchor: Default::default(),
         };
         popup.refilter(cx);
         popup
@@ -385,19 +388,24 @@ impl RunPopup {
             .collect()
     }
 
+    /// Up and Down around the ends, past the headers (`list.rs`).
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let indices = self.selectable_indices();
-        if indices.is_empty() {
+        let Some(next) = crate::list::wrap_among(&indices, Some(self.selected), delta > 0) else {
             return;
-        }
-        let at = indices
-            .iter()
-            .position(|i| *i == self.selected)
-            .unwrap_or(0) as isize;
-        let next = (at + delta).rem_euclid(indices.len() as isize) as usize;
-        self.selected = indices[next];
+        };
+        self.selected = next;
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
+    }
+
+    /// `show-context-menu` (Shift+F10) while the popup is open: the
+    /// selected row's "…" menu, hung under its button as a click would.
+    pub fn more_selected(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected_config() {
+            let at = self.more_anchor.at(window.mouse_position());
+            cx.emit(RunPopupEvent::More(ix, at));
+        }
     }
 
     fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -616,6 +624,7 @@ impl RunPopup {
                                 .child(
                                     div()
                                         .id("run-row-more")
+                                        .child(self.more_anchor.child())
                                         .w(px(m.run_popup_more_width))
                                         .h(px(m.run_popup_button_height))
                                         .flex()
@@ -1009,6 +1018,7 @@ impl RunPopup {
                     .child(
                         div()
                             .id("run-row-more")
+                            .when(selected, |d| d.child(self.more_anchor.child()))
                             .w(cell.cols(1))
                             .flex_shrink_0()
                             .cursor_pointer()

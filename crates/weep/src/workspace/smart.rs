@@ -298,6 +298,9 @@ pub(super) struct SmartMode {
     /// handle (made on first use) so Escape closes it.
     pub card_open: bool,
     card_focus: Option<FocusHandle>,
+    /// The card's stops for Tab (`focus_cycle.rs`): its button, then each
+    /// error's "Try again"; made as they are needed.
+    card_stops: Vec<FocusHandle>,
     /// What tells the servers of each document's changes, by document.
     synced: HashMap<EntityId, gpui::Subscription>,
     /// The web pack's step 2: the reformats under way (`smart/format.rs`).
@@ -331,6 +334,7 @@ impl SmartMode {
             usages: None,
             card_open: false,
             card_focus: None,
+            card_stops: Vec::new(),
             synced: HashMap::new(),
             format: Default::default(),
         }
@@ -548,7 +552,44 @@ impl Workspace {
                 .card_focus
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone();
+            self.smart_card_stops(cx);
             self.focus_later(handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// The open card's stops in Tab's order: the button, then each
+    /// error's "Try again".
+    fn smart_card_stops(&mut self, cx: &mut Context<Self>) -> Vec<FocusHandle> {
+        let n = 1 + self
+            .smart_card_errors()
+            .iter()
+            .filter(|e| e.retry.is_some())
+            .count();
+        while self.smart.card_stops.len() < n {
+            self.smart.card_stops.push(cx.focus_handle());
+        }
+        self.smart.card_stops[..n].to_vec()
+    }
+
+    /// Tab and Shift+Tab in the card.
+    fn smart_card_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.smart_card_stops(cx);
+        crate::focus_cycle::step(&stops, forward, window, cx);
+        cx.notify();
+    }
+
+    /// Stop `ix` of the card with whether it holds the focus.
+    fn card_stop(&self, ix: usize, window: &Window) -> Option<(FocusHandle, bool)> {
+        let h = self.smart.card_stops.get(ix)?;
+        Some((h.clone(), h.is_focused(window)))
+    }
+
+    /// The card's button pressed: Smart Mode on or off.
+    fn smart_card_pressed(&mut self, cx: &mut Context<Self>) {
+        self.toggle_smart_mode(cx);
+        if !self.smart.enabled {
+            self.close_smart_card(cx);
         }
         cx.notify();
     }
@@ -573,6 +614,7 @@ impl Workspace {
         theme: &Theme,
         m: &Metrics,
         ws: Entity<Workspace>,
+        window: &Window,
     ) -> Option<AnyElement> {
         if !self.smart.card_open {
             return None;
@@ -592,6 +634,16 @@ impl Workspace {
         let escape = ws.clone();
         let retry = ws.clone();
         let focus = self.smart.card_focus.clone()?;
+        // The stops: the button first, then each "Try again" in turn.
+        let mut retry_stops = Vec::new();
+        let mut k = 1;
+        for e in &errors {
+            retry_stops.push(e.retry.as_ref().and_then(|_| {
+                k += 1;
+                self.card_stop(k - 1, window)
+            }));
+        }
+        let button_stop = self.card_stop(0, window);
         let tui = TuiCard {
             title,
             text,
@@ -599,24 +651,31 @@ impl Workspace {
             label: label.clone(),
             ws: ws.clone(),
             focus: focus.clone(),
+            button_stop: button_stop.clone(),
+            retry_stops: retry_stops.clone(),
         };
+        let (tab, back_tab) = (ws.clone(), ws.clone());
         let button = crate::dialog::button(
             "smart-card-button",
             label,
             crate::dialog::ButtonKind::Secondary,
-            false,
+            button_stop.as_ref().is_some_and(|s| s.1),
             theme,
             m,
         )
-        .on_click(move |_, _, cx| {
-            ws.update(cx, |this, cx| {
-                this.toggle_smart_mode(cx);
-                if !this.smart.enabled {
-                    this.close_smart_card(cx);
-                }
-                cx.notify();
-            })
+        .on_click({
+            let ws = ws.clone();
+            move |_, _, cx| ws.update(cx, |this, cx| this.smart_card_pressed(cx))
         });
+        let button = match &button_stop {
+            Some((handle, _)) => {
+                let ws = ws.clone();
+                crate::focus_cycle::stop(button, handle, move |_, cx| {
+                    ws.update(cx, |this, cx| this.smart_card_pressed(cx))
+                })
+            }
+            None => button,
+        };
         let fleet = Some(
             deferred(
                 div()
@@ -647,6 +706,12 @@ impl Workspace {
                         escape.update(cx, |this, cx| {
                             this.close_smart_card(cx);
                         })
+                    })
+                    .on_action(move |_: &crate::actions::PopupTab, window, cx| {
+                        tab.update(cx, |this, cx| this.smart_card_tab(true, window, cx))
+                    })
+                    .on_action(move |_: &crate::actions::PopupBackTab, window, cx| {
+                        back_tab.update(cx, |this, cx| this.smart_card_tab(false, window, cx))
                     })
                     .on_mouse_down_out(move |_, _, cx| {
                         close.update(cx, |this, cx| {
@@ -743,7 +808,9 @@ impl Workspace {
                                         })
                                         .children(e.retry.clone().map(|(id, root)| {
                                             let ws = retry.clone();
-                                            div()
+                                            let press = ws.clone();
+                                            let again = root.clone();
+                                            let el = div()
                                                 .id(ElementId::Name(
                                                     format!("smart-card-retry-{ix}").into(),
                                                 ))
@@ -756,7 +823,30 @@ impl Workspace {
                                                     ws.update(cx, |this, cx| {
                                                         this.retry_server(id, &root, cx)
                                                     })
-                                                })
+                                                });
+                                            match retry_stops.get(ix).cloned().flatten() {
+                                                Some((handle, focused)) => {
+                                                    crate::focus_cycle::ring(
+                                                        crate::focus_cycle::stop(
+                                                            el,
+                                                            &handle,
+                                                            move |_, cx| {
+                                                                press.update(cx, |this, cx| {
+                                                                    this.retry_server(
+                                                                        id, &again, cx,
+                                                                    )
+                                                                })
+                                                            },
+                                                        ),
+                                                        focused,
+                                                        m.button_radius,
+                                                        theme,
+                                                        m,
+                                                    )
+                                                    .into_any_element()
+                                                }
+                                                None => el.into_any_element(),
+                                            }
                                         }))
                                 })),
                         )
@@ -2724,12 +2814,13 @@ impl Workspace {
         theme: &Theme,
         m: &Metrics,
         ws: Entity<Workspace>,
+        window: &Window,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if let Some(list) = &self.smart.list {
             out.push(list.clone().into_any_element());
         }
-        out.extend(self.render_smart_card(theme, m, ws));
+        out.extend(self.render_smart_card(theme, m, ws, window));
         out
     }
 
@@ -3551,6 +3642,9 @@ struct TuiCard {
     label: SharedString,
     ws: Entity<Workspace>,
     focus: FocusHandle,
+    /// The button's and each error's "Try again" stop (`focus_cycle.rs`).
+    button_stop: Option<(FocusHandle, bool)>,
+    retry_stops: Vec<Option<(FocusHandle, bool)>>,
 }
 
 impl TuiCard {
@@ -3566,10 +3660,10 @@ impl TuiCard {
         // then "Try again" on a line of its own where it can be.
         enum Row {
             Text(bool, String, usize),
-            Retry(&'static str, PathBuf),
+            Retry(&'static str, PathBuf, Option<(FocusHandle, bool)>),
         }
         let mut errors = Vec::new();
-        for e in &self.errors {
+        for (k, e) in self.errors.iter().enumerate() {
             let (line, lead) = e.line();
             let mut bold = line[..lead].chars().count();
             let lines = skin::wrap(&line, inner.saturating_sub(2));
@@ -3580,7 +3674,8 @@ impl TuiCard {
                 bold = bold.saturating_sub(n + 1);
             }
             if let Some((id, root)) = e.retry.clone() {
-                errors.push(Row::Retry(id, root));
+                let stop = self.retry_stops.get(k).cloned().flatten();
+                errors.push(Row::Retry(id, root, stop));
             }
         }
         let rule = 1 + text.len() + 2;
@@ -3613,18 +3708,24 @@ impl TuiCard {
                     .flex()
                     .justify_end()
                     .pr(cell.cols(1))
-                    .child(
-                        skin::button("smart-card-button", &self.label, false, theme, cell)
-                            .on_click(move |_, _, cx| {
-                                ws.update(cx, |this, cx| {
-                                    this.toggle_smart_mode(cx);
-                                    if !this.smart.enabled {
-                                        this.close_smart_card(cx);
-                                    }
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    .child({
+                        let click = ws.clone();
+                        let button =
+                            skin::button("smart-card-button", &self.label, false, theme, cell)
+                                .on_click(move |_, _, cx| {
+                                    click.update(cx, |this, cx| this.smart_card_pressed(cx))
+                                });
+                        match self.button_stop.clone() {
+                            Some((handle, focused)) => crate::focus_cycle::tui_fill(
+                                crate::focus_cycle::stop(button, &handle, move |_, cx| {
+                                    ws.update(cx, |this, cx| this.smart_card_pressed(cx))
+                                }),
+                                focused,
+                                theme,
+                            ),
+                            None => button,
+                        }
+                    }),
             )
             .when(!errors.is_empty(), |d| {
                 d.child(div().h(px(cell.h)).flex_shrink_0()).children(
@@ -3652,20 +3753,31 @@ impl TuiCard {
                                 )
                                 .child(SharedString::from(rest.to_string()))
                             }
-                            Row::Retry(id, root) => {
+                            Row::Retry(id, root, stop) => {
                                 let ws = self.ws.clone();
-                                line.child("  ").child(
-                                    div()
-                                        .id("smart-card-retry")
-                                        .text_color(theme.link)
-                                        .cursor_pointer()
-                                        .child("Try again")
-                                        .on_click(move |_, _, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.retry_server(id, &root, cx)
+                                let press = ws.clone();
+                                let again = root.clone();
+                                let el = div()
+                                    .id("smart-card-retry")
+                                    .text_color(theme.link)
+                                    .cursor_pointer()
+                                    .child("Try again")
+                                    .on_click(move |_, _, cx| {
+                                        ws.update(cx, |this, cx| this.retry_server(id, &root, cx))
+                                    });
+                                let el = match stop {
+                                    Some((handle, focused)) => crate::focus_cycle::tui_fill(
+                                        crate::focus_cycle::stop(el, &handle, move |_, cx| {
+                                            press.update(cx, |this, cx| {
+                                                this.retry_server(id, &again, cx)
                                             })
                                         }),
-                                )
+                                        focused,
+                                        theme,
+                                    ),
+                                    None => el,
+                                };
+                                line.child("  ").child(el)
                             }
                         }
                     }),
@@ -3674,6 +3786,7 @@ impl TuiCard {
             .into_any_element();
         let close = self.ws.clone();
         let escape = self.ws.clone();
+        let (tab, back_tab) = (self.ws.clone(), self.ws.clone());
         let top = ((m.toolbar_height + m.notifications_top_gap) / cell.h).ceil() as usize;
         deferred(
             div()
@@ -3683,6 +3796,12 @@ impl TuiCard {
                 .top(cell.rows(top))
                 .track_focus(&self.focus)
                 .key_context("Popup")
+                .on_action(move |_: &crate::actions::PopupTab, window, cx| {
+                    tab.update(cx, |this, cx| this.smart_card_tab(true, window, cx))
+                })
+                .on_action(move |_: &crate::actions::PopupBackTab, window, cx| {
+                    back_tab.update(cx, |this, cx| this.smart_card_tab(false, window, cx))
+                })
                 .on_action(move |_: &PopupCancel, _, cx| {
                     escape.update(cx, |this, cx| {
                         this.close_smart_card(cx);

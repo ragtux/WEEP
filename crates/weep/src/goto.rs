@@ -16,7 +16,9 @@
 //! default as Fleet stores it). Fleet's local storage gives the view state
 //! (`GotoPanelViewState`) and the recent rows (`RecentNavigationEntity`).
 
-use crate::actions::{PopupDown, PopupPageDown, PopupPageUp, PopupUp};
+use crate::actions::{
+    PopupBackTab, PopupCancel, PopupDown, PopupPageDown, PopupPageUp, PopupTab, PopupUp,
+};
 use crate::assets::{file_icon, icon};
 use crate::dialog::{button, ButtonKind};
 use crate::document::Document;
@@ -507,7 +509,18 @@ pub struct GotoPanel {
     tui_scroll: RowScroll,
     /// M12: the branches and commits, read once a query asks.
     git: kinds::GitObjects,
+    /// Tab's stops besides the field (`focus_cycle.rs`, the keyboard
+    /// probe §1): the three filter chips, the preview, the preview toggle
+    /// and the open-in-window icon.
+    stops: [FocusHandle; 6],
+    /// The preview was drawn in the last frame: a stop only then.
+    preview_shown: bool,
 }
+
+/// [`GotoPanel::stops`]' places.
+const STOP_PREVIEW: usize = 3;
+const STOP_TOGGLE: usize = 4;
+const STOP_WINDOW: usize = 5;
 
 impl EventEmitter<GotoEvent> for GotoPanel {}
 
@@ -557,6 +570,8 @@ impl GotoPanel {
             let mut input = TextInput::new(mode.placeholder(), cx);
             // The popup draws its own prompt cell in the tui skin.
             input.tui_prompt = false;
+            // Tab walks the popup's stops (`popup_tab`).
+            input.pass_tab = true;
             input
         });
         if !initial.is_empty() {
@@ -570,15 +585,21 @@ impl GotoPanel {
             let mut input = TextInput::new("Replace", cx);
             // The popup draws its own prompt cell in the tui skin.
             input.tui_prompt = false;
+            input.pass_tab = true;
             input
         });
         let folder = cx.new(|cx| {
             let mut input = TextInput::new("In folder", cx);
             // The popup draws its own prompt cell in the tui skin.
             input.tui_prompt = false;
+            input.pass_tab = true;
             input
         });
-        let mask = cx.new(|cx| TextInput::new("File mask: *.*", cx));
+        let mask = cx.new(|cx| {
+            let mut input = TextInput::new("File mask: *.*", cx);
+            input.pass_tab = true;
+            input
+        });
         cx.subscribe(&replace, Self::on_replace_input).detach();
         cx.subscribe(&folder, Self::on_scope_input).detach();
         cx.subscribe(&mask, Self::on_scope_input).detach();
@@ -594,6 +615,8 @@ impl GotoPanel {
             preview_place: PreviewPlace::default(),
             tui_scroll: RowScroll::default(),
             git: Default::default(),
+            stops: std::array::from_fn(|_| cx.focus_handle()),
+            preview_shown: false,
             open_document,
             search: TextSearch {
                 replace,
@@ -685,20 +708,62 @@ impl GotoPanel {
                 }
             }
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
-            InputEvent::Tab { shift } => {
-                if self.mode.title().is_some() {
-                    return;
-                }
-                let tabs = Tab::ALL;
-                let ix = tabs.iter().position(|t| *t == self.mode.tab()).unwrap_or(0);
-                let next = if *shift {
-                    (ix + tabs.len() - 1) % tabs.len()
-                } else {
-                    (ix + 1) % tabs.len()
-                };
-                self.set_mode(tabs[next].mode(), cx);
-            }
+            // The field passes Tab on (`pass_tab`): `popup_tab` walks.
+            InputEvent::Tab { .. } => {}
         }
+    }
+
+    /// Tab's stops in the probe's order (§1): the field, the filter chips
+    /// (the Goto tab), the preview with its badge, the preview toggle, the
+    /// open-in-window icon; the Tools and Actions lists have no other stop
+    /// than the field. Text Search keeps its fields' own order.
+    fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut out = vec![self.input.read(cx).focus_handle(cx)];
+        if self.mode == GotoMode::TextSearch {
+            let s = &self.search;
+            if s.replace_mode {
+                out.push(s.replace.read(cx).focus_handle(cx));
+            }
+            out.push(s.folder.read(cx).focus_handle(cx));
+            out.push(s.mask.read(cx).focus_handle(cx));
+        }
+        if self.mode.tab() == Tab::Goto && self.mode.title().is_none() {
+            out.extend(self.stops[..3].iter().cloned());
+        }
+        if self.preview_shown {
+            out.push(self.stops[STOP_PREVIEW].clone());
+        }
+        if self.mode.has_preview() && self.mode.title().is_none() {
+            out.push(self.stops[STOP_TOGGLE].clone());
+            out.push(self.stops[STOP_WINDOW].clone());
+        }
+        out
+    }
+
+    fn tab_stop(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.focus_stops(cx);
+        crate::focus_cycle::step(&stops, forward, window, cx);
+        cx.notify();
+    }
+
+    fn popup_tab(&mut self, _: &PopupTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_stop(true, window, cx);
+    }
+
+    fn popup_back_tab(&mut self, _: &PopupBackTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_stop(false, window, cx);
+    }
+
+    /// A chip pressed by Space or Enter: it is the filter (or, on, it
+    /// turns off), and the field has the focus again (the probe, §2).
+    fn press_filter(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if self.mode.filter() == Some(filter) {
+            GotoMode::Everything
+        } else {
+            filter.mode()
+        };
+        self.set_mode(mode, cx);
+        self.focus_handle(cx).focus(window, cx);
     }
 
     fn on_replace_input(
@@ -710,8 +775,7 @@ impl GotoPanel {
         match event {
             InputEvent::Submit { .. } => self.replace_all(cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
-            InputEvent::Tab { .. } => self.focus_later(self.input.clone(), cx),
-            InputEvent::Changed => {}
+            InputEvent::Tab { .. } | InputEvent::Changed => {}
         }
     }
 
@@ -720,18 +784,8 @@ impl GotoPanel {
             InputEvent::Changed => self.schedule_search(cx),
             InputEvent::Submit { .. } => self.search_now(cx),
             InputEvent::Cancel => cx.emit(GotoEvent::Cancel),
-            InputEvent::Tab { .. } => self.focus_later(self.input.clone(), cx),
+            InputEvent::Tab { .. } => {}
         }
-    }
-
-    fn focus_later(&self, input: Entity<TextInput>, cx: &mut Context<Self>) {
-        cx.defer(move |cx| {
-            if let Some(window) = cx.windows().first().copied() {
-                let _ = window.update(cx, |_, window, cx| {
-                    input.read(cx).focus_handle(cx).focus(window, cx);
-                });
-            }
-        });
     }
 
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
@@ -1631,11 +1685,20 @@ impl GotoPanel {
         }
     }
 
-    fn render_tabs(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
+    fn render_tabs(
+        &self,
+        window: &Window,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity();
         let current = self.mode.tab();
         let preview_hint = hint_for(cx, "toggle-goto-preview");
         let toggle = entity.clone();
+        let press_toggle = entity.clone();
+        let toggle_focused = self.stops[STOP_TOGGLE].is_focused(window);
+        let window_focused = self.stops[STOP_WINDOW].is_focused(window);
         div()
             .pt(px(m.goto_tab_top - 1.))
             .px(px(m.goto_pad - 1.))
@@ -1678,51 +1741,77 @@ impl GotoPanel {
                     .child(tab.label())
             }))
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("goto-preview-toggle")
-                    .size(px(m.goto_icon_button))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(m.button_radius))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.ghost_hovered))
-                    .map(|d| match preview_hint {
-                        Some(h) => d.tooltip(Tooltip::with_detail("Toggle Preview", h)),
-                        None => d.tooltip(Tooltip::text("Toggle Preview")),
-                    })
-                    .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle_preview(cx)))
-                    .child(icon(
-                        "weep/panel-bottom",
-                        m.icon_size,
-                        if self.sources.preview_hidden {
-                            theme.icon_secondary
-                        } else {
-                            theme.icon_primary
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .id("goto-open-window")
-                    .size(px(m.goto_icon_button))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(m.button_radius))
-                    .tooltip(Tooltip::text("Open in Window (not yet)"))
-                    .child(icon(
-                        "expui/general/layout",
-                        m.icon_size,
-                        theme.icon_secondary,
-                    )),
-            )
+            .child(crate::focus_cycle::ring(
+                crate::focus_cycle::stop(
+                    div()
+                        .id("goto-preview-toggle")
+                        .size(px(m.goto_icon_button))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(m.button_radius))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.ghost_hovered))
+                        .map(|d| match preview_hint {
+                            Some(h) => d.tooltip(Tooltip::with_detail("Toggle Preview", h)),
+                            None => d.tooltip(Tooltip::text("Toggle Preview")),
+                        })
+                        .on_click(move |_, _, cx| {
+                            toggle.update(cx, |this, cx| this.toggle_preview(cx))
+                        })
+                        .child(icon(
+                            "weep/panel-bottom",
+                            m.icon_size,
+                            if self.sources.preview_hidden {
+                                theme.icon_secondary
+                            } else {
+                                theme.icon_primary
+                            },
+                        )),
+                    &self.stops[STOP_TOGGLE],
+                    move |_, cx| press_toggle.update(cx, |this, cx| this.toggle_preview(cx)),
+                ),
+                toggle_focused,
+                m.button_radius,
+                theme,
+                m,
+            ))
+            // A stop as Fleet's open-in-panel icon is, though it does
+            // nothing yet.
+            .child(crate::focus_cycle::ring(
+                crate::focus_cycle::stop(
+                    div()
+                        .id("goto-open-window")
+                        .size(px(m.goto_icon_button))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(m.button_radius))
+                        .tooltip(Tooltip::text("Open in Window (not yet)"))
+                        .child(icon(
+                            "expui/general/layout",
+                            m.icon_size,
+                            theme.icon_secondary,
+                        )),
+                    &self.stops[STOP_WINDOW],
+                    |_, _| {},
+                ),
+                window_focused,
+                m.button_radius,
+                theme,
+                m,
+            ))
     }
 
-    fn render_filters(&self, theme: &Theme, m: &Metrics, cx: &Context<Self>) -> impl IntoElement {
+    fn render_filters(
+        &self,
+        window: &Window,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity();
         let current = self.mode.filter();
         div()
@@ -1736,7 +1825,9 @@ impl GotoPanel {
             .children(Filter::ALL.into_iter().enumerate().map(|(ix, filter)| {
                 let on = current == Some(filter);
                 let entity = entity.clone();
-                button(
+                let press = entity.clone();
+                let handle = &self.stops[ix];
+                let chip = button(
                     ElementId::NamedInteger("goto-filter".into(), ix as u64),
                     filter.label().into(),
                     if on {
@@ -1744,10 +1835,13 @@ impl GotoPanel {
                     } else {
                         ButtonKind::Secondary
                     },
-                    false,
+                    handle.is_focused(window),
                     theme,
                     m,
-                )
+                );
+                crate::focus_cycle::stop(chip, handle, move |window, cx| {
+                    press.update(cx, |this, cx| this.press_filter(filter, window, cx))
+                })
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| {
                         // The chip that is on turns off: back to everything.
@@ -2059,6 +2153,8 @@ impl Render for GotoPanel {
             && !self.sources.preview_hidden
             && self.mode.has_preview()
             && !self.selected_is_kind();
+        self.preview_shown = show_preview && self.preview.is_some();
+        let preview_focused = self.stops[STOP_PREVIEW].is_focused(window);
         let replace_buttons = self.mode == GotoMode::TextSearch && self.search.replace_mode;
         // Under the list: the preview box and, in replace mode, the buttons.
         let inner_height = f32::from(height) - 2.;
@@ -2145,6 +2241,9 @@ impl Render for GotoPanel {
                 .on_action(cx.listener(Self::page_up))
                 .on_action(cx.listener(Self::page_down))
                 .on_action(cx.listener(Self::debug_selected))
+                .on_action(cx.listener(Self::popup_tab))
+                .on_action(cx.listener(Self::popup_back_tab))
+                .on_action(cx.listener(|_, _: &PopupCancel, _, cx| cx.emit(GotoEvent::Cancel)))
                 .capture_action(cx.listener(Self::location_delete))
                 .capture_action(cx.listener(Self::location_backspace))
                 .on_mouse_down_out(move |_, _, cx| {
@@ -2187,13 +2286,13 @@ impl Render for GotoPanel {
                                 .child(title),
                         )
                     } else {
-                        d.child(self.render_tabs(&theme, &m, cx))
+                        d.child(self.render_tabs(window, &theme, &m, cx))
                     }
                 })
                 .child(self.render_field(field_focused, window, &theme, &m, cx))
                 .when(
                     self.mode.tab() == Tab::Goto && self.mode.title().is_none(),
-                    |d| d.child(self.render_filters(&theme, &m, cx)),
+                    |d| d.child(self.render_filters(window, &theme, &m, cx)),
                 )
                 .when(self.mode == GotoMode::RecentLocations, |d| {
                     d.child(self.render_location_chips(&theme, &m, cx))
@@ -2251,70 +2350,109 @@ impl Render for GotoPanel {
                         }),
                 )
                 .when(show_preview, |d| {
-                    d.child(
+                    let open = entity.clone();
+                    let frame = crate::focus_cycle::stop(
                         div()
                             .mt(px(m.goto_block_gap))
                             .mx(px(m.goto_pad - 1.))
                             .h(px(preview_height))
                             .flex_shrink_0()
+                            .relative()
                             .flex()
                             .flex_col()
                             .rounded(px(m.goto_preview_radius))
-                            .overflow_hidden()
-                            .bg(theme.island_background)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .relative()
-                                    .children(preview.clone().map(|(_, editor)| editor))
-                                    // The field keeps the keyboard: clicks on the preview go
-                                    // nowhere but to its scroll bar, the wheel scrolls it.
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .block_mouse_except_scroll()
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Left,
-                                                move |event, _, cx| {
-                                                    if let Some((_, editor)) = &preview {
-                                                        editor.update(cx, |e, cx| {
-                                                            e.press_bar(event, cx);
-                                                        });
-                                                    }
-                                                },
-                                            ),
-                                    ),
-                            )
-                            .when(!crumbs.is_empty(), |d| {
-                                d.child(
+                            .bg(theme.island_background),
+                        &self.stops[STOP_PREVIEW],
+                        // Enter on the preview opened the item and closed
+                        // Goto in the probe (§ Surprises, 4).
+                        move |_, cx| open.update(cx, |this, cx| this.open_selected(false, cx)),
+                    );
+                    // Its ring, and the badge the probe saw on it.
+                    let frame = crate::focus_cycle::ring(
+                        frame,
+                        preview_focused,
+                        m.goto_preview_radius,
+                        &theme,
+                        &m,
+                    )
+                    .when(preview_focused, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(m.goto_pad))
+                                .right(px(m.goto_pad))
+                                .px(px(m.popup_row_pad_x))
+                                .rounded(px(m.button_radius))
+                                .border_1()
+                                .border_color(theme.popup_border)
+                                .bg(theme.popup_bg)
+                                .text_color(theme.text_secondary)
+                                .whitespace_nowrap()
+                                .child("Press Enter to focus Editor"),
+                        )
+                    });
+                    d.child(
+                        frame.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .rounded(px(m.goto_preview_radius))
+                                .overflow_hidden()
+                                .child(
                                     div()
-                                        .h(px(m.goto_preview_footer))
-                                        .px(px(m.goto_pad + m.popup_row_pad_x))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .text_color(theme.text_secondary)
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .children(crumbs.into_iter().enumerate().flat_map(
-                                            |(i, c)| {
-                                                let mut parts = Vec::new();
-                                                if i > 0 {
-                                                    parts.push(
-                                                        div()
-                                                            .px(px(7. * m.zoom))
-                                                            .text_color(theme.text_tertiary)
-                                                            .child("/"),
-                                                    );
-                                                }
-                                                parts.push(div().child(c));
-                                                parts
-                                            },
-                                        )),
+                                        .flex_1()
+                                        .min_h_0()
+                                        .relative()
+                                        .children(preview.clone().map(|(_, editor)| editor))
+                                        // The field keeps the keyboard: clicks on the preview go
+                                        // nowhere but to its scroll bar, the wheel scrolls it.
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .block_mouse_except_scroll()
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    move |event, _, cx| {
+                                                        if let Some((_, editor)) = &preview {
+                                                            editor.update(cx, |e, cx| {
+                                                                e.press_bar(event, cx);
+                                                            });
+                                                        }
+                                                    },
+                                                ),
+                                        ),
                                 )
-                            }),
+                                .when(!crumbs.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .h(px(m.goto_preview_footer))
+                                            .px(px(m.goto_pad + m.popup_row_pad_x))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .text_color(theme.text_secondary)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .children(crumbs.into_iter().enumerate().flat_map(
+                                                |(i, c)| {
+                                                    let mut parts = Vec::new();
+                                                    if i > 0 {
+                                                        parts.push(
+                                                            div()
+                                                                .px(px(7. * m.zoom))
+                                                                .text_color(theme.text_tertiary)
+                                                                .child("/"),
+                                                        );
+                                                    }
+                                                    parts.push(div().child(c));
+                                                    parts
+                                                },
+                                            )),
+                                    )
+                                }),
+                        ),
                     )
                 })
                 .when(replace_buttons, |d| {
@@ -2964,6 +3102,9 @@ impl GotoPanel {
                 .on_action(cx.listener(Self::page_up))
                 .on_action(cx.listener(Self::page_down))
                 .on_action(cx.listener(Self::debug_selected))
+                .on_action(cx.listener(Self::popup_tab))
+                .on_action(cx.listener(Self::popup_back_tab))
+                .on_action(cx.listener(|_, _: &PopupCancel, _, cx| cx.emit(GotoEvent::Cancel)))
                 .capture_action(cx.listener(Self::location_delete))
                 .capture_action(cx.listener(Self::location_backspace))
                 .on_mouse_down_out(move |_, _, cx| {

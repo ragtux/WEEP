@@ -533,22 +533,15 @@ impl ContextMenu {
             .collect()
     }
 
+    /// Fleet's menu: no row at first, the first Down the first row, Up
+    /// from the first the last (the lists' wrapping, `list.rs`).
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let rows = self.selectable_indices();
-        if rows.is_empty() {
+        let Some(next) = crate::list::wrap_among(&rows, self.selected, forward) else {
             return;
-        }
-        let pos = self
-            .selected
-            .and_then(|s| rows.iter().position(|&e| e == s));
-        let next = match (pos, forward) {
-            (None, true) => 0,
-            (None, false) => rows.len() - 1,
-            (Some(p), true) => (p + 1) % rows.len(),
-            (Some(p), false) => (p + rows.len() - 1) % rows.len(),
         };
-        self.selected = Some(rows[next]);
-        self.scroll.scroll_to_item(rows[next]);
+        self.selected = Some(next);
+        self.scroll.scroll_to_item(next);
         self.close_child(cx);
         cx.notify();
     }

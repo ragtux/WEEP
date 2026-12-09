@@ -180,6 +180,8 @@ pub struct StacksTool {
     error: Option<String>,
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
+    /// The tui skin's (total, visible) rows as last laid out, for the keys.
+    tui_extent: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
 }
 
 impl EventEmitter<ToolEvent> for StacksTool {}
@@ -212,6 +214,7 @@ impl StacksTool {
             error: None,
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
+            tui_extent: Default::default(),
         }
     }
 
@@ -311,7 +314,19 @@ impl StacksTool {
 impl Render for StacksTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
-        let root = self.shell.root("StacksTool", cx);
+        // The stacks scroll by Fleet's list keys (the sweep: nothing moved).
+        let m = *cx.global::<crate::theme::Metrics>();
+        let scroller = crate::list::skin_scroller(
+            cx.entity(),
+            self.scroll.clone(),
+            m.tree_row_height,
+            self.tui_extent.clone(),
+            |t: &mut StacksTool| &mut t.tui_scroll,
+        );
+        let root = self
+            .shell
+            .list_root("StacksTool", cx)
+            .map(|d| crate::list::scroll_keys(d, None, scroller));
         if self.session(cx).is_none() || (self.stacks.is_empty() && self.error.is_none()) {
             let empty = self.shell.empty(nothing(), cx);
             return root.child(empty);
@@ -409,6 +424,7 @@ impl StacksTool {
         let selected = self.selected_frame(cx);
         let visible = grid_rows.saturating_sub(1 + usize::from(self.error.is_some()));
         let total = rows.len();
+        self.tui_extent.set((total, visible));
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
         let lines: Vec<AnyElement> = rows

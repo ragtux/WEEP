@@ -57,6 +57,9 @@ pub enum SearchToolEvent {
         row: usize,
         range: Range<usize>,
         split: bool,
+        /// Space on the row (Fleet's `select`): the match in the preview
+        /// tab, the focus left in the list (the keyboard probe, §2).
+        preview: bool,
     },
     /// Replace every match of the current query in the listed files.
     ReplaceAll {
@@ -542,22 +545,34 @@ impl SearchTool {
         self.results.files().iter().map(FileMatches::count).sum()
     }
 
+    /// The selected row's place among `rows`.
+    fn cursor(&self, rows: &[ResultRow]) -> Option<usize> {
+        let s = self.selected.as_ref()?;
+        rows.iter().position(|r| r == s)
+    }
+
+    fn set_cursor(&mut self, rows: &[ResultRow], ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = rows.get(ix) else {
+            return;
+        };
+        self.selected = Some(row.clone());
+        self.scroll.scroll_to_item(ix);
+        self.tui_reveal = Some(ix);
+        cx.notify();
+    }
+
+    /// Up and Down from the fields too (the tool's since M3), by the
+    /// lists' one stepping (`list.rs`).
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let rows = self.rows();
-        if rows.is_empty() {
-            return;
+        let mv = if delta < 0 {
+            crate::list::Move::Up
+        } else {
+            crate::list::Move::Down
+        };
+        if let Some(to) = crate::list::step(self.cursor(&rows), rows.len(), mv, 1) {
+            self.set_cursor(&rows, to, cx);
         }
-        let pos = self
-            .selected
-            .as_ref()
-            .and_then(|s| rows.iter().position(|r| r == s))
-            .map(|p| p as isize)
-            .unwrap_or(-1);
-        let next = (pos + delta).clamp(0, rows.len() as isize - 1) as usize;
-        self.selected = Some(rows[next].clone());
-        self.scroll.scroll_to_item(next);
-        self.tui_reveal = Some(next);
-        cx.notify();
     }
 
     fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -590,6 +605,12 @@ impl SearchTool {
     }
 
     fn open_selected(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.open_row(split, false, cx);
+    }
+
+    /// The selected match opened (`preview`: in the preview tab, the focus
+    /// staying here), or a header folded.
+    fn open_row(&mut self, split: bool, preview: bool, cx: &mut Context<Self>) {
         let Some(row) = self.selected.clone() else {
             return;
         };
@@ -604,6 +625,7 @@ impl SearchTool {
                     row: line.row,
                     range: line.ranges.get(range).cloned().unwrap_or(0..0),
                     split,
+                    preview,
                 });
             }
             header => {
@@ -1064,8 +1086,8 @@ impl Render for SearchTool {
             .collect();
         let empty = self.empty_text(cx);
         let width = self.width.clone();
-        div()
-            .key_context("SearchTool")
+        crate::list::keys(div(), cx)
+            .key_context(crate::list::context("SearchTool"))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
@@ -1405,8 +1427,8 @@ impl SearchTool {
             })
             .collect();
         let empty = self.empty_text(cx);
-        div()
-            .key_context("SearchTool")
+        crate::list::keys(div(), cx)
+            .key_context(crate::list::context("SearchTool"))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
@@ -1463,6 +1485,35 @@ impl SearchTool {
 
 /// The key a header row folds under: a folder's path relative to the root
 /// (empty for the root's row), a file's full path; none for a match.
+impl crate::list::ListKeys for SearchTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        self.cursor(&self.rows())
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        self.set_cursor(&rows, ix, cx);
+    }
+    /// The fields above keep their keys: the list's act only while the
+    /// list itself has the focus.
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_row(false, false, cx);
+    }
+    fn list_alternative_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_row(true, false, cx);
+    }
+    /// Space: the match in the preview tab, the focus staying in the
+    /// results (the keyboard probe, §2).
+    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_row(false, true, cx);
+    }
+}
+
 pub fn fold_key(files: &[FileMatches], row: &ResultRow) -> Option<PathBuf> {
     match row {
         ResultRow::Folder { dir, .. } => Some(dir.clone()),

@@ -474,6 +474,13 @@ impl crate::list::ListKeys for BookmarksTool {
     fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.confirm(cx);
     }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(ix) = self.selected_index(&rows) {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.menu(ix, at, cx);
+        }
+    }
 }
 
 impl Render for BookmarksTool {
@@ -539,6 +546,7 @@ impl BookmarksTool {
                 self.scroll.scroll_to_item(ix);
             }
         }
+        let anchor = self.shell.anchor.clone();
         let renaming = self.renaming.clone();
         let children: Vec<AnyElement> =
             rows.into_iter()
@@ -669,6 +677,7 @@ impl BookmarksTool {
                             let at = e.position;
                             menu.update(cx, |t, cx| t.menu(ix, at, cx));
                         })
+                        .when(selected == Some(ix), |d| d.child(anchor.child()))
                         .child(inner)
                         .into_any_element()
                 })
@@ -707,6 +716,7 @@ impl BookmarksTool {
         }
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
+        let anchor = self.shell.anchor.clone();
         let renaming = self.renaming.clone();
         let mark = |text: String, color| {
             div()
@@ -746,7 +756,8 @@ impl BookmarksTool {
                     .on_mouse_down(MouseButton::Right, move |e, _, cx| {
                         let at = e.position;
                         menu.update(cx, |t, cx| t.menu(ix, at, cx));
-                    });
+                    })
+                    .when(is_selected, |d| d.child(anchor.child()));
                 match row {
                     Row::File {
                         name,

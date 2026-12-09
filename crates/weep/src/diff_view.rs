@@ -2251,12 +2251,15 @@ impl DiffView {
         };
         let key = source.key.clone();
         let toggle = entity.clone();
+        // The keys' card (`list.rs`): its frame in the focus colour and
+        // its title filled as a focused row, the tui skin's ring.
+        let at_cursor = self.cursor == Some(ix) && self.list_focused;
         let title = div()
             .id(ElementId::NamedInteger("tui-diff-title".into(), ix as u64))
             .flex()
             .flex_shrink_0()
             .cursor_pointer()
-            .hover(|s| s.bg(theme.list_bg_hovered))
+            .when(!at_cursor, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
             .on_click(move |_, _, cx| {
                 let key = key.clone();
                 toggle.update(cx, |this, cx| this.toggle_expanded(key, cx));
@@ -2279,6 +2282,7 @@ impl DiffView {
                     .child(span(format!(" -{dels}"), theme.git_deleted_text))
             })
             .child(span(" ".into(), theme.text_primary));
+        let title = crate::focus_cycle::tui_fill(title, at_cursor, theme);
 
         // The buttons at the top edge's right end.
         let gap = || div().w(px(cell.w)).flex_shrink_0();
@@ -2410,7 +2414,11 @@ impl DiffView {
         };
         let box_rows = self.tui_len(source);
         debug_assert_eq!(box_rows, body_rows + 2);
-        let color = theme.border;
+        let color = if at_cursor {
+            theme.border_focused
+        } else {
+            theme.border
+        };
         let m = *m;
         skin::boxed(
             cell,
