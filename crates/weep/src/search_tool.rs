@@ -1131,6 +1131,9 @@ impl Render for SearchTool {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
+                    // The rows first: `scroll_to_item` counts children, so row
+                    // `ix` must be child `ix` (the width probe after them).
+                    .children(rows)
                     .child(
                         canvas(
                             move |bounds, _, _| width.set(f32::from(bounds.size.width)),
@@ -1142,7 +1145,6 @@ impl Render for SearchTool {
                         .w_full()
                         .h(px(0.)),
                     )
-                    .children(rows)
                     .when_some(empty, |d, text| {
                         d.child(
                             div()
