@@ -240,7 +240,7 @@ table, a skipped and a failing test), with no TypeScript server installed (Smart
 | --- | --- | --- |
 | Run icons on every `describe`, `it`, `it.skip`, `it.each` and `test` row, none elsewhere, without any language server | seen | seen |
 | The icon's menu ("Run 'adds areas'", the hint line; no Debug row) | seen | not looked at |
-| Shift+click on `describe('util')`: the Tests tool opens with "1 failed 3 passed 1 ignored", the tree run > `test/util.test.ts` > `util` > `edges` > `takes 0`, `takes 1`, then `adds areas`, `is not ready` (ignored), `summarises a circle` (failed, selected) with the assertion's message and stack in the output pane; `top level`, outside the group, did not run | seen | not seen (the scene's click missed the tui gutter; the tool itself is M9's) |
+| Shift+click on `describe('util')`: the Tests tool opens with "1 failed 3 passed 1 ignored", the tree run > `test/util.test.ts` > `util` > `edges` > `takes 0`, `takes 1`, then `adds areas`, `is not ready` (ignored), `summarises a circle` (failed, selected) with the assertion's message and stack in the output pane; `top level`, outside the group, did not run | seen | seen |
 | Show Difference on the failed test: a tab "util › summarises a circle: expected and actual", expected left, actual right, the two changed lines marked | seen | not seen |
 
 Not seen on a screen: Jest, Mocha and Node's own in the app (the library tests run them
