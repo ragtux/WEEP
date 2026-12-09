@@ -14,9 +14,9 @@ its own beside the Tailwind, Svelte and Astro lanes.
 | `crates/weep-syntax/src/layers.rs`, `structure.rs` (shared) | `(#set! weep.fragment)`: a layer that is a piece of a template, its syntax errors no problems (the coordinator unified Svelte's and Astro's properties under this name; the Vue lane's is the same). A layer no edit reached, whose ranges come back the same and whose tree has no error, is kept without a parse (`Layer::touched`); the old layers are looked up by language, depth and ranges in a map, not searched |
 | `crates/weep-syntax/tests/vue.rs` | The colours (each against Fleet's sample), the layers and their errors, typing in a value; decision 9's measurement (`template_expressions_cost`, ignored) |
 | `crates/weep-syntax/tests/trees.rs` (shared), `components.rs` | Vue in the random-edit test (6 seeds × 250 edits and one from empty); `components.rs`' Vue case counts the directive layers |
-| `crates/weep-lsp/src/frameworks/vue.rs` | Five tests against the real servers (below) |
+| `crates/weep-lsp/src/frameworks/vue.rs` | Six tests against the real servers (below; the sixth, decision 3's race, the review's) |
 | `crates/weep-lsp/src/pull.rs` (shared) | `pull::pulls(client)`: a server pulled for diagnostics when it advertises them *or registered them since*; Vue's server registers `textDocument/diagnostic` after the handshake and was never asked |
-| `crates/weep/src/workspace/smart.rs` (shared) | Find usages asks every server on the file that answers `textDocument/references` (`answering_all`), waits for them as the code actions do (1.5 s, `CODE_ACTIONS_WAIT`) and lays their answers together, one place two servers name listed once (`usage_files_of`, each location in its own server's encoding). No framework's name in it. The pull check goes through `pull::pulls` |
+| `crates/weep/src/workspace/smart.rs` (shared) | Find usages asks every server on the file that answers `textDocument/references` (`answering_all`) and lays their answers together, one place two servers name listed once (`usage_files_of`, each location in its own server's encoding). Since the review every server is waited for (`Patient`, below). No framework's name in it. The pull check goes through `pull::pulls` |
 | `tools/fleet-probe/scenes/web-vue.json` | The lane's WEEP scene |
 
 No new action id, settings key or constant: the wait is the code actions' and the colours are
@@ -169,6 +169,50 @@ lane, scratch `HOME`, XDG cache and npm cache; vtsls 0.3.0 from nixpkgs and
 | Find usages of `useCount` from the component: "5 in 3 files" (`App.vue`, `main.ts`, `store.ts`) | Seen | Not seen |
 | Vue's server without vtsls: said once | Seen | Not seen |
 
+## The review (2026-12-09)
+
+- **Find usages while vtsls is slow.** The lane's gathering waited 1.5 s and then handed over
+  what had arrived: the Vue server's `[]` came at once, vtsls (loading its project) later, so
+  WEEP said "No usages found" and dropped vtsls' list. Now every server asked is waited for, up
+  to 20 s (`ASKED_WAIT`); once 1.5 s is over what was found is shown and each later answer that
+  finds something grows the open list (`UsagesPanel::set_files`, the selection kept on its
+  usage); "No usages found" is said only when every server answered, and "TypeScript did not
+  answer" (the row's name) when given up with nothing found. Completion and code actions
+  gathered from several servers no longer take an empty early answer for the whole: at 1.5 s
+  what arrived goes only if something in it was found, else the first answer that finds
+  something or all once all are in. Held as plain functions (`Patient`, `Gather`).
+  **Seen** under `xprobe.py` (displays 275 and 276, scale 2, the release build, scratch
+  `HOME`, XDG folders and npm cache; this lane's fixture above; vtsls behind a relay of the
+  review's scratch folder that holds its `textDocument/references` answers back): Ctrl+U on
+  `useCount` in `App.vue` with vtsls held 6 s showed nothing at 1 and 3 s (no "No usages
+  found") and "Usages 5 in 3 files" (`App.vue`, `main.ts`, `store.ts`) at 9 s; held 40 s, the
+  notification "Usages of useCount: TypeScript did not answer" at 20 s.
+- **vtsls installed on the click, Vue's server never started.** The refusal (decision 7) went
+  into the set of missing servers, which an install clears only for the rows it brought. It
+  now waits in a set of its own (`FrameworkState::waiting`), cleared when a TypeScript server
+  that loads plugins starts; the open documents are then offered to the servers again.
+- **The relay when vtsls exits.** A `tsserver/request` in flight is answered `null` to Vue's
+  server (`Pending::relayed`, `replies_when_gone`), as references, completion and code actions
+  are answered empty to their gathering.
+- **Decision 3's race**: the proxy also in the server's environment
+  (`docs/web/frameworks.md`, decision 3); `a_components_http_schema_goes_to_the_dead_proxy_from_the_first_open`
+  opens a component whose `<i18n lang="json">` block names an `http:` `$schema` and hovers in
+  it at once: no read with WEEP's settings, answered or not; a read without the variables (the
+  control) and with the user's downloads on.
+- **Plugin settings**: `weep.vtsls.tsserver.globalPlugins`, `weep.typescript.tsdk` and the
+  other keys choosing what tsserver loads are the user's own only; WEEP's plugin goes after
+  the user's own entries.
+- **Layers in maps.** `layers::find` looked up the injection of each node, and a combined
+  pattern's of each language, by searching all found so far; now in maps keyed as the
+  comparisons were. `template_expressions_cost`, release build, best of 7, three runs each:
+
+| Component | | Parse | A key typed in a value | A newline in the template |
+|---|---|---|---|---|
+| 1 034 lines, 1 302 layers | before | 17.2–17.3 ms | 3.8–3.9 ms | 3.8–4.0 ms |
+| | after | 16.6 ms | 3.5 ms | 3.5 ms |
+| 3 134 lines, 5 202 layers | before | 68.2–69.0 ms | 22.7–23.4 ms | 23.2–23.6 ms |
+| | after | 61.2–62.1 ms | 16.9–17.0 ms | 17.2–17.4 ms |
+
 ## Tests
 
 ```
@@ -182,7 +226,7 @@ WEEP_TEST_VUE2_NODE_MODULES=<scratch2>/node_modules \ # vue@2.7
 ```
 
 Each Vue test skips with a message without vtsls, the Vue server or `vue` in the named
-`node_modules` (the Vue 2 test without `WEEP_TEST_VUE2_NODE_MODULES`). The five take about 70 s.
+`node_modules` (the Vue 2 test without `WEEP_TEST_VUE2_NODE_MODULES`). The six take about 90 s.
 Nothing was written to the scratch homes.
 
 ## Left, and out

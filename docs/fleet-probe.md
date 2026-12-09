@@ -4773,7 +4773,7 @@ scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
 | The install's notifications | "Installing `<name>`...", "Installed `<name>`", "`<name>` was not installed" with the command's last four lines | |
 | The delay before a server that only answers is asked for diagnostics | 250 ms after the last change | The semantic tokens' delay (M7) |
 | The order of several servers' code actions | Quick fixes of all servers first, then the rest, each in the servers' order | The linter's fix for the problem at the caret came below the type server's refactorings otherwise. One server's order is left as it is |
-| The wait for several servers' code actions | 1500 ms after asking; then what arrived is shown, and with nothing in yet the first answer to come; a later answer is dropped | A server that never answers (busy, or gone) held the others' back. One server alone is waited for as before. Not measured against a slow server |
+| The wait for several servers' code actions | 1500 ms after asking; then what arrived is shown if any of it offers something, else the first answer that does (or all, once all are in); a later answer is dropped; given up at 20 s (step 7's review, "Step 7's review: requests and settings") | A server that never answers (busy, or gone) held the others' back. One server alone is waited for as before. Not measured against a slow server |
 | The settings prefixes `weep.vtsls`, `weep.typescript`, `weep.javascript`, `weep.eslint` | `docs/weep-ids.md` | Fleet's `nodejs.eslint` and `nodejs.typescript` are package paths, not the servers' settings |
 | ESLint's default settings | The VS Code extension's defaults, with `workingDirectory` `{"mode": "auto"}` | The server reads each of them without a fallback |
 | `complete-statement` in JavaScript, TypeScript and TSX (2026-12-05) | Rust's form ("Ported leftovers: smart-port" and "`complete-statement` over several lines") with the web languages' words: `;` after a statement (also an interface's member and a class field), `,` after an item of arguments, parameters, an array, an object, a pattern, imports, exports or an enum's body; a body for `if`, `else`, `for` (`for await`), `while` (not a do-while's `} while (x)`), `do`, `switch`, `try`, `catch`, `finally`, `function`, `class`, `interface`, `enum`, `namespace` and a method in a class body, but not after `if (a) b()` nor for what is `declare`d or `abstract`; `'` and `` ` `` strings and `/* */` comments closed and skipped as Rust's are; a line of JSX (an element from another line, or one the tree could not close) opens the line below | Not seen in Fleet: its action did nothing visible in any language tried ("Ported leftovers: smart-port"), and the web languages were not tried. The `;` is always added (IntelliJ's default style); a project without semicolons gets them |
@@ -6158,7 +6158,7 @@ measures Fleet (`docs/web/frameworks.md`).
 | The components' icons | `weep/file-vue` (a V), `weep/file-svelte` (an S curve), `weep/file-astro` (an A), outline letters on the 16 grid with 1 px strokes; in the tui skin `V` green, `S` red, `A` yellow | WEEP's own drawings; Fleet's pictures are not usable |
 | How much of a style sheet Tailwind's marker reads | 64 KB (`Text::HEAD`) | The owner's decision 2 |
 | A marker's and the plugins' answers | kept until the index is built again | `workspace/smart/frameworks.rs` |
-| Several servers' completion | gathered, a server that has not answered after 1.5 s left out (`CODE_ACTIONS_WAIT`) | `workspace/smart.rs`, as the code actions |
+| Several servers' completion | gathered, a server that has not answered after 1.5 s left out (`CODE_ACTIONS_WAIT`) when another found something; since the review an empty early answer waits for the others, up to 20 s | `workspace/smart.rs`, as the code actions |
 | Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
 | A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
 | A colour item's swatch in the completion popup (the Tailwind lane) | a square of `completion_icon` in the disc's place, `popup_row_radius` corners, a 1 px `text_tertiary` border, filled with the colour the item's documentation names; in the tui skin `■` in that colour | `editor/smart.rs`, `colour_of`; Fleet's popup not compared (its Tailwind plugin not run) |
@@ -6208,6 +6208,19 @@ theme's keys.
 | `{{ }}` and the text inside | text | `punctuation`, the text unpainted | `vue.rs` |
 | `v-bind` of `v-bind:[attr]` | `metadata` (green) | `attributeName.html` | not followed: one sample, its rule unknown |
 | `&amp;` in the template | `entityReference.html` | text | the grammar has no entity node in a template |
+
+### Step 7's review: requests and settings (2026-12-09)
+
+Nothing of Fleet measured (Fleet has no Vue server beside a TypeScript one to compare with);
+each value is WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Find usages asked of several servers | every server waited for; once 1.5 s is over (`CODE_ACTIONS_WAIT`) what was found is shown and each later answer that finds something grows the list; given up at 20 s (`ASKED_WAIT`) | `workspace/smart.rs`' `Patient`. The review's trace: Vue's server answers `[]` at once, vtsls (loading its project) seconds later; the 1.5 s wait handed the empty answer over and said "No usages found" |
+| What find usages says when given up with nothing found | "&lt;server&gt; did not answer" (the servers still out, by their row's name: "TypeScript did not answer"), information; "No usages found" only when every server answered | WEEP's words, `find_usages_at_caret` |
+| Several servers' completion and code actions | at 1.5 s what arrived, if any found something; else the first answer that does, or all once all are in; at 20 s whatever arrived | `Gather`; an empty answer that came first no longer wins over one still out |
+| Answered when a server exits | formatting, references, completion, code actions and a relayed `tsserver/request` (as `null` to the relaying server) | `replies_when_gone`; the others are dropped as before |
+| The proxy in a Volar server's environment | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` set to the `http` section's proxy (the dead one unless the user's own downloads are on, or the user's own), `NO_PROXY` and `no_proxy` removed | `ServerCommand::set_proxy_env`; request-light 0.7.0 reads the first two pairs while Volar's `http` settings have not come, and no `NO_PROXY` |
 
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
