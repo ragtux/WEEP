@@ -306,17 +306,11 @@ fn is_test(kind: Kind, command: &Command) -> bool {
 }
 
 /// A field of a row that is a list of words: an array of strings as it
-/// is, or one string split at spaces outside quotes (Fleet's schema says
-/// "command line options" without saying which; both are read).
+/// is, or one string split as a shell splits it (Fleet's schema says
+/// "command line options" without saying which; both are read). The
+/// package lane's reading of the `node` row's fields (`crate::node`).
 pub fn words(row: &RunConfig, key: &str) -> Vec<String> {
-    match row.rest.get(key) {
-        Some(serde_json::Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
-        Some(serde_json::Value::String(text)) => split_words(text),
-        _ => Vec::new(),
-    }
+    crate::node::words(row, key, &|s| s.to_string())
 }
 
 /// `testNames`: an array of titles, or one title.
@@ -331,35 +325,7 @@ fn names(row: &RunConfig) -> Vec<String> {
     }
 }
 
-/// `text` at its spaces, a quoted stretch kept whole and without its
-/// quotes.
-pub fn split_words(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let mut quote: Option<char> = None;
-    let mut open = false;
-    for c in text.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => word.push(c),
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                open = true;
-            }
-            None if c.is_whitespace() => {
-                if open || !word.is_empty() {
-                    out.push(std::mem::take(&mut word));
-                }
-                open = false;
-            }
-            None => word.push(c),
-        }
-    }
-    if open || !word.is_empty() {
-        out.push(word);
-    }
-    out
-}
+pub use crate::node::split_words;
 
 /// `text` with every character a regular expression reads as its own
 /// escaped.
@@ -429,10 +395,10 @@ pub struct RowCommand {
     pub cwd: Option<PathBuf>,
 }
 
-/// Whether rows of this run.json type are made into commands here.
-// web pack merge: lane `package` owns the `node` row; keep one of the two
-// (this one reads Fleet's `file`, `nodeOptions`, `appOptions` and
-// `nodeExecutablePath`, and nothing of a toolchain).
+/// Whether rows of this run.json type are made into commands here (a
+/// `node` row only when it passes `--test`, `crate::node::passes_test`;
+/// any other is the package lane's `crate::node::node_line`). The fields
+/// the two share are read once, by `crate::node::node_fields`.
 pub fn is_row(kind: &str) -> bool {
     Kind::of_run_type(kind).is_some()
 }
@@ -447,20 +413,15 @@ pub fn row_command(
 ) -> Result<RowCommand, String> {
     let kind = Kind::of_run_type(&row.kind)
         .ok_or_else(|| format!("WEEP cannot run '{}' configurations", row.kind))?;
-    let file = row
-        .rest
-        .get("file")
-        .and_then(|v| v.as_str())
-        .filter(|f| !f.is_empty())
-        .map(|f| {
-            let f = expand(f);
-            let p = Path::new(&f);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                root.join(p)
-            }
-        });
+    let fields = crate::node::node_fields(row, expand);
+    let file = fields.file.as_deref().map(|f| {
+        let p = Path::new(f);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    });
     let own_dir = row
         .working_dir
         .as_deref()
@@ -480,28 +441,16 @@ pub fn row_command(
         (None, Some(file)) => project_dir(file, root),
         (None, None) => root.to_path_buf(),
     };
-    let node_options: Vec<String> = words(row, "nodeOptions")
-        .iter()
-        .map(|a| expand(a))
-        .collect();
-    let options: Vec<String> = words(row, kind.options_key())
-        .iter()
-        .map(|a| expand(a))
-        .collect();
-    let program = row
-        .rest
-        .get("nodeExecutablePath")
-        .and_then(|v| v.as_str())
-        .filter(|p| !p.is_empty())
-        .map(expand)
-        .unwrap_or_else(|| node_program(root));
+    // The runner's own options (`appOptions` for Node's own runner).
+    let options = crate::node::words(row, kind.options_key(), expand);
+    let program = fields.executable.unwrap_or_else(|| node_program(root));
     let names: Vec<String> = names(row).iter().map(|n| escape(n)).collect();
     let name_pattern = (!names.is_empty()).then(|| {
         let (flag, _) = kind.pattern_flags();
         format!("{flag}={}", pattern(kind, &names, End::Either))
     });
     let file_arg = file.as_ref().map(|f| f.to_string_lossy().into_owned());
-    let mut args = node_options;
+    let mut args = fields.node_options;
     match kind.entry() {
         Some((package, entry)) => {
             let found = project

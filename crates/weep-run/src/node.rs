@@ -250,8 +250,8 @@ fn quoted(word: &str) -> String {
 }
 
 /// A row's field as words: a string split as a shell would, or an array
-/// of strings taken as they are.
-fn words(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Vec<String> {
+/// of strings taken as they are. `x` expands Fleet's variables.
+pub fn words(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Vec<String> {
     match config.rest.get(key) {
         Some(Value::String(s)) => split_words(&x(s)),
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(x).collect(),
@@ -262,10 +262,38 @@ fn words(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Vec<Strin
 /// Whether a `node` row passes `--test` among its `nodeOptions`: Node's
 /// own test runner's row, which the tests lane builds
 /// (`testing::web::row_command`).
-pub(crate) fn passes_test(config: &RunConfig) -> bool {
-    words(config, "nodeOptions", &|s| s.to_string())
-        .iter()
-        .any(|w| w == "--test")
+pub fn passes_test(config: &RunConfig) -> bool {
+    config.kind == "node"
+        && words(config, "nodeOptions", &|s| s.to_string())
+            .iter()
+            .any(|w| w == "--test")
+}
+
+/// The fields a `node` row shares with the rows of the test runners that
+/// run under node (`vitest`, `jest`, `mocha`, and a `node` row passing
+/// `--test`), Fleet's names, read here once for both
+/// ([`node_line`], `testing::web::row_command`), with Fleet's variables
+/// expanded by `x`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeFields {
+    /// `file`, as written (relative to the row's folder or absolute).
+    pub file: Option<String>,
+    /// `nodeOptions`: node's own options, before the file.
+    pub node_options: Vec<String>,
+    /// `appOptions`: the program's arguments, after the file.
+    pub app_options: Vec<String>,
+    /// `nodeExecutablePath`: the node to run instead of the workspace's.
+    pub executable: Option<String>,
+}
+
+/// [`NodeFields`] of a row.
+pub fn node_fields(config: &RunConfig, x: &dyn Fn(&str) -> String) -> NodeFields {
+    NodeFields {
+        file: text(config, "file", x),
+        node_options: words(config, "nodeOptions", x),
+        app_options: words(config, "appOptions", x),
+        executable: text(config, "nodeExecutablePath", x),
+    }
 }
 
 fn text(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Option<String> {
@@ -391,15 +419,16 @@ pub fn node_line(
     _root: &Path,
     x: &dyn Fn(&str) -> String,
 ) -> Result<Line, String> {
-    let program = text(config, "nodeExecutablePath", x).unwrap_or_else(|| "node".to_string());
-    let mut args = words(config, "nodeOptions", x);
-    match text(config, "file", x) {
+    let fields = node_fields(config, x);
+    let program = fields.executable.unwrap_or_else(|| "node".to_string());
+    let mut args = fields.node_options;
+    match fields.file {
         Some(file) => args.push(file),
         // `node` alone reads a program from its input, and a run has none.
         None if args.is_empty() => return Err(format!("'{}' has no file", config.name)),
         None => {}
     }
-    args.extend(words(config, "appOptions", x));
+    args.extend(fields.app_options);
     Ok(Line {
         program,
         args,

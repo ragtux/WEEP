@@ -355,6 +355,43 @@ impl RunConfig {
                 ))
             }
         };
+        let (cwd, env) = self.place_with_home(root, default_env_file, default_cwd, home);
+        let display = std::iter::once(program.as_str())
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(Command {
+            program,
+            args,
+            cwd,
+            env,
+            display,
+        })
+    }
+
+    /// The folder and the environment a row of any type runs with, by the
+    /// fields every type shares (`workingDir`, else `default_cwd`, else
+    /// `root`; `environmentFile`, else `default_env_file`; `environment`),
+    /// Fleet's variables expanded: what a debugger that starts a row in
+    /// its own way (the web pack's `nodeAttach` and `browser` rows) runs
+    /// it with.
+    pub fn place(
+        &self,
+        root: &Path,
+        default_env_file: Option<&Path>,
+        default_cwd: Option<PathBuf>,
+    ) -> (PathBuf, Vec<(String, String)>) {
+        self.place_with_home(root, default_env_file, default_cwd, user_home().as_deref())
+    }
+
+    fn place_with_home(
+        &self,
+        root: &Path,
+        default_env_file: Option<&Path>,
+        default_cwd: Option<PathBuf>,
+        home: Option<&Path>,
+    ) -> (PathBuf, Vec<(String, String)>) {
+        let x = |text: &str| expand_variables(text, root, home);
         let cwd = match &self.working_dir {
             Some(dir) if !dir.is_empty() => {
                 let dir = x(dir);
@@ -391,17 +428,7 @@ impl RunConfig {
             env.retain(|(ek, _)| ek != k);
             env.push((k.clone(), x(v)));
         }
-        let display = std::iter::once(program.as_str())
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
-        Ok(Command {
-            program,
-            args,
-            cwd,
-            env,
-            display,
-        })
+        (cwd, env)
     }
 }
 
