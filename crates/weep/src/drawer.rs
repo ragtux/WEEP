@@ -26,8 +26,14 @@ pub fn duration_ms(from: f32, to: f32) -> f32 {
 }
 
 /// The share showing `elapsed_ms` into a slide from `from` to `to`.
+#[cfg(test)]
 pub fn share_at(from: f32, to: f32, elapsed_ms: f32) -> f32 {
-    let whole = duration_ms(from, to);
+    share_in(from, to, elapsed_ms, DURATION_MS)
+}
+
+/// The same for a drawer whose whole slide takes `whole_ms`.
+pub fn share_in(from: f32, to: f32, elapsed_ms: f32, whole_ms: f32) -> f32 {
+    let whole = duration_ms(from, to) * whole_ms / DURATION_MS;
     if whole <= 0. || elapsed_ms >= whole {
         return to;
     }
@@ -46,12 +52,23 @@ struct Slide {
 pub struct Drawer {
     open: bool,
     slide: Option<Slide>,
+    /// A whole slide's time in milliseconds.
+    whole_ms: f32,
 }
 
 impl Drawer {
     /// A drawer at rest, as a window starts with its panels.
     pub fn settled(open: bool) -> Drawer {
-        Drawer { open, slide: None }
+        Drawer::settled_in(open, DURATION_MS)
+    }
+
+    /// A drawer at rest whose whole slide takes `whole_ms`.
+    pub fn settled_in(open: bool, whole_ms: f32) -> Drawer {
+        Drawer {
+            open,
+            slide: None,
+            whole_ms,
+        }
     }
 
     /// Follows the panel's `open` and says what share of it shows at `now`.
@@ -61,7 +78,7 @@ impl Drawer {
     pub fn follow(&mut self, open: bool, animate: bool, now: Instant) -> f32 {
         let shown = self.share(now);
         if !animate {
-            *self = Drawer::settled(open);
+            *self = Drawer::settled_in(open, self.whole_ms);
             return self.share(now);
         }
         if open != self.open {
@@ -87,11 +104,31 @@ impl Drawer {
         match self.slide {
             Some(s) => {
                 let elapsed = now.saturating_duration_since(s.started);
-                share_at(s.from, s.to, elapsed.as_secs_f32() * 1000.)
+                share_in(s.from, s.to, elapsed.as_secs_f32() * 1000., self.whole_ms)
             }
             None if self.open => 1.,
             None => 0.,
         }
+    }
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    #[test]
+    fn a_shorter_drawer_is_there_sooner() {
+        assert_eq!(share_in(0., 1., 100., 100.), 1.);
+        assert_eq!(
+            share_in(0., 1., 50., 100.),
+            share_at(0., 1., DURATION_MS / 2.)
+        );
+        let mut d = Drawer::settled_in(false, 100.);
+        let t0 = Instant::now();
+        assert_eq!(d.follow(true, true, t0), 0.);
+        let later = t0 + std::time::Duration::from_millis(101);
+        assert_eq!(d.follow(true, true, later), 1.);
+        assert!(!d.sliding());
     }
 }
 

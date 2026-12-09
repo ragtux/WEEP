@@ -6383,6 +6383,7 @@ impl Render for Workspace {
         self.keep_focus_off_hidden_text(window, cx);
         self.keep_focus_off_table_text(window, cx);
         self.follow_drawers(window, cx);
+        self.follow_layout_groups(window, cx);
         let entity = cx.entity();
         let (smart, _) = self.smart_indicator();
         let smart_card_open = self.smart.card_open;

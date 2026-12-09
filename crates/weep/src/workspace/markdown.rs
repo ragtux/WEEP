@@ -35,6 +35,18 @@ pub(super) enum PreviewLayout {
 
 impl PreviewLayout {
     /// The group's order, left to right.
+    /// The group's buttons from the left for the layout `self`: `ALL` with
+    /// its own swapped to the right end, where the button stands alone
+    /// when the group is shut (Fleet: Below, Right, Only for Only and
+    /// Right, Only, Below for Below).
+    fn group(self) -> [PreviewLayout; 3] {
+        let mut group = Self::ALL;
+        if let Some(at) = group.iter().position(|l| *l == self) {
+            group.swap(at, 2);
+        }
+        group
+    }
+
     const ALL: [PreviewLayout; 3] = [
         PreviewLayout::Below,
         PreviewLayout::Only,
@@ -118,6 +130,11 @@ fn split_handle(line: Bounds<Pixels>, hit: Pixels, below: bool) -> Bounds<Pixels
 pub(super) struct Previews {
     views: HashMap<EntityId, Preview>,
     hovered: Option<EntityId>,
+    /// The editor whose layout button was clicked while the pointer has
+    /// not left it since: its group stays shut, as Fleet's does.
+    clicked: Option<EntityId>,
+    /// Each editor's group of layout buttons, 0 shut to 1 open.
+    groups: HashMap<EntityId, (crate::drawer::Drawer, f32)>,
 }
 
 fn is_markdown(editor: &Entity<EditorView>, cx: &App) -> bool {
@@ -572,9 +589,37 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The layout button under the status badge: the layout's icon alone;
-    /// with the pointer on it a bordered box, and with the preview hidden
-    /// the group of all three.
+    /// Each editor's group of layout buttons follows the pointer, once a
+    /// frame: open while the pointer is on its box and no button of it was
+    /// clicked since the pointer came. While one slides the window is drawn
+    /// again; no slide with `animationEnabled` off.
+    pub(super) fn follow_layout_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let animate = cx.global::<AppSettings>().settings.animation_enabled();
+        let ms = crate::theme::metrics::MD_LAYOUT_SLIDE_MS;
+        let now = std::time::Instant::now();
+        let previews = &mut self.markdown;
+        previews
+            .groups
+            .retain(|id, _| previews.views.contains_key(id));
+        let mut sliding = false;
+        for id in previews.views.keys() {
+            let open = previews.hovered == Some(*id) && previews.clicked != Some(*id);
+            let (drawer, share) = previews
+                .groups
+                .entry(*id)
+                .or_insert((crate::drawer::Drawer::settled_in(false, ms), 0.));
+            *share = drawer.follow(open, animate, now);
+            sliding |= drawer.sliding();
+        }
+        if sliding {
+            window.request_animation_frame();
+        }
+    }
+
+    /// The layout button under the status badge: the layout's icon alone,
+    /// lit while its preview shows; with the pointer on it a bordered box
+    /// that slides open leftwards into the group of all three, the other
+    /// two fading in; a click shuts the group until the pointer has left.
     #[allow(clippy::too_many_arguments)]
     fn layout_buttons(
         &self,
@@ -595,9 +640,16 @@ impl Workspace {
             true => px(0.),
             false => editor.read(cx).status_top(),
         };
-        let cells: Vec<PreviewLayout> = match (hovered, shown) {
-            (true, false) => PreviewLayout::ALL.to_vec(),
-            _ => vec![layout],
+        // How far the group is open, 0 to 1.
+        let open = self
+            .markdown
+            .groups
+            .get(&id)
+            .map_or(0., |(_, share)| *share);
+        let cells: Vec<PreviewLayout> = if open > 0. {
+            layout.group().to_vec()
+        } else {
+            vec![layout]
         };
         let border = theme.border;
         let (idle, lit) = (theme.text_tertiary, theme.text_primary);
@@ -619,12 +671,15 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .flex_shrink_0()
+                // The other two fade in as the group opens.
+                .when(l != layout, |d| d.opacity(open))
                 .child(
                     gpui::svg()
                         .path(SharedString::from(format!("icons/{}.svg", l.icon())))
                         .size(px(m.icon_size))
-                        // Lit under the pointer only.
-                        .text_color(idle)
+                        // Lit while its preview shows, and under the pointer.
+                        .text_color(if shown && l == layout { lit } else { idle })
                         .group_hover(group, move |s| s.text_color(lit)),
                 )
                 .map(|d| match chord {
@@ -633,6 +688,7 @@ impl Workspace {
                 })
                 .on_click(move |_, window, cx| {
                     workspace.update(cx, |this, cx| {
+                        this.markdown.clicked = Some(editor.entity_id());
                         let (now_shown, now) = this
                             .markdown
                             .views
@@ -640,18 +696,25 @@ impl Workspace {
                             .map_or((false, l), |p| (p.shown, p.layout));
                         // The shown layout's button hides; any other shows.
                         let show = !(now_shown && now == l);
+                        // Another layout's button: the group shuts to the
+                        // right end, away from the pointer, which tells of
+                        // leaving only when it next moves.
+                        if now != l {
+                            this.markdown.hovered = None;
+                            this.markdown.clicked = None;
+                        }
                         this.set_preview(&editor, show, Some(l), window, cx);
                     });
                 })
         };
-        let n = cells.len() as f32;
-        let width = n * m.md_layout_cell + 2. * m.md_layout_pad;
+        let width = (1. + 2. * open) * m.md_layout_cell + 2. * m.md_layout_pad;
         let group_width = 3. * m.md_layout_cell + 2. * m.md_layout_pad;
         let hover_target = cx.entity();
-        // The hover zone is the group's width, so the pointer can reach the
-        // left buttons once they open; the box is drawn round what shows.
+        // The group's width, the box at its right end round what shows. The
+        // box itself takes the hover: it occludes, so the zone behind it is
+        // never the hovered one while the pointer is on the box, and opened
+        // it is the whole group, so the pointer reaches the left buttons.
         div()
-            .id(ElementId::NamedInteger("md-layout".into(), id.as_u64()))
             .absolute()
             .top(top + px(m.md_layout_top))
             .right(px(m.md_layout_right))
@@ -659,17 +722,27 @@ impl Workspace {
             .h(px(m.md_layout_button))
             .flex()
             .justify_end()
-            .on_hover(move |over, _, cx| {
-                hover_target.update(cx, |this, cx| {
-                    let now = over.then_some(id);
-                    if this.markdown.hovered != now {
-                        this.markdown.hovered = now;
-                        cx.notify();
-                    }
-                });
-            })
             .child(
                 div()
+                    .id(ElementId::NamedInteger("md-layout".into(), id.as_u64()))
+                    .on_hover(move |over, _, cx| {
+                        hover_target.update(cx, |this, cx| {
+                            // Leaving one editor's button must not clear
+                            // another's.
+                            let now = match (*over, this.markdown.hovered) {
+                                (true, _) => Some(id),
+                                (false, Some(other)) if other != id => Some(other),
+                                (false, _) => None,
+                            };
+                            if !*over && this.markdown.clicked == Some(id) {
+                                this.markdown.clicked = None;
+                            }
+                            if this.markdown.hovered != now {
+                                this.markdown.hovered = now;
+                                cx.notify();
+                            }
+                        });
+                    })
                     .w(px(width))
                     .h_full()
                     // A click on the buttons stays theirs: the text under
@@ -677,12 +750,18 @@ impl Workspace {
                     .occlude()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .px(px(m.md_layout_pad))
+                    // The current layout's button at the right end, the
+                    // others cut off at the left while the box is narrower.
                     .flex()
+                    .justify_end()
+                    .overflow_hidden()
                     .rounded(px(m.md_layout_radius))
                     // The island's colour cuts the current line's wash, as
                     // the badge's margin does.
                     .bg(theme.island_background)
-                    .when(hovered, |d| d.border(px(hairline)).border_color(border))
+                    .when(hovered || open > 0., |d| {
+                        d.border(px(hairline)).border_color(border)
+                    })
                     .children(cells.into_iter().map(cell)),
             )
             .into_any_element()
@@ -738,7 +817,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::PreviewLayout::{Below, Only, Right};
     use super::{split_handle, split_ratio};
+
+    /// The layout's own button swapped to the right end.
+    #[test]
+    fn the_group_ends_with_the_layout_itself() {
+        assert_eq!(Right.group(), [Below, Only, Right]);
+        assert_eq!(Only.group(), [Below, Right, Only]);
+        assert_eq!(Below.group(), [Right, Only, Below]);
+    }
+
     use gpui::{point, px, size, Bounds};
     use weep_keymap::{Keymap, Platform};
 

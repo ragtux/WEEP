@@ -85,6 +85,10 @@ pub mod metrics {
     /// 24 px cells padded 3.5 each side; the right edge 15.5 in from the
     /// tab body's, the top 40.5 under it (14.5 under the badge's box);
     /// a 1 device px border, radius 4.
+    /// The group slides open and shut in about 100 ms, its other two
+    /// buttons fading with it (the user's screencast of Fleet 1.48,
+    /// 2026-12-08: three of its frames at 30 a second; an estimate).
+    pub const MD_LAYOUT_SLIDE_MS: f32 = 100.;
     pub const MD_LAYOUT_BUTTON: f32 = 31.;
     pub const MD_LAYOUT_CELL: f32 = 24.;
     pub const MD_LAYOUT_PAD: f32 = 3.5;
