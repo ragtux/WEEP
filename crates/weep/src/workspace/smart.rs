@@ -911,6 +911,12 @@ impl Workspace {
             if !row.wanted_on_disk(&self.root, path) {
                 continue;
             }
+            // A server the language does without (a JSON file's) only for
+            // the workspace's own files: WEEP's settings.json opened from
+            // Settings starts nothing and asks for no install (quiet).
+            if row.optional && !path.starts_with(&self.root) {
+                continue;
+            }
             let root = row.root_on_disk(&self.root, path);
             if let Some(ix) = self.server_at(row, &root) {
                 servers.push(ix);
@@ -943,10 +949,11 @@ impl Workspace {
             }
         };
         // The workspace's own `.fleet/settings.json` over the user's (M10:
-        // the Cargo tool's feature keys are the workspace's).
+        // the Cargo tool's feature keys are the workspace's), but what
+        // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
-        let config = weep_lsp::servers::config(row, settings.values());
-        let sections = weep_lsp::servers::sections(row, settings.values());
+        let (config, sections) =
+            weep_lsp::servers::trusted(row, settings.values(), Self::settings(cx).values());
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -2243,6 +2250,12 @@ impl Workspace {
                 context,
             },
             move |this, result, cx| {
+                // A manifest's view whose newest completion went to its help
+                // since: this late answer would be shown in the help's lane
+                // and its items accepted by the help.
+                if this.manifest_owns(&editor) && !this.manifest_served(&editor) {
+                    return;
+                }
                 let Ok(value) = result else { return };
                 let Ok(answer) = serde_json::from_value::<Option<lsp::CompletionResponse>>(value)
                 else {

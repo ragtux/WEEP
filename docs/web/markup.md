@@ -182,7 +182,7 @@ server reads `file:` schemas itself and has the JSON Schema drafts built in. Eve
 address reaches WEEP as a `vscode/content` request, and `weep_lsp::schemas::decide` answers:
 
 1. With **`weep.json.schemaDownload.enable`** on (default off; VS Code's key name under WEEP's
-   prefix): fetched, one GET of the address with nothing of the file or the project in it,
+   prefix; read from the **user's own settings only**, review A10): fetched, one GET of the address with nothing of the file or the project in it,
    at most 8 MB in 10 s, off the main thread, and kept in `schemas/` in WEEP's config folder.
    A fetch that fails is answered from the kept copy when there is one.
 2. With the key off: a copy kept from an earlier fetch answers.
@@ -201,14 +201,24 @@ Having it with no network at all would take shipping the two schema files in the
 the kind yet and the files age. A schema beside the file (`"$schema": "./x.schema.json"`) and
 `weep.json.schemas` entries with a `file:` or relative `url` work with no key.
 
+**What a workspace may not turn on** (review A10). A cloned repository's `.fleet/settings.json`
+lays its keys over the user's for every server, so it could turn schema downloads on, or point
+`weep.json.schemas` at any address. `weep_lsp::servers::USER_ONLY` names the values taken from
+the user's settings alone: `weep.json.schemaDownload.enable`, `weep.json.schemas` (the
+workspace's entries that name no `http:` or `https:` address are kept beside the user's) and
+`weep.typescript.disableAutomaticTypeAcquisition` (type acquisition runs npm).
+`servers::trusted` builds a server's settings with them, at its start and at every change.
+
 A change of the key reaches the running server with its other settings (they are pushed
 again). Whether it then asks again for a schema it was refused was not checked; turning Smart
 Mode off and on starts it anew.
 
 ### What starts a server, and a missing one
 
-- **Quiet.** A server starts when a file of its language is opened in an editor with Smart
-  Mode on, as every server does since M11 (`Workspace::ensure_servers` is called for an opened
+- **Quiet.** A server the language does without (`Server::optional`, these three) starts
+  only for a file inside the workspace (review A15): WEEP's own `settings.json`, opened by "Edit
+  in settings.json", starts no JSON server and asks for no install. A server starts when a file
+  of its language is opened in an editor with Smart Mode on, as every server does since M11 (`Workspace::ensure_servers` is called for an opened
   document), never because a file is present. A workspace with no HTML, CSS or JSON file open
   starts none of the three. The lane adds no tool, action, status item or Settings row.
 - **A missing server is not an error for these three** (`Server::optional`). JSON files sit in

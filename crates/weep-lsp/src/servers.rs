@@ -227,6 +227,100 @@ pub fn config(
     config
 }
 
+/// Settings that make a server download something, which a workspace's
+/// own `.fleet/settings.json` (a cloned repository's) may not turn on:
+/// each a settings prefix (a server's or a section's) and the pointer in
+/// the tree it makes. Their values are the user's own settings' (rule 4 of
+/// admission), as `weep.npm.registryLookups` and
+/// `weep.cargo.registryLookups` are read; in a list, the workspace's
+/// entries that name no `http:` or `https:` address are kept beside the
+/// user's (a local schema).
+pub const USER_ONLY: &[(&str, &str)] = &[
+    ("weep.json", "/schemaDownload/enable"),
+    ("weep.json", "/schemas"),
+    // Type acquisition runs npm.
+    ("weep.typescript", "/disableAutomaticTypeAcquisition"),
+];
+
+/// [`config`] and [`sections`] from `workspace` (its own file's keys over
+/// the user's), with the [`USER_ONLY`] values taken from `user`.
+pub fn trusted(
+    server: &weep_lang::Server,
+    workspace: &serde_json::Map<String, serde_json::Value>,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> (serde_json::Value, Vec<(String, serde_json::Value)>) {
+    let mut own = config(server, workspace);
+    keep_users(&mut own, &config(server, user), server.settings);
+    let mut more = sections(server, workspace);
+    let users = sections(server, user);
+    for ((tree, users), s) in more.iter_mut().zip(&users).zip(server.more_sections) {
+        keep_users(&mut tree.1, &users.1, s.settings);
+    }
+    (own, more)
+}
+
+/// `tree`'s [`USER_ONLY`] values for `prefix` replaced by `users`'.
+fn keep_users(tree: &mut serde_json::Value, users: &serde_json::Value, prefix: &str) {
+    use serde_json::Value;
+    let remote = |v: &Value| {
+        v.get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+    };
+    for (_, pointer) in USER_ONLY.iter().filter(|(p, _)| *p == prefix) {
+        let theirs = tree.pointer(pointer).cloned();
+        let value = match (users.pointer(pointer), theirs) {
+            (Some(Value::Array(mine)), Some(Value::Array(theirs))) => {
+                let mut list = mine.clone();
+                for entry in theirs {
+                    if !remote(&entry) && !list.contains(&entry) {
+                        list.push(entry);
+                    }
+                }
+                Some(Value::Array(list))
+            }
+            (Some(mine), _) => Some(mine.clone()),
+            (None, Some(Value::Array(theirs))) => Some(Value::Array(
+                theirs.into_iter().filter(|e| !remote(e)).collect(),
+            )),
+            (None, _) => None,
+        };
+        set_pointer(tree, pointer, value);
+    }
+}
+
+/// Sets (or, with `None`, removes) the value at `pointer`, making the
+/// objects on the way.
+fn set_pointer(tree: &mut serde_json::Value, pointer: &str, value: Option<serde_json::Value>) {
+    let parts: Vec<&str> = pointer.trim_start_matches('/').split('/').collect();
+    let (last, path) = parts.split_last().expect("a pointer has a part");
+    let mut node = tree;
+    for part in path {
+        if !node.get(*part).is_some_and(|n| n.is_object()) {
+            if value.is_none() {
+                return;
+            }
+            if let Some(object) = node.as_object_mut() {
+                object.insert(part.to_string(), serde_json::json!({}));
+            } else {
+                return;
+            }
+        }
+        node = node.get_mut(*part).expect("made above");
+    }
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
+    match value {
+        Some(value) => {
+            object.insert(last.to_string(), value);
+        }
+        None => {
+            object.remove(*last);
+        }
+    }
+}
+
 /// The further sections the server asks for, each from its own keys.
 pub fn sections(
     server: &weep_lang::Server,
@@ -451,6 +545,69 @@ mod tests {
     fn settings(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
         let pairs = pairs.iter().cloned();
         pairs.map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    /// A cloned repository's `.fleet/settings.json` cannot turn on what
+    /// downloads: schema downloads, a remote schema, type acquisition (npm
+    /// runs). Those come from the user's own settings alone.
+    #[test]
+    fn a_workspace_cannot_turn_downloads_on() {
+        use serde_json::json;
+        let json_server = weep_lang::server("json").unwrap();
+        let workspace = settings(&[
+            ("weep.json.schemaDownload.enable", json!(true)),
+            (
+                "weep.json.schemas",
+                json!([
+                    {"fileMatch": ["a.json"], "url": "https://example.invalid/a.json"},
+                    {"fileMatch": ["b.json"], "url": "./schemas/b.json"}
+                ]),
+            ),
+            ("weep.json.validate.enable", json!(false)),
+        ]);
+        let user = settings(&[]);
+        let (config, _) = trusted(json_server, &workspace, &user);
+        assert_eq!(
+            config.pointer("/schemaDownload/enable"),
+            Some(&json!(false))
+        );
+        // The workspace's own keys stay; its local schema stays beside the
+        // user's (here the row's) list; its remote one goes.
+        assert_eq!(config.pointer("/validate/enable"), Some(&json!(false)));
+        let urls: Vec<&str> = config["schemas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["url"].as_str())
+            .collect();
+        assert!(urls.contains(&"./schemas/b.json"), "{urls:?}");
+        assert!(
+            !urls.contains(&"https://example.invalid/a.json"),
+            "{urls:?}"
+        );
+        assert!(urls.contains(&"https://json.schemastore.org/package.json"));
+        // The same keys set by the user hold.
+        let mine = settings(&[("weep.json.schemaDownload.enable", json!(true))]);
+        let (config, _) = trusted(json_server, &workspace, &mine);
+        assert_eq!(config.pointer("/schemaDownload/enable"), Some(&json!(true)));
+        // A key's object form is caught as its dotted one is.
+        let workspace = settings(&[("weep.json.schemaDownload", json!({"enable": true}))]);
+        let (config, _) = trusted(json_server, &workspace, &user);
+        assert_eq!(
+            config.pointer("/schemaDownload/enable"),
+            Some(&json!(false))
+        );
+        // Type acquisition, in a further section.
+        let typescript = weep_lang::server("typescript").unwrap();
+        let workspace = settings(&[(
+            "weep.typescript.disableAutomaticTypeAcquisition",
+            json!(false),
+        )]);
+        let (_, sections) = trusted(typescript, &workspace, &user);
+        assert_eq!(
+            sections[0].1.pointer("/disableAutomaticTypeAcquisition"),
+            Some(&json!(true))
+        );
     }
 
     #[test]
