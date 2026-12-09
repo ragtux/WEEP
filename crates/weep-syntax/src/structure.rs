@@ -507,11 +507,11 @@ impl SyntaxTree {
     }
 
     /// See `errors_in`. An embedded range's errors are its own grammar's,
-    /// unless its injection says they are no problems (`weep.no-errors`).
+    /// unless its injection says they are no problems (`weep.fragment`).
     pub fn errors(&self) -> Vec<Range<usize>> {
         let mut errors = Self::errors_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in self.layers.iter().filter(|l| !l.quiet) {
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
                 errors.extend(Self::errors_in(layer.language, &layer.tree));
             }
             errors.sort_by_key(|r| (r.start, r.end));
@@ -535,7 +535,7 @@ impl SyntaxTree {
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let mut problems = Self::problems_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in self.layers.iter().filter(|l| !l.quiet) {
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
                 problems.extend(Self::problems_in(layer.language, &layer.tree));
             }
             problems.sort_by_key(|p| (p.range.start, p.range.end));

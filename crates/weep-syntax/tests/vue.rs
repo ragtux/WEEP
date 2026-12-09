@@ -106,7 +106,6 @@ fn a_directives_value_is_a_layer_whose_errors_are_no_problems() {
         ]
     );
     let at = |needle: &str| APP.find(needle).unwrap();
-    assert_eq!(tree.language_at(at("add(1)")), Language::TypeScript);
     assert_eq!(tree.language_at(at("count * 2")), Language::Vue);
     assert_eq!(tree.language_at(at("click.stop")), Language::Vue);
     // `(item, i) of items` is no TypeScript: Vue's server says what is

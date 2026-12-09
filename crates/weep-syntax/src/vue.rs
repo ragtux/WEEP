@@ -12,7 +12,7 @@
 //! Decision 9: the directive values are many small layers (one each),
 //! measured against none and one combined (`tests/vue.rs`,
 //! `template_expressions_cost`; the numbers in `docs/web/vue.md`). Their
-//! syntax errors are no problems (`weep.no-errors`): `item of items`,
+//! syntax errors are no problems (`weep.fragment`): `item of items`,
 //! `{ 'a-b': c }` are no TypeScript program, and Vue's server says what is
 //! wrong in a template. A server's semantic tokens lie over all of it in
 //! Smart Mode.
@@ -68,5 +68,5 @@ pub(crate) const INJECTIONS: &str = r#"
   (quoted_attribute_value
     (attribute_value) @injection.content))
  (#set! injection.language "typescript")
- (#set! weep.no-errors))
+ (#set! weep.fragment))
 "#;
