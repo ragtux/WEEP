@@ -384,15 +384,20 @@ fn session_icon(session: &DebugSession) -> &'static str {
 /// A thread node's label as Fleet prints it: `1: tid=3212558 "main"`, the
 /// 1-based position, the adapter's id (lldb-dap's is the system tid) and
 /// the name in quotes; lldb-dap's name for an unnamed thread (`Thread 2`)
-/// is left out.
-pub fn thread_label(index: usize, thread: &Thread) -> String {
+/// is left out. `ids`: the adapter's ids are worth showing (lldb-dap's);
+/// js-debug's are 0 or 1 in every process, its names `main.js [4242]`
+/// carry the process id, so its rows are `1: "main.js [4242]"` (WEEP's
+/// form; Fleet's JavaScript debugging was not probed).
+pub fn thread_label(index: usize, thread: &Thread, ids: bool) -> String {
     let name = thread.name.trim();
     let unnamed = name.is_empty()
         || name.strip_prefix("Thread ").is_some_and(|n| {
             let n = n.trim_start_matches('#');
             !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
         });
-    if unnamed {
+    if !ids && !name.is_empty() {
+        format!("{}: \"{name}\"", index + 1)
+    } else if unnamed {
         format!("{}: tid={}", index + 1, weep_dap::own_id(thread.id))
     } else {
         format!(
@@ -424,6 +429,7 @@ pub enum FrameRow {
 /// whose frames the session holds) expanded unless collapsed by hand.
 pub fn frame_rows(
     threads: &[Thread],
+    ids: bool,
     current: Option<i64>,
     frames: &[StackFrame],
     collapsed: &HashSet<i64>,
@@ -440,7 +446,7 @@ pub fn frame_rows(
         let expanded = is_current && !collapsed.contains(&t.id);
         rows.push(FrameRow::Thread {
             id: t.id,
-            label: thread_label(ix, t),
+            label: thread_label(ix, t, ids),
             expanded,
         });
         if is_current {
@@ -966,7 +972,13 @@ impl DebugTool {
             return (Vec::new(), None);
         };
         let s = session.read(cx);
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &self.collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &self.collapsed,
+        );
         let selected =
             frames_selected(&rows, self.thread_cursor, s.current_thread, s.current_frame);
         (rows, selected)
@@ -2707,31 +2719,44 @@ mod tests {
     #[test]
     fn threads_print_as_fleet() {
         let s = fake_session();
-        assert_eq!(thread_label(0, &s.threads[0]), "1: tid=3212558 \"main\"");
-        assert_eq!(thread_label(1, &s.threads[1]), "2: tid=3212600");
+        assert_eq!(
+            thread_label(0, &s.threads[0], true),
+            "1: tid=3212558 \"main\""
+        );
+        assert_eq!(thread_label(1, &s.threads[1], true), "2: tid=3212600");
         let unnamed = Thread {
             id: 7,
             name: String::new(),
         };
-        assert_eq!(thread_label(2, &unnamed), "3: tid=7");
+        assert_eq!(thread_label(2, &unnamed, true), "3: tid=7");
         // Web pack: a child session's thread by the adapter's own number.
         let child = Thread {
             id: (2 << 40) | 1,
             name: "main.js [4242]".into(),
         };
-        assert_eq!(thread_label(0, &child), "1: tid=1 \"main.js [4242]\"");
+        assert_eq!(thread_label(0, &child, true), "1: tid=1 \"main.js [4242]\"");
+        // js-debug's: the name alone, its process id in it (`tid=0` said
+        // nothing); a thread without a name still shows its number.
+        assert_eq!(thread_label(0, &child, false), "1: \"main.js [4242]\"");
+        assert_eq!(thread_label(2, &unnamed, false), "3: tid=7");
         let odd = Thread {
             id: 8,
             name: "Thread pool".into(),
         };
-        assert_eq!(thread_label(3, &odd), "4: tid=8 \"Thread pool\"");
+        assert_eq!(thread_label(3, &odd, true), "4: tid=8 \"Thread pool\"");
     }
 
     #[test]
     fn the_current_thread_holds_its_frames() {
         let s = fake_session();
         let mut collapsed = HashSet::new();
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &collapsed,
+        );
         assert_eq!(
             rows,
             vec![
@@ -2766,11 +2791,17 @@ mod tests {
         );
         // Folded by hand: the node alone, and it takes the highlight.
         collapsed.insert(3212558);
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &collapsed,
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(frames_selected(&rows, None, s.current_thread, 0), Some(0));
         // No threads listed: the frames alone, at the left.
-        let rows = frame_rows(&[], None, &s.frames, &HashSet::new());
+        let rows = frame_rows(&[], true, None, &s.frames, &HashSet::new());
         assert!(matches!(rows[0], FrameRow::Frame { depth: 0, .. }));
         assert_eq!(rows.len(), 2);
     }
