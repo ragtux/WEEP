@@ -2067,6 +2067,8 @@ impl SettingsView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .size_full()
             .relative()
             .font_family(theme.mono_font.clone())

@@ -1220,10 +1220,25 @@ impl SearchTool {
                         .child(input),
                 )
         };
+        // Tab's stops (`focus_stops`) are tracked here as in the Fleet
+        // branch, the focused one filled; untracked, Tab from the field put
+        // the focus on a handle no element held and the keys went nowhere.
+        let toggle_focus = self.toggle_focus.clone();
         let toggle = |id: &'static str, label: &'static str, on: bool, which: Toggle| {
             let entity = entity.clone();
-            skin::toggle(id, label, on, &theme, cell)
-                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
+            let press = entity.clone();
+            let handle = &toggle_focus[which as usize];
+            crate::focus_cycle::tui_fill(
+                crate::focus_cycle::stop(
+                    skin::toggle(id, label, on, &theme, cell).on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.toggle(which, cx))
+                    }),
+                    handle,
+                    move |_, cx| press.update(cx, |this, cx| this.toggle(which, cx)),
+                ),
+                handle.is_focused(window),
+                &theme,
+            )
         };
         let check = |id: &'static str, label: &'static str, on: bool, which: Filter| {
             let entity = entity.clone();
@@ -1285,10 +1300,21 @@ impl SearchTool {
                 self.replace.read(cx).is_focused(window),
             )
             .child(gap())
-            .child(
-                skin::button("search-replace-all", "Replace All", false, &theme, cell)
-                    .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx))),
-            )
+            .child({
+                let press = all.clone();
+                crate::focus_cycle::tui_fill(
+                    crate::focus_cycle::stop(
+                        skin::button("search-replace-all", "Replace All", false, &theme, cell)
+                            .on_click(move |_, _, cx| {
+                                all.update(cx, |this, cx| this.replace_all(cx))
+                            }),
+                        &self.replace_all_focus,
+                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
+                    ),
+                    self.replace_all_focus.is_focused(window),
+                    &theme,
+                )
+            })
         });
         let scope_row = self.scope_on.then(|| {
             field(
@@ -1309,7 +1335,8 @@ impl SearchTool {
         let (counter, counter_color) = self.counter(&theme, cx);
         let menu_mark = {
             let entity = entity.clone();
-            div()
+            let press = entity.clone();
+            let mark = div()
                 .id("search-sliders")
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()
@@ -1330,7 +1357,17 @@ impl SearchTool {
                         cx.notify();
                     })
                 })
-                .child("[≡]")
+                .child("[≡]");
+            crate::focus_cycle::tui_fill(
+                crate::focus_cycle::stop(mark, &self.sliders_focus, move |_, cx| {
+                    press.update(cx, |this, cx| {
+                        this.menu_open = !this.menu_open;
+                        cx.notify();
+                    })
+                }),
+                self.sliders_focus.is_focused(window),
+                &theme,
+            )
         };
         let heading = skin::section(
             cell,
@@ -1432,6 +1469,8 @@ impl SearchTool {
         crate::list::keys(div(), cx)
             .key_context(crate::list::context("SearchTool"))
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::history_prev))
@@ -1760,7 +1799,13 @@ impl ResultList<'_> {
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme.list_bg_selected))
+            .when(selected, |d| {
+                d.bg(if self.focused {
+                    theme.list_bg_focused
+                } else {
+                    theme.list_bg_selected
+                })
+            })
             .when(!selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
             .on_click(move |event, _, cx| on_click(clicked.clone(), event.modifiers().shift, cx))
             .child(div().w(cell.cols(2 * row.depth())).flex_shrink_0());
