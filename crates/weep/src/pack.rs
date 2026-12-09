@@ -697,11 +697,12 @@ mod tests {
             let runner = test_runner_of_run_type(kind).map(|r| r.id);
             assert_eq!(runner, (kind == "node").then_some("node-test"), "{kind}");
         }
-        // No coverage and no checker of its own: those tools stay away.
+        // Coverage through the project's test runner (the web pack's
+        // merge); no checker of its own, so that tool stays away.
         let here = present(&["package.json", "src/app.ts"]);
-        assert!(here.has(Rung::BuildTool));
-        assert!(!here.has(Rung::Coverage) && !here.has(Rung::Checker));
-        assert!(here.offers(Tool::Cargo) && !here.offers(Tool::Coverage));
+        assert!(here.has(Rung::BuildTool) && here.has(Rung::Coverage));
+        assert!(!here.has(Rung::Checker));
+        assert!(here.offers(Tool::Cargo) && here.offers(Tool::Coverage));
         let node = weep_toolchain::kind("node").unwrap();
         for path in ["a.js", "src/b.tsx", "c.mts", "d.cjs", "e.jsx"] {
             assert!(kind_owns(node, path) && node.owns(path), "{path}");
@@ -955,9 +956,9 @@ mod tests {
                 .count()
         };
         assert_eq!(listed(&present(&["web/app.ts", "tsconfig.json"])), 0);
-        // A `package.json`: the build tool's tool's two, nothing of
-        // coverage or the linter.
-        assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 2);
+        // A `package.json`: the build tool's tool's two and coverage's
+        // three (its test runner's coverage), nothing of the linter.
+        assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 5);
         assert_eq!(listed(&present(&["src/lib.rs"])), 13);
         // A folder of no language: the native debugger's four alone.
         assert_eq!(listed(&present(&["README.md"])), 4);

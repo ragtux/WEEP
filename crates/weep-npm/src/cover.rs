@@ -1,7 +1,8 @@
 //! Coverage measured by a test runner itself, not by a build tool's own
 //! command (the web pack: Vitest, Jest, Mocha under c8 or nyc, Node's
-//! own runner): a [`Coverer`] for the build tool of a language whose
-//! tests such runners run. The run is the project's own runner with its
+//! own runner): the [`Coverer`] of `package.json`'s build tool
+//! ([`crate::NPM`]), so the common Coverage tool reaches a web project as
+//! it reaches cargo's. The run is the project's own runner with its
 //! coverage flags and lcov asked for (`weep_run::testing::web::covered`),
 //! and the report goes through the reader WEEP has
 //! ([`coverage::parse_lcov`]) into the common shape ([`Coverage`]).
@@ -10,17 +11,14 @@
 //! is an error with the runner's own words. Nothing is installed and
 //! nothing offered, as the IDEs do.
 
-use crate::build::{Coverage, Coverer};
-use crate::{coverage, project};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use weep_cargo::build::{Coverage, Coverer};
+use weep_cargo::{coverage, project};
 use weep_run::testing::web;
 use weep_run::RunConfig;
 
 /// The coverer of the runners in `weep_run::testing::web`.
-// web pack merge: lane `package`'s build tool for `package.json` takes
-// this as its `coverage`, so that `weep/coverage/run` covers a web
-// project's tests in the common Coverage tool.
 pub const COVERER: Coverer = Coverer {
     args: row_args,
     all: ("the project's tests", &[]),
@@ -32,13 +30,9 @@ pub const COVERER: Coverer = Coverer {
 /// options, not a list of flags.
 fn row_args(row: &Value) -> Option<Vec<String>> {
     let config: RunConfig = serde_json::from_value(row.clone()).ok()?;
-    if !web::is_row(&config.kind) {
-        return None;
-    }
-    let node_tests = web::words(&config, "nodeOptions")
-        .iter()
-        .any(|a| a == "--test");
-    if config.kind == "node" && !node_tests {
+    if !web::is_row(&config.kind)
+        || (config.kind == "node" && !weep_run::node::passes_test(&config))
+    {
         return None;
     }
     Some(vec![row.to_string()])

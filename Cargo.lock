@@ -7174,7 +7174,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "weep-run",
  "weep-toolchain",
 ]
 

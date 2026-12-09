@@ -32,7 +32,6 @@ pub mod job;
 pub mod messages;
 pub mod metadata;
 pub mod project;
-pub mod runner_cover;
 
 pub use command::CargoCommand;
 pub use job::Job;

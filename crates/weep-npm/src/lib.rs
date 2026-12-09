@@ -27,6 +27,7 @@
 //! the name the language table gives (`npm`), beside
 //! `weep_cargo::build_tool` and `weep_crates::help`.
 
+pub mod cover;
 pub mod help;
 pub mod installed;
 pub mod manifest;
@@ -43,15 +44,14 @@ use weep_cargo::BuildTool;
 use weep_crates::Help;
 
 /// npm's kind of project as a build tool of the common tool: a
-/// `package.json`'s scripts, with no compiler messages to read and no
-/// coverage run of its own (a test runner's coverage is the test
-/// lane's).
+/// `package.json`'s scripts, with no compiler messages to read; its
+/// coverage is the project's test runner's own ([`cover`]).
 pub const NPM: BuildTool = BuildTool {
     id: "npm",
     words: project::WORDS,
     load: project::load,
     with_messages: |_| None,
-    coverage: None,
+    coverage: Some(cover::COVERER),
     places: Some(project::places),
 };
 
@@ -80,7 +80,7 @@ mod tests {
     fn the_tables_name_finds_both() {
         let npm = build_tool("npm").unwrap();
         assert_eq!(npm.words.name, "npm");
-        assert!(npm.coverage.is_none() && npm.places.is_some());
+        assert!(npm.coverage.is_some() && npm.places.is_some());
         assert!((npm.with_messages)(&["run".to_string(), "build".to_string()]).is_none());
         assert!(build_tool("cargo").is_none());
         let help = manifest_help("npm").unwrap();
