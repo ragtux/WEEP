@@ -254,11 +254,7 @@ fn quoted(word: &str) -> String {
 fn words(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Vec<String> {
     match config.rest.get(key) {
         Some(Value::String(s)) => split_words(&x(s)),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|s| x(s))
-            .collect(),
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(x).collect(),
         _ => Vec::new(),
     }
 }
@@ -793,7 +789,7 @@ mod tests {
         let (lines, code) = run_row(&member.to_string(), &root, scratch.path());
         assert_eq!(code, Some(0), "{lines:?}");
         let app = root.join("packages/app").display().to_string();
-        assert!(lines.iter().any(|l| *l == app), "{lines:?}");
+        assert!(lines.contains(&app), "{lines:?}");
 
         let (lines, code) = run_row(
             r#"{"type": "npm", "name": "chain", "scripts": "hello fail after"}"#,

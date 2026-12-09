@@ -21,19 +21,12 @@ the package manager (`weep-run`), `weep-npm` (project, registry, help), the two 
 the table's rows, the app side (titles, run icons, `survey_at`/`complete_at`, the toolchain
 selector's three kind fields, the Settings row, the icon).
 
-**Half done: the look at a screen** (see "What was seen"). Seen so far in the fleet skin on
-the web fixture: the run icons, the hints and findings, the Node.js status item, a script run
-through the gutter's menu into a run tab, "npm" in the `+` chooser. **Next, in order:**
-
-1. the npm tool itself (tree, a script run from it), Goto's Tools and Actions titles;
-2. the "Toolchains" selector for Node.js, its add row and "Edit in settings.json";
-3. completion of a name and a version in `package.json`, and the "Update version" fix;
-4. the fixture with both a `Cargo.toml` and a `web/package.json` ("Cargo and npm");
-5. all of it in the tui skin (`"weep.skin": "tui"` in the scratch settings; check the key in
-   `crates/weep/src/skin.rs`);
-6. the quiet check on a Rust-only fixture: no Node.js item, no npm rows, and under
-   `strace -f -e trace=execve` no `node` or `npm` started;
-7. `cargo clippy` on what was touched, then the full test runs, then the final report.
+**The look at a screen is done as far as "What was seen" says**, in both skins, with the
+Rust-only trace. What a next hand would take up, in order: the items under "Not seen" there
+(first the add row, "Edit in settings.json" and the "Update version" fix, which are clicks on
+what already shows), then `tools/fleet-probe/quiet.py`, then "Left". The tui skin is
+`"weep.skin": "tui"` in the scratch `settings.json`, with `XPROBE_KEEP_CONFIG=1` so `xprobe.py`
+keeps the file.
 
 **Commands.** Library tests (no network; real `node` and `npm` from `PATH`; each test sets its
 own scratch `HOME`, `npm_config_cache` and XDG folders):
@@ -354,6 +347,44 @@ with a scratch `HOME`, npm cache and XDG folders set in the tests themselves:
 
 The exact commands and results are in the lane's report.
 
+## What was seen
+
+On a screen, 2026-12-08, the release build through `xprobe.py` (Xvfb, scale 2, scratch config,
+scratch `HOME` and npm cache), Linux only. The fixtures: a web workspace (a `package.json`
+with three scripts, a workspace member, two dependencies installed of which one is outside its
+range, a lock file, a `.js` and a `.ts` file), the same below a Cargo package, and a Cargo
+package alone. The scratch npm cache held three packages' documents in npm's own layout, so
+the registry's side showed with the network off.
+
+| Seen | Fleet skin | Tui skin |
+| --- | --- | --- |
+| Run icons on the three scripts' rows; a line put above moves them with their rows | yes | yes (icons; the edit not tried) |
+| The icon's menu ("Run 'dev'", no Debug row) and the script run from it: a run tab "dev" with JavaScript's icon, `npm run dev`, npm's banner, the script's output with the node's version | yes | no |
+| The hints (`1.1.3`, `0.9.0`, `latest: 3.0.1`) and the two findings (installed version outside the range; no version matches), from `node_modules` and npm's cache alone | yes | yes |
+| The status item "Node.js 24.22.3", its tooltip "Select Node.js Interpreter..." | yes | yes (item) |
+| The "Toolchains" selector: "Add Node.js Interpreter...", "Edit in settings.json", the row with the check and the program's path | yes | yes |
+| "npm" in the `+` chooser with its icon; the tool's tab "npm"; the tree (package, scripts with their command lines, the member folded); the note "Scripts run through npm (package-lock.json)" | yes | yes |
+| A script run from the tool by a double click: the tab "fail" with the failure mark | yes | no |
+| Goto's Actions: "Jump to npm Tool", "Refresh npm Projects" | yes | no |
+| Completion: a name being typed offers the installed package not yet listed, with its version; accepted, the value's quotes are written and the versions follow (`^2.0.0 installed`, `~2.0.0`, `2.0.0`) | yes | no |
+| A workspace with both manifests: the tab "Cargo and npm", a header row a project with its folder and build tool, Cargo's package and target above the web folder's package | yes | no |
+| A Rust-only workspace: "Rust 1.95.0" and no Node.js item, "Cargo" in the chooser, nothing of npm in Goto's Actions; under `strace -f -e trace=execve` the programs started were `cargo`, `rustc`, `rust-analyzer` (and its proc-macro server) and `git`: no `node`, no `npm`, no package manager | yes | no |
+
+Found there and fixed: the packages in `node_modules` showed as projects of their own where
+git does not ignore the folder (the fixture was no git repository); a project now covers
+whatever is installed below it.
+
+**Not seen:** the selector's add row and its "Edit in settings.json" clicked; a toolchain
+other than `PATH`'s chosen or pinned (the machine has no version manager; that side rests on
+the library's tests with scratch manager folders); `nodejs.interpreters` with an entry; the
+"Update version" fix applied; the registry's search and lookups with the network on in the
+app (the library's online test ran once, by hand); the Settings page's two rows; a `node` or
+`npm` row written in `.fleet/run.json` run from the popup (the library's tests run them);
+pnpm, yarn and bun in the app (their scripts ran in `weep-run`'s test, their lock files were
+read in `weep-npm`'s online test); the light theme; macOS and Windows. Fleet was not started:
+its forms are M10's and M12's measurements. The quiet test's scenes (`quiet.py`, 45 scenes
+against `compare.py`) were **not run**; only the Rust-only look and trace above.
+
 ## Left
 
 - **Debugging** a script or a `node` row: lane `debug`. No row here has a Debug action, and
@@ -367,6 +398,10 @@ The exact commands and results are in the lane's report.
   not.
 - **A `package.json`-only workspace** (no web source file) shows no Node.js item and applies
   no pin; its scripts run with the `node` on `PATH`.
+- **A `node_modules` with no `package.json` above it** in the workspace, where git does not
+  ignore it: its packages still show as projects (eight at most).
+- **`nodejs.interpreters` edited while a window is open** is read at the next discovery (a
+  restart), not at once.
 - **The pin applied before the index is built**: a file opened in the first moments of a
   window starts its server before the detected toolchain is applied. A probe that changes
   which toolchain is detected restarts the servers.
