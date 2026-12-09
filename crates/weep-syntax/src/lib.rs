@@ -20,6 +20,7 @@ pub mod source;
 mod sql;
 pub mod structure;
 pub mod symbols;
+pub mod testcalls;
 pub use complete::{complete_statement, StatementEdit};
 pub use source::Source;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
