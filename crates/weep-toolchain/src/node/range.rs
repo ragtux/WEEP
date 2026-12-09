@@ -435,8 +435,12 @@ fn parse_simple(word: &str) -> Option<Vec<Comparator>> {
         }
         ">" => match p.ceiling() {
             _ if p.is_full() => vec![cmp(Op::Greater, p.floor())],
-            // Above everything the partial names.
-            Some(ceiling) => vec![cmp(Op::GreaterEq, ceiling)],
+            // Above everything the partial names, the next version's
+            // pre-releases left out (npm's `>1.2` is `>=1.3.0`).
+            Some(mut ceiling) => {
+                ceiling.pre.clear();
+                vec![cmp(Op::GreaterEq, ceiling)]
+            }
             None => nothing(),
         },
         ">=" => {
@@ -597,6 +601,11 @@ mod tests {
         no(">1", "1.9.9");
         yes(">1.2", "1.3.0");
         no(">1.2", "1.2.9");
+        // A partial's `>` admits no pre-release of the next version, as
+        // npm's `>1.2` is `>=1.3.0`.
+        no(">1.2", "1.3.0-beta.1");
+        no(">1", "2.0.0-rc.1");
+        yes(">1", "2.0.0");
         yes(">=1.2", "1.2.0");
         yes("<=1.2", "1.2.9");
         no("<=1.2", "1.3.0");

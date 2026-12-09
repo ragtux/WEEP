@@ -569,20 +569,76 @@ fn detect(out: &mut Discovery, root: &Path, env: &Env, path_is: Option<&str>) {
     }
 }
 
-/// `node --version` of a program, as `24.1.0`.
+/// How long `node --version` may take (estimate): a node answers in tens
+/// of milliseconds; anything slower is not left to hold the probe.
+const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `node --version` of a program, as `24.1.0`; `None` past
+/// [`VERSION_TIMEOUT`], the process killed. mise's switches for installing
+/// a missing tool when its shim runs are set off (not checked against a
+/// real mise).
 pub fn version_of_program(node: &Path, dir: &Path) -> Option<String> {
-    let out = std::process::Command::new(node)
+    use std::io::Read;
+    let mut child = std::process::Command::new(node)
         .arg("--version")
         .current_dir(if dir.is_dir() { dir } else { Path::new(".") })
+        .env("MISE_AUTO_INSTALL", "false")
+        .env("MISE_EXEC_AUTO_INSTALL", "false")
+        .env("MISE_NOT_FOUND_AUTO_INSTALL", "false")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    let deadline = std::time::Instant::now() + VERSION_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().ok()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    if !status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    // A version line, read once node has ended.
+    let mut text = String::new();
+    child
+        .stdout
+        .take()?
+        .take(256)
+        .read_to_string(&mut text)
+        .ok()?;
     Version::parse(text.trim()).map(|v| v.to_string())
+}
+
+/// Whether `node` is a version manager's shim: Volta's (a link to its
+/// `volta-shim`, or in its `bin`), asdf's, mise's or nodenv's (a `shims`
+/// folder). A shim picks a Node.js by the folder it runs in and may
+/// download the one a pin names (Volta does), so the automatic probe does
+/// not run it (rule 4 of admission); the managers' own folders are read
+/// for their versions instead.
+pub fn is_manager_shim(node: &Path, env: &Env) -> bool {
+    let real = std::fs::canonicalize(node).unwrap_or_else(|_| node.to_path_buf());
+    let named = |p: &Path, name: &str| {
+        p.file_stem()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    if named(&real, "volta-shim") {
+        return true;
+    }
+    if let Some(volta) = &env.volta {
+        if node.starts_with(volta.join("bin")) || real.starts_with(volta.join("bin")) {
+            return true;
+        }
+    }
+    let in_shims = |p: &Path| p.parent().is_some_and(|d| named(d, "shims"));
+    in_shims(node) || in_shims(&real)
 }
 
 /// Asks each toolchain whose folder does not say its version (`node
@@ -601,6 +657,9 @@ pub fn probe_in(root: &Path, found: &mut Discovery, env: &Env) {
         let Some(node) = t.tool("node").map(Path::to_path_buf) else {
             continue;
         };
+        if is_manager_shim(&node, env) {
+            continue;
+        }
         t.version = version_of_program(&node, root);
     }
     // What PATH runs: its own toolchain, or the manager's whose `bin` is
@@ -993,6 +1052,60 @@ mod tests {
         // Every bare name the toolchain has goes to it, `npm` included.
         let npm = crate::resolve_with(Path::new("npm"), &["run", "x"], &[chosen], path);
         assert_eq!(npm.program, dir.join("bin").join(exe("npm")));
+    }
+
+    /// A version manager's shim is not run by the automatic probe: it may
+    /// install the Node.js a pin names, unasked.
+    #[test]
+    fn a_version_managers_shim_is_not_run_by_the_probe() {
+        let m = Machine::new();
+        let env = m.env(None);
+        let home = m.home();
+        let shims = [
+            home.join(".asdf/shims/node"),
+            home.join(".local/share/mise/shims/node"),
+            home.join(".nodenv/shims/node"),
+            env.volta.as_ref().unwrap().join("bin/node"),
+        ];
+        for shim in &shims {
+            fs::create_dir_all(shim.parent().unwrap()).unwrap();
+            fs::write(shim, "#!/bin/sh\ntouch \"$0.ran\"\necho v99.0.0\n").unwrap();
+            assert!(is_manager_shim(shim, &env), "{}", shim.display());
+        }
+        let plain = home.join("node-v24/bin/node");
+        assert!(!is_manager_shim(&plain, &env));
+        // Volta's shim is a link to `volta-shim`, wherever it is put.
+        #[cfg(unix)]
+        {
+            let real = home.join("tools/volta-shim");
+            fs::create_dir_all(real.parent().unwrap()).unwrap();
+            fs::write(&real, "").unwrap();
+            let link = home.join("elsewhere/node");
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(is_manager_shim(&link, &env));
+        }
+        // PATH's node a shim: the probe leaves its version unknown and
+        // does not run it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shim = &shims[0];
+            fs::set_permissions(shim, fs::Permissions::from_mode(0o755)).unwrap();
+            let env = Env {
+                path: Some(shim.parent().unwrap().as_os_str().to_owned()),
+                ..m.env(None)
+            };
+            let root = m.workspace();
+            let mut found = discover_in(&root, &env);
+            probe_in(&root, &mut found, &env);
+            assert!(!shim.with_extension("ran").exists());
+            assert!(!home.join(".asdf/shims/node.ran").exists());
+            assert!(found
+                .toolchains
+                .iter()
+                .all(|t| t.version.as_deref() != Some("99.0.0")));
+        }
     }
 
     /// The real `node` on this machine's PATH: its version asked, the
