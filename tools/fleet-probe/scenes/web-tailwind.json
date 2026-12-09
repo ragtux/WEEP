@@ -1,0 +1,34 @@
+{
+  "name": "web-tailwind",
+  "about": "The web pack's step 7, the Tailwind lane (docs/web/tailwind.md), WEEP only. The fixture is a version 4 project with nothing installed: src/app.css (@import \"tailwindcss\", an @theme colour --color-mint and an @apply), src/index.html (line 1: <div class=\"bg-red-500 text-sky-300 bg-mint bg-red-\"></div>) and src/App.vue (a template with class=\"bg-mint p-4\"). Tailwind's server is not on PATH: the scene names it through Fleet's key tailwindcss.languageServerPath in the user's settings, as ~/tw/tailwindcss-language-server (the run links it there in the scratch HOME). Shots: the page with its class colours underlined; Tailwind's completion of bg-red- with the colour swatches; the documentation of the class at the caret (its CSS); the Vue component's class colour; the style sheet's @apply; then the completion in the tui skin.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["wait", 2000],
+      ["weep-settings", {"tailwindcss.languageServerPath": "~/tw/tailwindcss-language-server"}],
+      ["wait", 1500],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "index.html"], ["wait", 1500],
+      ["key", "enter"], ["wait", 10000], ["key", "ctrl+home"], ["wait", 500], ["shot", "page-colours"],
+      ["key", "end"], ["key", "left"], ["key", "left"], ["key", "left"], ["key", "left"],
+      ["key", "left"], ["key", "left"], ["key", "left"], ["key", "left"],
+      ["wait", 300], ["key", "ctrl+space"], ["wait", 4000], ["shot", "completion"],
+      ["key", "escape"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "1:16"], ["wait", 500], ["key", "enter"],
+      ["wait", 300], ["key", "ctrl+shift+i"], ["wait", 3000], ["shot", "documentation"],
+      ["key", "escape"], ["wait", 300],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "App.vue"], ["wait", 1500],
+      ["key", "enter"], ["wait", 6000], ["key", "ctrl+home"], ["wait", 500], ["shot", "vue-colour"],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "app.css"], ["wait", 1500],
+      ["key", "enter"], ["wait", 6000], ["key", "ctrl+home"], ["wait", 500], ["shot", "css-apply"],
+      ["weep-settings", {"weep.skin": "tui"}], ["wait", 2500],
+      ["key", "ctrl+k"], ["wait", 1500], ["type", "index.html"], ["wait", 1500],
+      ["key", "enter"], ["wait", 3000], ["key", "ctrl+home"], ["key", "end"],
+      ["key", "left"], ["key", "left"], ["key", "left"], ["key", "left"],
+      ["key", "left"], ["key", "left"], ["key", "left"], ["key", "left"],
+      ["wait", 300], ["key", "ctrl+space"], ["wait", 4000], ["shot", "tui-completion"],
+      ["key", "escape"]
+    ]
+  }
+}
