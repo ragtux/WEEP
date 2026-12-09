@@ -208,6 +208,7 @@ pub fn browser_profile(config_dir: Option<&Path>, kind: &str) -> PathBuf {
 // web pack merge: the `npm` rows (lane `package`) and the `vitest`, `jest`
 // and `mocha` rows (lane `tests`) debug through this, with the command
 // their own code resolves; `pack::debug_start` is where they are wired.
+#[allow(dead_code)] // no caller until the merge
 pub fn debug_command(name: &str, command: &weep_run::Command, skip_dependencies: bool) -> Start {
     js::command_under_node(
         name,

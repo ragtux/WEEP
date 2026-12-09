@@ -736,7 +736,7 @@ mod tests {
             (present(&["README.md", "web/app.ts", "package.json"]), true),
         ] {
             for tool in Tool::ALL {
-                let offered = !gated.contains(&tool) && !(web && native.contains(&tool));
+                let offered = !(gated.contains(&tool) || web && native.contains(&tool));
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
             assert!(!here.has(Rung::TestRunner) && !here.has(Rung::BuildTool));

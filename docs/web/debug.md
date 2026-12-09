@@ -111,12 +111,12 @@ its JavaScript plugin (names only):
 | type | Fleet's fields | to js-debug |
 |---|---|---|
 | `node` | `file`, `nodeOptions`, `appOptions`, `nodeExecutablePath` | `pwa-node` launch: `program`, `runtimeArgs`, `args`, `runtimeExecutable` |
-| `nodeAttach` | `pid`, `kind` (`node`) | `pwa-node` attach: `processId` |
+| `nodeAttach` | `pid`, `kind` (`node`) | `node -e "process._debugProcess(<pid>)"` run first, then `pwa-node` attach to 127.0.0.1:9229 |
 | `browser` | `url`, `commandLineOptions`, `browserKind` (`chrome`), `browserExecutablePath` | `pwa-chrome` launch: `url`, `runtimeArgs`, `runtimeExecutable` |
 
 with `workingDir`, `environment` and `environmentFile` as on every row. `nodeOptions`,
 `appOptions` and `commandLineOptions` are lists of strings in Fleet; one string is split at
-spaces. Always sent: `sourceMaps: true`, `outputCapture: "std"` (the process's own stdout and
+spaces. Always sent: `__workspaceFolder` (below), `sourceMaps: true`, `outputCapture: "std"` (the process's own stdout and
 stderr, not only the console API), `autoAttachChildProcesses: true`, `console:
 "internalConsole"`, `cleanUp: "wholeBrowser"`.
 
@@ -138,6 +138,20 @@ sessions.
 arguments and no `program`; js-debug puts its bootloader into `NODE_OPTIONS`, so every Node
 process the command starts gets a session. Tested with `npm run start`. This is what the
 `npm` and the test rows' Debug will call.
+
+**Attaching by process id.** js-debug's `processId` is resolved by VS Code, not by the DAP
+server (given one, the server connects to port 9229 and finds nothing: seen). So WEEP does
+what VS Code does: Node's own `process._debugProcess(pid)` turns the inspector on (SIGUSR1 on
+Unix), run by `node` before the session starts (`Configuration::before`), then the port is
+attached to. The port is Node's fixed default, so one process at a time, and a process started
+with `--inspect-port` needs a `weep.port` row.
+
+**Source maps.** js-debug's defaults (`outFiles`, `resolveSourceMapLocations`, `rootPath`)
+say `${workspaceFolder}`, which VS Code fills in through the adapter's internal
+`__workspaceFolder` argument. Without it a breakpoint in a compiled file's source never bound
+(seen; spelling out `outFiles` and `rootPath` did not help), with it the defaults work. WEEP
+sends the workspace's root (the web root for a browser). It is an internal name: the first
+thing to check when a js-debug bump breaks `compiled_typescript_stops_in_its_source_through_the_map`.
 
 ### What an adapter declares
 
@@ -161,6 +175,8 @@ process the command starts gets a session. Tested with `npm run start`. This is 
 - **Exit codes.** js-debug sends no `exited` event; its sessions end with `terminated` alone.
   So an end without a code marks the run tab failed only when the user stopped it or the
   adapter was due a code (`Client::gives_exit_code`).
+- **A thread's number** in the Debug tool is the adapter's own (`weep_dap::own_id`), not the
+  owner's id with the session in it.
 - **The attach dialog** hands a process to the adapter of a language present when the process
   is that adapter's own (`weep_dap::attach_to`: a program called `node` under js-debug); every
   other process, and every process in a folder without JavaScript, goes to the native adapter
@@ -220,73 +236,105 @@ M9's, with one more meaning).
 Nothing new is drawn. The Debug, Breakpoints and Debugger Console tools, the floating panel,
 the run tab and the notification are the forms they were, in both skins.
 
-## Hand-over (kept current; state of 2026-12-08)
+## Tests
 
-**Done and tested** (library): `server.rs`, `tree.rs`, `client.rs` (Connection), `js.rs`,
-`install.rs`, `adapters.rs`, `tests/js.rs`: 14 tests pass against js-debug 1.117.0, with
-`tsc` and Chromium present (`compiled_typescript…` and `a_page_stops…` skip without them).
-lldb-dap's 19 tests passed after the tree went in (run once more before the merge).
+`crates/weep-dap/tests/js.rs`, against the real js-debug (each skips itself, saying why,
+without js-debug or node; two more need `tsc` and a Chromium):
 
-**Done, compiled, unit-tested, not yet seen on a screen** (app): `js_debug.rs`, `pack.rs`
-(`debug_start`, `adapter_to_install`, `attach_start`, `Rung::NativeDebug`),
-`workspace/debug.rs` (the start, the install link, the attach dialog's choice), `debugger.rs`
-(exit codes, console intro), `breakpoints_tool.rs` (`native`). The install link's download was
-never clicked in the app; `install::unpack` is unit-tested, and the pinned archive was
-downloaded once by hand with curl to take its size and hash.
+| Test | What it shows |
+|---|---|
+| `a_script_stops_in_a_child_session_and_its_fork_in_another` | the breakpoint hit in a child session under the owner's id, threads of every session in one answer, frames, locals, evaluate (watch, hover, repl), the fork's own session, a child ending without ending the session, the output, nothing left |
+| `a_condition_and_a_log_message_are_the_adapters` | a conditional breakpoint and a log point |
+| `the_adapter_declares_its_exception_filters_and_stops_on_them` | `all` and `uncaught`; a caught throw passed, an uncaught one stopped on, `exceptionInfo` |
+| `a_typescript_file_stops_where_it_was_written` | Node's own type stripping |
+| `compiled_typescript_stops_in_its_source_through_the_map` | `tsc --sourceMap`, the breakpoint in the `.ts` (needs `tsc`) |
+| `a_command_line_is_debugged_through_its_node_children` | `npm run start`, scratch npm cache |
+| `a_frame_is_restarted` | `restartFrame` |
+| `a_running_process_is_attached_to_by_its_port`, `…_by_its_id` | `--inspect-brk` on a free port; a plain process by pid (skipped when port 9229 is taken); a stop detaches and the process runs on |
+| `stopping_leaves_no_process_behind`, `dropping_the_client_…`, `killing_the_client_process_…` | no node and no server after Stop, after a drop, and after SIGKILL of the owning process (the test binary run again as a helper) |
+| `a_page_stops_in_a_headless_browser` | Chromium `--headless=new`, a page served by the test on 127.0.0.1, scratch home and profile, no network: the stop in the served script's file under the web root, DOM evaluation, the browser gone after Stop |
 
-**Corrections to the text above, found after it was written:**
+Plus `server.rs` (js-debug reached over TCP), `install.rs` (a checked archive unpacked; a
+wrong hash, size or content refused whole), `js.rs`, `adapters.rs`, `tree.rs` (ids), and in the
+app `js_debug.rs` (the three rows), `pack.rs` (the rows' adapter, the rung, the attach choice).
 
-- Attach by process id: js-debug's `processId` is resolved by VS Code, not by the DAP server
-  (the server just connects to 9229 and fails). So `js::node_attach_pid` runs
-  `node -e "process._debugProcess(<pid>)"` first (`Configuration::before`, run by
-  `Client::start`) and attaches to 127.0.0.1:9229. One process at a time: the port is Node's
-  fixed default.
-- Source maps: js-debug's defaults say `${workspaceFolder}`; without the internal
-  `__workspaceFolder` argument a breakpoint in a compiled file's source never binds (spelling
-  out `outFiles` and `rootPath` did not help). `js.rs` sends `__workspaceFolder` (the
-  workspace root; the web root for a browser).
-- A pause's stop came back with reason "step" once (attach by id test); the test takes both.
+Results on 2026-12-08: js tests 14 passed (with tsc and chromium); `cargo test -p weep` 682
+passed; `cargo test --workspace --exclude weep` all passed, lldb-dap's 19 among them (run
+with `nix-shell -p lldb vscode-js-debug`).
 
-**Next, in order:**
+## Seen on a screen
 
-1. `cargo test -p weep` green (three old `pack.rs` tests were adjusted for the new rung and the
-   new run types; a run was under way when this was written).
-2. See it on a screen through `xprobe.py`, both skins: fixture and scene are in the scratchpad
-   (`dbg/tools/mkfx.sh`, `dbg/tools/js-debug-scene.json`; remake them if the scratchpad is
-   gone: a folder with `main.js` that forks itself and a `node` row in `.fleet/run.json`; F9 on
-   a line, Alt+Shift+R on the row, F5, Shift+F5). Also a Rust-only fixture: Goto lists Memory
-   and Disassembly, nothing of js-debug starts.
-3. `cargo fmt --all`, clippy on what was touched, `cargo test --workspace --exclude weep`,
-   lldb tests again, then the final pass over this document.
+Through `xprobe.py` (Xvfb, scale 2), **Fleet skin only**, a folder with `main.js` (which forks
+itself) and a `node` row in `.fleet/run.json`, js-debug from nixpkgs on `PATH`:
 
-**Left, known:** Windows has no process group or watchdog for the server; `Server::start`
-blocks the caller while node starts (a fraction of a second, on the main thread); set
-variable has no client call (M8 has none for LLDB either); js-debug's rich `output` (objects
-with a `variablesReference`) is shown as its text; `skipFiles` is not toggled in a live
-session; breakpoints in `.html`/`.vue`; the `npm` and test rows' Debug (the function is
-there: `js_debug::debug_command`).
+- F9 set the breakpoint; Alt+Shift+R on the row started the session: the run tab "debug main"
+  with the adapter's command line and the program's output, the Debug tool with the thread
+  `main.js [<pid>]`, its frames (`global.add` on top), the scopes "Local: add" and "Global",
+  the execution line on line 3.
+- F5: the forked process stopped at the same breakpoint; two threads listed, the second one's
+  frames shown.
+- Go to Action "memory": "Nothing found" in this JavaScript-only folder.
+- Shift+F5: the session ended, the Debug tool back to its empty state, the run tab's badge
+  red (as after any Stop).
 
-**Stand-ins for the merge** (`// web pack merge:` in the code):
+**Not seen:** the tui skin (nothing new is drawn, but it was not run); the Breakpoints tool
+without the Rust panic row; variables expanded, watches, hover, the console; a browser
+session; the attach dialog on a node process; the missing-adapter notification and its
+install link (the download was never clicked in the app; the pinned archive was fetched once
+by hand with curl to take its size and hash); a Rust-only folder (its quiet is covered by
+`pack.rs`'s tests: no `node` type's module, no attach choice, the native tools kept; nothing
+of this lane starts a process before a debug session does). In the shots the thread row still
+read `tid=<owner's id>`; that was changed afterwards and is covered by a unit test only.
+
+## Left, and out
+
+- **Windows**: no process group and no watchdog for the server (a job object is the way);
+  nothing of this lane was run on Windows or macOS.
+- `Server::start` waits for the server's announcement on the caller's thread: the window
+  stalls for as long as node takes to start.
+- Set variable: no client call (M8 has none for LLDB either). js-debug supports it.
+- js-debug's rich `output` (objects with a `variablesReference`) is shown as its text.
+- `skipFiles` is not toggled in a live session; breakpoints in `.html` and `.vue`.
+- The `npm` and test rows' Debug: the function is there (`js_debug::debug_command`), the rows
+  are the other lanes'.
+- A refusal's sentence ("WEEP debugs 'cargo', 'node', … configurations") names the web types
+  in every workspace.
+- Node's own "Debugger attached." and "Waiting for the debugger to disconnect..." show in the
+  run tab as stderr.
+- Out: hot swap and Live Edit (they need a DevTools client of WEEP's own), profiling, Bun.
+
+## For the merger
+
+`// web pack merge:` stand-ins:
 
 - `weep_dap::js::node`: `node` on PATH; wire to weep-toolchain's node kind (lane `package`).
-- `js_debug::folder_and_environment`: resolves a row's folder and environment by posing as a
-  `command` row; take them from `weep-run` once it knows `node` rows (lane `package`).
-- `js_debug::debug_command`: what the `npm`, `vitest`, `jest`, `mocha` rows' Debug calls;
-  wire in `pack::debug_start`.
-- `weep-lang` table: `run_types: ["node", "nodeAttach", "browser"]` sits on JavaScript's row;
-  the other lanes' types join it there.
+- `js_debug::folder_and_environment`: a row's folder and environment, by posing as a `command`
+  row; take them from `weep-run` once it resolves `node` rows (lane `package`).
+- `js_debug::debug_command`: what the `npm`, `vitest`, `jest` and `mocha` rows' Debug calls;
+  wire it in `pack::debug_start`.
 
-**Commands** (S = a scratch folder; js-debug from nixpkgs):
+Shared files touched: `weep-lang/src/table.rs` (`adapter` on `WEB`; `run_types: ["node",
+"nodeAttach", "browser"]` on JavaScript's row, where the other lanes' types join),
+`pack.rs` (one block after `adapter`, `Rung::NativeDebug`, three old tests adjusted),
+`workspace.rs` (four lines after `debug_views`), `workspace/workbench.rs` (after `present`),
+root `Cargo.toml` (`sha2`, `flate2`, `tar`). `keymap.rs` is untouched. For the tables:
+`docs/weep-ids.md` gets the three run.json fields and `WEEP_DAP_TCP`; `docs/fleet-probe.md`
+the constants and the Fleet field names' source; rule 4 the release-archive install.
+
+## Commands
+
+S is a scratch folder; everything of the web runs with a scratch home.
 
 ```sh
-# weep-dap against the real js-debug, tsc and chromium; scratch home and caches
 nix-shell -p vscode-js-debug typescript chromium --run \
   'HOME=$S/home XDG_CACHE_HOME=$S/home/.cache XDG_CONFIG_HOME=$S/home/.config \
    XDG_DATA_HOME=$S/home/.local npm_config_cache=$S/home/.npm WEEP_CONFIG_DIR=$S/home/weep \
    CARGO_HOME=<the real ~/.cargo> cargo test -p weep-dap --test js'
 nix-shell -p lldb --run 'cargo test -p weep-dap'          # lldb-dap's tests
-nix-shell --run 'cargo check -p weep --tests'             # the app (repo's shell.nix)
-nix-shell --run 'HOME=$S/apphome WEEP_CONFIG_DIR=$S/apphome/weep XDG_CONFIG_HOME=… \
-   CARGO_HOME=<the real ~/.cargo> cargo test -p weep'
+nix-shell --run 'cargo check -p weep --tests'             # the app (the repo's shell.nix)
+nix-shell --run 'HOME=$S/apphome WEEP_CONFIG_DIR=$S/apphome/weep … cargo test -p weep'
+# on a screen: js-debug on PATH inside the repo's shell
+nix-shell --run "PATH=<js-debug>/bin:\$PATH python3 tools/fleet-probe/xprobe.py \
+  --scratch $S/x --display 87 run <scene.json> weep <fixture> $S/shots"
 WEEP_DAP_TRACE=1 …                                        # every DAP message on stderr
 ```
