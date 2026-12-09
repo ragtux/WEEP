@@ -103,7 +103,7 @@ impl Workspace {
         // The adapter is the one the language of the row's type names
         // (`pack.rs`): missing words are an estimate, Fleet ships its own
         // debugger and never shows any.
-        crate::pack::adapter(&config.kind, &config.name)
+        crate::pack::adapter(&config.kind, &config.name, &self.present)
             .err()
             .map(|refusal| refusal.words().1)
     }
@@ -112,7 +112,7 @@ impl Workspace {
     /// `command` row's program directly. Whether a session was made; a
     /// notification says why not.
     pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let adapter = match crate::pack::adapter(&config.kind, &config.name) {
+        let adapter = match crate::pack::adapter(&config.kind, &config.name, &self.present) {
             Ok(adapter) => adapter,
             Err(refusal) => {
                 let (title, text) = refusal.words();

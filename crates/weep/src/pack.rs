@@ -262,15 +262,14 @@ pub fn adapter_name(kind: &str) -> Option<&'static str> {
 
 /// The adapter for a configuration of this `"type"` on this machine, or
 /// what to say: that the type is not debugged, or that its adapter is
-/// missing and what brings it.
-pub fn adapter(kind: &str, name: &str) -> Result<AdapterCommand, Refusal> {
-    // The types WEEP does debug are not listed: they would name every
-    // language's in a workspace that has none of them (rule 4 of
-    // admission). Listing those of the languages present needs the
-    // caller's presence (`docs/web/wiring.md`, left).
+/// missing and what brings it. The refusal of a type names the types
+/// that are debugged among the languages `present` alone (rule 4 of
+/// admission).
+pub fn adapter(kind: &str, name: &str, present: &Present) -> Result<AdapterCommand, Refusal> {
     let Some(adapter) = adapter_name(kind) else {
         return Err(Refusal::Type(format!(
-            "WEEP does not debug '{kind}' configurations ('{name}')"
+            "WEEP debugs {} configurations, not '{kind}' ('{name}')",
+            present.debug_types()
         )));
     };
     weep_dap::find_adapter_in(adapter, adapters_dir().as_deref())
@@ -469,6 +468,25 @@ impl Present {
         Present(weep_lang::present(
             top.iter().chain(entries).map(String::as_str),
         ))
+    }
+
+    /// The run.json types debugged here, as a sentence names them: those
+    /// of every row whose adapter is a present language's (a TypeScript
+    /// file brings the JavaScript row's types, which share its adapter),
+    /// in the table's order, then `command` ("'cargo' and 'command'").
+    pub fn debug_types(&self) -> String {
+        let adapters: Vec<&str> = self.0.iter().filter_map(|row| row.adapter).collect();
+        let mut types: Vec<&str> = LANGUAGES
+            .iter()
+            .filter(|row| row.adapter.is_some_and(|a| adapters.contains(&a)))
+            .flat_map(|row| row.run_types.iter().copied())
+            .collect();
+        types.push(COMMAND);
+        let quoted: Vec<String> = types.iter().map(|t| format!("'{t}'")).collect();
+        match quoted.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => quoted.concat(),
+        }
     }
 
     /// Whether a language present has this rung.
@@ -874,13 +892,25 @@ mod tests {
         assert_eq!(adapter_name(COMMAND), Some(weep_dap::NATIVE_ADAPTER));
         // A plain program is launched as it is.
         assert!(debug_build(COMMAND).is_none());
-        // The refusal names no other language's types (quiet).
-        assert_eq!(
-            adapter("gradle", "build all"),
-            Err(Refusal::Type(
-                "WEEP does not debug 'gradle' configurations ('build all')".into()
-            ))
-        );
+        // The refusal names the types of the languages present alone
+        // (quiet): no web type in a Rust workspace, no `cargo` in a web
+        // one, and a TypeScript file brings the JavaScript row's types.
+        for (files, types) in [
+            (&["src/main.rs"][..], "'cargo' and 'command'"),
+            (&["README.md"][..], "'command'"),
+            (
+                &["src/app.ts"][..],
+                "'npm', 'node', 'nodeAttach', 'browser', 'vitest', 'jest', 'mocha' and 'command'",
+            ),
+        ] {
+            assert_eq!(present(files).debug_types(), types);
+            assert_eq!(
+                adapter("gradle", "build all", &present(files)),
+                Err(Refusal::Type(format!(
+                    "WEEP debugs {types} configurations, not 'gradle' ('build all')"
+                )))
+            );
+        }
         let (title, _) = Refusal::Adapter(String::new()).words();
         assert_eq!(title, "No debug adapter found");
     }
