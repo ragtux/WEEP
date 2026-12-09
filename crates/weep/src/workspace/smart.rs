@@ -1064,7 +1064,11 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
-        let mut command = match weep_lsp::servers::find(row, &root, own.as_deref()) {
+        // Step 7, decision 6: a program the user's own settings name.
+        let configured = weep_lsp::servers::configured(row, Self::settings(cx).values());
+        let found =
+            configured.map_or_else(|| weep_lsp::servers::find(row, &root, own.as_deref()), Ok);
+        let mut command = match found {
             Ok(command) => command,
             Err(missing) => {
                 self.server_missing(missing, root, cx);
@@ -1490,7 +1494,7 @@ impl Workspace {
         }
         // The web pack's step 7: the servers told of the file, and those
         // that watch files.
-        self.frameworks_saved(&path);
+        self.frameworks_saved(&path, cx);
         // A linter that runs on save has its answer now.
         self.request_pulled_diagnostics(&path, cx);
     }

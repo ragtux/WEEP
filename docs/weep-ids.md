@@ -184,7 +184,7 @@ id was added.
 | `weep.emmet.*` | settings, a prefix | The `emmet` section Vue's server asks for |
 | `weep.svelte.*` | settings, a prefix | Svelte's server's `svelte` section |
 | `weep.astro.*` | settings, a prefix | Astro's server's `astro` section |
-| `weep.tailwindCSS.*` | settings, a prefix | Tailwind's server's `tailwindCSS` section (VS Code's keys: `weep.tailwindCSS.classAttributes`); `weep.tailwindCSS.editor.*` its `editor` section (`tabSize` 2) |
+| `weep.tailwindCSS.*` | settings, a prefix | Tailwind's server's `tailwindCSS` section (VS Code's keys: `weep.tailwindCSS.classAttributes`, `weep.tailwindCSS.lint.cssConflict`; the server's own defaults under them). Its `editor` section is Fleet's own `editor.*` keys (`editor.tabSize`), no key of WEEP's |
 | `weep.http.*` | settings, a prefix | The `http` section Vue's and Astro's servers read a component's `http:`/`https:` files through: `weep.http.proxy` defaults to a proxy no one listens on (`http://127.0.0.1:9`), dropped when the user's own `weep.json.schemaDownload.enable` is on. `weep.http.proxy` is taken from the user's own settings only (`USER_ONLY`) |
 | `WEEP_TEST_NODE_MODULES` | environment variable, for tests (the web pack's) | Also: a `node_modules` holding a framework's server (`@vue/language-server`, `svelte-language-server`, `@astrojs/language-server`, `@tailwindcss/language-server`, each with `typescript@6`) for `weep-lsp`'s `frameworks::*` tests; without it they look on `PATH`, else skip |
 

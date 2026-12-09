@@ -16,7 +16,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 |---|---|
 | Base lane (S1–S5) | Built 2026-12-09 on `keyboard`. Each framework has a working minimum: its files open with HTML's colours and script and style layers, its server starts under its rule with its arguments, tsdk and plugins, Vue's relay works, Tailwind starts only by decision 2. Seen on screen ("What was seen") |
 | Vue lane | Not started. Seams below |
-| Tailwind lane | Not started |
+| Tailwind lane | Built 2026-12-09 (`docs/web/tailwind.md`): decision 6, Fleet's `editor` keys for its `editor` section, watched files through WEEP (no `watchman`), colours asked again on its notifications, colour swatches in completion, the marker checked on version 4, version 3, a monorepo and none. Seen in both skins. No Restart (Fleet has no id) |
 | Svelte lane | Not started |
 | Astro lane | Not started |
 | Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Not started; the base lane's own quiet check is under "The quiet rule" |
@@ -341,8 +341,8 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
 
 ## Left for the lanes and the closing
 
-- Decision 6 (`tailwindcss.languageServerPath`), Svelte's `initializationOptions.configuration`,
-  Astro's quieted messages, Tailwind's Restart, the template expressions (decision 9), Astro's
+- Svelte's `initializationOptions.configuration`,
+  Astro's quieted messages, the template expressions (decision 9), Astro's
   `{…}` layers, the random-edit tests on the three grammars, the colours against Fleet.
 - The closing quiet test over the whole step.
 
@@ -379,5 +379,5 @@ listing only `vite`, each file opened with Smart Mode on, started `git rev-parse
 `node --version` (the Node.js probe, step 4's) and vtsls, nothing else, and no write named
 `globalPlugins`. The frameworks fixture under the same scene (as the control) started vtsls and
 Tailwind's server, and vtsls' settings named `globalPlugins`. Tailwind's server itself runs `sh
--c "watchman --output-encoding=bser get-sockname"` (its own file watcher, absent here): for the
-Tailwind lane to look at.
+-c "watchman --output-encoding=bser get-sockname"` (its own file watcher, absent here); since the
+Tailwind lane WEEP declares watched files with dynamic registration and neither runs (`docs/web/tailwind.md`, "`watchman`").

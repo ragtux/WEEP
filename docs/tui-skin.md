@@ -270,9 +270,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no
-  title. Rows: kind glyph (1 cell: `ƒ` function, `◇` struct/type, `▪` field, `·` other), the
-  label with matched chars in `completion_match_text`, the detail right-aligned in
-  `text_tertiary`. The selected row is filled.
+  title. Rows: kind glyph (1 cell: `ƒ` function, `◇` struct/type, `▪` field, `·` other; a
+  colour item, Tailwind's or the CSS server's, `■` in its own colour), the label with
+  matched chars in `completion_match_text`, the detail right-aligned in `text_tertiary`.
+  The selected row is filled.
 - Documentation: a box beside the completion box (sharing its frame column when they touch),
   the Markdown as plain wrapped lines on the grid.
 - Parameter info: a one-row box above the caret, the current parameter in

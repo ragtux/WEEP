@@ -320,6 +320,16 @@ pub struct Server {
     /// left to ask: vtsls takes the notification's settings as all of its
     /// own, so `null` drops its plugins.
     pub settings_in_change: bool,
+    /// The web pack's step 7: Fleet's key naming the server's program (a
+    /// path to an executable: `tailwindcss.languageServerPath`), read from
+    /// the user's own settings only, never a workspace's (the owner's
+    /// decision 6: a cloned repository must not name a program WEEP runs).
+    pub program_key: Option<&'static str>,
+    /// The web pack's step 7: the server's own notifications after which
+    /// the colours of its open files are asked again (Tailwind's
+    /// `@/tailwindCSS/projectInitialized`: its project is built after the
+    /// file opened, and its first answer was empty).
+    pub colours_again: &'static [&'static str],
 }
 
 /// The language with this id.
@@ -510,6 +520,8 @@ impl Server {
         told_of: None,
         watched_files: false,
         settings_in_change: false,
+        program_key: None,
+        colours_again: &[],
     };
 
     /// Whether this server is told of the files of the language `id`
@@ -915,8 +927,10 @@ mod tests {
             let prefixes =
                 std::iter::once(s.settings).chain(s.more_sections.iter().map(|m| m.settings));
             for prefix in prefixes {
+                // Fleet's own: rust-analyzer's keys, and `editor.*`
+                // (Tailwind's `editor` section: `editor.tabSize`).
                 assert!(
-                    prefix.starts_with("weep.") || prefix == "rust-analyzer",
+                    prefix.starts_with("weep.") || ["rust-analyzer", "editor"].contains(&prefix),
                     "{}: {prefix}",
                     s.id
                 );

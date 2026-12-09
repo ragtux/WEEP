@@ -306,6 +306,28 @@ fn kind_disc(kind: Option<CompletionItemKind>) -> Option<&'static str> {
     }
 }
 
+/// The colour a colour item stands for, drawn as a swatch where the disc
+/// goes (the web pack's step 7: Tailwind's `bg-red-500`, the CSS server's
+/// `red`). Servers give it as the item's documentation, a `#rgb`,
+/// `#rrggbb` or `#rrggbbaa` (VS Code's convention); anything else
+/// (`transparent`, `currentColor`) has none.
+fn colour_of(item: &CompletionItem) -> Option<weep_theme::Color> {
+    use weep_lsp::lsp_types::Documentation;
+    if item.kind != Some(CompletionItemKind::COLOR) {
+        return None;
+    }
+    let text = match item.documentation.as_ref()? {
+        Documentation::String(s) => s.as_str(),
+        Documentation::MarkupContent(m) => m.value.as_str(),
+    };
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let long: String = hex.chars().flat_map(|c| [c, c]).collect();
+        return weep_theme::Color::parse_hex(&long).ok();
+    }
+    weep_theme::Color::parse_hex(hex).ok()
+}
+
 impl EditorView {
     // ---- what the workspace tells the view ------------------------------------
 
@@ -1401,6 +1423,7 @@ impl EditorView {
                         t.contains(&weep_lsp::lsp_types::CompletionItemTag::DEPRECATED)
                     });
                 let disc = kind_disc(item.kind);
+                let swatch = colour_of(item).map(crate::theme::to_hsla);
                 div()
                     .id(ElementId::NamedInteger(
                         "completion-row".into(),
@@ -1445,6 +1468,14 @@ impl EditorView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_bright)
                                     .child(letter)
+                            }))
+                            .children(swatch.map(|colour| {
+                                div()
+                                    .size(px(m.completion_icon))
+                                    .rounded(px(m.popup_row_radius))
+                                    .border_1()
+                                    .border_color(theme.text_tertiary)
+                                    .bg(colour)
                             })),
                     )
                     .child(
@@ -1948,7 +1979,10 @@ impl EditorView {
                     })
                     .collect();
                 let mut row = TuiRow::text(title);
-                row.glyph = Some(kind_glyph(item.kind, theme));
+                row.glyph = Some(match colour_of(item) {
+                    Some(colour) => ("■", crate::theme::to_hsla(colour)),
+                    None => kind_glyph(item.kind, theme),
+                });
                 row.highlights = highlights;
                 row.right = description.map(|d| d.lines().next().unwrap_or("").to_string().into());
                 (row, row_ix)
@@ -2484,6 +2518,47 @@ mod nav_chain_tests {
     fn two_symbols_on_a_row_show_the_first() {
         assert_eq!(chain("struct A; struct B;\n", "B"), "A");
         assert_eq!(chain("struct A;\rstruct B;\rstruct C;", "C"), "C");
+    }
+}
+
+#[cfg(test)]
+mod colour_item_tests {
+    use super::colour_of;
+    use weep_lsp::lsp_types::{CompletionItem, CompletionItemKind, Documentation};
+    use weep_theme::Color;
+
+    fn item(kind: CompletionItemKind, documentation: &str) -> CompletionItem {
+        CompletionItem {
+            label: "bg-red-500".into(),
+            kind: Some(kind),
+            documentation: Some(Documentation::String(documentation.into())),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_colour_item_shows_the_colour_its_documentation_names() {
+        // Tailwind's server, version 4 and version 3.
+        let c = CompletionItemKind::COLOR;
+        assert_eq!(
+            colour_of(&item(c, "#fb2c36")),
+            Some(Color::rgb(0xfb, 0x2c, 0x36))
+        );
+        assert_eq!(
+            colour_of(&item(c, "#ef4444")),
+            Some(Color::rgb(0xef, 0x44, 0x44))
+        );
+        assert_eq!(colour_of(&item(c, "#f00")), Some(Color::rgb(0xff, 0, 0)));
+        assert_eq!(colour_of(&item(c, "#00000080")).map(|c| c.a), Some(0x80));
+        // `transparent`, `currentColor`, a word: no swatch.
+        for none in ["transparent", "currentColor", "", "#12345", "red"] {
+            assert_eq!(colour_of(&item(c, none)), None, "{none}");
+        }
+        // Only a colour item.
+        assert_eq!(
+            colour_of(&item(CompletionItemKind::CONSTANT, "#fb2c36")),
+            None
+        );
     }
 }
 
