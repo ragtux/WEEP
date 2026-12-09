@@ -302,7 +302,7 @@ impl Browser {
         }
     }
 
-    /// The program names looked for on `PATH`, in order.
+    /// The program names looked for on `PATH`, in a folder's order.
     pub fn programs(self) -> &'static [&'static str] {
         match self {
             Browser::Chrome => &[
@@ -349,11 +349,18 @@ impl Browser {
         out
     }
 
-    /// The browser on this machine: found, never downloaded.
+    /// The browser on this machine: found, never downloaded. The user's
+    /// own choice wins: the row's `browserExecutablePath` (its caller's),
+    /// then `PATH` in its order, so a Chromium in a folder before Chrome's
+    /// is the one started (`google-chrome-stable` before `chromium` only
+    /// within one folder), then the usual install places outside `PATH`.
+    /// WebStorm starts its configured browser, "First listed" or a custom
+    /// path (the probe's `02-run-tools.md`, 5.4). js-debug's own lookup is
+    /// never asked: what is found goes as `runtimeExecutable`.
     pub fn find(self) -> Option<PathBuf> {
-        self.programs()
-            .iter()
-            .find_map(|name| crate::find_on_path(name))
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        first_in(&folders, self.programs())
             .or_else(|| self.places().into_iter().find(|p| p.is_file()))
     }
 
@@ -369,6 +376,20 @@ impl Browser {
             self.programs().join(", ")
         )
     }
+}
+
+/// The first of `programs` in `folders`, the folders' order before the
+/// names'.
+fn first_in(folders: &[PathBuf], programs: &[&str]) -> Option<PathBuf> {
+    folders.iter().find_map(|dir| {
+        programs.iter().find_map(|name| {
+            let file = match cfg!(windows) {
+                true => dir.join(format!("{name}.exe")),
+                false => dir.join(name),
+            };
+            file.is_file().then_some(file)
+        })
+    })
 }
 
 /// A browser to launch on a page.
@@ -580,5 +601,38 @@ mod tests {
         assert_eq!(Browser::parse("edge"), Some(Browser::Edge));
         assert_eq!(Browser::parse("firefox"), None);
         assert!(Browser::Chrome.missing().contains("chromium"));
+    }
+
+    #[test]
+    fn a_browser_earlier_on_path_wins() {
+        let root = std::env::temp_dir().join(format!("weep-browsers-{}", std::process::id()));
+        let (first, second) = (root.join("a"), root.join("b"));
+        let exe = |name: &str| match cfg!(windows) {
+            true => format!("{name}.exe"),
+            false => name.to_string(),
+        };
+        for (dir, name) in [(&first, "chromium"), (&second, "google-chrome-stable")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(exe(name)), "").unwrap();
+        }
+        let programs = Browser::Chrome.programs();
+        let folders = [first.clone(), second.clone()];
+        assert_eq!(
+            first_in(&folders, programs),
+            Some(first.join(exe("chromium")))
+        );
+        let folders = [second.clone(), first.clone()];
+        assert_eq!(
+            first_in(&folders, programs),
+            Some(second.join(exe("google-chrome-stable")))
+        );
+        // Within one folder, the names' order.
+        std::fs::write(first.join(exe("google-chrome")), "").unwrap();
+        assert_eq!(
+            first_in(std::slice::from_ref(&first), programs),
+            Some(first.join(exe("google-chrome")))
+        );
+        assert_eq!(first_in(&[root.join("none")], programs), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
