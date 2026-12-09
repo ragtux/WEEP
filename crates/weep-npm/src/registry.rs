@@ -649,20 +649,53 @@ pub fn npm_cached(cache: &Path, registry: &str, name: &str) -> Option<Package> {
     Some(package)
 }
 
+/// The folder Node.js is installed in (`bin/node`'s parent's parent; on
+/// Windows `node.exe`'s own folder), npm's default prefix.
+fn node_prefix(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let node = weep_toolchain::find_on("node", path)?;
+    let real = std::fs::canonicalize(&node).unwrap_or(node);
+    let bin = real.parent()?;
+    if cfg!(windows) {
+        Some(bin.to_path_buf())
+    } else {
+        bin.parent().map(Path::to_path_buf)
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What the `.npmrc` files say about registries: whether the default one
-/// is another than the public, and the scopes that have their own. WEEP
-/// asks the public registry alone and sends no token, so what these
-/// cover is not looked up.
+/// What the package managers' settings say about registries: whether the
+/// default one is another than the public, and the scopes that have their
+/// own; and the workspace's own packages. WEEP asks the public registry
+/// alone and sends no token, so what these cover is not looked up.
+///
+/// Read from npm's environment (`npm_config_registry`), every `.npmrc`
+/// (the package's folders up, the user's, the global `$PREFIX/etc/npmrc`),
+/// Yarn's `.yarnrc.yml` (`npmRegistryServer`, `npmScopes`) and `.yarnrc`
+/// (`registry`), and Bun's `bunfig.toml` (`[install]`'s `registry`,
+/// `[install.scopes]`), in the package's folders up and the home folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Npmrc {
-    /// The default registry, when a file sets one.
+    /// The default registry: the first another than the public any source
+    /// sets (none of them is asked), else the nearest one set.
     pub registry: Option<String>,
     /// The scopes with a registry of their own (`@scope`).
     pub scopes: Vec<String>,
+    /// The workspace's own packages: its members and what `node_modules`
+    /// links to outside any `node_modules` (a private name the public
+    /// registry may know nothing of, or someone else's).
+    pub own: Vec<String>,
+}
+
+fn is_public(registry: &str) -> bool {
+    registry.trim_end_matches('/') == PUBLIC.trim_end_matches('/')
+}
+
+/// The value of a `key = value` or `key: value` line, its quotes taken off.
+fn unquoted(value: &str) -> String {
+    value.trim().trim_matches(['"', '\'']).trim().to_string()
 }
 
 impl Npmrc {
@@ -688,37 +721,183 @@ impl Npmrc {
         out
     }
 
-    /// The files that apply to the package in `dir`: its own and the
-    /// folders' above it, then the user's (`npm_config_userconfig`, else
-    /// `~/.npmrc`); the nearer wins for the default registry.
-    pub fn read(dir: &Path) -> Npmrc {
+    /// Yarn 2's `.yarnrc.yml`: `npmRegistryServer` and the scopes under
+    /// `npmScopes` (any scope listed there, its server set or not).
+    pub fn parse_yarnrc_yml(text: &str) -> Npmrc {
         let mut out = Npmrc::default();
-        let user = std::env::var_os("npm_config_userconfig")
-            .map(PathBuf::from)
-            .or_else(|| weep_toolchain::home().map(|h| h.join(".npmrc")));
-        let files = dir.ancestors().map(|d| d.join(".npmrc")).chain(user);
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(file) else {
+        let mut in_scopes = false;
+        let mut child_indent = None;
+        for line in text.lines() {
+            let body = line.trim_start();
+            if body.is_empty() || body.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - body.len();
+            if indent == 0 {
+                in_scopes = body.trim_end() == "npmScopes:";
+                child_indent = None;
+                if let Some(value) = body.strip_prefix("npmRegistryServer:") {
+                    out.registry = Some(unquoted(value));
+                }
+                continue;
+            }
+            if !in_scopes || *child_indent.get_or_insert(indent) != indent {
+                continue;
+            }
+            if let Some((key, _)) = body.split_once(':') {
+                let scope = unquoted(key);
+                out.scopes
+                    .push(format!("@{}", scope.trim_start_matches('@')));
+            }
+        }
+        out
+    }
+
+    /// Yarn 1's `.yarnrc`: `registry "<url>"` and `"@scope:registry" "<url>"`.
+    pub fn parse_yarnrc(text: &str) -> Npmrc {
+        let mut out = Npmrc::default();
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(char::is_whitespace) else {
                 continue;
             };
-            let one = Npmrc::parse(&text);
-            out.registry = out.registry.or(one.registry);
-            out.scopes.extend(one.scopes);
+            let key = unquoted(key);
+            if key == "registry" {
+                out.registry = Some(unquoted(value));
+            } else if let Some(scope) = key.strip_suffix(":registry") {
+                if scope.starts_with('@') {
+                    out.scopes.push(scope.to_string());
+                }
+            }
         }
+        out
+    }
+
+    /// Bun's `bunfig.toml`: `[install]`'s `registry` (a string, or a table
+    /// with `url`) and the keys of `[install.scopes]`.
+    pub fn parse_bunfig(text: &str) -> Npmrc {
+        let mut out = Npmrc::default();
+        let mut section = String::new();
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = line.trim_matches(['[', ']']).trim().to_string();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = unquoted(key);
+            match section.as_str() {
+                "install" if key == "registry" => {
+                    let value = value.trim();
+                    out.registry = Some(match value.strip_prefix('{') {
+                        // `{ url = "...", token = ... }`
+                        Some(table) => table
+                            .split(',')
+                            .filter_map(|kv| kv.split_once('='))
+                            .find(|(k, _)| k.trim() == "url")
+                            .map(|(_, v)| unquoted(v.trim_end_matches('}')))
+                            .unwrap_or_else(|| "a registry of its own".into()),
+                        None => unquoted(value),
+                    });
+                }
+                "install.scopes" => {
+                    out.scopes.push(format!("@{}", key.trim_start_matches('@')));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Lays `one` (a source further away) under what was read so far.
+    fn add(&mut self, one: Npmrc) {
+        let keep = self.registry.as_deref().is_some_and(|r| !is_public(r));
+        if let Some(registry) = one.registry {
+            if self.registry.is_none() || (!keep && !is_public(&registry)) {
+                self.registry = Some(registry);
+            }
+        }
+        self.scopes.extend(one.scopes);
+        self.own.extend(one.own);
+    }
+
+    /// What applies to the package in `dir` of the workspace on `top`.
+    pub fn read(dir: &Path, top: &Path) -> Npmrc {
+        Npmrc::read_with(dir, top, &|k| std::env::var_os(k), weep_toolchain::home())
+    }
+
+    /// [`Npmrc::read`] with the environment's variables from `var` and the
+    /// home folder `home`.
+    pub fn read_with(
+        dir: &Path,
+        top: &Path,
+        var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        home: Option<PathBuf>,
+    ) -> Npmrc {
+        let text = |k: &str| {
+            var(k)
+                .map(|v| v.to_string_lossy().trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let mut out = Npmrc {
+            registry: text("npm_config_registry").or_else(|| text("NPM_CONFIG_REGISTRY")),
+            ..Npmrc::default()
+        };
+        let user = var("npm_config_userconfig")
+            .or_else(|| var("NPM_CONFIG_USERCONFIG"))
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(".npmrc")));
+        let prefix = var("npm_config_prefix")
+            .or_else(|| var("NPM_CONFIG_PREFIX"))
+            .map(PathBuf::from)
+            .or_else(|| node_prefix(var("PATH").as_deref()));
+        let global = var("npm_config_globalconfig")
+            .or_else(|| var("NPM_CONFIG_GLOBALCONFIG"))
+            .map(PathBuf::from)
+            .or_else(|| prefix.map(|p| p.join("etc").join("npmrc")));
+        let read = |file: PathBuf| std::fs::read_to_string(file).ok();
+        let folders: Vec<&Path> = dir.ancestors().chain(home.as_deref()).collect();
+        let npmrcs = dir
+            .ancestors()
+            .map(|d| d.join(".npmrc"))
+            .chain(user)
+            .chain(global);
+        for text in npmrcs.filter_map(read) {
+            out.add(Npmrc::parse(&text));
+        }
+        for folder in folders {
+            if let Some(text) = read(folder.join(".yarnrc.yml")) {
+                out.add(Npmrc::parse_yarnrc_yml(&text));
+            }
+            if let Some(text) = read(folder.join(".yarnrc")) {
+                out.add(Npmrc::parse_yarnrc(&text));
+            }
+            for name in ["bunfig.toml", ".bunfig.toml"] {
+                if let Some(text) = read(folder.join(name)) {
+                    out.add(Npmrc::parse_bunfig(&text));
+                }
+            }
+        }
+        out.own = crate::installed::own_packages(dir, top);
         out
     }
 
     /// Whether the public registry may be asked about `name`.
     pub fn public(&self, name: &str) -> bool {
-        let default_is_public = self
-            .registry
-            .as_deref()
-            .is_none_or(|r| r.trim_end_matches('/') == PUBLIC.trim_end_matches('/'));
+        let default_is_public = self.registry.as_deref().is_none_or(is_public);
         let scope = name
             .split_once('/')
             .map(|(s, _)| s)
             .filter(|s| s.starts_with('@'));
-        default_is_public && scope.is_none_or(|s| !self.scopes.iter().any(|x| x == s))
+        default_is_public
+            && scope.is_none_or(|s| !self.scopes.iter().any(|x| x == s))
+            && !self.own.iter().any(|own| own == name)
     }
 }
 
@@ -1111,9 +1290,59 @@ pub(crate) mod tests {
         )
         .unwrap();
         std::fs::write(inner.join(".npmrc"), "registry=https://y.example/\n").unwrap();
-        let read = Npmrc::read(&inner);
+        let none = |_: &str| None;
+        let read = Npmrc::read_with(&inner, dir.path(), &none, None);
         assert_eq!(read.registry.as_deref(), Some("https://y.example/"));
         assert!(read.scopes.contains(&"@up".to_string()));
+    }
+
+    /// Every source a package manager takes its registry from: npm's
+    /// environment and global file, Yarn's and Bun's files. Any that names
+    /// another registry keeps what it covers from the public one.
+    #[test]
+    fn yarn_bun_the_environment_and_the_global_npmrc_name_registries_too() {
+        let yml = Npmrc::parse_yarnrc_yml(
+            "nodeLinker: node-modules\nnpmRegistryServer: \"https://npm.corp.example\"\nnpmScopes:\n  corp:\n    npmRegistryServer: \"https://x.example\"\n    npmAlwaysAuth: true\n  \"@other\":\n    npmAuthToken: t\n",
+        );
+        assert_eq!(yml.registry.as_deref(), Some("https://npm.corp.example"));
+        assert_eq!(yml.scopes, ["@corp", "@other"]);
+        let classic = Npmrc::parse_yarnrc(
+            "# yarn lockfile v1\nregistry \"https://y.example/\"\n\"@corp:registry\" \"https://z.example/\"\n",
+        );
+        assert_eq!(classic.registry.as_deref(), Some("https://y.example/"));
+        assert_eq!(classic.scopes, ["@corp"]);
+        let bun = Npmrc::parse_bunfig(
+            "[install]\nregistry = { url = \"https://b.example/\", token = \"t\" }\n\n[install.scopes]\ncorp = \"https://c.example/\"\n\"@two\" = { url = \"https://d.example/\" }\n",
+        );
+        assert_eq!(bun.registry.as_deref(), Some("https://b.example/"));
+        assert_eq!(bun.scopes, ["@corp", "@two"]);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        let pkg = root.join("app");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // The environment's registry.
+        let env = |k: &str| (k == "npm_config_registry").then(|| "https://e.example/".into());
+        let read = Npmrc::read_with(&pkg, &root, &env, Some(home.clone()));
+        assert!(!read.public("left-pad"));
+        // The global file, by npm's prefix.
+        let prefix = dir.path().join("prefix");
+        std::fs::create_dir_all(prefix.join("etc")).unwrap();
+        std::fs::write(prefix.join("etc/npmrc"), "@g:registry=https://g.example/\n").unwrap();
+        let env = |k: &str| (k == "npm_config_prefix").then(|| prefix.clone().into_os_string());
+        let read = Npmrc::read_with(&pkg, &root, &env, Some(home.clone()));
+        assert!(read.public("left-pad") && !read.public("@g/x"));
+        // A nearer file naming the public registry does not undo a
+        // further one's other registry.
+        std::fs::write(pkg.join(".npmrc"), "registry=https://registry.npmjs.org/\n").unwrap();
+        std::fs::write(
+            home.join(".yarnrc.yml"),
+            "npmRegistryServer: https://h.example\n",
+        )
+        .unwrap();
+        let read = Npmrc::read_with(&pkg, &root, &|_| None, Some(home.clone()));
+        assert!(!read.public("left-pad"));
     }
 
     /// The real registry, only when asked for: `WEEP_NPM_ONLINE=1 cargo

@@ -94,6 +94,13 @@ struct Watched {
     findings: (u64, Vec<Finding>),
     /// How many hints were handed to the document.
     hints: usize,
+    /// Whether a server ran on the file when the findings were handed over
+    /// (else the parser's errors went with them, which a server that
+    /// starts later publishes too).
+    served: bool,
+    /// A survey asked for by the document's own change (below) has not
+    /// handed anything over yet.
+    restoring: bool,
 }
 
 /// Whether `path` names a manifest this lane helps in: one of a build
@@ -266,15 +273,31 @@ impl Workspace {
                 this.manifest_survey(&doc, SURVEY_DELAY, cx);
             }
         });
-        // Smart Mode going off clears every document's server state, the
-        // hints and problems set here included: they are put back.
+        // Smart Mode going off or the file's server ending clears the
+        // document's server state, the hints and findings set here
+        // included: they are put back. A server that started on the file
+        // since publishes the parser's errors too: the findings are handed
+        // over again without them.
         let observe = cx.observe(doc, |this, doc, cx| {
-            let lost = this.manifest.docs.iter().any(|w| {
-                w.doc == doc.downgrade()
-                    && ((w.hints > 0 && doc.read(cx).inlay_hints().is_empty())
-                        || (!w.findings.1.is_empty() && doc.read(cx).cached_problems().is_empty()))
-            });
-            if lost {
+            let served = doc
+                .read(cx)
+                .path
+                .as_deref()
+                .is_some_and(|p| !this.servers_of(p).is_empty());
+            let d = doc.read(cx);
+            let Some(w) = this
+                .manifest
+                .docs
+                .iter_mut()
+                .find(|w| w.doc == doc.downgrade())
+            else {
+                return;
+            };
+            let lost = (w.hints > 0 && d.inlay_hints().is_empty())
+                || (!w.findings.1.is_empty() && !d.has_diagnostics_from(FINDINGS_SOURCE))
+                || (w.epoch > 0 && w.served != served);
+            if lost && !w.restoring {
+                w.restoring = true;
                 this.manifest_survey(&doc, Duration::ZERO, cx);
             }
         });
@@ -287,6 +310,8 @@ impl Workspace {
             task: None,
             findings: (0, Vec::new()),
             hints: 0,
+            served: false,
+            restoring: false,
         });
         self.manifest_survey(doc, Duration::ZERO, cx);
     }
@@ -309,6 +334,7 @@ impl Workspace {
         w.epoch += 1;
         let epoch = w.epoch;
         let doc = doc.clone();
+        let root = self.root.clone();
         w.task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
@@ -327,15 +353,20 @@ impl Workspace {
             };
             let lock = Arc::new(OnceLock::new());
             for &pass in passes {
-                let (text, path, helper, lock) =
-                    (text.clone(), path.clone(), helper.clone(), lock.clone());
+                let (text, path, helper, lock, root) = (
+                    text.clone(),
+                    path.clone(),
+                    helper.clone(),
+                    lock.clone(),
+                    root.clone(),
+                );
                 let survey = cx
                     .background_spawn(async move {
                         let lock: &Option<String> = lock.get_or_init(|| lock_for(&path));
                         // By its path: a helper may read what lies
                         // beside the manifest (the web pack's reads what
                         // is installed and its own lock file).
-                        helper.survey_at(&path, &text, lock.as_deref(), pass)
+                        helper.survey_at(&path, &root, &text, lock.as_deref(), pass)
                     })
                     .await;
                 let current = this
@@ -372,8 +403,6 @@ impl Workspace {
         }
         let markup = Self::settings(cx).editor_markup_without_smart_mode();
         let hints = hints(&survey);
-        w.hints = hints.len();
-        w.findings = (version, survey.findings.clone());
         // A server of the file's language runs on it (the web pack:
         // `package.json` has the JSON server): the findings go beside its
         // problems, which stay, as do its other answers.
@@ -382,6 +411,18 @@ impl Workspace {
             .path
             .as_deref()
             .is_some_and(|p| !self.servers_of(p).is_empty());
+        let Some(w) = self
+            .manifest
+            .docs
+            .iter_mut()
+            .find(|w| w.doc == doc.downgrade())
+        else {
+            return false;
+        };
+        w.hints = hints.len();
+        w.findings = (version, survey.findings.clone());
+        w.served = served;
+        w.restoring = false;
         doc.update(cx, |d, cx| {
             let findings = survey.findings.iter().map(problem);
             if served {
@@ -582,6 +623,7 @@ impl Workspace {
         let net = network(help, Self::settings(cx));
         let latest = self.manifest.completion_epoch.clone();
         let editor = editor.clone();
+        let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let search = plan.searches && net == Network::On;
             if search {
@@ -592,7 +634,7 @@ impl Workspace {
             }
             let candidates = cx
                 .background_spawn(async move {
-                    let done = helper.complete_at(&path, &text, caret, net, search);
+                    let done = helper.complete_at(&path, &root, &text, caret, net, search);
                     candidates(done.items, |label| helper.filter_text(label, &done.typed))
                 })
                 .await;

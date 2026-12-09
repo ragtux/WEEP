@@ -393,6 +393,121 @@ pub fn installed_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The workspace's own packages, for the package in `dir` of the
+/// workspace on `top`: the members of the npm, Yarn, pnpm or Bun workspace
+/// it is in (the nearest folder up to `top` whose `package.json` has
+/// `workspaces`, or that has a `pnpm-workspace.yaml`) with that root's own
+/// name, and the names `node_modules` links to a folder outside any
+/// `node_modules` (a member, `npm link`, a `file:` dependency). pnpm's
+/// links into its own store are not such. Members are found by the
+/// patterns' plain forms (`packages/*`, `packages/**`, a folder); a
+/// pattern's `!` exclusions are not read.
+pub fn own_packages(dir: &Path, top: &Path) -> Vec<String> {
+    let within: Vec<&Path> = if dir.starts_with(top) {
+        dir.ancestors().take_while(|a| a.starts_with(top)).collect()
+    } else {
+        vec![dir]
+    };
+    let name_of = |folder: &Path| -> Option<String> {
+        let text = std::fs::read_to_string(folder.join("package.json")).ok()?;
+        let json: Value = serde_json::from_str(&text).ok()?;
+        json.get("name")?.as_str().map(str::to_string)
+    };
+    let mut names = Vec::new();
+    let root = within.iter().find_map(|folder| {
+        let patterns = workspace_patterns(folder);
+        (!patterns.is_empty()).then(|| (folder.to_path_buf(), patterns))
+    });
+    if let Some((root, patterns)) = root {
+        names.extend(name_of(&root));
+        for pattern in patterns.iter().filter(|p| !p.starts_with('!')) {
+            let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+            let base = pattern
+                .trim_end_matches("/**")
+                .trim_end_matches("/*")
+                .trim_end_matches('*');
+            let members: Vec<PathBuf> = if base.len() < pattern.len() {
+                std::fs::read_dir(root.join(base))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            } else {
+                vec![root.join(pattern)]
+            };
+            names.extend(members.iter().filter_map(|m| name_of(m)));
+        }
+    }
+    // Links out of `node_modules`.
+    let linked = |link: &Path| {
+        std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::canonicalize(link)
+                .is_ok_and(|real| !real.components().any(|c| c.as_os_str() == "node_modules"))
+    };
+    for folder in &within {
+        let modules = folder.join("node_modules");
+        for entry in std::fs::read_dir(&modules).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('@') {
+                for inner in std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    if linked(&inner.path()) {
+                        let inner = inner.file_name().to_string_lossy().into_owned();
+                        names.push(format!("{name}/{inner}"));
+                    }
+                }
+            } else if !name.starts_with('.') && linked(&entry.path()) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// A workspace root's member patterns: `package.json`'s `workspaces`
+/// (a list, or Yarn's `{"packages": [...]}`) and `pnpm-workspace.yaml`'s
+/// `packages` list.
+fn workspace_patterns(folder: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(json) = std::fs::read_to_string(folder.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        let list = match json.get("workspaces") {
+            Some(Value::Array(list)) => Some(list),
+            Some(Value::Object(o)) => o.get("packages").and_then(Value::as_array),
+            _ => None,
+        };
+        out.extend(
+            list.into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string),
+        );
+    }
+    if let Ok(text) = std::fs::read_to_string(folder.join("pnpm-workspace.yaml")) {
+        let mut in_packages = false;
+        for line in text.lines() {
+            let body = line.trim();
+            if !line.starts_with([' ', '\t', '-']) && !body.is_empty() {
+                in_packages = body.trim_end() == "packages:";
+                continue;
+            }
+            if let Some(item) = body.strip_prefix('-').filter(|_| in_packages) {
+                out.push(item.trim().trim_matches(['"', '\'']).to_string());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,5 +794,73 @@ mod tests {
                 program
             );
         }
+    }
+    /// The workspace's own packages are never the public registry's to
+    /// be asked about: its members, and what `node_modules` links to
+    /// outside any `node_modules`.
+    #[cfg(unix)]
+    #[test]
+    fn a_workspaces_own_packages_are_its_members_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        let write = |path: &Path, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            &root.join("package.json"),
+            r#"{"name": "@acme/root", "workspaces": ["packages/*", "tools/cli"]}"#,
+        );
+        write(
+            &root.join("packages/utils/package.json"),
+            r#"{"name": "@acme/utils"}"#,
+        );
+        write(
+            &root.join("packages/web/package.json"),
+            r#"{"name": "acme-web"}"#,
+        );
+        write(
+            &root.join("tools/cli/package.json"),
+            r#"{"name": "acme-cli"}"#,
+        );
+        // `npm link` to a folder of its own; pnpm's link into its store.
+        write(
+            &dir.path().join("linked/package.json"),
+            r#"{"name": "mine"}"#,
+        );
+        write(
+            &root.join("node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad/package.json"),
+            r#"{"name": "left-pad"}"#,
+        );
+        std::fs::create_dir_all(root.join("node_modules/@acme")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("linked"), root.join("node_modules/mine"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            root.join("node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad"),
+            root.join("node_modules/left-pad"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            root.join("packages/utils"),
+            root.join("node_modules/@acme/utils"),
+        )
+        .unwrap();
+        let own = own_packages(&root.join("packages/web"), &root);
+        assert_eq!(
+            own,
+            ["@acme/root", "@acme/utils", "acme-cli", "acme-web", "mine"]
+        );
+        // pnpm's list, and nothing above the workspace's root is read.
+        let pnpm = dir.path().join("pnpm");
+        write(
+            &pnpm.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'libs/**'\n  - \"!**/test/**\"\n",
+        );
+        write(&pnpm.join("libs/a/package.json"), r#"{"name": "a-lib"}"#);
+        assert_eq!(own_packages(&pnpm.join("libs/a"), &pnpm), ["a-lib"]);
+        assert_eq!(
+            own_packages(&pnpm.join("libs/a"), &pnpm.join("libs/a")),
+            Vec::<String>::new()
+        );
     }
 }

@@ -53,13 +53,15 @@ pub trait Helper: Send + Sync {
     /// by name over the network ([`Plan::searches`]).
     fn complete(&self, text: &str, caret: usize, network: Network, search: bool) -> Completion;
 
-    /// [`Helper::survey`] for the manifest at `manifest`, for a helper
-    /// that reads what lies beside it (the installed packages, whichever
-    /// lock file its package manager wrote). The web pack widened the
-    /// seam by this: cargo's needs the text alone.
+    /// [`Helper::survey`] for the manifest at `manifest` in the workspace
+    /// on `root`, for a helper that reads what lies beside it (the
+    /// installed packages, whichever lock file its package manager wrote),
+    /// never above `root`. The web pack widened the seam by this: cargo's
+    /// needs the text alone.
     fn survey_at(
         &self,
         _manifest: &Path,
+        _root: &Path,
         text: &str,
         lock: Option<&str>,
         network: Network,
@@ -67,10 +69,12 @@ pub trait Helper: Send + Sync {
         self.survey(text, lock, network)
     }
 
-    /// [`Helper::complete`] for the manifest at `manifest`.
+    /// [`Helper::complete`] for the manifest at `manifest` in the
+    /// workspace on `root`.
     fn complete_at(
         &self,
         _manifest: &Path,
+        _root: &Path,
         text: &str,
         caret: usize,
         network: Network,

@@ -106,10 +106,11 @@ struct Beside<'a> {
 }
 
 impl<'a> Beside<'a> {
-    fn of(manifest: Option<&'a Path>) -> Beside<'a> {
+    /// What lies beside `manifest` in the workspace on `top`: the lock may
+    /// be a workspace's, in any folder above up to `top`, never further
+    /// (a lock file in the home folder is not the project's).
+    fn of(manifest: Option<&'a Path>, top: Option<&Path>) -> Beside<'a> {
         let dir = manifest.and_then(Path::parent).filter(|d| d.is_dir());
-        // The lock may be a workspace's, in any folder above.
-        let top = dir.and_then(|d| d.ancestors().last());
         Beside {
             dir,
             lock: dir
@@ -379,6 +380,7 @@ impl NpmHelp {
     fn complete_in(
         &self,
         manifest: Option<&Path>,
+        root: &Path,
         text: &str,
         caret: usize,
         network: Network,
@@ -388,7 +390,7 @@ impl NpmHelp {
             return Completion::default();
         };
         let dir = manifest.and_then(Path::parent).filter(|d| d.is_dir());
-        let npmrc = dir.map(Npmrc::read).unwrap_or_default();
+        let npmrc = dir.map(|d| Npmrc::read(d, root)).unwrap_or_default();
         match context {
             Context::Name {
                 section,
@@ -506,7 +508,7 @@ impl NpmHelp {
 impl Helper for NpmHelp {
     fn survey(&self, text: &str, _lock: Option<&str>, network: Network) -> Survey {
         let npmrc = Npmrc::default();
-        survey(text, &Beside::of(None), |name| {
+        survey(text, &Beside::of(None, None), |name| {
             self.lookup(name, &npmrc, network)
         })
     }
@@ -514,12 +516,16 @@ impl Helper for NpmHelp {
     fn survey_at(
         &self,
         manifest: &Path,
+        root: &Path,
         text: &str,
         _lock: Option<&str>,
         network: Network,
     ) -> Survey {
-        let npmrc = manifest.parent().map(Npmrc::read).unwrap_or_default();
-        survey(text, &Beside::of(Some(manifest)), |name| {
+        let npmrc = manifest
+            .parent()
+            .map(|d| Npmrc::read(d, root))
+            .unwrap_or_default();
+        survey(text, &Beside::of(Some(manifest), Some(root)), |name| {
             self.lookup(name, &npmrc, network)
         })
     }
@@ -538,18 +544,19 @@ impl Helper for NpmHelp {
     }
 
     fn complete(&self, text: &str, caret: usize, network: Network, search: bool) -> Completion {
-        self.complete_in(None, text, caret, network, search)
+        self.complete_in(None, Path::new("/"), text, caret, network, search)
     }
 
     fn complete_at(
         &self,
         manifest: &Path,
+        root: &Path,
         text: &str,
         caret: usize,
         network: Network,
         search: bool,
     ) -> Completion {
-        self.complete_in(Some(manifest), text, caret, network, search)
+        self.complete_in(Some(manifest), root, text, caret, network, search)
     }
 }
 
@@ -625,7 +632,7 @@ mod tests {
 
     #[test]
     fn hints_and_findings_from_what_the_registry_says() {
-        let s = survey(TEXT, &Beside::of(None), lookups);
+        let s = survey(TEXT, &Beside::of(None, None), lookups);
         let hints: Vec<(String, &str)> = s
             .hints
             .iter()
@@ -720,7 +727,7 @@ mod tests {
         let (_, edit) = s.findings[0].fix.as_ref().unwrap();
         assert_eq!(cut(TEXT, &edit.range), "^1.2");
         // Nothing known: nothing said but what the text alone shows.
-        let quiet = survey(TEXT, &Beside::of(None), |_| Lookup::Unknown);
+        let quiet = survey(TEXT, &Beside::of(None, None), |_| Lookup::Unknown);
         assert!(quiet.hints.is_empty());
         assert_eq!(quiet.findings.len(), 1);
         assert_eq!(quiet.findings[0].severity, Severity::Error);
@@ -729,7 +736,7 @@ mod tests {
     #[test]
     fn every_match_deprecated_is_said() {
         let text = r#"{"dependencies": {"dead": "0.9.x"}}"#;
-        let s = survey(text, &Beside::of(None), |_| {
+        let s = survey(text, &Beside::of(None, None), |_| {
             info("dead", "0.9.1", &["0.9.0!", "0.9.1!"])
         });
         assert_eq!(s.findings.len(), 1);
@@ -801,7 +808,7 @@ mod tests {
             cache.path(),
             None,
         )));
-        let s = help.survey_at(&root.join("package.json"), text, None, Network::Off);
+        let s = help.survey_at(&root.join("package.json"), &root, text, None, Network::Off);
         let labels: Vec<&str> = s.hints.iter().map(|h| h.label.as_str()).collect();
         // Installed wins over the lock; `d` is in neither though
         // something is installed; the peer gets nothing.
@@ -819,6 +826,22 @@ mod tests {
         );
         // Without a path there is nothing beside the text.
         assert!(help.survey(text, None, Network::Off).hints.is_empty());
+        // A lock above the workspace's root is not its project's.
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("package.json"), text).unwrap();
+        let s = help.survey_at(&sub.join("package.json"), &sub, text, None, Network::Off);
+        let labels: Vec<&str> = s.hints.iter().map(|h| h.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "1.4.0",
+                "1.9.0",
+                "not installed",
+                "not installed",
+                "not installed"
+            ]
+        );
     }
 
     #[test]
@@ -892,7 +915,14 @@ mod tests {
                 searches: true
             })
         );
-        let done = help.complete_at(&file, text, caret, Network::Off, false);
+        let done = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            text,
+            caret,
+            Network::Off,
+            false,
+        );
         assert_eq!(done.typed, "left");
         let rows: Vec<(&str, Option<&str>)> = done
             .items
@@ -912,7 +942,14 @@ mod tests {
         // A name that has its version: the name alone.
         let renaming = "{\"dependencies\": {\"lef\": \"^1\"}}";
         let caret = renaming.find("lef").unwrap() + 3;
-        let done = help.complete_at(&file, renaming, caret, Network::Off, false);
+        let done = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            renaming,
+            caret,
+            Network::Off,
+            false,
+        );
         assert_eq!(done.items[0].insert, "left-pad");
         assert!(!done.items[0].then_versions);
         assert_eq!(cut(renaming, &done.items[0].replace), "lef");
@@ -927,7 +964,14 @@ mod tests {
                 searches: false
             })
         );
-        let done = help.complete_at(&file, text, caret, Network::Off, false);
+        let done = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            text,
+            caret,
+            Network::Off,
+            false,
+        );
         let labels: Vec<&str> = done.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(&labels[..3], ["^1.3.0", "~1.3.0", "1.3.0"]);
         assert_eq!(done.items[0].detail.as_deref(), Some("latest"));
@@ -935,7 +979,14 @@ mod tests {
         // Nothing known of the registry's: what is installed.
         let text = "{\"dependencies\": {\"right\": \"\"}}";
         let caret = text.find("\"\"").unwrap() + 1;
-        let done = help.complete_at(&file, text, caret, Network::Off, false);
+        let done = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            text,
+            caret,
+            Network::Off,
+            false,
+        );
         let labels: Vec<&str> = done.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["^1.0.0", "~1.0.0", "1.0.0"]);
         // Not a dependency table, an alias, a path: nothing.
@@ -945,7 +996,14 @@ mod tests {
         for needle in ["npm:", "file:"] {
             let caret = text.find(needle).unwrap() + needle.len();
             assert!(help
-                .complete_at(&file, text, caret, Network::Off, false)
+                .complete_at(
+                    &file,
+                    file.parent().unwrap(),
+                    text,
+                    caret,
+                    Network::Off,
+                    false
+                )
                 .items
                 .is_empty());
         }
@@ -976,10 +1034,10 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let cache = tempfile::tempdir().unwrap();
         let help = NpmHelp::new(Registry::new(config(&server.url, cache.path(), None)));
-        let off = help.survey_at(&file, text, None, Network::Off);
+        let off = help.survey_at(&file, file.parent().unwrap(), text, None, Network::Off);
         assert!(off.hints.is_empty() && off.findings.is_empty());
         assert_eq!(server.count(), 0);
-        let on = help.survey_at(&file, text, None, Network::On);
+        let on = help.survey_at(&file, file.parent().unwrap(), text, None, Network::On);
         assert_eq!(on.hints.len(), 1);
         assert_eq!(on.hints[0].label, "1.3.0");
         let asked: Vec<String> = server
@@ -997,10 +1055,24 @@ mod tests {
         // The search, only when the caller allows it.
         let typing = "{\"dependencies\": {\"left";
         let caret = typing.chars().count();
-        let quiet = help.complete_at(&file, typing, caret, Network::On, false);
+        let quiet = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            typing,
+            caret,
+            Network::On,
+            false,
+        );
         assert!(quiet.items.is_empty());
         assert_eq!(server.count(), 1);
-        let found = help.complete_at(&file, typing, caret, Network::On, true);
+        let found = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            typing,
+            caret,
+            Network::On,
+            true,
+        );
         assert_eq!(found.items.len(), 1);
         assert_eq!(found.items[0].label, "left-pad");
         assert_eq!(found.items[0].detail.as_deref(), Some("String left pad"));
@@ -1008,7 +1080,14 @@ mod tests {
         // A scope of another registry's is not sent to the search.
         let corp = "{\"dependencies\": {\"@corp/se";
         let n = server.count();
-        let _ = help.complete_at(&file, corp, corp.chars().count(), Network::On, true);
+        let _ = help.complete_at(
+            &file,
+            file.parent().unwrap(),
+            corp,
+            corp.chars().count(),
+            Network::On,
+            true,
+        );
         assert_eq!(server.count(), n);
         assert_eq!(HELP.lookups_key, "weep.npm.registryLookups");
         assert_eq!(HELP.build_tool, "npm");

@@ -83,8 +83,15 @@ the hints show with the network off). `weep-npm`'s tests build the same cache la
   "not installed" row with the managers' install lines; WEEP installs nothing.
 - **Probed** (`probe`, the one place a process starts: `node --version`): for the toolchains
   whose folder does not say their version (`PATH`'s, an added folder's), run in the
-  workspace's folder so a manager's shim answers for the workspace. The pin is then matched
-  again (a pin `PATH`'s own node satisfies is `PATH`'s).
+  workspace's folder, with a 5 s timeout (estimate) after which the process is killed. A
+  version manager's shim (Volta's, a link to `volta-shim` or in `$VOLTA_HOME/bin`; asdf's,
+  mise's or nodenv's, in a `shims` folder) is **not run** (review A11): a shim whose pin names
+  a Node.js not installed may download it (Volta does), and the probe runs unasked. Its version
+  stays unknown; the managers' own folders are read for theirs. mise's switches for installing
+  a missing tool (`MISE_AUTO_INSTALL`, `MISE_EXEC_AUTO_INSTALL`, `MISE_NOT_FOUND_AUTO_INSTALL`)
+  are set off on the call as well; none of this was tried against a real shim (none is on this
+  machine): the shim test writes shell scripts in those places. The pin is then matched again
+  (a pin `PATH`'s own node satisfies is `PATH`'s).
 - **What a choice changes**: bare `node`, `npm`, `npx`, `corepack` (and whatever else is in the
   toolchain's `bin`: a `pnpm` or `yarn` installed there) become the toolchain's, and its `bin`
   goes first on `PATH`, so a script's own `node` and an `npm` child's are the same one. The
@@ -257,10 +264,24 @@ integrity hash. On, two requests exist:
   beginnings, so only names that hold what was typed are listed.
 
 The User-Agent is `weep/<version>`. No token, cookie or `.npmrc` credential is ever sent, and
-**only the public registry is asked**: a package whose scope a `.npmrc` (the package's, one
-above it, the user's) gives a registry of its own is not looked up or searched, and once a
-`.npmrc` names another default registry nothing is. Private names so never reach the public
-registry.
+**only the public registry is asked**: a package whose scope a package manager's settings give
+a registry of their own is not looked up or searched, and once any of them names another
+default registry nothing is. Read (review A12): npm's environment (`npm_config_registry`),
+every `.npmrc` (the package's folder and those above it, the user's, the global
+`$PREFIX/etc/npmrc` by `npm_config_globalconfig`, `npm_config_prefix` or the prefix of the
+`node` on `PATH`), Yarn's `.yarnrc.yml` (`npmRegistryServer`, every scope under `npmScopes`)
+and `.yarnrc` (`registry`, `"@scope:registry"`), Bun's `bunfig.toml` and `~/.bunfig.toml`
+(`[install]`'s `registry`, the keys of `[install.scopes]`), in the package's folders up and the
+home folder. A nearer source naming the public registry does not undo a further one naming
+another. **The workspace's own packages are never asked about**: the members of the npm, Yarn,
+pnpm or Bun workspace the package is in (by the plain forms of the patterns, `packages/*`, a
+folder), its root's own name, and what `node_modules` links to outside any `node_modules`
+(`npm link`, a member, a `file:` dependency; pnpm's links into its store are not such). The
+lock file is looked for up to the workspace's root, never above it (a lock in the home folder
+is not the project's): the help's seam (`weep_crates::Helper::survey_at`, `complete_at`) now
+carries the workspace's root. Private names so never reach the public registry. Not read:
+`.npmrc`'s `${VAR}` expansions, a pnpm `.npmrc` in a `pnpm-workspace.yaml`'s folder above the
+workspace's root, Yarn's `npmRegistries`.
 
 ## Ids and keys
 
@@ -405,9 +426,10 @@ against `compare.py`) were **not run**; only the Rust-only look and trace above.
 - **The pin applied before the index is built**: a file opened in the first moments of a
   window starts its server before the detected toolchain is applied. A probe that changes
   which toolchain is detected restarts the servers.
-- **Version managers' layouts** are recalled; the build machine has none of them. Volta's and
-  asdf's shims on `PATH` answer `node --version` for the workspace, which is why the probe
-  runs in the workspace's folder; not tried against a real shim.
+- **Version managers' layouts** are recalled; the build machine has none of them. A shim on
+  `PATH` is no longer run by the probe (review A11), so its version shows unknown; reading the
+  version a shim would pick (Volta's `package.json` pin, asdf's `.tool-versions`) from the
+  manager's own folders is not built. Not tried against a real shim.
 - **The install into WEEP's folder** (`workspace/smart/install.rs`) runs the `npm` on `PATH`,
   not the toolchain's.
 - **"Run 'npm install'"** when dependencies are missing or stale, vulnerability checks
@@ -458,3 +480,20 @@ against `compare.py`) were **not run**; only the Rust-only look and trace above.
   `weep-toolchain`'s `node`, `weep-run`'s `node`), the roadmap's table row "The build tool's
   window" (the tab no longer reads "Cargo" for any build tool) and M11's "Left" (the web
   languages have a toolchain kind; one build tool a workspace root is bent).
+
+## Review fixes (2026-12-08)
+
+- **A8.** A partial version after `>` admitted the next version's pre-releases (`>1.2` was
+  `>=1.3.0-0`, so `1.3.0-beta.1` satisfied it); it is `>=1.3.0`, as npm's. Tested.
+- **A11, A12**: above ("Probed", "The network").
+- **A13.** The settings row "Look up packages on the npm registry" (`weep.npm.registryLookups`)
+  showed in every workspace; it, and cargo's `weep.cargo.registryLookups` row, now show only
+  where their build tool is present (`pack::Present::lookups_keys`, `pack::is_lookups_key`,
+  the settings view's `with_lookups`). Not looked at on a screen.
+- **A6.** The manifest help's findings and hints are put back when the file's server exits or
+  Smart Mode goes off (they were lost where the file had syntax errors and no hints), and handed
+  over again without the parser's errors once a server starts on the file (they were shown
+  twice: the help had folded them into its list while no server ran). The document's observer
+  in `workspace/manifest.rs` decides it; not seen on a screen.
+- **A7.** A late completion answer of the JSON server is dropped once the manifest view's newest
+  completion went to the help, so it is not shown in the help's lane nor accepted by it.
