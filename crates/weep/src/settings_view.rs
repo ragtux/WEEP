@@ -27,6 +27,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use weep_settings::reset;
 
 /// A row of the section tree: a section, or one of its titled groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +180,13 @@ pub struct SettingsView {
     page_stops: Vec<FocusHandle>,
     focused_control: Option<&'static str>,
     focused_field_now: Option<&'static str>,
+    /// "Reset to default": the key of the modified row under the pointer
+    /// and of the reset button under it (the button sits outside the row,
+    /// so each keeps its own), each button's stop, and the one focused.
+    reset_row: Option<&'static str>,
+    reset_hover: Option<&'static str>,
+    reset_focus: HashMap<&'static str, FocusHandle>,
+    focused_reset: Option<&'static str>,
     /// Tab moved the focus: the stop it went to scrolls into the page's view.
     reveal_focus: Rc<std::cell::Cell<bool>>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
@@ -209,6 +217,11 @@ impl Focusable for SettingsView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.search.read(cx).focus_handle(cx)
     }
+}
+
+/// Fleet's default of a row, as JSON (`null`: unknown).
+fn default_of(item: &Item) -> Value {
+    serde_json::from_str(item.default).unwrap_or(Value::Null)
 }
 
 /// The current value of a key: the settings' merged value, else the schema's default.
@@ -278,6 +291,10 @@ impl SettingsView {
             page_stops: Vec::new(),
             focused_control: None,
             focused_field_now: None,
+            reset_row: None,
+            reset_hover: None,
+            reset_focus: HashMap::new(),
+            focused_reset: None,
             reveal_focus: Rc::default(),
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
@@ -305,6 +322,8 @@ impl SettingsView {
         // The fields hold the other scope's values.
         self.fields.clear();
         self.dropdown = None;
+        self.reset_row = None;
+        self.reset_hover = None;
         self.selected = TreeRow::Section(0);
         self.collapsed.clear();
         self.content_scroll.set_offset(point(px(0.), px(0.)));
@@ -345,15 +364,180 @@ impl SettingsView {
         }
     }
 
-    /// The modified mark: the scope's own file sets the key.
+    /// The modified mark and the reset button: the scope's value differs
+    /// from Fleet's default (the user's settings, or the workspace's own
+    /// file; Linux probe 2026-12-09, "Reset to default").
     fn modified(&self, item: &Item, cx: &App) -> bool {
-        match self.scope {
-            Scope::Global => cx.global::<AppSettings>().settings.is_own(item.key),
-            Scope::Workspace => {
-                !matches!(item.kind, Kind::Toolchain(_))
-                    && settings::workspace_value(cx, &self.root, item.key).is_some()
+        if matches!(item.kind, Kind::Toolchain(_)) {
+            return false;
+        }
+        let own = match self.scope {
+            Scope::Global => cx.global::<AppSettings>().settings.get(item.key),
+            Scope::Workspace => settings::workspace_value(cx, &self.root, item.key),
+        };
+        reset::modified(own, &default_of(item))
+    }
+
+    /// "Reset to default": Fleet's default written into the scope's file,
+    /// or the key taken out where WEEP has no default to write
+    /// (`reset::reset`); a field shows the value now in force.
+    fn reset(&mut self, item: &'static Item, cx: &mut Context<Self>) {
+        let key = item.key;
+        match reset::reset(key, &default_of(item)) {
+            reset::Reset::Write(value) => self.set(key, value, cx),
+            reset::Reset::Remove => {
+                match self.scope {
+                    Scope::Global => settings::unset_value(key, cx),
+                    Scope::Workspace => settings::set_workspace_value(&self.root, key, None, cx),
+                }
+                cx.notify();
             }
         }
+        if self.dropdown == Some(key) {
+            self.dropdown = None;
+        }
+        // The button goes with the mark and hears no leave.
+        self.reset_row = None;
+        self.reset_hover = None;
+        if let Some(input) = self.fields.get(key).cloned() {
+            let text = value_text(&self.value_of(item, cx));
+            input.update(cx, |i, cx| i.set_text_at_end(&text, cx));
+            if let Some((k, was)) = &mut self.focused_field {
+                if *k == key {
+                    *was = text;
+                }
+            }
+        }
+    }
+
+    /// Enter or Space on the reset button: the reset, then the row's
+    /// control takes the focus, as the button is gone with the mark.
+    fn reset_by_key(&mut self, item: &'static Item, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(item, cx);
+        let control = match self.fields.get(item.key) {
+            Some(field) => Some(field.read(cx).focus_handle(cx)),
+            None => self.control_focus.get(item.key).cloned(),
+        };
+        if let Some(handle) = control {
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// The reset button's tooltip: "Reset to default: " and the default as
+    /// the row shows it (a drop-down's option, else its JSON).
+    fn reset_tooltip(item: &Item) -> String {
+        let default = default_of(item);
+        let named = match item.kind {
+            Kind::Dropdown(options) => Some(option_label(options, &default)),
+            _ if default.is_null() || reset::PLATFORM_DEFAULTS.contains(&item.key) => None,
+            _ => Some(reset::value_text(&default)),
+        };
+        reset::tooltip(named.as_deref())
+    }
+
+    /// Whether a modified row's reset button shows: under the pointer (the
+    /// row's label and control, or the button), as Fleet's; and, WEEP's
+    /// own, while the button or the row's control has the focus.
+    fn reset_shown(&self, key: &'static str) -> bool {
+        [
+            self.reset_row,
+            self.reset_hover,
+            self.focused_reset,
+            self.focused_control,
+            self.focused_field_now,
+        ]
+        .contains(&Some(key))
+    }
+
+    /// Follows the pointer into and out of a modified row (`button`
+    /// false) or its reset button.
+    fn hover_reset(
+        &self,
+        key: &'static str,
+        button: bool,
+        cx: &Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let entity = cx.entity();
+        move |hovered, _, cx| {
+            entity.update(cx, |this, cx| {
+                let slot = if button {
+                    &mut this.reset_hover
+                } else {
+                    &mut this.reset_row
+                };
+                if *hovered {
+                    *slot = Some(key);
+                } else if *slot == Some(key) {
+                    *slot = None;
+                }
+                cx.notify();
+            })
+        }
+    }
+
+    /// Fleet's "Reset to default" (Linux probe 2026-12-09): a 16 px ghost
+    /// button left of a modified row's card edge, its icon only while it
+    /// shows (`reset_shown`). A Tab stop just before the row's control
+    /// (WEEP's own: Fleet's button takes no focus); made before the
+    /// control's stop.
+    fn reset_button(
+        &mut self,
+        item: &'static Item,
+        modified: bool,
+        theme: &Theme,
+        m: &Metrics,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !modified {
+            return None;
+        }
+        let key = item.key;
+        let handle = self
+            .reset_focus
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.page_stops.push(handle.clone());
+        let focused = self.focused_reset == Some(key);
+        let (click, press) = (cx.entity(), cx.entity());
+        let button = div()
+            .id(ElementId::Name(format!("settings-reset-{key}").into()))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(m.settings_reset_radius))
+            .cursor_pointer()
+            // `ghostButton.off.background.hovered` (#FFFFFF16 measured).
+            .hover(|s| s.bg(theme.ghost_hovered))
+            .active(|s| s.bg(theme.ghost_pressed))
+            .on_hover(self.hover_reset(key, true, cx))
+            .on_click(move |_, _, cx| click.update(cx, |this, cx| this.reset(item, cx)))
+            .tooltip(crate::tooltip::Tooltip::text(Self::reset_tooltip(item)))
+            .when(self.reset_shown(key), |d| {
+                d.child(icon("weep/reset", m.icon_size, theme.icon_primary))
+            });
+        let button = crate::focus_cycle::stop(button, &handle, move |window, cx| {
+            press.update(cx, |this, cx| this.reset_by_key(item, window, cx))
+        });
+        // Placed by a wrapper: the ring makes the button itself relative.
+        Some(
+            div()
+                .absolute()
+                .left(px(-(m.settings_reset_gap + m.settings_reset_box)))
+                .top(px((m.settings_row - m.settings_reset_box) / 2.))
+                .size(px(m.settings_reset_box))
+                .child(
+                    crate::focus_cycle::ring(button, focused, m.settings_reset_radius, theme, m)
+                        .when(focused, |d| {
+                            d.child(crate::focus_cycle::reveal(
+                                self.content_scroll.clone(),
+                                self.reveal_focus.clone(),
+                            ))
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// "Edit in settings.json": WEEP's file (Global), else the workspace's.
@@ -877,6 +1061,8 @@ impl SettingsView {
         let entity = cx.entity();
         let value = self.value_of(item, cx);
         let modified = self.modified(item, cx);
+        // Before the control's own stop: Tab reaches it first.
+        let reset = self.reset_button(item, modified, theme, m, cx);
         let mark = modified.then(|| {
             div()
                 .absolute()
@@ -910,6 +1096,7 @@ impl SettingsView {
                         ))
                     })
                     .children(mark)
+                    .children(reset)
                     .pl(px(m.settings_card_pad_x + indent))
                     .pr(px(m.settings_card_pad_right))
                     .flex_shrink_0()
@@ -921,6 +1108,7 @@ impl SettingsView {
                             .id(ElementId::Name(
                                 format!("settings-check-{}", item.key).into(),
                             ))
+                            .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
                             .flex()
                             .items_center()
                             .gap(px(m.settings_checkbox_gap))
@@ -1131,6 +1319,7 @@ impl SettingsView {
             }
         };
         let keymap = item.key == "keymap";
+        let key = item.key;
         div()
             .h(px(m.settings_row))
             .pl(px(m.settings_card_pad_x + indent))
@@ -1138,18 +1327,32 @@ impl SettingsView {
             .flex_shrink_0()
             .relative()
             .children(mark)
+            .children(reset)
             .flex()
             .items_center()
             .child(
+                // The reset button's hover zone: the label and the control
+                // at the control's height, as Fleet's (not the card's
+                // padding at either side).
                 div()
-                    .min_w(px(m.settings_label_width - indent))
-                    .flex_shrink_0()
-                    .pr(px(m.settings_label_gap))
-                    .whitespace_nowrap()
-                    .text_color(theme.text_primary)
-                    .child(label),
+                    .id(ElementId::Name(format!("settings-zone-{key}").into()))
+                    .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(m.settings_control_height))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w(px(m.settings_label_width - indent))
+                            .flex_shrink_0()
+                            .pr(px(m.settings_label_gap))
+                            .whitespace_nowrap()
+                            .text_color(theme.text_primary)
+                            .child(label),
+                    )
+                    .child(control),
             )
-            .child(control)
             .when(keymap, |d| {
                 // Fleet's pencil after the keymap: `edit-keymap-file`.
                 d.child(
@@ -1263,15 +1466,24 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        // The page reaches into the gap before it by the reset buttons'
+        // room, so its scroll's clip leaves them drawn (left of the cards).
+        let gutter = if self.list_shown {
+            m.settings_reset_gap + m.settings_reset_box
+        } else {
+            0.
+        };
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
+            .ml(px(-gutter))
             .child(
                 div()
                     .id("settings-content")
                     .size_full()
+                    .pl(px(gutter))
                     .overflow_y_scroll()
                     .track_scroll(&self.content_scroll)
                     .flex()
@@ -1618,6 +1830,11 @@ impl Render for SettingsView {
             .find(|(_, h)| h.is_focused(window))
             .map(|(k, _)| *k);
         self.page_stops.clear();
+        self.focused_reset = self
+            .reset_focus
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(k, _)| *k);
         self.focused_field_now = self
             .fields
             .iter()
@@ -2593,8 +2810,10 @@ impl SettingsView {
         let toggle = entity.clone();
         let checkbox = matches!(item.kind, Kind::Checkbox);
         let on = value.as_bool().unwrap_or(false);
+        let mark = self.tui_mark(item, modified, 2 + indent, cell, theme, cx);
         div()
             .id(ElementId::Name(format!("settings-row-{key}").into()))
+            .when(modified, |d| d.on_hover(self.hover_reset(key, false, cx)))
             .h(px(cell.h))
             .w(cell.cols(width))
             .flex()
@@ -2607,13 +2826,7 @@ impl SettingsView {
                         toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
                     })
             })
-            .child(
-                div()
-                    .w(cell.cols(2 + indent))
-                    .flex_shrink_0()
-                    .text_color(theme.settings_modified)
-                    .when(modified, |d| d.child("●")),
-            )
+            .child(mark)
             .child(
                 div()
                     .w(cell.cols(label_cols))
@@ -2642,6 +2855,57 @@ impl SettingsView {
                 )
             })
             .into_any_element()
+    }
+
+    /// A row's first cells in the tui skin: `●` in `settings_modified` on a
+    /// modified row, which turns into the reset button `↩` in
+    /// `text_primary` while the row is under the pointer or the button has
+    /// the focus (filled then, as a focused stop); a click or Enter resets.
+    fn tui_mark(
+        &mut self,
+        item: &'static Item,
+        modified: bool,
+        cols: usize,
+        cell: Cell,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let place = div().w(cell.cols(cols)).flex_shrink_0();
+        if !modified {
+            return place.into_any_element();
+        }
+        let key = item.key;
+        let handle = self
+            .reset_focus
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.page_stops.push(handle.clone());
+        let shown = self.reset_shown(key);
+        let focused = self.focused_reset == Some(key);
+        let (click, press) = (cx.entity(), cx.entity());
+        let mark = place
+            .id(ElementId::Name(format!("settings-reset-{key}").into()))
+            .on_hover(self.hover_reset(key, true, cx))
+            .map(|d| {
+                if shown {
+                    d.text_color(theme.text_primary)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.list_bg_hovered))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            click.update(cx, |this, cx| this.reset(item, cx))
+                        })
+                        .tooltip(crate::tooltip::Tooltip::text(Self::reset_tooltip(item)))
+                        .child("↩")
+                } else {
+                    d.text_color(theme.settings_modified).child("●")
+                }
+            });
+        let mark = crate::focus_cycle::stop(mark, &handle, move |window, cx| {
+            press.update(cx, |this, cx| this.reset_by_key(item, window, cx))
+        });
+        crate::focus_cycle::tui_fill(mark, focused, theme).into_any_element()
     }
 
     /// The open dropdown's options as a box under its control (over it

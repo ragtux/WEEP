@@ -18,6 +18,7 @@ use std::time::SystemTime;
 
 mod editorconfig;
 mod git;
+pub mod reset; // the Settings tool's "Reset to default"
 mod snippets;
 pub mod toolchains; // M10: Fleet's `toolchains` key
 mod vim; // vim mode: Fleet's `vimEmulationEnabled` and WEEP's `weep.vim.*`
@@ -191,6 +192,12 @@ pub struct Settings {
     own: Map<String, Value>,
     /// The keys set since and not written yet (what `save` adds to the file).
     unsaved: Map<String, Value>,
+    /// Fleet's own file's keys as last read: what a key taken out of
+    /// WEEP's file falls back to (`unset`).
+    fleet: Map<String, Value>,
+    /// The keys taken out since and not written yet (what `save` removes
+    /// from the file).
+    removed: Vec<String>,
 }
 
 impl Settings {
@@ -200,7 +207,7 @@ impl Settings {
         Ok(Settings {
             own: values.clone(),
             values,
-            unsaved: Map::new(),
+            ..Settings::default()
         })
     }
 
@@ -219,7 +226,8 @@ impl Settings {
                 Err(_) => Map::new(),
             }
         };
-        let mut values = read(&paths.fleet);
+        let fleet = read(&paths.fleet);
+        let mut values = fleet.clone();
         let own = read(&paths.weep);
         for (k, v) in &own {
             values.insert(k.clone(), v.clone());
@@ -227,7 +235,8 @@ impl Settings {
         Settings {
             values,
             own,
-            unsaved: Map::new(),
+            fleet,
+            ..Settings::default()
         }
     }
 
@@ -235,11 +244,16 @@ impl Settings {
     /// since and not written: those a failed save left for this session.
     pub fn reload(&mut self, paths: &Paths) {
         let unsaved = std::mem::take(&mut self.unsaved);
+        let removed = std::mem::take(&mut self.removed);
         *self = Settings::load(paths);
+        for key in &removed {
+            self.take_out(key);
+        }
         for (k, v) in &unsaved {
             self.values.insert(k.clone(), v.clone());
         }
         self.unsaved = unsaved;
+        self.removed = removed;
     }
 
     /// The raw value of a key, if either file sets it.
@@ -273,8 +287,29 @@ impl Settings {
     /// Sets a key (in the merged view at once, in WEEP's own file with the
     /// next `save`).
     pub fn set(&mut self, key: &str, value: Value) {
+        self.removed.retain(|k| k != key);
         self.values.insert(key.to_string(), value.clone());
         self.unsaved.insert(key.to_string(), value);
+    }
+
+    /// Takes a key out of WEEP's own file (with the next `save`): its
+    /// value is Fleet's file's again, else none (the default). The
+    /// Settings tool's reset of a key whose default WEEP cannot write
+    /// (`reset::Reset::Remove`).
+    pub fn unset(&mut self, key: &str) {
+        self.unsaved.remove(key);
+        if !self.removed.iter().any(|k| k == key) {
+            self.removed.push(key.to_string());
+        }
+        self.take_out(key);
+    }
+
+    /// The merged view without WEEP's value of `key`.
+    fn take_out(&mut self, key: &str) {
+        match self.fleet.get(key) {
+            Some(v) => self.values.insert(key.to_string(), v.clone()),
+            None => self.values.remove(key),
+        };
     }
 
     /// Writes the keys set since the last save into WEEP's file, over what
@@ -291,6 +326,9 @@ impl Settings {
         for (k, v) in &self.unsaved {
             own.insert(k.clone(), v.clone());
         }
+        for k in &self.removed {
+            own.remove(k);
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         }
@@ -298,6 +336,7 @@ impl Settings {
         std::fs::write(path, text + "\n").with_context(|| path.display().to_string())?;
         self.own = own;
         self.unsaved.clear();
+        self.removed.clear();
         Ok(())
     }
 
@@ -695,7 +734,8 @@ impl Settings {
     /// Whether WEEP's own file sets the key (the Settings tool's modified mark).
     /// Set and not written yet counts too.
     pub fn is_own(&self, key: &str) -> bool {
-        self.own.contains_key(key) || self.unsaved.contains_key(key)
+        (self.own.contains_key(key) && !self.removed.iter().any(|k| k == key))
+            || self.unsaved.contains_key(key)
     }
 
     /// `autoSave.delay`: "Automatically save the edited file after a specified

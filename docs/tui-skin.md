@@ -470,6 +470,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   the leader dots in `text_tertiary`, the value right-aligned: check boxes `[x]`, dropdowns
   `[ dark          ▾ ]` (opening a menu box), numbers and text as inputs; a modified setting
   has `●` in `settings_modified` before its label. Group headings are rules with a title set in.
+- Reset to default: on a modified row under the pointer the `●` turns into `↩` in
+  `text_primary` (an arrow the font has; it lacks `↻`), a cell that resets on a click with Fleet's
+  tooltip ("Reset to default: On focus change"); it is a Tab stop before the row's control,
+  filled while focused, showing `↩` then too.
 - The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
   shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
   `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.

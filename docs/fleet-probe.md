@@ -6278,3 +6278,50 @@ address; the Git tool's list stop in the tui skin shows no cursor with nothing s
 vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from
 the editor; Parallel Stacks not scrolled (one thread fitted); Fleet's ringless Tab stops not
 copied; the new stops are not scrolled into view.
+
+## Reset to default (Linux, `xprobe.py` display 231, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview, the Settings tab (Ctrl+Comma) on the fixture, dark theme. The
+user's `settings.json` set `autoSave` `"Off"` (drop-down), `editor.fontSize` 15 (number field),
+`editor.softWrapEnabled` and `vimEmulationEnabled` true (check boxes) and `editor.guides` `[100]`
+(a list: an "Edit in settings.json" row); the workspace's `.fleet/settings.json` set `autoSave`
+`"AfterDelay"`, `editor.showIndentGuides` false and `editor.lineSpacing` 2.0. The pointer was
+moved by xdotool, and a step read the files after each click. Logical px; the card's left edge
+is 690.
+
+| | Fleet |
+| --- | --- |
+| a changed row, not hovered | the modified bar alone (2 × 24 at the card's left edge, `settings.modified.indicator`); nothing else |
+| which rows are marked | those whose value **differs from Fleet's default**: `autoSave` written back as `"OnFocus"` stays in the file and is unmarked. In the workspace scope, the workspace file's own value against Fleet's default (the user's `"Off"` played no part) |
+| the control | a ghost button left of the card, outside it: a 16 × 16 box at 668–684 (its right edge 6 before the card's edge), centred on the row's control line (407–423 on a row whose control is 403–427); a check box row's on its check line, not the description. Its icon a circular arrow turning back with a corner for its head (ink 11.5 px, 2.5–14 × 1.5–13 in the box) in `#E0E1E4` (`icon.primary`, also `ghostButton.off.text.default`); under the pointer the box fills `#2C2D2F` on `#18191B`, `ghostButton.off.background.hovered` (`#FFFFFF16`), corners about 2 |
+| the hover zone | the row's label and control at the control's height (24) plus the button: shown at x 668–1140 and y 404–426 on a row at 415, not at 660 (in the gap), 1146 (right of the control, inside the card's padding), y 402 or 428 (the row's 40 px pitch outside the control), nor over an unmodified row |
+| the tooltip | "Reset to default: " and the default as the row shows it: "Reset to default: On focus change" (drop-down: the option's label), "Reset to default: false" (check box), "Reset to default: 13.0" (number), "Reset to default: []" (list row); 16 below the pointer and at its x, Fleet's usual tooltip. It needs pointer motion over the button (a jump onto it and no motion showed none) |
+| a click | writes **the default into the scope's own file, the key kept in its place**: `"autoSave": "OnFocus"`, `"editor.fontSize": 13.0`, `"editor.guides": []`; the rest of the file's text, a `//` comment and the keys' order included, unchanged. In the workspace scope it wrote Fleet's default (`"OnFocus"`) into `.fleet/settings.json`, not the user's `"Off"`; the row then shows "On focus change", unmarked. The bar goes at once; the button with it |
+| keyboard | not reachable: Tab walks Theme, Zoom, Keymap, the keymap's pencil, Auto save, Enable Vim emulation, … with no stop for the button, and the button does not show while the row's control has the focus |
+| a default that depends on the platform | not seen (no such row was changed) |
+
+WEEP (`weep_settings::reset`, tested plain functions; `settings_view.rs`):
+
+| | WEEP | status |
+| --- | --- | --- |
+| the mark | while the scope's value differs from the default (`reset::modified`; numbers by value, so 13 is 13.0): the user's merged value (WEEP's file over Fleet's) in Global, the workspace file's own in the workspace scope. Before, it was "WEEP's file sets the key" | Fleet's rule |
+| the button | `SETTINGS_RESET_BOX` 16, `SETTINGS_RESET_GAP` 6, centred on the 40 px row (a check box row's first line); `ghostButton.off.background.hovered` / `.pressed`, the icon in `icon.primary` | measured; `SETTINGS_RESET_RADIUS` 2 an estimate (read off a corner's anti-aliasing) |
+| the icon | `weep/reset`: WEEP's own drawing of the same idea (a ring of radius 5.3 turning back, an L for its head); the expui set's `general/reset` is a hooked arrow, `run/restart` turns the other way | WEEP's own |
+| the hover zone | the label and the control at the control's height (a check box row: its check line), plus the button | Fleet's |
+| the tooltip | "Reset to default: " and the drop-down's option label, else the default's JSON (`13.0`, `false`, `[]`); "Reset to default" alone where none can be named | Fleet's words |
+| a click | the default written into the scope's file by the existing writers (`settings::set_value`, `set_workspace_value`): Global into WEEP's file, which wins over Fleet's, so the default applies whatever Fleet's file says; Fleet's file is never written. The writers re-serialise the file, so a comment in it is not kept (Fleet's is) | Fleet's behaviour, the comments aside |
+| a default WEEP cannot write | a row whose schema default is `null` (unknown: the links but `editor.guides`, `terminal.caretShape`'s "Same as in the editor") and `terminal.profile.default` (the first shell found; the page's `pwsh` is Windows') take the key **out** of the scope's file (`Reset::Remove`; `Settings::unset`, Fleet's file's value then applies again); the tooltip names no value for them but a drop-down's label | WEEP's own; Fleet's form not seen |
+| keyboard | the button is a Tab stop just before its row's control (only on a modified row), with the focus ring; Enter or Space resets and the focus goes to the row's control; it shows while it or the row's control has the focus | WEEP's own (Fleet's has no stop) |
+| `editor.guides`'s default | `[]` (the tooltip's), was `null` | measured |
+
+Seen in WEEP on display 232 (scratch config, the same keys): the button's box at 1336–1368 device
+px against Fleet's 1336–1368, centred on the row, its fill `#2C2D2F` and icon `#E0E1E4` as
+Fleet's; "Reset to default: On focus change" under the pointer; a click wrote `"autoSave":
+"OnFocus"` into WEEP's file (Global) and into `.fleet/settings.json` (workspace, the user's
+`"Off"` left alone), the mark and button gone; Tab from the list reached the button (ringed)
+and then the Font size field, Shift+Tab and Enter wrote `13.0` and left the focus in the field,
+which shows `13.0`. In the tui skin `↩` replaced `●` under the pointer, a click reset, Tab
+from the search field reached `Default profile`'s mark and Enter took `terminal.profile.default`
+out of WEEP's file. Left: in a pane too narrow for the page list (`list_shown` false) the
+button sits in the column's 6 px inset and is cut off by the pane; the button's pressed colour
+is `ghostButton.off.background.pressed`, not seen in Fleet.
