@@ -215,7 +215,14 @@ impl Project for NpmProject {
     }
 
     fn covers(&self, manifest: &Path) -> bool {
-        self.packages().any(|p| p.file() == manifest)
+        // Its own and its members'. And whatever is installed below it:
+        // a dependency's `package.json` is no project of the workspace
+        // (the file index leaves `node_modules` out only where git
+        // ignores it).
+        let installed = manifest
+            .strip_prefix(&self.package.dir)
+            .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "node_modules"));
+        installed || self.packages().any(|p| p.file() == manifest)
     }
 
     fn tree(&self, _: &Choices) -> Vec<Node> {
@@ -603,6 +610,9 @@ mod tests {
         assert!(project.covers(&root.join("packages/app/package.json")));
         assert!(!project.covers(&root.join("packages/old/package.json")));
         assert!(!project.covers(&root.join("examples/one/package.json")));
+        // What is installed is nobody's project.
+        assert!(project.covers(&root.join("node_modules/dep/package.json")));
+        assert!(project.covers(&root.join("packages/app/node_modules/@s/dep/package.json")));
         let files = [
             "packages/app/package.json",
             "package.json",
