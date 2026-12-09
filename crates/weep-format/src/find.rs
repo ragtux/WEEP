@@ -288,6 +288,10 @@ mod tests {
             ("a.css", "css"),
             ("a.scss", "scss"),
             ("a.less", "less"),
+            // Step 7: the components, by the widened globs (decision 4).
+            ("App.vue", "vue"),
+            ("App.svelte", "svelte"),
+            ("index.astro", "astro"),
         ];
         for (file, id) in formatted {
             let ids: Vec<&str> = weep_lang::present([file]).iter().map(|l| l.id).collect();

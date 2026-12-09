@@ -41,6 +41,8 @@
 //!   documentColor`), the editor's swatches (the web pack).
 //! - `links`: a file's links (`textDocument/documentLink`) and where each
 //!   leads.
+//! - `relay`: Vue's server's requests to the TypeScript server, passed on
+//!   by the client (the web pack's step 7).
 //! - `schemas`: a JSON schema the JSON server asks the client for:
 //!   answered from WEEP's cache, fetched when a `weep.` key allows it, or
 //!   refused.
@@ -62,6 +64,7 @@ pub mod position;
 pub mod preview;
 pub mod pull;
 pub mod related;
+pub mod relay;
 pub mod runnables;
 pub mod schemas;
 pub mod semantic;
@@ -124,6 +127,10 @@ mod web;
 
 #[cfg(test)]
 mod web_markup;
+
+// The web pack's step 7: the frameworks' servers, a module each.
+#[cfg(test)]
+mod frameworks;
 
 #[cfg(test)]
 mod tests {

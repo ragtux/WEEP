@@ -1,6 +1,9 @@
 //! The rows. Rust first: the pack every common tool is tried on first.
 
-use super::{Install, Language, Package, Program, Roots, Section, Server};
+use super::{
+    Install, Language, Marker, Package, Program, Roots, Section, Server, Text, ToldOf, TsPlugin,
+    Tsdk,
+};
 
 /// What a row has when it has nothing above rung 0.
 const TEXT: Language = Language {
@@ -179,7 +182,7 @@ pub static LANGUAGES: &[Language] = &[
         extensions: &["html", "htm", "xhtml"],
         grammar: Some("html"),
         block_comment: Some(("<!--", "-->")),
-        servers: &["html"],
+        servers: &["html", "tailwind"],
         ..TEXT
     },
     Language {
@@ -188,7 +191,7 @@ pub static LANGUAGES: &[Language] = &[
         extensions: &["css"],
         grammar: Some("css"),
         block_comment: Some(("/*", "*/")),
-        servers: &["css"],
+        servers: &["css", "tailwind"],
         ..TEXT
     },
     Language {
@@ -198,7 +201,7 @@ pub static LANGUAGES: &[Language] = &[
         grammar: Some("scss"),
         line_comment: Some("// "),
         block_comment: Some(("/*", "*/")),
-        servers: &["css"],
+        servers: &["css", "tailwind"],
         ..TEXT
     },
     Language {
@@ -208,10 +211,50 @@ pub static LANGUAGES: &[Language] = &[
         grammar: Some("less"),
         line_comment: Some("// "),
         block_comment: Some(("/*", "*/")),
-        servers: &["css"],
+        servers: &["css", "tailwind"],
         ..TEXT
     },
+    // The web pack's step 7 (`docs/web/frameworks.md`): a single-file
+    // component is a host grammar holding HTML, script and style layers,
+    // with its framework's server, the TypeScript server (Vue's relays
+    // through it), ESLint and Tailwind where the project has them. Their
+    // tools run under Node.js and debug through js-debug, as a script's.
+    // The rows are each lane's: Vue's, Svelte's, Astro's.
+    Language {
+        id: "vue",
+        name: "Vue",
+        extensions: &["vue"],
+        grammar: Some("vue"),
+        servers: &["typescript", "vue", "eslint", "tailwind"],
+        ..COMPONENT
+    },
+    Language {
+        id: "svelte",
+        name: "Svelte",
+        extensions: &["svelte"],
+        grammar: Some("svelte"),
+        servers: &["svelte", "eslint", "tailwind"],
+        ..COMPONENT
+    },
+    Language {
+        id: "astro",
+        name: "Astro",
+        extensions: &["astro"],
+        grammar: Some("astro"),
+        servers: &["astro", "eslint", "tailwind"],
+        ..COMPONENT
+    },
 ];
+
+/// What the three components share (the web pack's step 7): HTML's
+/// comment marks (a layer's own where the caret is in one), Node.js and
+/// js-debug.
+const COMPONENT: Language = Language {
+    block_comment: Some(("<!--", "-->")),
+    toolchain: Some("node"),
+    adapter: Some("js-debug"),
+    ..TEXT
+};
 
 /// What the four web languages share: the comment marks, a type server
 /// and a linter on every file (M11's proof, the web pack's first step).
@@ -220,7 +263,9 @@ pub static LANGUAGES: &[Language] = &[
 const WEB: Language = Language {
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
-    servers: &["typescript", "eslint"],
+    // The web pack's step 7: Tailwind's server where the project uses
+    // Tailwind (its row's marker).
+    servers: &["typescript", "eslint", "tailwind"],
     // The web pack's tests lane: Fleet's three test types, each its
     // runner's, and Fleet's `node` type, whose rows are Node's own test
     // runner's when they pass `--test`. On all four rows, so a test file
@@ -254,16 +299,14 @@ pub static SERVERS: &[Server] = &[
             Program {
                 name: "vtsls",
                 args: &["--stdio"],
+                // The web pack's step 7: the frameworks' plugins.
+                plugins_at: Some("/tsserver/globalPlugins"),
             },
-            Program {
-                name: "typescript-language-server",
-                args: &["--stdio"],
-            },
+            Program::new("typescript-language-server", &["--stdio"]),
         ],
         root_markers: &["tsconfig.json", "jsconfig.json", "package.json"],
         // One for the workspace: it finds each file's `tsconfig.json`.
         roots: Roots::Workspace,
-        needs_marker: false,
         settings: "weep.vtsls",
         section: "vtsls",
         more_sections: &[
@@ -283,21 +326,21 @@ pub static SERVERS: &[Server] = &[
                 defaults: "",
             },
         ],
-        defaults: "",
-        init_from_settings: false,
         // The same for typescript-language-server, which reads it here.
         init_options: r#"{"disableAutomaticTypingAcquisition": true}"#,
-        toolchain: None,
-        rust_analyzer: false,
+        // The web pack's step 7: `typescript@6`, the last TypeScript with
+        // a `tsserver` (7 has none), which the frameworks' plugins load in.
         install: Some(Install {
-            line: "npm install -g @vtsls/language-server typescript",
+            line: "npm install -g @vtsls/language-server typescript@6",
             into_folder: Some(Package {
                 manager: "npm",
-                packages: &["@vtsls/language-server", "typescript"],
+                packages: &["@vtsls/language-server", "typescript@6"],
             }),
         }),
-        push_settings: false,
-        optional: false,
+        // vtsls takes a change's settings as all of its own: sent whole,
+        // or the frameworks' plugins are dropped (`docs/web/frameworks.md`).
+        settings_in_change: true,
+        ..Server::BLANK
     },
     // ESLint's server (the VS Code extension's, as `vscode-langservers-extracted`
     // ships it). It lints with the project's own `eslint` package and says
@@ -305,10 +348,7 @@ pub static SERVERS: &[Server] = &[
     Server {
         id: "eslint",
         name: "ESLint",
-        programs: &[Program {
-            name: "vscode-eslint-language-server",
-            args: &["--stdio"],
-        }],
+        programs: &[Program::new("vscode-eslint-language-server", &["--stdio"])],
         root_markers: &[
             "eslint.config.js",
             "eslint.config.mjs",
@@ -325,7 +365,7 @@ pub static SERVERS: &[Server] = &[
         ],
         roots: Roots::Workspace,
         // Only in a project with an ESLint configuration.
-        needs_marker: true,
+        marker: Marker::RootMarker,
         settings: "weep.eslint",
         // It asks for its settings without a section, per file.
         section: "",
@@ -354,10 +394,6 @@ pub static SERVERS: &[Server] = &[
                 "showDocumentation": {"enable": true}
             }
         }"#,
-        init_from_settings: false,
-        init_options: "",
-        toolchain: None,
-        rust_analyzer: false,
         install: Some(Install {
             line: "npm install -g vscode-langservers-extracted",
             into_folder: Some(Package {
@@ -365,42 +401,40 @@ pub static SERVERS: &[Server] = &[
                 packages: &["vscode-langservers-extracted"],
             }),
         }),
-        push_settings: false,
-        optional: false,
+        ..Server::BLANK
     },
     HTML_SERVER,
     CSS_SERVER,
     JSON_SERVER,
+    // The web pack's step 7 (`docs/web/frameworks.md`): a server for each
+    // framework, each lane's own row; the shared fields are the base
+    // lane's.
+    VUE_SERVER,
+    SVELTE_SERVER,
+    ASTRO_SERVER,
+    TAILWIND_SERVER,
 ];
 
 const RUST_ANALYZER: Server = Server {
     id: "rust-analyzer",
     name: "rust-analyzer",
-    programs: &[Program {
-        name: "rust-analyzer",
-        args: &[],
-    }],
+    programs: &[Program::new("rust-analyzer", &[])],
     root_markers: &["Cargo.toml", "rust-project.json"],
     // One for the workspace: it finds the Cargo workspaces below the root
     // itself, and the linter, the Cargo tool and the toolchain choice are
     // the workspace's.
     roots: Roots::Workspace,
-    needs_marker: false,
     // Fleet's own keys.
     settings: "rust-analyzer",
     section: "rust-analyzer",
-    more_sections: &[],
-    defaults: "",
     init_from_settings: true,
-    init_options: "",
     toolchain: Some("rust"),
     rust_analyzer: true,
     install: Some(Install {
         line: "rustup component add rust-analyzer",
         into_folder: None,
     }),
-    push_settings: false,
-    optional: false,
+    ..Server::BLANK
 };
 
 /// The web pack's markup servers (`docs/web/markup.md`): the three VS
@@ -410,20 +444,6 @@ const RUST_ANALYZER: Server = Server {
 /// one a workspace, no marker, optional (a file of theirs is read well
 /// without), no toolchain.
 const MARKUP_SERVER: Server = Server {
-    id: "",
-    name: "",
-    programs: &[],
-    root_markers: &[],
-    roots: Roots::Workspace,
-    needs_marker: false,
-    settings: "",
-    section: "",
-    more_sections: &[],
-    defaults: "",
-    init_from_settings: false,
-    init_options: "",
-    toolchain: None,
-    rust_analyzer: false,
     install: Some(Install {
         line: "npm install -g vscode-langservers-extracted",
         into_folder: Some(Package {
@@ -431,8 +451,8 @@ const MARKUP_SERVER: Server = Server {
             packages: &["vscode-langservers-extracted"],
         }),
     }),
-    push_settings: false,
     optional: true,
+    ..Server::BLANK
 };
 
 /// The HTML server. It reads a `<style>`'s CSS and a `<script>`'s
@@ -444,10 +464,7 @@ const MARKUP_SERVER: Server = Server {
 const HTML_SERVER: Server = Server {
     id: "html",
     name: "HTML",
-    programs: &[Program {
-        name: "vscode-html-language-server",
-        args: &["--stdio"],
-    }],
+    programs: &[Program::new("vscode-html-language-server", &["--stdio"])],
     settings: "weep.html",
     section: "html",
     more_sections: &[
@@ -475,10 +492,7 @@ const HTML_SERVER: Server = Server {
 const CSS_SERVER: Server = Server {
     id: "css",
     name: "CSS",
-    programs: &[Program {
-        name: "vscode-css-language-server",
-        args: &["--stdio"],
-    }],
+    programs: &[Program::new("vscode-css-language-server", &["--stdio"])],
     settings: "weep.css",
     section: "css",
     more_sections: &[
@@ -509,10 +523,7 @@ const CSS_SERVER: Server = Server {
 const JSON_SERVER: Server = Server {
     id: "json",
     name: "JSON",
-    programs: &[Program {
-        name: "vscode-json-language-server",
-        args: &["--stdio"],
-    }],
+    programs: &[Program::new("vscode-json-language-server", &["--stdio"])],
     settings: "weep.json",
     section: "json",
     defaults: r#"{
@@ -528,4 +539,228 @@ const JSON_SERVER: Server = Server {
     init_options: r#"{"provideFormatter": true, "handledSchemaProtocols": ["file"]}"#,
     push_settings: true,
     ..MARKUP_SERVER
+};
+
+/// The web pack's step 7, decision 3: Volar's servers (Vue's, Astro's)
+/// read a file a component names by an `http:` or `https:` address
+/// themselves, through the `http` settings section's proxy. It is a proxy
+/// no one listens on unless the user's own settings turn schema downloads
+/// on (`weep.json.schemaDownload.enable`, `weep_lsp::servers::trusted`):
+/// nothing goes to the network unasked (rule 4 of admission).
+pub const HTTP_SECTION: Section = Section {
+    settings: "weep.http",
+    section: "http",
+    defaults: r#"{"proxy": "http://127.0.0.1:9", "proxyStrictSSL": true}"#,
+};
+
+/// Vue's server (`@vue/language-server`, Volar). It reads the template and
+/// the styles itself and asks the TypeScript server for the script through
+/// WEEP (`tsserver/request`), which loads `@vue/typescript-plugin` for it.
+/// The Vue lane's row (`docs/web/vue.md`).
+const VUE_SERVER: Server = Server {
+    id: "vue",
+    name: "Vue",
+    programs: &[Program::new("vue-language-server", &["--stdio"])],
+    root_markers: &["package.json"],
+    settings: "weep.vue",
+    section: "vue",
+    more_sections: &[
+        Section {
+            settings: "weep.html",
+            section: "html",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.css",
+            section: "css",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.typescript",
+            section: "typescript",
+            defaults: r#"{"disableAutomaticTypeAcquisition": true}"#,
+        },
+        Section {
+            settings: "weep.javascript",
+            section: "javascript",
+            defaults: "{}",
+        },
+        Section {
+            settings: "weep.emmet",
+            section: "emmet",
+            defaults: "{}",
+        },
+        HTTP_SECTION,
+    ],
+    defaults: "{}",
+    install: Some(Install {
+        line: "npm install -g @vue/language-server typescript@6",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &["@vue/language-server", "typescript@6"],
+        }),
+    }),
+    ts_plugin: Some(TsPlugin {
+        name: "@vue/typescript-plugin",
+        languages: &["vue"],
+        config_namespace: Some("typescript"),
+    }),
+    type_server_relay: true,
+    tsdk: Tsdk::Arg("--tsdk="),
+    ..Server::BLANK
+};
+
+/// Svelte's server (`svelte-language-server`), with a TypeScript of its
+/// own inside, no relay. `typescript-svelte-plugin` in the TypeScript
+/// server teaches `.ts` files the `.svelte` ones they import; the server
+/// is told of `.ts` and `.js` files saved. The Svelte lane's row
+/// (`docs/web/svelte.md`).
+const SVELTE_SERVER: Server = Server {
+    id: "svelte",
+    name: "Svelte",
+    programs: &[Program::new("svelteserver", &["--stdio"])],
+    root_markers: &["package.json"],
+    settings: "weep.svelte",
+    section: "svelte",
+    defaults: "{}",
+    install: Some(Install {
+        line: "npm install -g svelte-language-server typescript-svelte-plugin typescript@6",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &[
+                "svelte-language-server",
+                "typescript-svelte-plugin",
+                "typescript@6",
+            ],
+        }),
+    }),
+    ts_plugin: Some(TsPlugin {
+        name: "typescript-svelte-plugin",
+        languages: &[],
+        config_namespace: None,
+    }),
+    told_of: Some(ToldOf {
+        languages: &[
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ],
+        method: "$/onDidChangeTsOrJsFile",
+    }),
+    ..Server::BLANK
+};
+
+/// Astro's server (`@astrojs/language-server`, Volar). It cannot start
+/// without a TypeScript (`typescript.tsdk` in `initializationOptions`);
+/// `@astrojs/ts-plugin` in the TypeScript server teaches `.ts` files the
+/// `.astro` ones. The Astro lane's row (`docs/web/astro.md`).
+const ASTRO_SERVER: Server = Server {
+    id: "astro",
+    name: "Astro",
+    programs: &[Program::new("astro-ls", &["--stdio"])],
+    root_markers: &["package.json"],
+    settings: "weep.astro",
+    section: "astro",
+    more_sections: &[HTTP_SECTION],
+    defaults: "{}",
+    init_options: r#"{"typescript": {}, "contentIntellisense": false}"#,
+    install: Some(Install {
+        line: "npm install -g @astrojs/language-server @astrojs/ts-plugin typescript@6",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &[
+                "@astrojs/language-server",
+                "@astrojs/ts-plugin",
+                "typescript@6",
+            ],
+        }),
+    }),
+    ts_plugin: Some(TsPlugin {
+        name: "@astrojs/ts-plugin",
+        languages: &[],
+        config_namespace: None,
+    }),
+    tsdk: Tsdk::InitOption("typescript.tsdk"),
+    ..Server::BLANK
+};
+
+/// Tailwind CSS's server (`@tailwindcss/language-server`): class
+/// completion, hover, colours and problems in every file that may hold
+/// classes, started only where the project uses Tailwind (the owner's
+/// decision 2): a `package.json` listing it, a configuration file, or a
+/// style sheet that imports or configures it. The Tailwind lane's row
+/// (`docs/web/tailwind.md`); Fleet's key for the program is
+/// `tailwindcss.languageServerPath`.
+const TAILWIND_SERVER: Server = Server {
+    id: "tailwind",
+    name: "Tailwind CSS",
+    programs: &[Program::new("tailwindcss-language-server", &["--stdio"])],
+    root_markers: &["package.json"],
+    marker: Marker::Any(&[
+        Marker::Dependency {
+            manifest: "package.json",
+            names: &["tailwindcss", "@tailwindcss/*"],
+        },
+        Marker::Files(&[
+            "tailwind.js",
+            "tailwind.cjs",
+            "tailwind.ts",
+            "tailwind.mjs",
+            "tailwind.mts",
+            "tailwind.cts",
+            "tailwind.config.*.js",
+            "tailwind.config.*.cjs",
+            "tailwind.config.*.ts",
+            "tailwind.config.*.mjs",
+            "tailwind.config.*.mts",
+            "tailwind.config.*.cts",
+            "tailwind.*.config.js",
+            "tailwind.*.config.cjs",
+            "tailwind.*.config.ts",
+            "tailwind.*.config.mjs",
+            "tailwind.*.config.mts",
+            "tailwind.*.config.cts",
+            "tailwind.config.js",
+            "tailwind.config.cjs",
+            "tailwind.config.ts",
+            "tailwind.config.mjs",
+            "tailwind.config.mts",
+            "tailwind.config.cts",
+        ]),
+        Marker::Text(Text {
+            files: &["*.css", "*.scss", "*.sass", "*.less", "*.pcss"],
+            at_rules: &[
+                // Version 4's.
+                "theme",
+                "plugin",
+                "utility",
+                "custom-variant",
+                "variant",
+                "reference",
+                // Version 3's.
+                "tailwind",
+                "config",
+                "apply",
+            ],
+            imports: &["tailwindcss"],
+        }),
+    ]),
+    settings: "weep.tailwindCSS",
+    section: "tailwindCSS",
+    more_sections: &[Section {
+        settings: "weep.tailwindCSS.editor",
+        section: "editor",
+        defaults: r#"{"tabSize": 2}"#,
+    }],
+    defaults: "{}",
+    install: Some(Install {
+        line: "npm install -g @tailwindcss/language-server",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &["@tailwindcss/language-server"],
+        }),
+    }),
+    watched_files: true,
+    ..Server::BLANK
 };

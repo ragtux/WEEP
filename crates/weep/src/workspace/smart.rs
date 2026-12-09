@@ -998,7 +998,7 @@ impl Workspace {
         let mut servers = Vec::new();
         for row in language.servers() {
             // A linter only where the project set it up.
-            if !row.wanted_on_disk(&self.root, path) {
+            if !row.wanted(&self.root, path, &weep_lang::Disk) {
                 continue;
             }
             // A server the language does without (a JSON file's) only for
@@ -1213,6 +1213,7 @@ impl Workspace {
                 }
             }
             Event::Content { id, uri } => self.content_requested(ix, id, uri, cx),
+            Event::Notification { .. } => {}
             Event::Exited(code) => {
                 let server = &mut self.smart.servers[ix];
                 server.exited = true;

@@ -131,6 +131,13 @@ pub enum Event {
         id: Value,
         uri: String,
     },
+    /// The web pack's step 7: a notification of the server's own that
+    /// the client does not read itself (Vue's `tsserver/request`,
+    /// Tailwind's `@/tailwindCSS/*`), for the owner to act on.
+    Notification {
+        method: String,
+        params: Value,
+    },
     /// The server's stdout closed; its exit code when it had exited.
     Exited(Option<i32>),
 }
@@ -174,6 +181,9 @@ pub struct Client {
     /// The web pack: the settings are pushed, after the handshake and at
     /// every change (the language table's `Server::push_settings`).
     push_settings: bool,
+    /// The web pack's step 7: a change of settings is sent whole, never
+    /// `null` (the language table's `Server::settings_in_change`).
+    settings_in_change: bool,
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
@@ -241,6 +251,7 @@ impl Client {
             config,
             sections: Vec::new(),
             push_settings: command.push_settings(),
+            settings_in_change: command.settings_in_change(),
             registered: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
@@ -383,7 +394,12 @@ impl Client {
     /// server whose settings are pushed is sent them whole.
     pub fn set_config(&mut self, config: Value) {
         self.config = config;
-        let settings = self.pushed_settings().unwrap_or(Value::Null);
+        // vtsls takes the notification's settings as all of its own: a
+        // `null` would drop the frameworks' plugins (step 7).
+        let whole = self
+            .settings_in_change
+            .then(|| configuration(&self.config, &self.section, &self.sections, None));
+        let settings = self.pushed_settings().or(whole).unwrap_or(Value::Null);
         self.notify::<lsp_types::notification::DidChangeConfiguration>(
             lsp_types::DidChangeConfigurationParams { settings },
         );
@@ -445,6 +461,20 @@ impl Client {
         N::Params: Serialize,
     {
         self.send(notification_body(N::METHOD, &params));
+    }
+
+    /// The web pack's step 7: a notification of a method no type names
+    /// (Vue's `tsserver/response`, Svelte's `$/onDidChangeTsOrJsFile`).
+    pub fn notify_raw(&mut self, method: &str, params: Value) {
+        self.send(notification_body(method, &params));
+    }
+
+    /// The web pack's step 7: a request of a method no type names; its
+    /// answer comes back as [`Event::Response`].
+    pub fn request_raw(&mut self, method: &str, params: Value) -> RequestId {
+        let id = self.allocate();
+        self.send(request_body(id, method, &params));
+        id
     }
 
     /// Answers one of the server's requests ([`Event::ApplyEdit`]).
@@ -677,7 +707,13 @@ impl Client {
                     events.push(Event::Log(p.message));
                 }
             }
-            _ => {}
+            // LSP's own that nothing reads ($/logTrace, telemetry) stay
+            // here; a server's own go to the owner.
+            method if method.starts_with("$/") || method.starts_with("telemetry/") => {}
+            method => events.push(Event::Notification {
+                method: method.to_string(),
+                params,
+            }),
         }
     }
 
@@ -1176,6 +1212,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
             row: None,
+            init_patch: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
@@ -1809,6 +1846,7 @@ exec sleep 30
                 log.display().to_string(),
             ],
             row: None,
+            init_patch: None,
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut h = Harness {
@@ -1878,6 +1916,7 @@ exec sleep 30
                 log.display().to_string(),
             ],
             row: None,
+            init_patch: None,
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut harness = Harness {
@@ -1948,6 +1987,7 @@ exec sleep 30
             program,
             args: Vec::new(),
             row: None,
+            init_patch: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar total int = \"one\"\n\tfmt.Println(total)\n}\n";
@@ -2015,6 +2055,7 @@ exec sleep 30
             program,
             args: Vec::new(),
             row: None,
+            init_patch: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\ntype Shape interface {\n\tArea() float64\n}\n\ntype Named interface {\n\tName() string\n}\n\ntype Square struct{ side float64 }\n\nfunc (s Square) Area() float64 { return s.side * s.side }\nfunc (s Square) Name() string  { return \"square\" }\n\ntype Circle struct{}\n\nfunc (c Circle) Area() float64 { return 3 }\n\nfunc main() {\n\tvar _ Shape = Square{}\n\tvar _ Shape = Circle{}\n}\n";
