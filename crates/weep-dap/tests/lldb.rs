@@ -508,11 +508,13 @@ fn attach_to_a_running_process() {
     let Some((_dir, _source, program)) = build_c() else {
         return;
     };
-    let mut child = Command::new(&program)
-        .arg("loop")
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = Reaped(
+        Command::new(&program)
+            .arg("loop")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     std::thread::sleep(Duration::from_millis(300));
     let mut s = Session::start(&adapter, Start::Attach { pid: child.id() }, Vec::new());
     let outcome = s.wait("running or an error", |e| match e {
@@ -1024,7 +1026,7 @@ fn run_in_terminal_is_asked_of_the_client() {
         };
     }
     cmd.envs(extra_env);
-    let mut child = cmd.spawn().expect("the launcher starts");
+    let mut child = Reaped(cmd.spawn().expect("the launcher starts"));
     s.client.answer_run_in_terminal(request.id, Ok(child.id()));
 
     let outcome = s.wait("a stop or a failed launch", |e| match e {
@@ -1567,6 +1569,30 @@ fn lldb_server(adapter: &AdapterCommand) -> Option<PathBuf> {
         return Some(beside);
     }
     weep_dap::find_on_path("lldb-server")
+}
+
+/// A process the test started, killed and reaped when the test ends, a
+/// failed assertion included.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl std::ops::Deref for Reaped {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Reaped {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
 }
 
 /// Kills what a test started outside the session when it ends, a failed
