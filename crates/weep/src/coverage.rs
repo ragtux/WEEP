@@ -120,17 +120,30 @@ pub fn table<'a>(
     (rows, (ran_all, total_all))
 }
 
-fn nothing(error: Option<&'static str>) -> EmptyState {
+/// What the empty tool says after a run that measured no file of the
+/// workspace (the tests it ran reach none of them; WEEP's own words,
+/// estimate). Before, such a run left the tool as it was before any run.
+const NO_FILE: &str = "The last run measured no file of this workspace. Put the caret in a test to cover what it runs";
+
+/// The empty tool's title and words for `status`.
+fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
+    match status {
+        CoverageStatus::Failed(e) => ("Coverage cannot run", e),
+        CoverageStatus::Done { .. } => ("Coverage", NO_FILE),
+        CoverageStatus::Idle | CoverageStatus::Running(_) => (
+            "Coverage",
+            "Run with Coverage to see how much of each file the tests reach",
+        ),
+    }
+}
+
+fn nothing(status: &CoverageStatus) -> EmptyState {
+    let (title, description) = empty_words(status);
     EmptyState {
         icon: "weep/coverage",
         glyph: "▌",
-        title: if error.is_some() {
-            "Coverage cannot run"
-        } else {
-            "Coverage"
-        },
-        description: error
-            .unwrap_or("Run with Coverage to see how much of each file the tests reach"),
+        title,
+        description,
         button: Some(EmptyButton {
             id: "coverage-run-empty",
             label: "Run with Coverage",
@@ -274,11 +287,7 @@ impl Render for CoverageTool {
             .on_action(cx.listener(Self::confirm));
         let (rows, totals) = self.table(cx);
         if rows.is_empty() && !matches!(self.status, CoverageStatus::Running(_)) {
-            let error = match &self.status {
-                CoverageStatus::Failed(e) => Some(*e),
-                _ => None,
-            };
-            let empty = self.shell.empty(nothing(error), cx);
+            let empty = self.shell.empty(nothing(&self.status), cx);
             return root.child(empty);
         }
         if self.selected >= rows.len() {
@@ -617,6 +626,21 @@ impl CoverageTool {
 mod tests {
     use super::*;
     use crate::annotations::LineCoverage;
+
+    #[test]
+    fn a_run_that_measured_no_file_says_so() {
+        let done = CoverageStatus::Done {
+            what: "'util', through vitest --coverage".into(),
+            tests_failed: None,
+        };
+        assert_eq!(empty_words(&done), ("Coverage", NO_FILE));
+        let idle = empty_words(&CoverageStatus::Idle);
+        assert_ne!(idle.1, NO_FILE);
+        assert_eq!(
+            empty_words(&CoverageStatus::Failed("no")),
+            ("Coverage cannot run", "no")
+        );
+    }
     use std::collections::BTreeMap;
 
     fn file(lines: &[(usize, Covered)]) -> FileCoverage {
