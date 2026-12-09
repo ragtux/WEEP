@@ -6,7 +6,8 @@
 //! set (`assets/icons/expui`, each file with its own copyright header),
 //! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
 //! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
-//! the current text colour, so every icon is monochrome. The fonts are Inter
+//! the current text colour, so every icon is monochrome; only the toolbar's
+//! logo is drawn as an image, in its own colours (`toolbar::logo`). The fonts are Inter
 //! and JetBrains Mono, both SIL OFL, the two faces Fleet's UI and editor use.
 
 use anyhow::Result;
@@ -24,7 +25,11 @@ macro_rules! bundle {
 }
 
 bundle!(
-    "icons/noto/logo.svg",
+    // The toolbar's logo, in colour (`toolbar::logo`, through `img`).
+    "icons/noto/logo-toolbar.svg",
+    // The toolbar's main menu and search, fitted to Fleet's ink (2026-12-09).
+    "icons/weep/menu.svg",
+    "icons/weep/search.svg",
     "icons/weep/lightning-filled.svg",
     "icons/weep/panel-left.svg",
     "icons/weep/folder.svg", // M10: the startup page's outlined folder

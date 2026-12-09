@@ -356,12 +356,16 @@ enum PanelToggle {
 }
 
 /// Fleet's Alt+1 (the keyboard probe): open without the focus, focus it;
-/// open with it, hide; hidden, show and focus.
-fn panel_toggle(open: bool, focused: bool) -> PanelToggle {
+/// open with it, hide; hidden, show and focus. The toolbar's toggle buttons
+/// (`by_button`) hide an open panel at once, focused or not, and show and
+/// focus a hidden one (Linux probe, 2026-12-09: a click on the left toggle
+/// with the editor focused hid the Files panel and the editor kept the
+/// focus; a second click showed it with Files focused, a third hid it).
+fn panel_toggle(open: bool, focused: bool, by_button: bool) -> PanelToggle {
     match (open, focused) {
         (false, _) => PanelToggle::ShowAndFocus,
-        (true, false) => PanelToggle::Focus,
-        (true, true) => PanelToggle::Hide,
+        (true, false) if !by_button => PanelToggle::Focus,
+        (true, _) => PanelToggle::Hide,
     }
 }
 
@@ -371,10 +375,17 @@ mod panel_toggle_tests {
 
     #[test]
     fn alt_1_focuses_then_hides_then_shows() {
-        assert_eq!(panel_toggle(true, false), PanelToggle::Focus);
-        assert_eq!(panel_toggle(true, true), PanelToggle::Hide);
-        assert_eq!(panel_toggle(false, false), PanelToggle::ShowAndFocus);
-        assert_eq!(panel_toggle(false, true), PanelToggle::ShowAndFocus);
+        assert_eq!(panel_toggle(true, false, false), PanelToggle::Focus);
+        assert_eq!(panel_toggle(true, true, false), PanelToggle::Hide);
+        assert_eq!(panel_toggle(false, false, false), PanelToggle::ShowAndFocus);
+        assert_eq!(panel_toggle(false, true, false), PanelToggle::ShowAndFocus);
+    }
+
+    #[test]
+    fn the_toolbar_button_hides_an_open_panel_at_once() {
+        assert_eq!(panel_toggle(true, false, true), PanelToggle::Hide);
+        assert_eq!(panel_toggle(true, true, true), PanelToggle::Hide);
+        assert_eq!(panel_toggle(false, false, true), PanelToggle::ShowAndFocus);
     }
 }
 
@@ -2199,14 +2210,25 @@ impl Workspace {
 
     /// Alt+1, Alt+2, Alt+3 as Fleet's (the keyboard probe, §6): an open
     /// panel without the focus takes it, one holding it hides, a hidden one
-    /// shows and takes it.
-    fn toggle_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+    /// shows and takes it. `by_button`: the toolbar's toggle, which hides an
+    /// open panel whatever holds the focus (`panel_toggle`).
+    fn toggle_panel(
+        &mut self,
+        side: Side,
+        by_button: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let panel = self.panel(side);
         let focused = panel.open && panel.contains_focused(window, cx);
-        match panel_toggle(panel.open, focused) {
+        match panel_toggle(panel.open, focused, by_button) {
             PanelToggle::Hide => {
                 self.panel_mut(side).open = false;
-                self.focus_editor_now(window, cx);
+                // Only a panel that held the focus hands it to the editor:
+                // a button's click leaves it where it was, as Fleet's.
+                if focused {
+                    self.focus_editor_now(window, cx);
+                }
             }
             PanelToggle::Focus | PanelToggle::ShowAndFocus => {
                 let panel = self.panel_mut(side);
@@ -2225,7 +2247,7 @@ impl Workspace {
     }
 
     fn toggle_left(&mut self, _: &ToggleLeftPanel, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Side::Left, window, cx);
+        self.toggle_panel(Side::Left, false, window, cx);
     }
     fn toggle_bottom(
         &mut self,
@@ -2233,10 +2255,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_panel(Side::Bottom, window, cx);
+        self.toggle_panel(Side::Bottom, false, window, cx);
     }
     fn toggle_right(&mut self, _: &ToggleRightPanel, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Side::Right, window, cx);
+        self.toggle_panel(Side::Right, false, window, cx);
     }
     fn hide_all(&mut self, _: &HideAllPanels, window: &mut Window, cx: &mut Context<Self>) {
         for panel in &mut self.panels {
@@ -6585,7 +6607,7 @@ impl Render for Workspace {
                 let entity = entity.clone();
                 move |which, window, cx| {
                     entity.update(cx, |this, cx| {
-                        this.toggle_panel(Side::ALL[which], window, cx)
+                        this.toggle_panel(Side::ALL[which], true, window, cx)
                     })
                 }
             },

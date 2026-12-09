@@ -6162,7 +6162,7 @@ that moves an id moves it everywhere.
 | | Fleet | WEEP |
 | --- | --- | --- |
 | `focus-next` / `focus-prev` (Tab / Shift+Tab) | within the focused component only (a dialog, Goto, the find bar, one tool, Settings, the empty pane), always wrapping; never between the editor, panels, tab rows, toolbar or status bar; in the editor Tab indents | the same (`focus_cycle.rs`) |
-| Panels | Alt+1/2/3: unfocused open panel → focus; focused → hide; hidden → show and focus. Ctrl+T, then Enter, focuses a tool | the same (`panel_toggle`) |
+| Panels | Alt+1/2/3: unfocused open panel → focus; focused → hide; hidden → show and focus. Ctrl+T, then Enter, focuses a tool. The toolbar's toggle buttons are not the keys: an open panel hides at once, focused or not (see "The toolbar's toggles and icons") | the same (`panel_toggle`, its `by_button`) |
 | Escape | the innermost thing first (the tree's typed query, a menu, the find bar even with a button focused), then the editor; from Goto, back to where Goto was opened | |
 | Space | a dialog's check box toggles, a button presses; a Goto chip becomes the filter and the focus goes back to the field; the Git list stages or unstages; results tools preview and keep the focus | lists and stops (`list.rs`, `focus_cycle.rs`) |
 | Enter, Shift+Enter, Ctrl+Enter, F4 | Enter opens (tree: the preview tab made permanent, editor focused; Git list: Changed Files focused); Shift+Enter opens in the other or a new right split; Ctrl+Enter confirms a dialog whatever has the focus (Cancel included: it deleted a folder in the probe) and turns Goto's results into a panel tool; F4 and Ctrl+Down open the file itself (Git: the file, not its diff; Goto stays open) | |
@@ -6291,3 +6291,37 @@ top of the rows loaded round the address);
 Parallel Stacks with nine threads (a fixture of eight workers parked at depths 0 to 7 under
 lldb-dap) scrolled by Up, Down, Home and End in both skins with no change needed (the page keys not tried:
 xprobe has no name for them).
+
+## The toolbar's toggles and icons (Linux, `xprobe.py` displays 210 and 211, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview on the fixture, 1280 x 800, after the owner's report that a
+toggle button's first click on an open panel focused it (its tab lit) instead of hiding it.
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| A click on the left toggle, the Files panel open and the editor focused | the panel hides at once; the editor keeps the focus | before: the panel took the focus and stayed (the keys' rule, Alt+1, shared by the buttons); now the same as Fleet's, in both skins |
+| A second click | the panel shows with its Files tab focused | the same |
+| A third click (the panel focused) | the panel hides, the editor takes the focus | the same |
+
+Ink of the toolbar's icons, logical px (x and y ranges at 2 device px each):
+
+| | Fleet | WEEP before | WEEP after |
+| --- | --- | --- | --- |
+| Logo | 9-25 x 10-26, 16 x 16, centre 17, 18 (Fleet's own picture) | Noto's face as a one-colour outline, 7.5-28.5 x 7.5-28.5 (21) | Noto's face in colour, 9-25 x 10.5-25.5 (`LOGO_SIZE` 16, `LOGO_INSET_RIGHT` 2: centre 17) |
+| Main menu | 43-57 x 12-24 (three lines 14 wide, 12 apart top to bottom) | 44-56 x 13-22 (expui `general/menu`) | 43-57 x 12-24 (WEEP's own `weep/menu`) |
+| Panel toggles | 75-89, 107-121, 139-153 x 11-25 | the same | the same |
+| Separator | 168-169 x 8-28 (20 tall) | 10-26 (16) | 8-28 (`TOOLBAR_SEPARATOR_HEIGHT` 20) |
+| Tools grid | three columns of dots 2.5-3 wide, 185-197 x 12-24 | dots 2 wide | dots 2.5 wide, 185-197 x 12-24 |
+| Collaborate | 216-231 x 12-24 | 216-230.5 x 12-24.5 | the same |
+| Search | 14 x 14, 1-15 in its 16 px box | 12 x 12 (expui `general/search`) | 14 x 14 (WEEP's own `weep/search`) |
+| Lightning, run, bell, settings | 12 x 15, 12 x 14, 13 x 14, 13 x 15, each centred at 18 | 13 x 16 (on: WEEP's filled one), 11.5 x 14, 13 x 15 centred at 18.5, 14 x 14 | unchanged: the bell (expui `toolwindows/notifications`) sits 0.5 low, one device px; the settings gear is a different picture from Fleet's |
+
+The logo is Noto Emoji's U+1F972 (`crates/weep/assets/icons/noto`): `logo-toolbar.svg` is
+`logo-small.svg` (the face simplified for 16-24 px, in colour) with its view framed to the
+face, so it fills the 16 px box as Fleet's logo does. gpui's `svg` paints one colour, so the
+logo goes through `img` (resvg at twice the file's 16 px). The upstream file was checked
+again against googlefonts/noto-emoji v2.034 (`svg/emoji_u1f972.svg` byte for byte, its
+`svg/LICENSE` Apache-2.0). The application icons were already that colour face (rendered by
+`tools/icons/make_icons.py` from `emoji_u1f972.svg` and `logo-small.svg`): not regenerated.
+The tui skin's bar has no logo (`docs/tui-skin.md`), unchanged. Estimates: none; the logo's
+own drawing differs from Fleet's, so only its box and centre are Fleet's.
