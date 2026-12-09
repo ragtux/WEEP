@@ -164,6 +164,11 @@ fn collapsed(text: &str) -> String {
 pub(crate) fn walk_html(node: Node<'_>, text: &str, depth: usize, out: &mut Vec<Symbol>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
+        // An expression in Astro's markup holds elements too.
+        if child.kind() == "html_interpolation" {
+            walk_html(child, text, depth, out);
+            continue;
+        }
         if !matches!(child.kind(), "element" | "script_element" | "style_element") {
             continue;
         }

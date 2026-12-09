@@ -1,6 +1,6 @@
 //! Svelte's components (the Svelte lane of the web pack's step 7,
 //! `docs/web/svelte.md`): the colours on Fleet's keys, the `{…}`
-//! expressions as quiet TypeScript layers, the blocks' folds and the
+//! expressions as TypeScript fragment layers (`weep.fragment`), the blocks' folds and the
 //! snippets as symbols.
 
 use weep_syntax::{Highlighter, Language, SyntaxTree};

@@ -6179,6 +6179,18 @@ Nothing of Fleet measured either (`docs/web/svelte.md`); each value is WEEP's ow
 | `isTrusted` | `true` | Decision 5: the server runs only with Smart Mode on |
 | A script file's unsaved text to Svelte's server | the whole text, once a buffer version | `workspace/smart/frameworks.rs`; VS Code's extension sends the edits |
 
+### The Astro lane (2026-12-09)
+
+Fleet has nothing of Astro; each value is WEEP's own reading (`docs/web/astro.md`).
+
+| What | Value | Where, and why |
+|---|---|---|
+| A component's tag (`<Card>`, `<UI.Button>`: a capital or a dot) | `identifier.type` | `weep-syntax/src/astro.rs`; what a component of a TSX file paints as in WEEP |
+| A directive (`client:`, `server:`, `set:`, `is:`, `class:`, `define:`, `transition:`) | `metadata` | `astro.rs`; an instruction to the compiler, the key of attributes and decorators |
+| A template literal attribute value | `attributeValue.html`, its inside TSX's | `astro.rs` |
+| The `{…}` expressions | TSX layers, one per piece around the elements inside, their syntax errors unsaid | `astro.rs`, `layers.rs`' `weep.fragment`; measured in `docs/web/astro.md` |
+| Astro's server's two warnings | "Astro is in package.json but not installed: …", "Astro's formatter needs Prettier and its Astro plugin in the project: npm install --save-dev prettier prettier-plugin-astro", the server's level, once a session | WEEP's words, `weep-lang/src/table.rs`' `ASTRO_MESSAGES` |
+
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
 Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each

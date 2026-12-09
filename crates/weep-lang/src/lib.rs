@@ -147,6 +147,18 @@ pub struct ToldOf {
     pub method: &'static str,
 }
 
+/// The web pack's step 7: a `window/showMessage` of a server's that WEEP
+/// says in its own words, once a session, or not at all: a message that
+/// repeats at every start or asks for what WEEP does not do ("restart the
+/// language server").
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reworded {
+    /// How the server's message starts.
+    pub starts: &'static str,
+    /// WEEP's words for it; `None` drops it.
+    pub says: Option<&'static str>,
+}
+
 /// What a project must hold for a server to run in it at all (rule 4 of
 /// admission: a linter or a framework's server is neither started nor
 /// missed where the project has not set it up).
@@ -335,6 +347,9 @@ pub struct Server {
     /// `@/tailwindCSS/projectInitialized`: its project is built after the
     /// file opened, and its first answer was empty).
     pub colours_again: &'static [&'static str],
+    /// The web pack's step 7: the server's messages said otherwise
+    /// ([`Reworded`]; Astro's warnings of a missing Astro or Prettier).
+    pub messages: &'static [Reworded],
 }
 
 /// The language with this id.
@@ -528,6 +543,7 @@ impl Server {
         settings_in_change: false,
         program_key: None,
         colours_again: &[],
+        messages: &[],
     };
 
     /// Whether this server is told of the files of the language `id`

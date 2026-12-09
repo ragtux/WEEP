@@ -32,10 +32,11 @@ its colours, layers, folds and symbols (`crates/weep-syntax/src/svelte.rs`), and
   markup. Left as the host's text: the names a block binds (patterns, no expression),
   `{#await p then v}` (the grammar gives the promise and the pattern one node), the shorthand
   attributes.
-- **Quiet layers** (WEEP's `(#set! weep.quiet)`, `layers.rs`): an expression parsed as a
+- **Fragment layers** (WEEP's `(#set! weep.fragment)`, `layers.rs`; named `weep.quiet` until it was
+  merged with the Astro lane's identical property): an expression parsed as a
   program is a statement to the grammar, so `use:tip={{ text, at: 'top' }}` (an object
   literal) reads as a broken block, and a half-typed `{count.}` is broken too; the server
-  reports what is wrong. A quiet layer's syntax errors are no problems (`errors`, `problems`),
+  reports what is wrong. A fragment's syntax errors are no problems (`errors`, `problems`),
   it declares no symbol (an arrow function in `on:click` is none), and a comment toggled on
   its line takes the markup's marks (`language_at`), while selection, brackets and folds read
   it as any layer.

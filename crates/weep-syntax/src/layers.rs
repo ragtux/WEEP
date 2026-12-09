@@ -21,9 +21,11 @@
 //!   its pattern finds for one language (one tree over many ranges);
 //! - a content node's children are left out of the range unless the
 //!   pattern says `(#set! injection.include-children)`;
-//! - WEEP's own `(#set! weep.quiet)` makes a layer whose syntax errors are
-//!   not reported (step 7: Svelte's `{…}`, an expression the grammar reads
-//!   as a statement).
+//! - `(#set! weep.fragment)` (WEEP's own) marks a layer made of pieces of
+//!   an expression in the host's markup (Astro's and Svelte's `{…}`): it colours and
+//!   folds as its language does, but its syntax errors are not said (the
+//!   pieces are no whole program; the host's server says what is wrong)
+//!   and a comment toggle there takes the host's marks.
 //!
 //! Which hosts are followed is [`embeds`]: a grammar whose injections
 //! WEEP never coloured (Rust's macro bodies, a Markdown fence, a
@@ -61,15 +63,19 @@ pub struct Layer {
     pub(crate) ranges: Vec<Range<usize>>,
     /// 1 for a layer of the file's own grammar, 2 for a layer's layer.
     pub(crate) depth: usize,
-    /// The pattern said `(#set! weep.quiet)`: the layer's syntax errors
-    /// are not reported (an expression of Svelte's markup, whose grammar
-    /// reads it as a statement).
-    pub(crate) quiet: bool,
+    /// Pieces of an expression in the host's markup (`weep.fragment`).
+    pub(crate) fragment: bool,
 }
 
 impl Layer {
     pub fn language(&self) -> Language {
         self.language
+    }
+
+    /// Whether the layer is pieces of an expression in the host's markup
+    /// (`weep.fragment`): its errors unsaid, the host's comment marks.
+    pub fn is_fragment(&self) -> bool {
+        self.fragment
     }
 
     pub fn tree(&self) -> &Tree {
@@ -107,7 +113,7 @@ impl Layer {
             tree: self.tree.clone(),
             ranges: self.ranges.clone(),
             depth: self.depth,
-            quiet: self.quiet,
+            fragment: self.fragment,
         }
     }
 }
@@ -213,7 +219,7 @@ struct Embeds {
     content: u32,
     language: Option<u32>,
     /// Per pattern: `injection.language`, `injection.combined`,
-    /// `injection.include-children`, `weep.quiet`.
+    /// `injection.include-children`, `weep.fragment`.
     patterns: Vec<(Option<String>, bool, bool, bool)>,
 }
 
@@ -243,7 +249,7 @@ fn compiled(host: Language) -> Option<&'static Embeds> {
                             "injection.language" => set.0 = p.value.as_deref().map(str::to_string),
                             "injection.combined" => set.1 = true,
                             "injection.include-children" => set.2 = true,
-                            "weep.quiet" => set.3 = true,
+                            "weep.fragment" => set.3 = true,
                             _ => {}
                         }
                     }
@@ -272,16 +278,15 @@ struct Found {
     pattern: usize,
     language: Option<Language>,
     combined: bool,
-    quiet: bool,
+    fragment: bool,
     ranges: Vec<tree_sitter::Range>,
 }
 
-/// What [`find`] gives for one layer: its language, the ranges of its
-/// text, and whether it is quiet.
+/// One injection found: its language, the ranges of its text, whether it
+/// is a fragment.
 type Injection = (Language, Vec<tree_sitter::Range>, bool);
 
-/// The injections of `tree` (of `host`'s grammar): each one's language
-/// and the ranges of its text, in document order.
+/// The injections of `tree` (of `host`'s grammar), in document order.
 fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Injection> {
     let Some(embeds) = compiled(host) else {
         return Vec::new();
@@ -293,7 +298,7 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
         let Some(content) = m.nodes_for_capture_index(embeds.content).next() else {
             continue;
         };
-        let (fixed, combined, include_children, quiet) = &embeds.patterns[m.pattern_index];
+        let (fixed, combined, include_children, fragment) = &embeds.patterns[m.pattern_index];
         let named = embeds
             .language
             .and_then(|ix| m.nodes_for_capture_index(ix).next())
@@ -341,7 +346,7 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
             pattern: m.pattern_index,
             language,
             combined: *combined,
-            quiet: *quiet,
+            fragment: *fragment,
             ranges,
         };
         match found.iter_mut().find(|f| f.node == one.node) {
@@ -366,10 +371,10 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
             .find(|((l, _, _), p)| joined.is_some() && *l == language && *p == joined);
         match same {
             Some(((_, ranges, _), _)) => ranges.extend(f.ranges),
-            None => out.push(((language, f.ranges, f.quiet), joined)),
+            None => out.push(((language, f.ranges, f.fragment), joined)),
         }
     }
-    out.into_iter().map(|(injection, _)| injection).collect()
+    out.into_iter().map(|(found, _)| found).collect()
 }
 
 /// The layers of `tree` (of `host`'s grammar, the text `source`), each
@@ -388,12 +393,12 @@ pub(crate) fn parse<S: Source + ?Sized>(
     let mut out: Vec<Layer> = Vec::new();
     let mut queue: Vec<(Injection, usize)> = find(host, tree, source)
         .into_iter()
-        .map(|injection| (injection, 1))
+        .map(|found| (found, 1))
         .collect();
     let mut parser = Parser::new();
     let mut next = 0;
     while next < queue.len() {
-        let ((language, ranges, quiet), depth) = queue[next].clone();
+        let ((language, ranges, fragment), depth) = queue[next].clone();
         next += 1;
         let bytes = byte_ranges(&ranges);
         let same = |l: &Layer| l.language == language && l.depth == depth && !l.ranges.is_empty();
@@ -419,14 +424,14 @@ pub(crate) fn parse<S: Source + ?Sized>(
         crate::warm(language);
         if depth < MAX_DEPTH {
             let inner = find(language, &parsed, source);
-            queue.extend(inner.into_iter().map(|injection| (injection, depth + 1)));
+            queue.extend(inner.into_iter().map(|found| (found, depth + 1)));
         }
         out.push(Layer {
             language,
             tree: parsed,
             ranges: bytes,
             depth,
-            quiet,
+            fragment,
         });
     }
     out.sort_by_key(|l| (l.ranges[0].start, l.depth));

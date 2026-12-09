@@ -1204,6 +1204,10 @@ impl Workspace {
                 cx.notify();
             }
             Event::Message { level, text } => {
+                // A message the row says otherwise (`frameworks.rs`).
+                let Some(text) = self.server_message(ix, text) else {
+                    return false;
+                };
                 let name = self.smart.servers[ix].client.name().to_string();
                 let level = match level {
                     weep_lsp::MessageLevel::Error => Level::Error,

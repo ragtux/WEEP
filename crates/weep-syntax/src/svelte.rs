@@ -18,7 +18,7 @@
 //!   `{@debug}`) is a TypeScript layer of its own (decision 9, measured:
 //!   `docs/web/svelte.md`). TypeScript's grammar reads JavaScript too, and
 //!   the markup is TypeScript wherever the script is. Those layers are
-//!   quiet (`weep.quiet`): an object literal (`use:tip={{ text, at }}`)
+//!   quiet (`weep.fragment`): an object literal (`use:tip={{ text, at }}`)
 //!   is no statement to the grammar, and a half-typed expression is the
 //!   server's to report. Runes (`$state(0)`, `$derived(…)`) are calls in
 //!   the script's layer and paint as calls.
@@ -94,7 +94,7 @@ pub(crate) const INJECTIONS: &str = r#"
   (const_tag (svelte_raw_text) @injection.content)
   (debug_tag (svelte_raw_text) @injection.content)]
  (#set! injection.language "typescript")
- (#set! weep.quiet))
+ (#set! weep.fragment))
 "#;
 
 /// The blocks, and the branches inside them.

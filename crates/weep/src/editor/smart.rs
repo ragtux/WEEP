@@ -993,26 +993,32 @@ impl EditorView {
         let Some(popup) = self.smart.completion.as_mut() else {
             return;
         };
-        let start = {
-            let version = popup.version;
-            let s = popup.start;
-            let buffer = &self.document.read(cx).buffer;
-            let mut s2 = s;
-            if let Some(edits) = buffer.edits_since(version) {
-                for e in edits {
-                    s2 = e.adjust(s2);
-                }
-            }
-            s2
-        };
-        let prefix: String = self.document.read(cx).buffer.slice(start.min(caret)..caret);
+        let buffer = &self.document.read(cx).buffer;
+        // A place at the request's version, moved through the edits since.
+        let edits = buffer.edits_since(popup.version);
+        let adjust = |s: usize| edits.iter().flatten().fold(s, |s, e| e.adjust(s));
+        let start = adjust(popup.start);
+        let prefix: String = buffer.slice(start.min(caret)..caret);
         let mut filtered: Vec<Filtered> = popup
             .candidates
             .iter()
             .enumerate()
             .filter_map(|(ix, c)| {
                 let text = c.item.filter_text.as_deref().unwrap_or(&c.item.label);
-                let m = fuzzy_match(&prefix, text)?;
+                // Each item is matched against the text its own edit
+                // replaces: servers answering together may start them at
+                // different places (Astro's: Emmet's `{title.}` from the
+                // brace, TypeScript's `charAt` after the dot).
+                let own = c.replace.as_ref().map(|r| adjust(r.start));
+                let own_prefix;
+                let prefix = match own {
+                    Some(own) if own != start && own <= caret => {
+                        own_prefix = buffer.slice(own..caret);
+                        &own_prefix
+                    }
+                    _ => &prefix,
+                };
+                let m = fuzzy_match(prefix, text)?;
                 let positions = if text == c.item.label {
                     m.positions
                 } else {

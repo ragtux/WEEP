@@ -867,9 +867,9 @@ impl SyntaxTree {
         let mut out = Self::symbols_in(self.language(), self.tree().root_node(), text);
         // An embedded range's symbols stand inside the host's symbol
         // around it (a `<style>`'s rules under the `style` row).
-        // A quiet layer (Svelte's `{…}`) declares nothing of the file's:
+        // A fragment (Svelte's or Astro's `{…}`) declares nothing of the file's:
         // an arrow function in `on:click={() => …}` is no symbol.
-        for layer in self.layers().iter().filter(|l| !l.quiet) {
+        for layer in self.layers().iter().filter(|l| !l.fragment) {
             let at = layer.ranges()[0].start;
             let around = out
                 .iter()
