@@ -90,12 +90,14 @@ const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
     ("\"nextest\"", "cargo nextest"),
 ];
-// The web pack's step 2: Fleet's `ToolMode` values and its page's words
-// for them (read from Fleet 1.48's settings classes, its page not seen).
+// The web pack's step 2: the mode's choices. The first two labels as
+// Fleet's "On reformat" page shows them (`settings-workspace-scope-on-
+// reformat.png`); the third was not seen and is WEEP's words. The JSON
+// values are an estimate (`docs/web/format.md`).
 const TOOL_MODES: &[(&str, &str)] = &[
     ("\"Auto\"", "If detected (run if found in the project)"),
     ("\"Disabled\"", "Never"),
-    ("\"Enabled\"", "Always"),
+    ("\"Enabled\"", "On every file it takes"),
 ];
 const THEMES: &[(&str, &str)] = &[
     ("\"dark\"", "Fleet Dark"),
@@ -162,12 +164,13 @@ const TERMINAL_CARETS: &[(&str, &str)] = &[
     ("\"Underline\"", "Underline"),
 ];
 
-/// The web pack's step 2: Fleet's "On reformat" group (Tools), its keys,
-/// values and defaults from Fleet 1.48's settings classes but Prettier's
-/// mode, which is WEEP's `Auto` where Fleet's is `Disabled` (the owner's
-/// decision 5). The labels are those classes' words; the page itself was
-/// not seen. Shown only while the workspace holds a file a row's glob
-/// takes (`settings_view`, [`formatting_key`]).
+/// The web pack's step 2: Fleet's "On reformat" group (Tools), its keys
+/// from `documentation.yaml`, its labels and defaults as Fleet's page shows
+/// them (`settings-workspace-scope-on-reformat.png` and `-end.png`, the
+/// forms pass) but Prettier's mode, which is WEEP's `Auto` where Fleet's
+/// page shows "Never" (the owner's decision 5). Shown only while the
+/// workspace holds a file a row's glob takes (`settings_view`,
+/// [`formatting_key`]).
 const ON_REFORMAT: Group = Group {
     title: Some("On reformat"),
     items: &[

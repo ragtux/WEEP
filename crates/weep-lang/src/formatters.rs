@@ -3,9 +3,11 @@
 //! reformat runs them, which is WebStorm's order of its on-save actions
 //! (its `02-run-tools.md`, 6.6: Stylelint's fix, ESLint's fix, Prettier).
 //! What a row runs on is decided by Fleet's own keys, not by a language:
-//! its mode (`Auto`, `Disabled`, `Enabled`) and its glob of files, both
-//! read from Fleet 1.48's settings classes (keys, values and defaults;
-//! `docs/web/format.md`, "Fleet's keys"). A file whose language has no row
+//! its mode and its glob of files. The keys are named by Fleet's
+//! `documentation.yaml`; the labels and defaults were seen on Fleet's
+//! "On reformat" page (`docs/web/format.md`, "Ids and settings keys"); the
+//! mode's JSON values (`Auto`, `Disabled`, `Enabled`) are an estimate, no
+//! source WEEP may read naming them. A file whose language has no row
 //! yet (CSS before the web pack's step 3) is still a Stylelint file by its
 //! glob.
 //!
@@ -14,20 +16,22 @@
 
 use super::Install;
 
-/// Fleet's `WebFormatterSettings.ToolMode` and `ExternalReformatToolMode`,
-/// spelled as its `settings.json` holds them.
+/// A tool's mode, Fleet's dropdown's three choices. The JSON spellings are
+/// an estimate (`docs/web/format.md`): Fleet's page shows the labels
+/// "If detected (run if found in the project)" and "Never", not the values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// "If detected": the tool runs where the project has it.
     Auto,
+    /// "Never".
     Disabled,
-    /// "Always": the tool runs on every file its glob takes, and a missing
-    /// one is said.
+    /// The tool runs on every file its glob takes, and a missing one is
+    /// said.
     Enabled,
 }
 
 impl Mode {
-    /// The value as Fleet writes it.
+    /// The value as `settings.json` holds it (an estimate).
     pub const fn key(self) -> &'static str {
         match self {
             Mode::Auto => "Auto",
@@ -99,7 +103,7 @@ pub struct Formatter {
     pub mode_key: &'static str,
     pub mode_default: Mode,
     /// Fleet's glob key (relative to the workspace's root), and its
-    /// default as Fleet's class has it, spaces and all.
+    /// default as Fleet's page shows it, spaces and all.
     pub glob_key: &'static str,
     pub glob_default: &'static str,
     /// Fleet's key for a program the user names (an absolute path).
@@ -172,8 +176,8 @@ pub static FORMATTERS: &[Formatter] = &[
         id: "prettier",
         name: "Prettier",
         mode_key: "prettier.mode",
-        // Fleet's default is `Disabled`; WEEP's is `Auto`, the owner's
-        // decision 5 (WebStorm's "Automatic Prettier configuration", seen
+        // Fleet's page shows "Never" as its default; WEEP's is `Auto`, the
+        // owner's decision 5 (WebStorm's "Automatic Prettier configuration", seen
         // as its default).
         mode_default: Mode::Auto,
         glob_key: "prettier.applicableFilesGlob",
@@ -206,7 +210,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fleets_mode_values_round_trip() {
+    fn the_mode_values_round_trip() {
         for mode in [Mode::Auto, Mode::Disabled, Mode::Enabled] {
             assert_eq!(Mode::parse(mode.key()), Some(mode));
         }

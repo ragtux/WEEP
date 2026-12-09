@@ -4,8 +4,8 @@
 //! folder above it lists the package (as a dependency of any kind) and the
 //! package is installed in a `node_modules` there or further up, as Node
 //! itself resolves it: WebStorm's "automatic" configuration (its nearest
-//! `node_modules` package, only for files inside the package's scope) and
-//! Fleet's `findFormatterThroughPackageJson`. A package that is merely
+//! `node_modules` package, only for files inside the package's scope), and
+//! Fleet's "If detected (run if found in the project)". A package that is merely
 //! installed (another tool's dependency, hoisted) is not the project's
 //! choice and is run only where the mode is `Enabled`. Prettier and
 //! Stylelint find their configuration and ignore files themselves, from
@@ -181,9 +181,9 @@ pub fn node_runtime(root: &Path) -> Option<weep_toolchain::node::Runtime> {
     runtime.node.is_absolute().then_some(runtime)
 }
 
-/// One of Fleet's glob keys, compiled. Fleet's defaults write a brace's
-/// alternatives with spaces after the commas (`{css, less, scss}`); they
-/// are read without them, so `.less` matches.
+/// One of Fleet's glob keys, compiled. Fleet's defaults, as its page shows
+/// them, write a brace's alternatives with spaces after the commas
+/// (`{css, less, scss}`); they are read without them, so `.less` matches.
 #[derive(Clone, Debug)]
 pub struct Glob {
     matcher: GlobMatcher,

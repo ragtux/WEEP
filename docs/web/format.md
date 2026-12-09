@@ -15,15 +15,26 @@ into `docs/weep-ids.md` and the estimates into `docs/fleet-probe.md`.
   "Automatic" Prettier and ESLint, "Run on save" off, every Actions on Save row off) and the
   synthesis' decision 5 ("Prettier where the project has it; otherwise the TypeScript
   server's formatter. No formatter of WEEP's own."). Behaviour only; no words were taken.
-- **Fleet's keys, values and defaults.** `tools/fleet-probe/out/settings.txt` names the keys;
-  their types, values and defaults were read from Fleet 1.48's own settings classes (the
-  string constants and, with `javap -c`, the default of each key: `PrettierSettings`,
-  `ExternalReformatTool`, `WebFormatterSettings$ToolMode`, `EsLintKt`, `StylelintSettingsKt`,
-  `FormatterSettingsKeys`, `SettingsCustomUIKt` in `fleet.plugins.{prettier,eslint,stylelint,
-  webFormatterUtils,code}.*.jar`). Only key names, JSON values and the settings page's labels
-  were taken, as `inventory.py` takes the documentation's key names. Fleet's Settings page for
-  them was **not seen** (its earlier shots, `f-ws-*.png`, are not on this machine; the forms
-  pass recorded "Tools › On reformat (Prettier, ESLint, StyleLint)" in the workspace scope).
+- **Fleet's keys, labels and defaults.** The key names from Fleet's `documentation.yaml`
+  (`tools/fleet-probe/out/documentation.yaml.md` and `settings.txt`). The labels, the two mode
+  choices "If detected (run if found in the project)" and "Never", the line "To run on save,
+  enable Code – Reformat on save" and the defaults (Prettier "Never" with its glob field empty
+  and `{**/*,*}.{js,ts,jsx,tsx}` greyed in it; ESLint and StyleLint "If detected", their globs
+  `{**/*,*}.{js,ts,jsx,tsx}` and `{**/*,*}.{css, less, scss}`) as Fleet's own page shows them in
+  the forms pass' shots `tools/fleet-probe/out/m10/fleet-shots/start-forms/settings-workspace-
+  scope-on-reformat.png` and `-end.png` (Fleet 1.48, workspace scope). **The mode's JSON values
+  (`"Auto"`, `"Disabled"`, `"Enabled"`) are an estimate**: no source WEEP may read names them
+  (to confirm: set the dropdown in Fleet under `xprobe.py` and read the `settings.json` it
+  writes). The third choice's label was not seen (the dropdown was never opened): WEEP's words,
+  "On every file it takes".
+- **Withdrawn (review A1, 2026-12-08).** This lane first took the keys' value types, values,
+  defaults and the page's labels from Fleet 1.48's settings class files, opened with `javap`.
+  That broke the clean room: class files in Fleet's distribution are listed by name, never
+  opened. Everything so taken was dropped and taken again from the sources above or marked as
+  an estimate: the value spellings (estimate), the third choice's label (WEEP's), the defaults
+  and the other labels (Fleet's page, seen), the claim that the page's line came from a class,
+  the name of an internal function, and the toolchain keys' inner shape. The code did not
+  change otherwise.
 - The real tools, each run here: Prettier 3.8.3, Stylelint 17.11.0, ESLint 10.3.0 with
   `vscode-eslint-language-server` from vscode-langservers-extracted 1.116, Node 24.
 
@@ -76,8 +87,7 @@ mode is not `Disabled`, its glob (relative to the workspace's root) takes the fi
    text as it is. WebStorm runs its actions on its autosaves too (`02-run-tools.md` 6.6); a
    reformat on `AfterDelay`'s tick would move the text under a typing user. Fleet's behaviour
    under autosave was not checked. Explicit saves (`save`, `save-all`) run the steps.
-3. **Prettier's default mode is `Auto`, where Fleet's is `Disabled`** (Fleet's class default,
-   read; page not seen). The owner's decision 5 ("Prettier where the project has it") and
+3. **Prettier's default mode is `Auto`, where Fleet's is "Never"** (Fleet's page, seen). The owner's decision 5 ("Prettier where the project has it") and
    WebStorm's default ("Automatic Prettier configuration", seen) over Fleet's. A departure to
    list beside `showEmptyStateOnLastClosedWindow`'s. **For the owner:** with it, Reformat
    Code on a file of a project that lists and installs Prettier gives Prettier's output, as
@@ -135,25 +145,29 @@ mode is not `Disabled`, its glob (relative to the workspace's root) takes the fi
 
 ## Ids and settings keys
 
-All Fleet's, verbatim; no id or key of WEEP's own was added.
+All Fleet's key names, verbatim (`documentation.yaml`); no id or key of WEEP's own was added.
+The mode's values are an estimate (above); the defaults are those Fleet's page shows.
 
 | Key | Type, values | Default | Source |
 | --- | --- | --- | --- |
 | `editor.formatOnSave` | bool | false | Fleet's; already read by WEEP. Now runs every step, not only the server's. |
-| `prettier.mode` | `"Auto"`, `"Disabled"`, `"Enabled"` | **`"Auto"` (WEEP's)**; Fleet's `"Disabled"` | Fleet's `PrettierSettings` |
-| `prettier.applicableFilesGlob` | glob | `{**/*,*}.{js,ts,jsx,tsx}` | Fleet's |
-| `prettier.specificBinary` | path | `""` | Fleet's |
-| `nodejs.editor.formatOnSave.eslint.mode` | as `prettier.mode` | `"Auto"` | Fleet's `ExternalReformatTool` |
-| `nodejs.editor.formatOnSave.eslint.glob` | glob | `{**/*,*}.{js,ts,jsx,tsx}` | Fleet's `EsLintKt` |
-| `nodejs.editor.formatOnSave.stylelint.mode` | as `prettier.mode` | `"Auto"` | Fleet's `ExternalReformatTool` |
-| `nodejs.editor.formatOnSave.stylelint.glob` | glob | `{css, less, scss}` with Fleet's spaces | Fleet's `StylelintSettingsKt` |
+| `prettier.mode` | `"Auto"`, `"Disabled"`, `"Enabled"` (estimate) | **`"Auto"` (WEEP's)**; Fleet's page shows "Never" | key: documentation; default: Fleet's page |
+| `prettier.applicableFilesGlob` | glob | `{**/*,*}.{js,ts,jsx,tsx}` (Fleet's page shows it greyed in an empty field) | Fleet's page |
+| `prettier.specificBinary` | path | `""` (an empty field) | Fleet's page |
+| `nodejs.editor.formatOnSave.eslint.mode` | as `prettier.mode` | `"Auto"` ("If detected") | Fleet's page |
+| `nodejs.editor.formatOnSave.eslint.glob` | glob | `{**/*,*}.{js,ts,jsx,tsx}` | Fleet's page |
+| `nodejs.editor.formatOnSave.stylelint.mode` | as `prettier.mode` | `"Auto"` ("If detected") | Fleet's page |
+| `nodejs.editor.formatOnSave.stylelint.glob` | glob | `{**/*,*}.{css, less, scss}` with Fleet's spaces | Fleet's page |
 
-Fleet's keys not taken: `nodejs.eslint` and `nodejs.stylelint` (toolchain keys naming the
-packages, `nodejs.<tool>.reference.name`: lane `package`'s Node toolchain is where they
-belong), `editor.formatter` (a string naming the formatter, empty for Fleet's own: WEEP has
-no formatter list to choose from). The settings rows' labels are Fleet's classes' words: "Run
+Fleet's keys not taken: `nodejs.eslint` and `nodejs.stylelint` ("Node.js ESLint" and
+"Node.js StyleLint" in the documentation: the tools' packages; lane `package`'s Node toolchain
+is where they belong), `editor.formatter` (a string naming the formatter, empty for Fleet's own: WEEP has
+no formatter list to choose from). The settings rows' labels are those Fleet's page shows: "Run
 Prettier", "Run for files", "Path to Prettier binary", "Run ESLint", "Run StyleLint", and the
-mode's choices "If detected (run if found in the project)", "Never", "Always".
+mode's choices "If detected (run if found in the project)" and "Never"; the third choice's,
+not seen, is WEEP's "On every file it takes". Fleet's page also puts "ESLint" and "StyleLint"
+sub-headings and the line "To run on save, enable Code – Reformat on save" under each mode;
+WEEP's rows have neither (left).
 
 ## Constants (estimates all)
 
@@ -220,8 +234,10 @@ failures Fleet's notifications.
 
 - **Seen in the app**, still: the "On reformat" rows in both skins and both scopes, and a
   quiet look on a Rust-only fixture (no process of the lane's, no rows).
-- Fleet's Settings page for "On reformat" not seen, so the rows' order and grouping are an
-  estimate (one group, Prettier's three rows, then ESLint's two, then Stylelint's two).
+- Fleet's Settings page for "On reformat" was seen only in the forms pass' two shots (found
+  after the lane was built): its sub-headings per tool and the "To run on save" line under each
+  mode are not drawn by WEEP; the mode's JSON values and the third choice's label are not
+  known (above).
 - Fleet's status bar form for a running or failed formatter: none known; none drawn.
 - Range formatting through a server (`textDocument/rangeFormatting`): a selection with no
   Prettier formats the whole file through the server, as before.

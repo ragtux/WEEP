@@ -105,8 +105,12 @@ should say so where rule 4 is recorded.
 
 ### The run.json types
 
-Fleet's field names, read out of Fleet 1.48.261's `documentation.yaml` and the task classes of
-its JavaScript plugin (names only):
+Fleet's field names, every one listed in Fleet 1.48.261's `documentation.yaml`
+(`runConfigurations`, `tools/fleet-probe/out/documentation.yaml.md`). The lane also named "the task
+classes of its JavaScript plugin" as a source; class files are never opened (review A1,
+2026-12-08), so that source is withdrawn: no field below depends on it. The types of the fields
+(`nodeOptions` and the others as lists) are not in the documentation and are an estimate; WEEP
+reads a list or a string.
 
 | type | Fleet's fields | to js-debug |
 |---|---|---|
@@ -115,8 +119,8 @@ its JavaScript plugin (names only):
 | `browser` | `url`, `commandLineOptions`, `browserKind` (`chrome`), `browserExecutablePath` | `pwa-chrome` launch: `url`, `runtimeArgs`, `runtimeExecutable` |
 
 with `workingDir`, `environment` and `environmentFile` as on every row. `nodeOptions`,
-`appOptions` and `commandLineOptions` are lists of strings in Fleet; one string is split at
-spaces. Always sent: `__workspaceFolder` (below), `sourceMaps: true`, `outputCapture: "std"` (the process's own stdout and
+`appOptions` and `commandLineOptions` are taken as lists of strings (an estimate); one string is
+split at spaces. Always sent: `__workspaceFolder` (below), `sourceMaps: true`, `outputCapture: "std"` (the process's own stdout and
 stderr, not only the console API), `autoAttachChildProcesses: true`, `console:
 "internalConsole"`, `cleanUp: "wholeBrowser"`.
 
