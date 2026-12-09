@@ -356,6 +356,17 @@ pub fn global_plugins(plugins: &[(&weep_lang::TsPlugin, PathBuf)]) -> serde_json
     serde_json::Value::Array(list.collect())
 }
 
+/// The web pack's step 7: the rows whose plugin a TypeScript server is
+/// started with in a workspace where `present` are the languages: those
+/// with a language present. None without a framework's file (the quiet
+/// rule: vtsls gets no plugins in a plain TypeScript workspace).
+pub fn plugin_rows(present: &[&weep_lang::Language]) -> Vec<&'static weep_lang::Server> {
+    weep_lang::SERVERS
+        .iter()
+        .filter(|row| row.ts_plugin.is_some() && row.languages().any(|l| present.contains(&l)))
+        .collect()
+}
+
 /// `plugins` set at the program's place in a server's own settings
 /// (`plugins_at`, a JSON pointer), over whatever the user's keys put there.
 pub fn set_plugins(config: &mut serde_json::Value, at: &str, plugins: serde_json::Value) {
@@ -914,6 +925,18 @@ mod tests {
         );
         assert_eq!(config.pointer("/tsserver/globalPlugins"), Some(&list));
         assert_eq!(config.pointer("/experimental/x"), Some(&json!(1)));
+    }
+
+    /// The quiet rule of step 7: no framework's file, no plugin.
+    #[test]
+    fn plugins_are_given_only_where_a_frameworks_file_is() {
+        let ids = |files: &[&str]| -> Vec<&str> {
+            let present = weep_lang::present(files.iter().copied());
+            plugin_rows(&present).iter().map(|r| r.id).collect()
+        };
+        assert!(ids(&["src/main.ts", "index.html", "app.css", "package.json"]).is_empty());
+        assert_eq!(ids(&["src/App.vue", "src/main.ts"]), ["vue"]);
+        assert_eq!(ids(&["a.svelte", "b.astro"]), ["svelte", "astro"]);
     }
 
     /// Decision 3 of step 7: Volar's servers fetch through a proxy no one

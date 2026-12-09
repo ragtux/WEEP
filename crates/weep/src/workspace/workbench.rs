@@ -185,7 +185,7 @@ impl Workspace {
                 .background_spawn(async move { FileIndex::build(&root, &exclude) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.file_index = Arc::new(index);
+                let before = std::mem::replace(&mut this.file_index, Arc::new(index));
                 // M11: the languages present, for the tools that wait for one.
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // Web pack: what only a native debugger has is not listed
@@ -205,6 +205,9 @@ impl Workspace {
                 this.databases_indexed(cx);
                 // The web pack's step 2: the "On reformat" settings rows.
                 this.formatting_indexed();
+                // The web pack's step 7: the markers, the plugins, the
+                // watched files (`smart/frameworks.rs`).
+                this.frameworks_indexed(before.entries(), cx);
                 cx.notify();
             });
         })

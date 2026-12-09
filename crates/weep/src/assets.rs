@@ -114,6 +114,10 @@ bundle!(
     // style sheets (CSS, SCSS and Less).
     "icons/weep/file-html.svg",
     "icons/weep/file-css.svg",
+    // The web pack's step 7: the components, a letter each in outline.
+    "icons/weep/file-vue.svg",
+    "icons/weep/file-svelte.svg",
+    "icons/weep/file-astro.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -317,6 +321,9 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("javascriptreact" | "typescriptreact") => "weep/file-react",
         Some("html") => "weep/file-html",
         Some("css" | "scss" | "less") => "weep/file-css",
+        Some("vue") => "weep/file-vue",
+        Some("svelte") => "weep/file-svelte",
+        Some("astro") => "weep/file-astro",
         _ if extension(name) == "json5" => "weep/file-json",
         _ => "weep/file-text",
     }
@@ -361,6 +368,9 @@ mod tests {
             ("style.scss", "weep/file-css"),
             ("style.less", "weep/file-css"),
             ("tsconfig.json", "weep/file-json"),
+            ("App.vue", "weep/file-vue"),
+            ("+page.svelte", "weep/file-svelte"),
+            ("index.astro", "weep/file-astro"),
             ("notes.txt", "weep/file-text"),
             ("Makefile", "weep/file-text"),
         ] {
@@ -373,6 +383,9 @@ mod tests {
             "weep/file-react",
             "weep/file-html",
             "weep/file-css",
+            "weep/file-vue",
+            "weep/file-svelte",
+            "weep/file-astro",
         ] {
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");
