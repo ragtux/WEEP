@@ -6339,7 +6339,29 @@ git-ignored `big/`, reloads the tree. Seen in both skins: a file, a new folder t
 folder's file (in Goto too), a file in an opened git-ignored folder (in the tree, not Goto), a
 delete and a rename, each within the poll's second. WEEP's own estimates: a folder whose time is
 younger than 2 s (`watch::SETTLE`, FAT's tick) is listed on every look, and a look that took
-longer than 100 ms waits ten times as long before the next (`next_look`)).
+longer than 100 ms waits ten times as long before the next (`next_look`)). Its review's
+findings, fixed the same day: a build writing into an output folder the index walked (outside
+a repository `.gitignore` was not read, so `target/` was) made every look a `files_changed`,
+a full walk about once a second, and walks overlapped; two overlapping walks could end out of
+order, the older index winning while the newer stamps stayed, a created file then missing for
+good. Now one walk runs at a time and one asked for meanwhile runs after it (`folders.rs`,
+`Walks`, as `refresh_git` does); a walk's stamps replace the index's folders only with its own
+index, a look a walk started during is dropped (the walk's stamps stand and the next look finds
+what it missed), and no look starts while a walk runs, so WEEP's own create, rename or delete is
+not seen again as another program's; the walk's time and the tree's reload count in
+`next_look` too. A folder holding a `CACHEDIR.TAG` (`watch::CACHE_TAG`; cargo's `target/` has
+one) is not watched by the index or the tree, nor anything below it; it is still indexed and
+shown, read again on the next walk or reload. `.gitignore` is honoured outside a repository too
+(`require_git(false)`): nothing here records what Fleet does there, and the local history's
+walk already did so; a folder not yet a repository names its build output in it all the same.
+Measured on a scratch workspace of 20,026 folders (20,011 files, ext4 on NVMe, release build):
+a walk 530–630 ms; a look at the 20,022 folders stamped 44 ms (median of 15, max 48 ms, a
+`stat` each), so the poll stays at a second; a loop writing, renaming and deleting in
+`target/` ten times a second gave 0 reports in 15 looks with the tag, and 9 in 10 without it.
+WEEP itself under `xprobe.py` (display 260): 0.88 s of CPU in 20 s idle, 1.10 s in 25 s while
+the loop wrote into the tagged `target/` (no refreshes: the looks alone), and 5.0 s in 25 s with
+the tag removed, the walks then paced about 6 s apart instead of each second; a file created at
+the root from outside showed in the tree and in Goto within 3 s.
 
 Done after the pass (2026-12-09, seen in both skins under `xprobe.py`): the tui skin's Settings
 page walks by Tab in the Fleet skin's order (the search field, the page list, every check box,
