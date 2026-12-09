@@ -82,7 +82,7 @@ function failures(result, inFile) {
 }
 
 function place(result) {
-  return result.location ? { line: result.location.line, column: result.location.column + 1 } : {}
+  return result.location ? { line: result.location.line, column: result.location.column } : {}
 }
 
 class WeepJestReporter {

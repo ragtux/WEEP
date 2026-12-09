@@ -229,6 +229,31 @@ Not tried: Jest on ES modules (it needs `--experimental-vm-modules`), Vitest old
 Node 20 and 22 (the reporter needs `testId` on its events for a test's start and path at
 start, which Node 24 has; without them it says results only), Windows and macOS.
 
+## What was seen
+
+On Linux, 2026-12-09, through `xprobe.py` (Xvfb, scale 2, the release build), in a scratch
+Vitest 5.1.2 workspace (`package.json` naming vitest, `test/util.test.ts` with two groups, a
+table, a skipped and a failing test), with no TypeScript server installed (Smart Mode's
+"not found" notification showing):
+
+| Surface | Fleet skin | tui skin |
+| --- | --- | --- |
+| Run icons on every `describe`, `it`, `it.skip`, `it.each` and `test` row, none elsewhere, without any language server | seen | seen |
+| The icon's menu ("Run 'adds areas'", the hint line; no Debug row) | seen | not looked at |
+| Shift+click on `describe('util')`: the Tests tool opens with "1 failed 3 passed 1 ignored", the tree run > `test/util.test.ts` > `util` > `edges` > `takes 0`, `takes 1`, then `adds areas`, `is not ready` (ignored), `summarises a circle` (failed, selected) with the assertion's message and stack in the output pane; `top level`, outside the group, did not run | seen | not seen (the scene's click missed the tui gutter; the tool itself is M9's) |
+| Show Difference on the failed test: a tab "util › summarises a circle: expected and actual", expected left, actual right, the two changed lines marked | seen | not seen |
+
+Not seen on a screen: Jest, Mocha and Node's own in the app (the library tests run them
+through the same seam), a run.json row started from the Run & Debug popup, Rerun Failed in
+the app, the fallback's note, a jump from a tree row, the Coverage tool on a web project
+(waits for the merge), Windows and macOS.
+
+Quiet: a Rust file's document is not watched (its grammar has no test calls) and libtest
+claims no file; a web file with no test call reads nothing from the disk; opening the test
+file started no process (the run began only at the click). The lane adds no tool, action,
+status item or setting. What changes for a web workspace: the Tests tool and the two
+`weep/tests/` actions are now offered there (its languages have test runners).
+
 ## Left
 
 - **The last result on the gutter's icon.** The brief asked for it "as Rust's do"; Rust's do
@@ -290,3 +315,49 @@ Every stand-in is marked `// web pack merge:` in the code:
    (`--no-file-parallelism --pool=threads` for Vitest, `--runInBand` for Jest,
    `--test-isolation=none` for Node). An icon's menu shows "Debug" as soon as
    `run_popup::debuggable` says the row's type can be debugged.
+
+## Hand-over: state, next steps, commands
+
+State on 2026-12-09 (branch `worktree-agent-ace9c02b5e0923549`): everything under "What was
+built" is committed, builds and passes. Nothing is half done in the code.
+
+Done and tested: the four reporters, the protocol and its reader, the fallback readers, the
+rows' commands, the runners and plans (run, rerun failed, fallback, the row to debug), the
+detection, `weep-syntax`'s test calls, the gutter icons in the app, the coverer (library
+side). Seen in the running app: "What was seen".
+
+Next, in order:
+
+1. One run of the library tests with npm's own install (without `WEEP_TEST_NODE_MODULES`),
+   to prove the install-or-skip path.
+2. `cargo test --workspace --exclude weep`, `cargo test -p weep`, `cargo fmt --all --check`,
+   `cargo clippy --workspace --all-targets` on what the lane touched.
+3. Keep "What was seen" and "Tested against" current; commit.
+
+Commands (NixOS; `S` is a scratch folder; cargo itself keeps the real `HOME`, since its
+registry is there, and runs `--offline`; the tests give every node process a scratch home):
+
+```sh
+# the real runners, once, into scratch (scratch HOME and npm cache)
+mkdir -p $S/fx && cd $S/fx && echo '{"private":true}' > package.json && \
+  HOME=$S/home XDG_CACHE_HOME=$S/home/.cache XDG_CONFIG_HOME=$S/home/.config \
+  XDG_DATA_HOME=$S/home/.local npm_config_cache=$S/npmcache \
+  npm install --no-audit --no-fund --save-dev vitest jest mocha @vitest/coverage-v8 c8
+# library tests against them (without the variable the tests run `npm install` themselves
+# into a temporary folder, and are skipped with a message without node, npm or the network)
+WEEP_TEST_NODE_MODULES=$S/fx/node_modules cargo test --offline -p weep-run -p weep-cargo \
+  -p weep-syntax -p weep-lang
+# the app (gpui: inside the repo's nix-shell), scratch config folders
+XDG_CACHE_HOME=$S/cfg/cache XDG_CONFIG_HOME=$S/cfg/config XDG_DATA_HOME=$S/cfg/data \
+  WEEP_CONFIG_DIR=$S/cfg/weep-config nix-shell --run 'cargo test --offline -p weep'
+nix-shell --run 'cargo build --release --offline -p weep'
+# a look: a Vitest workspace (package.json naming vitest, test/util.test.ts, node_modules
+# linked to $S/fx/node_modules), played headless; a scratch HOME for the node it starts
+nix-shell --run "HOME=$S/home npm_config_cache=$S/npmcache python3 \
+  tools/fleet-probe/xprobe.py --scratch $S/x --display 87 run <scene.json> weep $S/webfx $S/out"
+# WEEP_SKIN=tui in front of python3 for the tui skin
+```
+
+In a scene: Ctrl+K, the file's name, Enter; the run icons stand at x 405 in the Fleet skin
+(rows 22 px apart, line 4 at y 153) and x 387 in the tui skin (line 4 at y 110); Shift+click
+runs.
