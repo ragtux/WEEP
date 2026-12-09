@@ -110,8 +110,18 @@ pub static LANGUAGES: &[Language] = &[
         // its file icon.
         build_tool: Some("npm"),
         manifests: &["package.json"],
-        // The tests lane's types join them (`docs/web/tests.md`).
-        run_types: &["npm", "node", "vitest", "jest", "mocha"],
+        // The tests lane's types join them (`docs/web/tests.md`), and
+        // the debug lane's (`docs/web/debug.md`): a run type is one
+        // row's.
+        run_types: &[
+            "npm",
+            "node",
+            "nodeAttach",
+            "browser",
+            "vitest",
+            "jest",
+            "mocha",
+        ],
         ..WEB
     },
     Language {
@@ -225,6 +235,8 @@ const WEB: Language = Language {
     // The web pack's step 4: their tools run under the Node.js runtime
     // (`weep_toolchain::node`).
     toolchain: Some("node"),
+    // Web pack, lane `debug`: vscode-js-debug, for Node and the browsers.
+    adapter: Some("js-debug"),
     ..TEXT
 };
 

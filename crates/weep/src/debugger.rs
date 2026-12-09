@@ -767,6 +767,12 @@ pub struct DebugSession {
     origin: Option<Origin>,
     /// A restart waits for the stop to end the session.
     restart_pending: bool,
+    /// Web pack: the user asked for the stop ([`DebugSession::stop`]), and
+    /// whether the adapter tells an exit code when the debuggee ends by
+    /// itself (`Client::gives_exit_code`): an end without a code is a
+    /// failure when it was stopped, or when a code was due.
+    stop_asked: bool,
+    exit_code_due: bool,
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
@@ -844,6 +850,8 @@ impl DebugSession {
             build: None,
             origin: None,
             restart_pending: false,
+            stop_asked: false,
+            exit_code_due: true,
             _pump: None,
             _build_pump: None,
             _breakpoints: None,
@@ -979,6 +987,7 @@ impl DebugSession {
             let _ = tx.unbounded_send(());
         }) {
             Ok(client) => {
+                self.exit_code_due = client.gives_exit_code();
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.
@@ -2142,6 +2151,7 @@ impl DebugSession {
             build.kill();
             return;
         }
+        self.stop_asked = true;
         match self.client.as_mut() {
             // The adapter's `terminated` (or its closed pipes) ends the session.
             Some(client) => client.stop(),
@@ -2222,6 +2232,7 @@ impl DebugSession {
         self.stop_thread = None;
         self.ended = false;
         self.restart_pending = false;
+        self.stop_asked = false;
         self._pump = None;
         self._build_pump = None;
         // M9: the data breakpoints are the old process's addresses.
@@ -2240,6 +2251,7 @@ impl DebugSession {
     pub fn failed(&self) -> bool {
         match self.state {
             SessionState::Failed(_) => true,
+            SessionState::Exited(None) => self.stop_asked || self.exit_code_due,
             SessionState::Exited(code) => code != Some(0),
             _ => false,
         }
@@ -2656,6 +2668,18 @@ impl DebugSession {
 
 /// [`DebugSession::console_intro`]'s lines.
 fn intro_lines(start: &Start) -> Vec<String> {
+    // An adapter's own configuration (web pack): its console evaluates
+    // the language, so no word of LLDB's "commands" mode; what it
+    // launches, by the first of the names such configurations give it.
+    if let Start::Configured(configuration) = start {
+        let what = ["program", "url", "runtimeExecutable"]
+            .iter()
+            .find_map(|key| configuration.arguments.get(key)?.as_str());
+        return match what {
+            Some(what) if !configuration.attach => vec![format!("Launching: {what}")],
+            _ => Vec::new(),
+        };
+    }
     let mut lines = vec![CONSOLE_MODE_LINE.to_string()];
     if let Start::Launch(launch) = start {
         lines.push(String::new());
@@ -2977,6 +3001,7 @@ mod tests {
             name: "lldb-dap".into(),
             program: PathBuf::from("/usr/bin/lldb-dap"),
             args: vec!["--x".into()],
+            server: false,
         };
         assert_eq!(adapter_line(&adapter), "/usr/bin/lldb-dap --x");
     }
@@ -3723,6 +3748,14 @@ note: run with `RUST_BACKTRACE=1`
             CONSOLE_MODE_LINE,
             "Console is in 'commands' mode, prefix expressions with '?'."
         );
+        // Web pack: another adapter's console has no such mode.
+        let node = weep_dap::js::node_launch(&weep_dap::js::NodeLaunch {
+            program: Some(PathBuf::from("/w/main.js")),
+            ..Default::default()
+        });
+        assert_eq!(intro_lines(&node), vec!["Launching: /w/main.js"]);
+        let attach = weep_dap::js::node_attach_pid("a", 1, Path::new("/w"), &[]);
+        assert!(intro_lines(&attach).is_empty());
         assert_eq!(elapsed_text(std::time::Duration::from_micros(3400)), "3ms");
         assert_eq!(elapsed_text(std::time::Duration::from_millis(1250)), "1.2s");
     }

@@ -259,6 +259,15 @@ fn words(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Vec<Strin
     }
 }
 
+/// Whether a `node` row passes `--test` among its `nodeOptions`: Node's
+/// own test runner's row, which the tests lane builds
+/// (`testing::web::row_command`).
+pub(crate) fn passes_test(config: &RunConfig) -> bool {
+    words(config, "nodeOptions", &|s| s.to_string())
+        .iter()
+        .any(|w| w == "--test")
+}
+
 fn text(config: &RunConfig, key: &str, x: &dyn Fn(&str) -> String) -> Option<String> {
     config
         .rest

@@ -402,9 +402,13 @@ pub fn thread_label(index: usize, thread: &Thread) -> String {
             !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
         });
     if unnamed {
-        format!("{}: tid={}", index + 1, thread.id)
+        format!("{}: tid={}", index + 1, weep_dap::own_id(thread.id))
     } else {
-        format!("{}: tid={} \"{name}\"", index + 1, thread.id)
+        format!(
+            "{}: tid={} \"{name}\"",
+            index + 1,
+            weep_dap::own_id(thread.id)
+        )
     }
 }
 
@@ -2712,6 +2716,12 @@ mod tests {
             name: String::new(),
         };
         assert_eq!(thread_label(2, &unnamed), "3: tid=7");
+        // Web pack: a child session's thread by the adapter's own number.
+        let child = Thread {
+            id: (2 << 40) | 1,
+            name: "main.js [4242]".into(),
+        };
+        assert_eq!(thread_label(0, &child), "1: tid=1 \"main.js [4242]\"");
         let odd = Thread {
             id: 8,
             name: "Thread pool".into(),

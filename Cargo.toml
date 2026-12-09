@@ -108,6 +108,10 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 # gpui): an entry's file is named by a SHA-256, its content by a base64 hash.
 sha2 = "0.10"
 base64 = "0.22"
+# A debug adapter's release archive, checked and unpacked on the user's click (weep-dap's
+# `install`, with sha2 above; all three MIT/Apache-2.0, and in the tree already through gpui).
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.

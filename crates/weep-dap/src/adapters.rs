@@ -19,19 +19,70 @@ pub const LLDB_DAP: &str = "lldb-dap";
 /// has native debug information.
 pub const NATIVE: &str = LLDB_DAP;
 
+/// vscode-js-debug (web pack): Node and the Chromium browsers, the
+/// language table's `adapter` for the web languages. A server adapter
+/// (`server.rs`) with a session per process (`tree.rs`).
+pub const JS_DEBUG: &str = "js-debug";
+
 /// The adapter the language table names (`weep_lang::Language::adapter`),
 /// where it is on this machine. `None` when it is not installed, or the
 /// name is none WEEP knows.
 pub fn find(name: &str) -> Option<AdapterCommand> {
+    find_in(name, None)
+}
+
+/// [`find`], with WEEP's own adapters folder (`adapters/` in its config
+/// folder) looked in after `PATH`: where an adapter installed on the
+/// user's click is (`install.rs`).
+pub fn find_in(name: &str, own: Option<&Path>) -> Option<AdapterCommand> {
     match name {
         LLDB_DAP => AdapterCommand::find_lldb(),
+        JS_DEBUG => find_js_debug(own),
+        _ => None,
+    }
+}
+
+/// How the adapter `name` attaches to the running process `pid`, whose
+/// program is called `process` ("node", "/usr/bin/node"), when the process
+/// is one of its own: js-debug's for a Node process. `None`: not this
+/// adapter's (the adapter for native programs attaches to anything).
+pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crate::Start> {
+    match name {
+        JS_DEBUG if crate::js::is_node(process) => Some(crate::js::node_attach_pid(
+            process,
+            pid,
+            cwd,
+            &[crate::js::NODE_INTERNALS.to_string()],
+        )),
         _ => None,
     }
 }
 
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
-    name == LLDB_DAP
+    name == LLDB_DAP || name == JS_DEBUG
+}
+
+/// js-debug: `js-debug` on `PATH` (nixpkgs' `vscode-js-debug`: a wrapper
+/// that runs the DAP server on its own node), else the release unpacked
+/// into WEEP's own folder, run by the `node` on this machine.
+fn find_js_debug(own: Option<&Path>) -> Option<AdapterCommand> {
+    if let Some(program) = find_on_path("js-debug") {
+        return Some(AdapterCommand {
+            name: JS_DEBUG.into(),
+            program,
+            args: Vec::new(),
+            server: true,
+        });
+    }
+    let entry = crate::install::JS_DEBUG_RELEASE.installed(own?)?;
+    let node = crate::js::node(own?)?;
+    Some(AdapterCommand {
+        name: JS_DEBUG.into(),
+        program: node,
+        args: vec![entry.display().to_string()],
+        server: true,
+    })
 }
 
 /// What to say where [`find`] found nothing: what was looked for and what
@@ -47,6 +98,20 @@ pub fn missing(name: &str) -> String {
                 "It comes with LLDB (the lldb package of most distributions)"
             };
             format!("Debugging needs lldb-dap (or lldb-vscode) on PATH. {how}.")
+        }
+        // estimate: the words.
+        JS_DEBUG => {
+            let r = &crate::install::JS_DEBUG_RELEASE;
+            let node = if crate::js::node(Path::new(".")).is_none() {
+                " It runs on Node.js: no node was found on PATH either."
+            } else {
+                ""
+            };
+            format!(
+                "Debugging JavaScript needs vscode-js-debug: js-debug on PATH, or its DAP \
+                 server {} in WEEP's adapters folder ({}).{node}",
+                r.version, r.url
+            )
         }
         other => format!("Debugging needs {other} on PATH."),
     }
@@ -70,6 +135,7 @@ impl AdapterCommand {
             name: LLDB_DAP.into(),
             program,
             args: Vec::new(),
+            server: false,
         })
     }
 }
@@ -281,7 +347,7 @@ mod tests {
             AdapterCommand::find_lldb().map(|a| a.name)
         );
         assert!(find("debugpy").is_none());
-        assert!(known(LLDB_DAP) && !known("debugpy"));
+        assert!(known(LLDB_DAP) && known(JS_DEBUG) && !known("debugpy"));
         assert!(missing(LLDB_DAP)
             .starts_with("Debugging needs lldb-dap (or lldb-vscode) on PATH. It comes with "));
         assert_eq!(NATIVE, LLDB_DAP);
@@ -293,10 +359,48 @@ mod tests {
             name: name.into(),
             program: PathBuf::from(program),
             args: Vec::new(),
+            server: false,
         };
         assert!(adapter(LLDB_DAP, "/usr/bin/lldb-vscode-14").is_lldb());
         assert!(!adapter("codelldb", "/opt/codelldb/adapter").is_lldb());
         assert!(!adapter("debugpy", "/usr/bin/python3").is_lldb());
+    }
+
+    #[test]
+    fn js_debug_is_a_server_found_on_path_or_in_weeps_folder() {
+        // Whatever the machine has: found, it is a server; missing, the
+        // words name the release.
+        match find(JS_DEBUG) {
+            Some(adapter) => {
+                assert!(adapter.server && !adapter.is_lldb());
+                assert_eq!(adapter.name, JS_DEBUG);
+            }
+            None => assert!(missing(JS_DEBUG).contains("js-debug-dap-v")),
+        }
+        assert!(!AdapterCommand::find_lldb().is_some_and(|a| a.server));
+        // An installed release is run by node.
+        let own = tempfile::tempdir().unwrap();
+        let entry = crate::install::JS_DEBUG_RELEASE
+            .folder(own.path())
+            .join(crate::install::JS_DEBUG_RELEASE.entry);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "").unwrap();
+        if find_on_path("js-debug").is_none() && find_on_path("node").is_some() {
+            let adapter = find_in(JS_DEBUG, Some(own.path())).unwrap();
+            assert_eq!(adapter.args, vec![entry.display().to_string()]);
+            assert_eq!(adapter.program.file_stem().unwrap(), "node");
+        }
+    }
+
+    #[test]
+    fn an_adapter_takes_the_processes_that_are_its_own() {
+        let cwd = Path::new("/w");
+        assert!(attach_to(JS_DEBUG, "node", 7, cwd).is_some_and(|s| s.is_attach()));
+        assert!(attach_to(JS_DEBUG, "/usr/bin/node", 7, cwd).is_some());
+        assert!(attach_to(JS_DEBUG, "node.exe", 7, cwd).is_some());
+        assert!(attach_to(JS_DEBUG, "nodemon", 7, cwd).is_none());
+        assert!(attach_to(JS_DEBUG, "cargo", 7, cwd).is_none());
+        assert!(attach_to(LLDB_DAP, "node", 7, cwd).is_none());
     }
 
     #[test]

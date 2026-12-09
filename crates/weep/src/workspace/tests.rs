@@ -370,7 +370,9 @@ mod unit {
             Present::of(&entries).offers(Tool::Tests)
         };
         assert!(present(&["src/lib.rs"]) && present(&["Cargo.toml"]));
-        assert!(!present(&[]) && !present(&["data.sql", "package.json", "notes.md"]));
+        assert!(!present(&[]) && !present(&["data.sql", "notes.md"]));
+        // A `package.json` alone makes JavaScript present, with its runners.
+        assert!(present(&["data.sql", "package.json", "notes.md"]));
         // The web pack: a JavaScript or TypeScript file brings its runners.
         assert!(present(&["web/app.ts"]) && present(&["web/app.jsx"]));
     }

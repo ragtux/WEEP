@@ -537,7 +537,11 @@ mod tests {
         assert_eq!(ids(&["Cargo.toml"]), ["rust", "toml"]);
         assert_eq!(ids(&["package.json"]), ["json", "javascript"]);
         // Its lock alone does not, nor another JSON file.
-        assert_eq!(ids(&["package-lock.json", "tsconfig.json"]), ["json"]);
+        // (`tsconfig.json` is JSON with comments, by its name.)
+        assert_eq!(
+            ids(&["package-lock.json", "tsconfig.json"]),
+            ["json", "jsonc"]
+        );
         // The four web languages share one toolchain kind.
         for id in [
             "typescript",

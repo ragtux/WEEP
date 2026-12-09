@@ -48,6 +48,7 @@ mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
+mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;
 mod keymap;
 mod label; // a label cut only when its box is narrower than its text

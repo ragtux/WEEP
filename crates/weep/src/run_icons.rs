@@ -684,8 +684,8 @@ mod tests {
         let group = icons.get(0).unwrap();
         assert_eq!(group.config.kind, "vitest");
         assert_eq!(group.config.name, "math");
-        // No adapter for the type yet: run only.
-        assert!(!group.debug);
+        // The web languages' adapter debugs the type.
+        assert!(group.debug);
         let command = group.config.command(root, None);
         // The project's own runner is not installed in the scratch folder.
         assert!(command.unwrap_err().contains("vitest is not installed in"));

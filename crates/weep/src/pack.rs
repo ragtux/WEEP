@@ -259,15 +259,72 @@ pub fn adapter(kind: &str, name: &str) -> Result<AdapterCommand, Refusal> {
             debug_types()
         )));
     };
-    weep_dap::find_adapter(adapter)
+    weep_dap::find_adapter_in(adapter, adapters_dir().as_deref())
         .ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter(adapter)))
 }
+
+/// WEEP's own folder for debug adapters (rule 4 of admission: where an
+/// adapter installed on the user's click goes): `adapters` in WEEP's
+/// config folder.
+pub fn adapters_dir() -> Option<PathBuf> {
+    Some(weep_settings::weep_config_dir()?.join("adapters"))
+}
+
+/// The release WEEP can install, on the user's click, for the adapter of
+/// a configuration of this `"type"` when that adapter is not on this
+/// machine. `None`: the adapter is there, or comes no such way.
+pub fn adapter_to_install(kind: &str) -> Option<&'static weep_dap::install::Release> {
+    let name = adapter_name(kind)?;
+    let own = adapters_dir()?;
+    if weep_dap::find_adapter_in(name, Some(&own)).is_some() {
+        return None;
+    }
+    // Installed, and still not found: what it runs on is missing, which
+    // the adapter's own words say.
+    weep_dap::install::release(name).filter(|r| r.installed(&own).is_none())
+}
+
+/// What makes a debug session's start out of a run.json row, for the
+/// types whose adapter takes a configuration of its own rather than a
+/// program to launch: the adapter's module, found by the adapter's name.
+/// `None`: the row's command is launched (or built first, [`debug_build`]).
+pub fn debug_start(kind: &str) -> Option<DebugStart> {
+    match weep_lang::of_run_type(kind)?.adapter? {
+        weep_dap::JS_DEBUG => Some(crate::js_debug::start),
+        _ => None,
+    }
+}
+
+/// [`debug_start`]'s function.
+pub type DebugStart =
+    fn(&weep_run::RunConfig, &crate::js_debug::Context) -> Result<weep_dap::Start, String>;
 
 /// The adapter that attaches to a running process, whose language nobody
 /// knows.
 pub fn attach_adapter() -> Result<AdapterCommand, Refusal> {
     let name = weep_dap::NATIVE_ADAPTER;
     weep_dap::find_adapter(name).ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter(name)))
+}
+
+/// Web pack: the session that attaches to the running process `pid`
+/// (program `process`) when it is a program of a language present whose
+/// adapter attaches to its own (a Node process under js-debug): the
+/// adapter's command and the start. `None`: the native adapter's
+/// ([`attach_adapter`]), as for any process, or the language's adapter is
+/// not on this machine.
+pub fn attach_start(
+    present: &Present,
+    process: &str,
+    pid: u32,
+    root: &Path,
+) -> Option<(AdapterCommand, weep_dap::Start)> {
+    let mut names: Vec<&'static str> = present.0.iter().filter_map(|row| row.adapter).collect();
+    names.dedup();
+    names.into_iter().find_map(|name| {
+        let start = weep_dap::attach_to(name, process, pid, root)?;
+        let adapter = weep_dap::find_adapter_in(name, adapters_dir().as_deref())?;
+        Some((adapter, start))
+    })
 }
 
 /// Why a configuration is not debugged.
@@ -361,6 +418,12 @@ pub enum Rung {
     Coverage,
     /// A checker for the status bar's item.
     Checker,
+    /// Web pack: a debugger of machine code (memory, disassembly, data
+    /// breakpoints, the Rust panic's breakpoint): the adapter for native
+    /// programs. Missing only where every language present that has an
+    /// adapter has another one; a folder of no known language keeps the
+    /// tools, as a `command` row is debugged natively.
+    NativeDebug,
 }
 
 /// The starts of the action ids that are a tool's on a rung, for Goto and
@@ -371,6 +434,10 @@ pub const RUNG_ACTIONS: &[(&str, Rung)] = &[
     ("weep/cargo/", Rung::BuildTool),
     ("weep/coverage/", Rung::Coverage),
     ("weep/linter/", Rung::Checker),
+    ("weep/debug/memory/", Rung::NativeDebug),
+    ("weep/debug/disassembly/", Rung::NativeDebug),
+    ("weep/debug/add-data-breakpoint", Rung::NativeDebug),
+    ("weep/debug/show-in-memory", Rung::NativeDebug),
 ];
 
 /// The rung a tool stands on; `None` for a tool that needs no language
@@ -380,6 +447,7 @@ pub fn rung(tool: Tool) -> Option<Rung> {
         Tool::Tests => Some(Rung::TestRunner),
         Tool::Coverage => Some(Rung::Coverage),
         Tool::Cargo => Some(Rung::BuildTool),
+        Tool::Memory | Tool::Disassembly => Some(Rung::NativeDebug),
         _ => None,
     }
 }
@@ -412,7 +480,8 @@ impl Present {
             Rung::BuildTool => build_tool(row).is_some(),
             Rung::Coverage => build_tool(row).is_some_and(|t| t.coverage.is_some()),
             Rung::Checker => checker(row).is_some(),
-        })
+            Rung::NativeDebug => row.adapter == Some(weep_dap::NATIVE_ADAPTER),
+        }) || (rung == Rung::NativeDebug && self.0.iter().all(|row| row.adapter.is_none()))
     }
 
     /// Whether `tool` is offered in this workspace (the `+` chooser,
@@ -617,14 +686,16 @@ mod tests {
         );
         assert!(build_tool_of_manifest(Path::new("/w/package-lock.json")).is_none());
         // Fleet's `npm` and `node` rows are npm's kind of project's: run,
-        // not debugged here (the debugger is its own lane's), nothing
-        // built first, JavaScript's icon.
+        // and debugged by the web languages' adapter, nothing built
+        // first, JavaScript's icon.
         for kind in ["npm", "node"] {
             assert_eq!(build_tool_of_run_type(kind).map(|t| t.id), Some("npm"));
-            assert_eq!(adapter_name(kind), None, "{kind}");
+            assert_eq!(adapter_name(kind), Some(weep_dap::JS_DEBUG), "{kind}");
             assert!(debug_build(kind).is_none());
             assert_eq!(file_of_run_type(kind).as_deref(), Some("a.js"));
-            assert!(test_runner_of_run_type(kind).is_none());
+            // A `node` row may be Node's own test runner's (`--test`).
+            let runner = test_runner_of_run_type(kind).map(|r| r.id);
+            assert_eq!(runner, (kind == "node").then_some("node-test"), "{kind}");
         }
         // No coverage and no checker of its own: those tools stay away.
         let here = present(&["package.json", "src/app.ts"]);
@@ -794,13 +865,14 @@ mod tests {
         assert_eq!(adapter_name(COMMAND), Some(weep_dap::NATIVE_ADAPTER));
         // A plain program is launched as it is.
         assert!(debug_build(COMMAND).is_none());
-        assert_eq!(debug_types(), "'cargo' and 'command'");
+        // The web pack's three types stand between them.
+        let types = debug_types();
+        assert!(types.starts_with("'cargo', ") && types.ends_with(" and 'command'"));
         assert_eq!(
             adapter("gradle", "build all"),
-            Err(Refusal::Type(
-                "WEEP debugs 'cargo' and 'command' configurations, not 'gradle' ('build all')"
-                    .into()
-            ))
+            Err(Refusal::Type(format!(
+                "WEEP debugs {types} configurations, not 'gradle' ('build all')"
+            )))
         );
         let (title, _) = Refusal::Adapter(String::new()).words();
         assert_eq!(title, "No debug adapter found");
@@ -809,26 +881,32 @@ mod tests {
     #[test]
     fn a_tool_on_a_rung_waits_for_a_language_that_has_it() {
         let gated = [Tool::Tests, Tool::Coverage, Tool::Cargo];
+        // What only a native debugger fills (web pack): gone where the
+        // languages present are debugged by another adapter.
+        let native = [Tool::Memory, Tool::Disassembly];
         // No file of a language with these rungs: none of the tools on
         // them, every other one. A web file brings the Tests tool alone
         // (its rows have test runners; the build tool comes with a
-        // `package.json`).
-        for (here, tests) in [
+        // `package.json`) and takes the native debugger's.
+        for (here, web) in [
             (present(&[]), false),
             (present(&["README.md", "data.sql"]), false),
             (present(&["README.md", "web/app.ts", "tsconfig.json"]), true),
         ] {
             for tool in Tool::ALL {
-                let offered = !gated.contains(&tool) || (tests && tool == Tool::Tests);
+                let offered = !(gated.contains(&tool) || web && native.contains(&tool))
+                    || (web && tool == Tool::Tests);
                 assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
-            assert_eq!(here.has(Rung::TestRunner), tests);
+            assert_eq!(here.has(Rung::TestRunner), web);
             assert!(!here.has(Rung::BuildTool));
             assert!(!here.has(Rung::Coverage));
+            let hidden = here.hidden_actions();
             assert_eq!(
-                here.hidden_actions(),
+                hidden[..3],
                 ["weep/cargo/", "weep/coverage/", "weep/linter/"]
             );
+            assert_eq!(hidden.len(), if web { 7 } else { 3 });
             assert!(here.build_tools().is_empty() && here.checkers().next().is_none());
         }
         // A Rust file, or its manifest alone: all of today's.
@@ -859,6 +937,10 @@ mod tests {
                 "weep/linter/cancel",
                 "weep/linter/use-check",
                 "weep/linter/use-clippy",
+                "weep/debug/memory/jump-to-tool",
+                "weep/debug/disassembly/jump-to-tool",
+                "weep/debug/add-data-breakpoint",
+                "weep/debug/show-in-memory",
                 "weep/cargo/jump-to-tool",
                 "weep/cargo/refresh",
                 "weep/coverage/jump-to-tool",
@@ -876,7 +958,88 @@ mod tests {
         // A `package.json`: the build tool's tool's two, nothing of
         // coverage or the linter.
         assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 2);
-        assert_eq!(listed(&present(&["src/lib.rs"])), 9);
+        assert_eq!(listed(&present(&["src/lib.rs"])), 13);
+        // A folder of no language: the native debugger's four alone.
+        assert_eq!(listed(&present(&["README.md"])), 4);
+    }
+
+    /// Web pack, lane `debug`.
+    #[test]
+    fn the_web_rows_are_debugged_by_their_own_adapter() {
+        for id in [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ] {
+            let row = weep_lang::language(id).unwrap();
+            assert_eq!(row.adapter, Some(weep_dap::JS_DEBUG), "{id}");
+        }
+        // Fleet's three types, read by the adapter's module, built by nothing.
+        for kind in ["node", "nodeAttach", "browser"] {
+            assert_eq!(adapter_name(kind), Some(weep_dap::JS_DEBUG), "{kind}");
+            assert!(debuggable(kind) && debugs_its_language(kind));
+            assert!(debug_start(kind).is_some(), "{kind}");
+            assert!(debug_build(kind).is_none());
+        }
+        // A row that is launched as a command has no such module.
+        assert!(debug_start("cargo").is_none());
+        assert!(debug_start(COMMAND).is_none());
+        assert!(debug_types().contains("'node', 'nodeAttach', 'browser'"));
+    }
+
+    #[test]
+    fn a_native_debuggers_tools_wait_for_a_natively_debugged_language() {
+        let native = |files: &[&str]| present(files).has(Rung::NativeDebug);
+        // No language with an adapter: a `command` row is debugged natively.
+        assert!(native(&[]));
+        assert!(native(&["notes.md", "data.json"]));
+        assert!(native(&["src/lib.rs"]));
+        // Only languages another adapter debugs: nothing of LLDB's.
+        assert!(!native(&["web/app.ts", "package.json"]));
+        assert!(!native(&["main.js"]));
+        assert!(native(&["main.js", "src/lib.rs"]));
+        let js = present(&["main.js"]);
+        assert!(!js.offers(Tool::Memory) && !js.offers(Tool::Disassembly));
+        assert!(js.offers(Tool::Debug) && js.offers(Tool::Breakpoints));
+        assert!(js.offers(Tool::ParallelStacks) && js.offers(Tool::DebuggerConsole));
+        let hidden = js.hidden_actions();
+        for id in [
+            "weep/debug/memory/jump-to-tool",
+            "weep/debug/disassembly/jump-to-tool",
+            "weep/debug/add-data-breakpoint",
+            "weep/debug/show-in-memory",
+        ] {
+            assert!(hidden.iter().any(|start| id.starts_with(start)), "{id}");
+        }
+        assert!(!hidden
+            .iter()
+            .any(|start| "weep/debug/parallel-stacks/jump-to-tool".starts_with(start)));
+        let rust = present(&["src/lib.rs"]);
+        assert!(rust.offers(Tool::Memory) && rust.offers(Tool::Disassembly));
+        assert!(!rust
+            .hidden_actions()
+            .iter()
+            .any(|s| s.starts_with("weep/debug/")));
+    }
+
+    #[test]
+    fn a_process_goes_to_the_adapter_of_a_language_present() {
+        let root = Path::new("/w");
+        // A Rust-only folder: every process is the native adapter's.
+        assert!(attach_start(&present(&["src/lib.rs"]), "node", 7, root).is_none());
+        // No JavaScript adapter on this machine: none either. With one, a
+        // node process is its own, any other process is not.
+        let js = present(&["main.js", "src/lib.rs"]);
+        assert!(attach_start(&js, "cargo", 7, root).is_none());
+        let found = attach_start(&js, "node", 7, root);
+        let installed =
+            weep_dap::find_adapter_in(weep_dap::JS_DEBUG, adapters_dir().as_deref()).is_some();
+        assert_eq!(found.is_some(), installed);
+        if let Some((adapter, start)) = found {
+            assert_eq!(adapter.name, weep_dap::JS_DEBUG);
+            assert!(start.is_attach());
+        }
     }
 
     #[test]

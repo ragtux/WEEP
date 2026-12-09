@@ -310,6 +310,16 @@ impl RunConfig {
         // (an `npm` row's `packageFile`, a test row's project).
         let mut default_cwd: Option<PathBuf> = None;
         let (program, args) = match self.kind.as_str() {
+            // The web pack's test rows (`vitest`, `jest`, `mocha`, and a
+            // `node` row passing `--test`, Node's own runner), in their
+            // project's folder with the names they pick.
+            kind if crate::testing::web::is_row(kind)
+                && (kind != "node" || crate::node::passes_test(self)) =>
+            {
+                let row = crate::testing::web::row_command(self, root, &x)?;
+                default_cwd = row.cwd;
+                (row.program, row.args)
+            }
             // The web pack: Fleet's `npm` and `node` rows (`node.rs`).
             "npm" | "node" => {
                 let line = if self.kind == "npm" {
@@ -337,13 +347,6 @@ impl RunConfig {
             ),
             "" => {
                 return Err(format!("'{}' has no type", self.name));
-            }
-            // The web pack's test rows (`vitest`, `jest`, `mocha`, and
-            // `node` for Node's own runner).
-            kind if crate::testing::web::is_row(kind) => {
-                let row = crate::testing::web::row_command(self, root, &x)?;
-                default_cwd = row.cwd;
-                (row.program, row.args)
             }
             other => {
                 return Err(format!(
