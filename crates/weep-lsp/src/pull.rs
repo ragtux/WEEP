@@ -23,6 +23,14 @@ pub fn provided(capabilities: &ServerCapabilities) -> bool {
     capabilities.diagnostic_provider.is_some()
 }
 
+/// Whether the server answers `textDocument/diagnostic`, advertised or
+/// registered since (`client/registerCapability`: Vue's server registers
+/// it after the handshake, the web pack's step 7).
+pub fn pulls(client: &crate::Client) -> bool {
+    client.capabilities().is_some_and(provided)
+        || client.provides(<DocumentDiagnosticRequest as lsp_types::request::Request>::METHOD)
+}
+
 pub fn params(uri: Url) -> DocumentDiagnosticParams {
     DocumentDiagnosticParams {
         text_document: TextDocumentIdentifier { uri },
