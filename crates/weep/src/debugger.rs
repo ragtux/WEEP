@@ -966,8 +966,9 @@ impl DebugSession {
         self.push_output(RunLineKind::Command, adapter_line(adapter));
         // M8 console: the Debugger Console's first lines.
         self.console_intro(&start);
-        // Every start but a launch is an attach: a stop detaches.
-        self.attached = !matches!(start, Start::Launch(_));
+        // A stop detaches from what the session attached to (an adapter's
+        // own configuration says which it is).
+        self.attached = start.is_attach();
         self.follow_breakpoints(cx);
         let store = BreakpointStore::global(cx);
         let breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)> = store
