@@ -6145,3 +6145,83 @@ A1: what the format lane first took from them was withdrawn).
 | The adapter's install | at most 16 MiB (`SIZE_LIMIT`), 120 s; a partial folder older than 10 min removed (`STALE_PARTIAL`) | `weep-dap/src/install.rs` |
 | The run.json list fields' type (`nodeOptions`, `appOptions`, `commandLineOptions`, the runners' options) | A list of strings, or one string split as a shell splits it | Fleet's documentation gives each a sentence and no type |
 | The debugger's words: the missing adapter, the install link and its toasts, the refusals of a row, the attach check's, a missing node's ("js-debug runs on Node.js: install it, or choose a Node.js toolchain") | WEEP's words | `weep-dap/src/adapters.rs`, `js.rs`, `server.rs`, `crates/weep/src/js_debug.rs`, `workspace/debug.rs` |
+
+## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each
+chord driven by xdotool. The screenshots were kept outside the repository.
+
+**The rule that sorts everything.** Fleet's keymap has no context conditions: no row of
+`fleet.json` has a `when`. The focused component decides which of the ids sharing a chord it
+reads: Space is `select` in a list and `toggle` on a check box; Ctrl+Enter is `confirm-dialog` in
+a dialog, `open-in-tab` in Goto and `insert-new-line-below` in the editor; Ctrl+Down is
+`navigate/edit` in a list and `editor/move-caret-to-next-symbol` in the editor. WEEP binds such
+ids in each component's own key context (`keymap.rs`, `component_bindings`), so a user's keymap
+that moves an id moves it everywhere.
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| `focus-next` / `focus-prev` (Tab / Shift+Tab) | within the focused component only (a dialog, Goto, the find bar, one tool, Settings, the empty pane), always wrapping; never between the editor, panels, tab rows, toolbar or status bar; in the editor Tab indents | the same (`focus_cycle.rs`) |
+| Panels | Alt+1/2/3: unfocused open panel → focus; focused → hide; hidden → show and focus. Ctrl+T, then Enter, focuses a tool | the same (`panel_toggle`) |
+| Escape | the innermost thing first (the tree's typed query, a menu, the find bar even with a button focused), then the editor; from Goto, back to where Goto was opened | |
+| Space | a dialog's check box toggles, a button presses; a Goto chip becomes the filter and the focus goes back to the field; the Git list stages or unstages; results tools preview and keep the focus | lists and stops (`list.rs`, `focus_cycle.rs`) |
+| Enter, Shift+Enter, Ctrl+Enter, F4 | Enter opens (tree: the preview tab made permanent, editor focused; Git list: Changed Files focused); Shift+Enter opens in the other or a new right split; Ctrl+Enter confirms a dialog whatever has the focus (Cancel included: it deleted a folder in the probe) and turns Goto's results into a panel tool; F4 and Ctrl+Down open the file itself (Git: the file, not its diff; Goto stays open) | |
+| `editor/move-caret-to-next-symbol` / `-previous-symbol` (Ctrl+Down/Up; Ctrl+Shift on macOS) | the Symbols tool's items: the caret on the name, at column 1 for an item without one (an `impl`, a heading); a JSON key, and its object or array value at the `{` or `[`, nothing inside an array; `use`, docs, attributes and locals skipped; no wrap; plain text never moves. Rust fixture from 1:1: 7:12, 8:9, 9:9, 10:9, 13:1, 14:12, 18:8, 24:4 | the same, tested on the fixture's text (`weep-syntax` `symbols::caret_stops`) |
+| `editor/delete-backward-until-start-of-line` / `-forward-until-end-of-line` | macOS chords only (Cmd+Backspace; Cmd+Delete and Ctrl+K). To column 1 with the indentation, or to the line's end; at a line's edge the line break, joining as Backspace or Delete would; each caret on its own line, one undo; a selection ignored, the cut from its caret | the same (`weep-text`) |
+| `files/next-compact-folder` / `-previous-compact-folder` (Alt+Right/Left in the tree) | an underline on one name of `outer / middle / inner`, starting on the innermost, no wrap, reset when the row is left; F2 renames that name alone; Enter, Left and Right act on the whole chain | the same |
+| The tree's keys | Home and End the first and last rows; Left collapses or goes to the parent, Right expands then goes to the first child; typing opens a small query field at the tree's top right, fuzzy matches in amber, the first jumped to, Up and Down only between matches | the same; PageUp/PageDown by a view's rows less one (not seen in Fleet: its tree fitted) |
+| `files.keyboardNavigation` | read only as `"Highlight"` with a capital H; the documented `"highlight"` is ignored. By default every arrow press previews the file; in Highlight mode a 1 px outline moves, Space selects and previews, Enter acts on the outlined row; Space does nothing by default | the same (WEEP read any casing before) |
+| `show-context-menu` (Shift+F10, Menu) | opens by the row, nothing highlighted, the first Down to the first item, Up wraps, Right a submenu with its first item highlighted, Left closes; no type-to-jump | the editor's at the caret; the focused view's own: in progress |
+| `showShortcuts` | the chord pill only for chords with a modifier, fading in over about 2.5 s | |
+| `goto_panel.showShortcuts` | no visible effect, on or off | |
+| `remove-tab` (Shift+Tab) | never seen acting: Shift+Tab was `focus-prev` wherever tried | the editor's outdent |
+
+Not settled: some Tab stops show no ring in Fleet (one each in the Delete dialog, the empty pane
+and the Git tool, two in Settings); Ctrl+Tab's "Switch Files" stayed open after a synthetic Ctrl
+release (perhaps xdotool's timing); PageUp/PageDown on a tree taller than its view.
+
+Tab orders seen (each wraps):
+
+- Trust dialog: Trust and Open, the check box, Preview.
+- Delete dialog: Delete, the close cross, a stop with no ring, Cancel.
+- Empty pane: nothing visible, then the Go To, Actions and New File tiles, a stop with no ring; the tree is not in the cycle.
+- Goto with a query: the field, the Files, Symbols and Symbols in File chips, the preview (a blue frame and a "Press Enter to focus Editor" badge; Enter there opened the item and closed Goto), the preview toggle, open in panel. The arrows still move the list from the preview.
+- Find bar: the field, Previous, Next, Aa, W, .*, Close, the expand chevron (the bar's own frame goes on that stop).
+- Git tool: the commit field (focused when the tool opens), the AI icon, options (a disabled Commit is skipped), the changed files, the header's check box, the chevron of the branch row, a stop with no ring.
+- Settings: the search field, Plugins, the page tree, two stops with no ring, then each control of the page in order.
+
+### Estimates (WEEP's own)
+
+| | WEEP | how |
+| --- | --- | --- |
+| The tree's query field | 56 × 24 logical with its 1 px border, 5.5 inside on the left and right, 12 in from the tree's right and 9 below the root row's top, the UI font | from Fleet's shots at 200 %; its offset from the island not measured, so the last two may be off by the panel's inset |
+| The tree's matched characters | `search.match.background` under `search.match.text` | Fleet's pixels (#5C4013 in dark) match that key over the panel; that Fleet reads it is a guess |
+| The compact folder's underline | 1 px, `tree.compactFolder.selector.default` and `.focused` | about two device rows in Fleet's shot |
+| A list's page | 10 rows (`list::PAGE`), the Tests tool's earlier value | Fleet's lists fitted their views |
+| Focus rings | 1 px `border.focused` inside and 2 px `focusOutline` outside; on a ticked check box `checkbox.on.focusBorder` and `checkbox.on.focusOutline`; radii from the element's own metric | Fleet's rings seen, not measured |
+
+## The vim plugin (M13; Linux, `xprobe.py` display 93, scale 2, 2026-12-09)
+
+Fleet 1.48 ships it as `fleet.plugins.vim`; its log names IdeaVim's engine (`vim.engine` 0.0.61).
+Its one key is `vimEmulationEnabled`, the Settings check box "Enable Vim emulation"
+("Experimental version with limited features"); no action has "vim" in its name. Keys were sent
+120 ms apart: at 25 ms a key after a mode change was read in the old mode (`waX` deleted a
+character), the plugin logged errors and once left its command line stuck until a restart.
+
+| | Fleet (dark theme) |
+| --- | --- |
+| The mode pill | the far right of the status bar, after the language item; nothing in the editor's corner. NORMAL, INSERT, VISUAL, V-LINE, SELECT. 69 × 20 logical whatever the word, the word centred, radius about 4; right edge 8 from the window's (flush with the editor island), 4 above the window's foot and 4 below the island; capitals 8.5 tall (about a 12 px font), heavier than the status bar's words. Normal `#333333`, insert and visual `#234939`, select `#55346A` |
+| Not seen | REPLACE (`R` does nothing); where `vim.mode.cmdLine.*` and `vim.mode.replace.*` paint: the command line takes the whole status bar, with no pill |
+| The recording tag | 32 × 20 logical, 2 left of the pill: `#742831`, a 12 record icon in `#EC5D6F`, the register in capitals (`qa` shows A) in `#FFD8DA`; padding 4, 4, 4 |
+| The caret | normal: a whole cell, 8 × 22, not blinking; insert: a bar about 2 wide, blinking; visual: the selection and a block; operator pending: a block; `r` pending: an underline about 2 tall; select: a bar |
+| Pending keys | just left of the caret position item (`d`, `"a`, `3`, `^W`) |
+| What works | nearly every motion, operator with counts and text object (`it`, `ip`, `is` too); `v`, `V`, `gv`, `o`, `gh`; Ctrl+A and Ctrl+X; registers `"a "A "0 "1 "- "_ "+`; `qa`, `qA`, `@a`; local and upper-case marks; `:s` with `g`, `c` and `&`, ranges, `:d :y :m :t :> :j :sort :%norm :&&`, `:'<,'>`; Ctrl+W `s`, `v`, `w`, `c`, `o` in the editor; every command at every caret, the first Escape leaving insert with the carets kept and the second removing them; a drag or double click entering VISUAL |
+| What does nothing or the wrong thing | `.`; `R`; counts on `i`, `a`, `o`, `@@`, `{n}@a`; `3J` joins four lines; no visual block (Ctrl+V is Fleet's paste); `g_ gm gj gJ gq g?? gi U & ".`, visual `J` and `r`, Return, Space and Backspace as motions, insert's Ctrl+U and Ctrl+O; Ctrl+D half a page, then a whole one; `:w :wq :q :e :sp :vs :g :reg :marks :set` and `gt` silently nothing (`:w` does not save); one Escape closes the completion popup and leaves insert at once |
+| Ctrl chords in normal mode | vim's: D U F B E Y O R A X W and `[`. Fleet's: V (paste), S, P, N, L, K, T, Shift+V, Shift+K, Comma, Alt+Down. Neither visibly: J, G |
+| Elsewhere | only editors are modal: `j` and `k` in the tree open its speed search |
+
+WEEP's `weep-vim` takes the plugin's forms (the words, the pending keys, the tag's capital, the
+carets' rule, the two Escapes, the Ctrl chords it takes) and Vim's behaviour wherever the plugin
+does nothing or the wrong thing. Not found out: the light theme's look beyond its values,
+`gd` and `==` with a server, the command line's history, whether a `.ideavimrc` is read, the
+terminal and the Markdown preview under vim.
