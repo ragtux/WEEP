@@ -206,6 +206,18 @@ impl Server {
         &self.address
     }
 
+    /// A server that is only `child` (in a process group of its own), for
+    /// tests that speak for the adapter themselves.
+    #[cfg(test)]
+    pub fn stand_in(child: Child) -> Server {
+        Server {
+            child,
+            address: Address::Tcp(String::new(), 0),
+            folder: None,
+            watchdog: None,
+        }
+    }
+
     /// One more connection: a session of its own.
     pub fn connect(&self) -> Result<Stream, String> {
         match &self.address {
