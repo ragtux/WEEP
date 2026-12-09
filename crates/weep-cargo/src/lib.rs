@@ -56,6 +56,11 @@ pub struct BuildTool {
     pub with_messages: fn(&[String]) -> Option<Vec<String>>,
     /// How it runs tests under coverage, when it can.
     pub coverage: Option<build::Coverer>,
+    /// What in its manifest's own text starts something, for the gutter's
+    /// run icons (a `package.json`'s scripts); `None` where a manifest
+    /// names nothing to run (cargo's targets are the tool's rows and the
+    /// language server's runnables).
+    pub places: Option<build::Places>,
 }
 
 /// Every build tool WEEP knows.
@@ -76,6 +81,7 @@ pub const CARGO: BuildTool = BuildTool {
     load: project::load,
     with_messages: messages::with_json_messages,
     coverage: Some(project::COVERER),
+    places: None,
 };
 
 #[cfg(test)]
@@ -109,6 +115,7 @@ mod tests {
             load: build::scripts::load,
             with_messages: |_| None,
             coverage: None,
+            places: None,
         };
         assert!(scripts.coverage.is_none());
         assert!((scripts.load)(Path::new("/nonexistent")).is_err());

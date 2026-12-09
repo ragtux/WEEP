@@ -131,6 +131,22 @@ pub struct Launch {
     pub debug: bool,
 }
 
+/// A place in a manifest's own text that starts something (a script's
+/// entry): the gutter shows a run icon on its line, as on a run.json
+/// row's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The chars of its name in the text. The icon follows them through
+    /// edits and goes when one touches them, until the text is read again.
+    pub name: std::ops::Range<usize>,
+    pub launch: Launch,
+}
+
+/// The places of a manifest's text: the manifest's path, the workspace's
+/// root, the text as the editor has it (saved or not). Reads nothing else
+/// and starts nothing.
+pub type Places = fn(&Path, &Path, &str) -> Vec<Place>;
+
 /// A bulk change of the choices (the tool's "⋯" menu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preset {

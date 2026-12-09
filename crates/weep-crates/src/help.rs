@@ -53,6 +53,32 @@ pub trait Helper: Send + Sync {
     /// by name over the network ([`Plan::searches`]).
     fn complete(&self, text: &str, caret: usize, network: Network, search: bool) -> Completion;
 
+    /// [`Helper::survey`] for the manifest at `manifest`, for a helper
+    /// that reads what lies beside it (the installed packages, whichever
+    /// lock file its package manager wrote). The web pack widened the
+    /// seam by this: cargo's needs the text alone.
+    fn survey_at(
+        &self,
+        _manifest: &Path,
+        text: &str,
+        lock: Option<&str>,
+        network: Network,
+    ) -> Survey {
+        self.survey(text, lock, network)
+    }
+
+    /// [`Helper::complete`] for the manifest at `manifest`.
+    fn complete_at(
+        &self,
+        _manifest: &Path,
+        text: &str,
+        caret: usize,
+        network: Network,
+        search: bool,
+    ) -> Completion {
+        self.complete(text, caret, network, search)
+    }
+
     /// The text the popup matches what is typed against, for an item's
     /// label (a registry that reads `-` and `_` alike says so here).
     fn filter_text(&self, label: &str, _typed: &str) -> String {
