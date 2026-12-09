@@ -122,6 +122,26 @@ impl UsagesPanel {
         panel
     }
 
+    /// The list grown by a later answer (several servers asked, step 7's
+    /// review): `files` replace the shown ones; the selected row, a file's
+    /// folding and the preview stay with their file and usage.
+    pub fn set_files(&mut self, files: Vec<UsageFile>, cx: &mut Context<Self>) {
+        let collapsed = files
+            .iter()
+            .map(|f| {
+                let before = self.files.iter().position(|old| old.path == f.path);
+                before.is_some_and(|b| self.collapsed[b])
+            })
+            .collect();
+        self.selected = kept_selection(&self.files, self.selected, &files);
+        self.files = files;
+        self.collapsed = collapsed;
+        let at = self.rows().iter().position(|r| *r == self.selected);
+        self.top = self.top.min(at.unwrap_or(0));
+        self.show_preview(cx);
+        cx.notify();
+    }
+
     /// How many usages in all.
     pub fn count(&self) -> usize {
         self.files.iter().map(|f| f.usages.len()).sum()
@@ -393,6 +413,26 @@ impl UsagesPanel {
             }
         }
     }
+}
+
+/// The row of `new` that is the row `selected` of `old`: the same usage
+/// (its file and range), else the same file's row, else the first file.
+fn kept_selection(old: &[UsageFile], selected: Row, new: &[UsageFile]) -> Row {
+    let file_of = |f: usize| {
+        new.iter()
+            .position(|n| Some(&n.path) == old.get(f).map(|o| &o.path))
+    };
+    let kept = match selected {
+        Row::Usage(f, u) => file_of(f).map(|nf| {
+            let range = &old[f].usages[u].range;
+            match new[nf].usages.iter().position(|n| n.range == *range) {
+                Some(nu) => Row::Usage(nf, nu),
+                None => Row::File(nf),
+            }
+        }),
+        Row::File(f) => file_of(f).map(Row::File),
+    };
+    kept.unwrap_or(Row::File(0))
 }
 
 /// The folder of `path` under `root` as the list prints it (`src`), empty at the root.
@@ -818,5 +858,38 @@ mod tests {
         assert!(super::row_is_washed(&line, &(9..14)));
         assert!(super::row_is_washed(&line, &(4..8)));
         assert!(super::row_is_washed(&[], &(0..0)));
+    }
+
+    /// A list grown by a later server's answer keeps the selected usage,
+    /// wherever it now is.
+    #[test]
+    fn the_selection_stays_on_its_usage_when_the_list_grows() {
+        use super::{kept_selection, Row, Usage, UsageFile};
+        let usage = |at: usize| Usage {
+            range: at..at + 3,
+            open_row: None,
+            text: String::new(),
+            hit: 0..3,
+        };
+        let file = |name: &str, at: &[usize]| UsageFile {
+            path: name.into(),
+            dir: String::new(),
+            usages: at.iter().map(|&a| usage(a)).collect(),
+        };
+        let old = vec![file("/p/App.vue", &[10, 40])];
+        let new = vec![file("/p/App.vue", &[5, 10, 40]), file("/p/main.ts", &[2])];
+        assert_eq!(
+            kept_selection(&old, Row::Usage(0, 1), &new),
+            Row::Usage(0, 2)
+        );
+        assert_eq!(kept_selection(&old, Row::File(0), &new), Row::File(0));
+        // A usage no longer listed: its file's row.
+        let fewer = vec![file("/p/main.ts", &[2]), file("/p/App.vue", &[10])];
+        assert_eq!(kept_selection(&old, Row::Usage(0, 1), &fewer), Row::File(1));
+        // Its file gone: the first.
+        assert_eq!(
+            kept_selection(&old, Row::Usage(0, 0), &new[1..]),
+            Row::File(0)
+        );
     }
 }

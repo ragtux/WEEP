@@ -40,7 +40,18 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
    `@config|apply`. Ignored files and `node_modules` are left out.
 3. **Volar's http(s) fetch** (Vue, Astro): the server's `http` settings section is answered with
    a proxy no one listens on unless `weep.json.schemaDownload.enable` is on in the user's own
-   settings (`USER_ONLY`). Tested; in `docs/web.md`, "The network".
+   settings (`USER_ONLY`). Tested; in `docs/web.md`, "The network". **The race** (the review):
+   the client sends the queued `didOpen` right after `initialized`, and Volar sets
+   request-light's proxy only when its `workspace/configuration` request for `http` is
+   answered, so a component's `http:` file read on its first open (a `$schema` in an `<i18n
+   lang="json">` block, an Astro entry's schema) went out directly. request-light 0.7.0 reads
+   `HTTP_PROXY`/`http_proxy` for an `http:` address and `HTTPS_PROXY`/`https_proxy`, then the
+   former, for an `https:` one while it has no proxy of its own, and no `NO_PROXY`; so the
+   server's process gets the section's proxy in those four variables, `NO_PROXY` and
+   `no_proxy` removed (`ServerCommand::set_proxy_env`); with downloads on and no proxy of the
+   user's, its environment is left as it is. Tested with a listener on 127.0.0.1 for Vue and
+   Astro, the section never answered: nothing read with the variables, the address read
+   without them (the control).
 4. **The formatters' globs widened as WebStorm's**: Prettier's and ESLint's default globs gain
    `.vue`, `.svelte`, `.astro`; a departure from the globs Fleet's page shows, recorded in
    `docs/web.md` beside the Prettier-mode departure.
@@ -48,6 +59,9 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
    configuration, Astro's Prettier run when Smart Mode is on.
 6. **`tailwindcss.languageServerPath`** (Fleet's key) is read from the user's own settings only.
 7. **Vue needs vtsls**: with another TypeScript server Vue's server is not started (said once).
+   Since the review the refusal waits for a TypeScript server that loads plugins and Vue's
+   server starts with the next one (vtsls installed on the user's click, say); a refusal for
+   want of a TypeScript stays with the missing servers (`SmartMode::absent`).
 8. **The install lines pin `typescript@6`** (vtsls' too): plain `typescript` is now 7.0.2, which
    has no `tsserver` for the plugins to load in.
 9. **Template expressions as layers or semantic tokens only**: the Vue lane measures, then
@@ -241,7 +255,8 @@ with them; as dependencies built from crates.io nothing more is needed.
 - `servers::plugin_location(name, root, program, own)`: the folder `node_modules/<name>`
   resolves from, in the same order.
 - `servers::plugin_rows(present)` (the rows whose plugin is wanted: a language of theirs is in
-  the workspace), `servers::global_plugins(...)` (the JSON list), `servers::set_plugins`.
+  the workspace), `servers::global_plugins(...)` (the JSON list), `servers::set_plugins`
+  (since the review: after the user's own entries, a plugin the user names keeping theirs).
 - `ServerCommand::set_tsdk` (an argument or an `initializationOptions` path, the row's way;
   `init_patch` holds the latter), `settings_in_change`, `program_row`.
 - `servers::trusted`: the `http` section's dead proxy goes only when the user's own settings
@@ -262,15 +277,18 @@ with them; as dependencies built from crates.io nothing more is needed.
 
 - **Several servers answering one request**: completion asks every server on the file that
   completes and shows their items together in the row's order (`request_completion_of` per
-  server, gathered as the code actions are, with their wait); hover and go to declaration ask
+  server, gathered as the code actions are, with their wait; since the review an empty early
+  answer waits for the others, up to 20 s); hover and go to declaration ask
   in the row's order until an answer is not empty (`ask_in_turn`); colours are every server's
   together (`ColourRequests::land`).
 - **`smart/frameworks.rs`**: markers against the index (`marker_holds`, kept per row and folder
   until the index changes); a start's tsdk, a TypeScript server's plugins (computed from the
   languages present and the plugins found, none in a workspace without a framework's file),
-  the refusal of a relaying server without vtsls (decision 7, said once); the relay
+  the refusal of a relaying server without vtsls (decision 7, said once; since the review it
+  waits for the next TypeScript server that loads plugins); the relay
   (`tsserver/request` passed to the server with plugins, its answer back, `null` at once when
-  none runs); the plugins kept in its settings on a change (`flycheck.rs`'s
+  none runs, and `null` when that server exits with the request in flight); the plugins kept
+  in its settings, after the user's own `globalPlugins`, on a change (`flycheck.rs`'s
   `server_config_changed`) and sent again when a framework's file comes or goes; a save told
   to the servers `told_of` names; `workspace/didChangeWatchedFiles` for a save and for what the
   index gained or lost (`reindex` hands its old entries over, so whatever watcher ends in
@@ -351,7 +369,7 @@ file's text: what it costs").
 
 | Request | Where to | Gate |
 |---|---|---|
-| A file a Vue or Astro component names by an `http:`/`https:` address, read by the server | That address | The server is given a proxy at `127.0.0.1:9` (nothing listens) unless the user's own `weep.json.schemaDownload.enable` is on; `weep.http.proxy` is the user's alone |
+| A file a Vue or Astro component names by an `http:`/`https:` address, read by the server | That address | The server is given a proxy at `127.0.0.1:9` (nothing listens) unless the user's own `weep.json.schemaDownload.enable` is on, in its `http` section and, for what it reads before the section is asked for, in its environment (decision 3's race); `weep.http.proxy` is the user's alone |
 | A missing framework server's install | npm's registry through `PATH`'s `npm` | The user's click, into `servers/<row>` |
 
 What does not reach the network: Svelte's and Tailwind's servers fetch nothing (checked); vtsls'
@@ -376,8 +394,13 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
   components' names in the status bar ("Vue", "Svelte", "Astro", not measured in Fleet), their
   colours as HTML's, the icons: estimates in `docs/fleet-probe.md`, "The web pack, step 7".
 - **Several servers**: rename, links and inlay hints still go to the first server that answers
-  the method; references are every server's laid together (the Vue lane); the lanes take what
-  they need.
+  the method; references are every server's laid together (the Vue lane), every server waited
+  for up to 20 s, what was found shown after 1.5 s and grown by later answers, "No usages
+  found" said only once all answered (the review); the lanes take what they need.
+- **What tsserver loads** (the review): `weep.typescript.tsdk`, `.npm`, `.tsserver.nodePath`,
+  `.tsserver.pluginPaths`, `weep.vtsls.tsserver.globalPlugins` and
+  `weep.vtsls.typescript.globalTsdk` are read from the user's own settings only (`USER_ONLY`):
+  a workspace never chooses a module or a program vtsls runs.
 - `version 3`'s `@tailwind …;` is read as the at-rule `@tailwind` followed by a char that is no
   part of a name (no regular expression in the table).
 

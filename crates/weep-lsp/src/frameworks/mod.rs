@@ -62,13 +62,8 @@ pub(super) fn start(id: &str, program: PathBuf, root: &Path) -> Harness {
     start_with(id, program, root, |_| {})
 }
 
-/// [`start`], with the settings changed first (`plugins` for vtsls).
-pub(super) fn start_with(
-    id: &str,
-    program: PathBuf,
-    root: &Path,
-    change: impl FnOnce(&mut Value),
-) -> Harness {
+/// The row `id`'s command at `program`, with its tsdk where it takes one.
+pub(super) fn command_of(id: &str, program: PathBuf, root: &Path) -> crate::ServerCommand {
     let row = weep_lang::server(id).unwrap();
     let args = row.programs[0].args.iter().map(|a| a.to_string()).collect();
     let mut command = crate::ServerCommand {
@@ -77,16 +72,103 @@ pub(super) fn start_with(
         args,
         row: Some(row),
         init_patch: None,
+        env: Vec::new(),
     };
     if row.tsdk != weep_lang::Tsdk::None {
         let tsdk =
             servers::tsdk(root, Some(&program), None).expect("a TypeScript beside the server");
         command.set_tsdk(&tsdk);
     }
+    command
+}
+
+/// [`start`], with the settings changed first (`plugins` for vtsls).
+pub(super) fn start_with(
+    id: &str,
+    program: PathBuf,
+    root: &Path,
+    change: impl FnOnce(&mut Value),
+) -> Harness {
+    let row = weep_lang::server(id).unwrap();
+    let mut command = command_of(id, program, root);
     let none = serde_json::Map::new();
     let (mut config, sections) = servers::trusted(row, &none, &none);
     change(&mut config);
     command.set_init_settings(&config, &sections);
+    command.set_proxy_env(&sections);
+    Harness::start_command(&command, root, config, sections)
+}
+
+/// A listener on 127.0.0.1 answering every request with an empty JSON
+/// schema and counting the connections: a file a component names by an
+/// `http:` address reaches it only without a proxy.
+pub(super) struct Listener {
+    pub port: u16,
+    seen: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Listener {
+    pub(super) fn start() -> Listener {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let body = "{}";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Listener { port, seen }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.seen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// How a Volar server's `http` section stands when it opens its first
+/// file (decision 3's race: the files are opened before the server's
+/// `workspace/configuration` request for it is answered).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Proxy {
+    /// Answered, as once the client has read the request.
+    Answered,
+    /// Never answered (the section left out of the client's answers), the
+    /// process started as the app starts it: its proxy in the environment.
+    Unanswered,
+    /// Never answered, and nothing in the environment: what the app did
+    /// before the review, the control.
+    UnansweredBare,
+}
+
+/// `command` started as the app starts it, with `user`'s settings as the
+/// user's own and the `http` section as `proxy` says.
+pub(super) fn start_proxied(
+    mut command: crate::ServerCommand,
+    root: &Path,
+    user: &serde_json::Map<String, Value>,
+    proxy: Proxy,
+) -> Harness {
+    let row = command.row.unwrap();
+    let none = serde_json::Map::new();
+    let (config, mut sections) = servers::trusted(row, &none, user);
+    command.set_init_settings(&config, &sections);
+    if proxy != Proxy::UnansweredBare {
+        command.set_proxy_env(&sections);
+    }
+    if proxy != Proxy::Answered {
+        sections.retain(|(name, _)| name != "http");
+    }
     Harness::start_command(&command, root, config, sections)
 }
 

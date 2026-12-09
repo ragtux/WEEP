@@ -98,8 +98,21 @@ struct Pending {
     /// When it was sent, for a command: its `workspace/applyEdit`s come
     /// before its answer.
     command: Option<Moment>,
+    /// Answered with an error when the server is gone
+    /// ([`replies_when_gone`]): something waits for it.
+    when_gone: bool,
     reply: Reply,
 }
+
+/// The requests something waits on, answered with an error when their
+/// server is gone: a save on its formatting, several servers' answers
+/// gathered on each of theirs (`Gather`, `Patient`).
+const ANSWERED_WHEN_GONE: [&str; 4] = [
+    <Formatting as lsp::request::Request>::METHOD,
+    <References as lsp::request::Request>::METHOD,
+    <CompletionRequest as lsp::request::Request>::METHOD,
+    <CodeActionRequest as lsp::request::Request>::METHOD,
+];
 
 impl Pending {
     fn new(method: &str, params: &Value, reply: Reply) -> Pending {
@@ -109,7 +122,17 @@ impl Pending {
             formatting: method == <Formatting as lsp::request::Request>::METHOD,
             moved: false,
             command: None,
+            when_gone: ANSWERED_WHEN_GONE.contains(&method),
             reply,
+        }
+    }
+
+    /// A request relayed for another server (`smart/frameworks.rs`), which
+    /// waits for its answer: answered (`null`) also when this one is gone.
+    fn relayed(method: &str, params: &Value, reply: Reply) -> Pending {
+        Pending {
+            when_gone: true,
+            ..Pending::new(method, params, reply)
         }
     }
 
@@ -124,11 +147,13 @@ impl Pending {
     }
 }
 
-/// The replies of a server that is gone to its formatting requests, in the
-/// order they were sent: a save may wait for one. The others are dropped.
-fn formatting_replies(pending: HashMap<RequestId, Pending>) -> Vec<(RequestId, Reply)> {
-    let formatting = pending.into_iter().filter(|(_, p)| p.formatting);
-    let mut replies: Vec<_> = formatting.map(|(id, p)| (id, p.reply)).collect();
+/// The replies of a server that is gone to the requests something waits
+/// on (`Pending::when_gone`), in the order they were sent: a save may wait
+/// for its formatting, a relaying server for its answer, gathered answers
+/// for each server's. The others are dropped.
+fn replies_when_gone(pending: HashMap<RequestId, Pending>) -> Vec<(RequestId, Reply)> {
+    let waited = pending.into_iter().filter(|(_, p)| p.when_gone);
+    let mut replies: Vec<_> = waited.map(|(id, p)| (id, p.reply)).collect();
     replies.sort_by_key(|(id, _)| *id);
     replies
 }
@@ -914,6 +939,7 @@ impl Workspace {
             // Turned on by hand: an optional server that is missing is
             // said again.
             self.smart.absent.clear();
+            self.smart.frameworks.forget_waiting();
             install::forget_said();
             let docs = self.documents.clone();
             for doc in docs {
@@ -935,6 +961,7 @@ impl Workspace {
         self.stop_servers(cx);
         self.smart.failed.clear();
         self.smart.absent.clear();
+        self.smart.frameworks.forget_waiting();
         let docs = self.documents.clone();
         for doc in docs {
             self.smart_document_opened(&doc, cx);
@@ -967,12 +994,14 @@ impl Workspace {
 
     /// No answer comes any more to a server's `pending` requests: its
     /// formatting failed, so a save that waits for it writes the text as it
-    /// is (if it may: see [`FormatReply`]; a closed window's never is).
+    /// is (if it may: see [`FormatReply`]; a closed window's never is); a
+    /// request relayed for another server is answered `null` to it; the
+    /// gathered answers count it as answered.
     fn server_gone(&mut self, pending: HashMap<RequestId, Pending>, cx: &mut Context<Self>) {
         if self.window_closed {
             return;
         }
-        for (_, reply) in formatting_replies(pending) {
+        for (_, reply) in replies_when_gone(pending) {
             let stopped = ResponseError::new(0, "the server has stopped");
             reply(self, Err(stopped), cx);
         }
@@ -1049,6 +1078,7 @@ impl Workspace {
                 servers.push(ix);
             } else if !self.smart.failed.contains_key(&(row.id, root.clone()))
                 && !self.smart.absent.contains(&(row.id, root.clone()))
+                && !self.smart.frameworks.waits(row.id, &root)
             {
                 servers.extend(self.start_server(row, root, cx));
             }
@@ -1096,6 +1126,9 @@ impl Workspace {
         // Step 7: the settings at the start too, for a row that takes them
         // there (Svelte's `initializationOptions.configuration`).
         command.set_init_settings(&config, &sections);
+        // Decision 3: the `http` section's proxy also in the environment,
+        // read before the section is asked for.
+        command.set_proxy_env(&sections);
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -1133,8 +1166,11 @@ impl Workspace {
             stopping: false,
             _pump: pump,
         });
+        let ix = self.smart.servers.len() - 1;
+        // Step 7: a server that waited for this one to relay to may start.
+        self.host_started(ix, cx);
         cx.notify();
-        Some(self.smart.servers.len() - 1)
+        Some(ix)
     }
 
     /// Polls every server and acts on what arrived.
@@ -2174,35 +2210,48 @@ impl Workspace {
             )
         });
         let mut files: Vec<crate::usages::UsageFile> = Vec::new();
-        for (path, range, enc) in found {
-            let (chars, _) = self.target_range(&path, range, enc, cx);
-            let known = files
-                .last()
-                .is_some_and(|f| f.path == path && f.usages.iter().any(|u| u.range == chars));
-            if known {
-                continue;
-            }
-            let line = self.line_text(&path, range.start.line as usize, cx);
-            let indent = line.chars().take_while(|c| c.is_whitespace()).count();
-            let text: String = line.chars().skip(indent).collect();
-            let start_col = weep_lsp::position::column_from_lsp(&line, range.start.character, enc)
-                .saturating_sub(indent);
-            let usage = crate::usages::Usage {
-                hit: start_col..start_col + chars.len(),
-                range: chars,
-                open_row: self
-                    .document_at(&path, cx)
-                    .map(|_| range.start.line as usize),
-                text,
+        // Each file's text read and its lines found once (the open
+        // document's, else the disk's), not once a usage.
+        let mut i = 0;
+        while i < found.len() {
+            let path = found[i].0.clone();
+            let end = i + found[i..].iter().take_while(|(p, _, _)| *p == path).count();
+            let open = self.document_at(&path, cx).is_some();
+            let text = match self.document_at(&path, cx) {
+                Some(doc) => doc.read(cx).buffer.text(),
+                None => weep_text::normalise_endings(
+                    &std::fs::read_to_string(&path).unwrap_or_default(),
+                )
+                .into_owned(),
             };
-            match files.last_mut() {
-                Some(f) if f.path == path => f.usages.push(usage),
-                _ => files.push(crate::usages::UsageFile {
-                    dir: crate::usages::dir_of(&self.root, &path),
-                    path,
-                    usages: vec![usage],
-                }),
+            let index = LineIndex::new(&text);
+            // One place two servers name, each in its own encoding, is
+            // listed once: by its char range.
+            let mut seen: std::collections::HashSet<Range<usize>> = Default::default();
+            let mut usages = Vec::new();
+            for (_, range, enc) in &found[i..end] {
+                let chars = index.range(*range, *enc);
+                if !seen.insert(chars.clone()) {
+                    continue;
+                }
+                let line = index.line(range.start.line as usize).unwrap_or("");
+                let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+                let start_col =
+                    weep_lsp::position::column_from_lsp(line, range.start.character, *enc)
+                        .saturating_sub(indent);
+                usages.push(crate::usages::Usage {
+                    hit: start_col..start_col + chars.len(),
+                    range: chars,
+                    open_row: open.then_some(range.start.line as usize),
+                    text: line.chars().skip(indent).collect(),
+                });
             }
+            files.push(crate::usages::UsageFile {
+                dir: crate::usages::dir_of(&self.root, &path),
+                path,
+                usages,
+            });
+            i = end;
         }
         files
     }
@@ -2437,21 +2486,17 @@ impl Workspace {
                 e.show_completions(candidates, version, is_incomplete, explicit, cx)
             });
         };
-        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show)));
+        let empty: fn(&(Vec<Candidate>, bool)) -> bool = |(items, _)| items.is_empty();
+        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show, empty)));
         // Of several, one that does not answer in time is left out (and its
-        // late answer dropped), as for the code actions.
+        // late answer dropped) when another found something, as for the
+        // code actions; an empty early answer waits for the rest.
         if located.len() > 1 {
-            let gather = gather.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
-                let _ = this.update(cx, |this, cx| {
-                    let arrived = gather.borrow_mut().overdue();
-                    if let Some((all, show)) = arrived {
-                        show(this, all, cx);
-                    }
-                });
-            })
-            .detach();
+            self.gather_waits(
+                gather.clone(),
+                |this, (all, show), cx| show(this, all, cx),
+                cx,
+            );
         }
         for (place, located) in located.into_iter().enumerate() {
             let gather = gather.clone();
@@ -2846,6 +2891,34 @@ impl Workspace {
         }
     }
 
+    /// The waits of a question asked of several servers ([`Gather`]): at
+    /// [`CODE_ACTIONS_WAIT`] what was found is handed to `hand`, else at
+    /// [`ASKED_WAIT`] whatever arrived; an answer in between that finds
+    /// something, or the last, is the gathering's own.
+    fn gather_waits<T: 'static, W: 'static>(
+        &mut self,
+        gather: Rc<RefCell<Gather<T, W>>>,
+        hand: impl FnOnce(&mut Workspace, (Vec<T>, W), &mut Context<Workspace>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+            let arrived = gather.borrow_mut().overdue();
+            if let Some(arrived) = arrived {
+                let _ = this.update(cx, |this, cx| hand(this, arrived, cx));
+                return;
+            }
+            cx.background_executor()
+                .timer(ASKED_WAIT.saturating_sub(CODE_ACTIONS_WAIT))
+                .await;
+            let arrived = gather.borrow_mut().given_up();
+            if let Some(arrived) = arrived {
+                let _ = this.update(cx, |this, cx| hand(this, arrived, cx));
+            }
+        })
+        .detach();
+    }
+
     /// The web pack's step 7: asks the first of `servers` that is ready;
     /// an empty answer (`null`, `[]`, a hover with no text) goes on to the
     /// next, and the last answer, empty or not, is `reply`'s.
@@ -2876,17 +2949,6 @@ impl Workspace {
             });
             return;
         }
-    }
-
-    /// The server's row `row` of `path` as it stands (an open document's, else the file's).
-    fn line_text(&self, path: &Path, row: usize, cx: &App) -> String {
-        if let Some(doc) = self.document_at(path, cx) {
-            let text = doc.read(cx).buffer.text();
-            return LineIndex::new(&text).line(row).unwrap_or("").to_string();
-        }
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let text = weep_text::normalise_endings(&text);
-        LineIndex::new(&text).line(row).unwrap_or("").to_string()
     }
 
     /// A target's range as char offsets, and its line: through the open
@@ -3240,21 +3302,17 @@ impl Workspace {
             return;
         }
         let asked = self.smart.versions.moment();
-        let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply)));
+        let empty: fn(&Vec<Fix>) -> bool = Vec::is_empty;
+        let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply, empty)));
         // Of several, one that does not answer in time is left out (and its
-        // late answer dropped); one server alone is waited for as before.
+        // late answer dropped) when another offered something; one server
+        // alone is waited for as before.
         if servers.len() > 1 {
-            let gather = gather.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
-                let _ = this.update(cx, |this, cx| {
-                    let arrived = gather.borrow_mut().overdue();
-                    if let Some((all, reply)) = arrived {
-                        reply(this, fixes_together(all), cx);
-                    }
-                });
-            })
-            .detach();
+            self.gather_waits(
+                gather.clone(),
+                |this, (all, reply), cx| reply(this, fixes_together(all), cx),
+                cx,
+            );
         }
         for (place, server) in servers.into_iter().enumerate() {
             let enc = self.encoding_of(server);
@@ -3451,41 +3509,76 @@ impl Workspace {
         if located.is_empty() {
             return;
         }
-        let show = move |this: &mut Workspace,
-                         all: Vec<Vec<(lsp::Location, Encoding)>>,
-                         cx: &mut Context<Workspace>| {
-            let locations: Vec<(lsp::Location, Encoding)> = all.into_iter().flatten().collect();
-            let title = if word.is_empty() {
-                "Usages".to_string()
-            } else {
-                format!("Usages of {word}")
-            };
-            if locations.is_empty() {
-                this.notify(Level::Info, title, Some("No usages found".into()), cx);
-                return;
-            }
-            let files = this.usage_files_of(locations, cx);
-            this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
-        };
-        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show)));
-        // Of several, one that does not answer in time is left out, as
-        // with the code actions.
+        type Found = Vec<(lsp::Location, Encoding)>;
+        let names: Vec<String> = located
+            .iter()
+            .map(|l| self.smart.servers[l.server].client.name().to_string())
+            .collect();
+        // The panel this question opened, which later answers grow.
+        let panel: Rc<RefCell<Option<Entity<crate::usages::UsagesPanel>>>> = Rc::default();
+        let land = Rc::new(
+            move |this: &mut Workspace, landed: Landed<Found>, cx: &mut Context<Workspace>| {
+                let title = if word.is_empty() {
+                    "Usages".to_string()
+                } else {
+                    format!("Usages of {word}")
+                };
+                match landed {
+                    Landed::Wait => {}
+                    Landed::Show { answers, .. } => {
+                        let locations: Found = answers.into_iter().flatten().collect();
+                        if locations.is_empty() {
+                            // Every server answered.
+                            this.notify(Level::Info, title, Some("No usages found".into()), cx);
+                            return;
+                        }
+                        let files = this.usage_files_of(locations, cx);
+                        this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
+                        *panel.borrow_mut() = this.smart.usages.as_ref().map(|(_, p)| p.clone());
+                    }
+                    Landed::Grow { answers, .. } => {
+                        // Only into the list still open, as it was opened.
+                        let open = this.smart.usages.as_ref().map(|(_, p)| p.clone());
+                        let Some(shown) = open.filter(|p| Some(p) == panel.borrow().as_ref())
+                        else {
+                            return;
+                        };
+                        let locations: Found = answers.into_iter().flatten().collect();
+                        let files = this.usage_files_of(locations, cx);
+                        shown.update(cx, |p, cx| p.set_files(files, cx));
+                    }
+                    Landed::Unanswered(out) => {
+                        // Never "none found" while a server has not answered.
+                        let out: Vec<&str> = out.iter().map(|&i| names[i].as_str()).collect();
+                        let words = format!("{} did not answer", out.join(", "));
+                        this.notify(Level::Info, title, Some(words), cx);
+                    }
+                }
+            },
+        );
+        let empty: fn(&Found) -> bool = Vec::is_empty;
+        let patient = Rc::new(RefCell::new(Patient::new(located.len(), empty)));
+        // Of several, what was found is shown once the first wait is over
+        // and grows with each later answer; every server is waited for up
+        // to `ASKED_WAIT` (step 7's review: vtsls answering after the Vue
+        // server's empty list).
         if located.len() > 1 {
-            let gather = gather.clone();
+            let (patient, land) = (patient.clone(), land.clone());
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
-                let _ = this.update(cx, |this, cx| {
-                    let arrived = gather.borrow_mut().overdue();
-                    if let Some((all, show)) = arrived {
-                        show(this, all, cx);
-                    }
-                });
+                let landed = patient.borrow_mut().early();
+                let _ = this.update(cx, |this, cx| land(this, landed, cx));
+                cx.background_executor()
+                    .timer(ASKED_WAIT.saturating_sub(CODE_ACTIONS_WAIT))
+                    .await;
+                let landed = patient.borrow_mut().given_up();
+                let _ = this.update(cx, |this, cx| land(this, landed, cx));
             })
             .detach();
         }
         for (place, located) in located.into_iter().enumerate() {
             let server = located.server;
-            let gather = gather.clone();
+            let (patient, land) = (patient.clone(), land.clone());
             self.request::<References>(
                 server,
                 lsp::ReferenceParams {
@@ -3511,10 +3604,8 @@ impl Workspace {
                         .into_iter()
                         .map(|l| (l, enc))
                         .collect();
-                    let all = gather.borrow_mut().answer(place, locations);
-                    if let Some((all, show)) = all {
-                        show(this, all, cx);
-                    }
+                    let landed = patient.borrow_mut().answer(place, locations);
+                    land(this, landed, cx);
                 },
             );
         }
@@ -4483,43 +4574,138 @@ mod request_tests {
         assert_eq!(alone[0].1, "Inline variable");
     }
 
+    /// An answer that found nothing, for the gatherings' tests.
+    fn blank(answer: &&str) -> bool {
+        answer.is_empty()
+    }
+
     #[test]
     fn several_servers_answers_come_together_in_the_servers_order() {
         // What waits is handed over once, with the last answer: an earlier
         // answer must not take it (the quick fixes popup never opened on a
         // file with two servers).
-        let mut gather = Gather::new(3, "reply");
+        let mut gather = Gather::new(3, "reply", blank);
         assert_eq!(gather.answer(2, "c"), None);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b", "c"], "reply")));
         assert_eq!(gather.answer(1, "again"), None);
-        // One server alone is answered at once.
-        assert_eq!(Gather::new(1, ()).answer(0, 7), Some((vec![7], ())));
+        // One server alone is answered at once, empty or not.
+        let none = |_: &i32| false;
+        assert_eq!(Gather::new(1, (), none).answer(0, 7), Some((vec![7], ())));
+        let mut alone = Gather::new(1, (), blank);
+        assert_eq!(alone.answer(0, ""), Some((vec![""], ())));
         // An answer for no place is dropped.
-        assert_eq!(Gather::new(1, ()).answer(4, 7), None);
+        assert_eq!(Gather::new(1, (), none).answer(4, 7), None);
     }
 
     #[test]
     fn a_server_that_does_not_answer_in_time_holds_the_others_back_no_longer() {
         // The wait ends with two of three answers in: those two, in the
         // servers' order, and the third's late answer is dropped.
-        let mut gather = Gather::new(3, "reply");
+        let mut gather = Gather::new(3, "reply", blank);
         assert_eq!(gather.answer(2, "c"), None);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.overdue(), Some((vec!["a", "c"], "reply")));
         assert_eq!(gather.answer(1, "b"), None);
         assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.given_up(), None);
         // With no answer in when the wait ends, the first to come is
         // handed over at once, alone; the others' are dropped.
-        let mut gather = Gather::new(2, "reply");
+        let mut gather = Gather::new(2, "reply", blank);
         assert_eq!(gather.overdue(), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["b"], "reply")));
         assert_eq!(gather.answer(0, "a"), None);
         // All in before the wait ends: the wait ending changes nothing.
-        let mut gather = Gather::new(2, "reply");
+        let mut gather = Gather::new(2, "reply", blank);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b"], "reply")));
         assert_eq!(gather.overdue(), None);
+    }
+
+    /// Step 7's review: an empty answer that came first (Vue's server's)
+    /// never wins over a server still out (vtsls loading its project).
+    #[test]
+    fn an_empty_early_answer_waits_for_the_others() {
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.answer(0, ""), None);
+        // The wait is over with only the empty answer in: still waiting.
+        assert_eq!(gather.overdue(), None);
+        // Another empty answer that is not the last: still waiting.
+        let mut three = Gather::new(3, "reply", blank);
+        assert_eq!(three.answer(0, ""), None);
+        assert_eq!(three.overdue(), None);
+        assert_eq!(three.answer(2, ""), None);
+        // The one that finds something is handed over with the rest.
+        assert_eq!(three.answer(1, "b"), Some((vec!["", "b", ""], "reply")));
+        // Found late, after the wait: at once, without waiting for others.
+        assert_eq!(gather.answer(1, "b"), Some((vec!["", "b"], "reply")));
+        // All empty and all in: handed over (nothing found, truly).
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.answer(1, ""), None);
+        assert_eq!(gather.answer(0, ""), Some((vec!["", ""], "reply")));
+        // Given up with a server still out: what arrived, once.
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.answer(0, ""), None);
+        assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.given_up(), Some((vec![""], "reply")));
+        assert_eq!(gather.answer(1, "late"), None);
+    }
+
+    /// Find usages of several servers: never "none found" while a server
+    /// is out; what was found shown once the first wait is over, and grown
+    /// by later answers that find something.
+    #[test]
+    fn usages_wait_for_every_server_and_grow() {
+        let empty: fn(&&str) -> bool = |s| s.is_empty();
+        let show = |answers: &[&'static str], complete| Landed::Show {
+            answers: answers.to_vec(),
+            complete,
+        };
+        let grow = |answers: &[&'static str], complete| Landed::Grow {
+            answers: answers.to_vec(),
+            complete,
+        };
+        // The trace of the review: Vue's server answers `[]` at once, vtsls
+        // seconds later with the usages.
+        let mut p = Patient::new(2, empty);
+        assert_eq!(p.answer(1, ""), Landed::Wait);
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.answer(0, "usages"), show(&["usages", ""], true));
+        assert_eq!(p.given_up(), Landed::Wait);
+        // Something found early: shown, then grown, then complete.
+        let mut p = Patient::new(3, empty);
+        assert_eq!(p.answer(2, "c"), Landed::Wait);
+        assert_eq!(p.early(), show(&["c"], false));
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.answer(0, "a"), grow(&["a", "c"], false));
+        assert_eq!(p.answer(1, ""), grow(&["a", "", "c"], true));
+        assert_eq!(p.answer(1, "again"), Landed::Wait);
+        // Shown, a late empty answer that is not the last changes nothing.
+        let mut p = Patient::new(3, empty);
+        p.answer(0, "a");
+        p.early();
+        assert_eq!(p.answer(1, ""), Landed::Wait);
+        // Every server answered empty: shown empty (none found, truly).
+        let mut p = Patient::new(2, empty);
+        assert_eq!(p.answer(0, ""), Landed::Wait);
+        assert_eq!(p.answer(1, ""), show(&["", ""], true));
+        // Given up with nothing found: the servers out, never "none found";
+        // a later answer is dropped.
+        let mut p = Patient::new(3, empty);
+        p.answer(1, "");
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.given_up(), Landed::Unanswered(vec![0, 2]));
+        assert_eq!(p.answer(0, "late"), Landed::Wait);
+        // Given up after a list was shown: it stays, later answers dropped.
+        let mut p = Patient::new(2, empty);
+        p.answer(0, "a");
+        p.early();
+        assert_eq!(p.given_up(), Landed::Wait);
+        assert_eq!(p.answer(1, "b"), Landed::Wait);
+        // One server alone: its answer at once.
+        let mut p = Patient::new(1, empty);
+        assert_eq!(p.answer(0, ""), show(&[""], true));
     }
 
     fn pending(method: &str, params: Value) -> Pending {
@@ -4614,23 +4800,37 @@ mod request_tests {
     }
 
     #[test]
-    fn only_formatting_is_answered_for_a_server_that_is_gone() {
+    fn what_waits_is_answered_for_a_server_that_is_gone() {
         let about = || serde_json::json!({"textDocument": {"uri": A}});
         let mut all = HashMap::new();
-        for id in 0..20 {
-            let method = match id % 2 {
-                0 => "textDocument/formatting",
-                _ => "textDocument/rename",
+        for id in 0..24 {
+            let p = match id % 6 {
+                0 => pending("textDocument/formatting", about()),
+                1 => pending("textDocument/rename", about()),
+                // Step 7's review: a request relayed for Vue's server,
+                // which waits for its answer, is answered too.
+                2 => Pending::relayed(
+                    "workspace/executeCommand",
+                    &serde_json::json!({"command": "typescript.tsserverRequest"}),
+                    Box::new(|_, _, _| {}),
+                ),
+                3 => pending("workspace/executeCommand", Value::Null),
+                // Gathered answers: find usages, completion, code actions.
+                4 => pending("textDocument/references", about()),
+                _ => pending("textDocument/hover", about()),
             };
-            all.insert(RequestId(id), pending(method, about()));
+            all.insert(RequestId(id), p);
         }
         // Also for a file that moved meanwhile.
         for p in all.values_mut() {
             p.keep_after_move(A);
         }
-        let replies = formatting_replies(all).into_iter();
+        let replies = replies_when_gone(all).into_iter();
         let answered: Vec<i64> = replies.map(|(id, _)| id.0).collect();
-        assert_eq!(answered, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+        let want: Vec<i64> = (0..24).filter(|id| [0, 2, 4].contains(&(id % 6))).collect();
+        assert_eq!(answered, want);
+        assert!(pending("textDocument/completion", Value::Null).when_gone);
+        assert!(pending("textDocument/codeAction", Value::Null).when_gone);
     }
 
     #[test]
@@ -4757,49 +4957,181 @@ fn fixes_together(answers: Vec<Vec<Fix>>) -> Vec<Fix> {
 /// gone) then holds the others' back no longer.
 const CODE_ACTIONS_WAIT: Duration = Duration::from_millis(1500);
 
+/// How long a question asked of several servers waits for one that has
+/// not answered when nothing else found anything: after it the question
+/// is given up ([`Gather::given_up`], [`Patient::given_up`]). Step 7's
+/// review: vtsls loading a project answers find usages in a Vue component
+/// seconds after the Vue server's empty answer. WEEP's own estimate,
+/// `docs/fleet-probe.md`, "The web pack, step 7".
+const ASKED_WAIT: Duration = Duration::from_secs(20);
+
 /// The answers to one question asked of several servers, each landing in
 /// the place of its server, and what waits for them (`then`: the reply).
 /// The last answer to arrive gets them all, in the servers' order, with
 /// what waited; no answer before it takes that. Once the wait is over
-/// ([`Gather::overdue`]) what has arrived is handed over without the rest,
-/// and an answer after that is dropped.
+/// ([`Gather::overdue`]) what has arrived is handed over without the rest
+/// if any of it is not empty (`empty`), else the first answer that is not,
+/// or all once all are in; an answer after that is dropped. An empty
+/// answer that came first never wins over one still out: only when the
+/// question is given up ([`Gather::given_up`]) is nothing handed over.
 struct Gather<T, W> {
     answers: Vec<Option<T>>,
     then: Option<W>,
     overdue: bool,
+    empty: fn(&T) -> bool,
 }
 
 impl<T, W> Gather<T, W> {
-    fn new(asked: usize, then: W) -> Gather<T, W> {
+    fn new(asked: usize, then: W, empty: fn(&T) -> bool) -> Gather<T, W> {
         Gather {
             answers: (0..asked).map(|_| None).collect(),
             then: Some(then),
             overdue: false,
+            empty,
         }
     }
 
     fn answer(&mut self, place: usize, answer: T) -> Option<(Vec<T>, W)> {
+        let found = !(self.empty)(&answer);
         *self.answers.get_mut(place)? = Some(answer);
-        if !self.overdue && self.answers.iter().any(Option::is_none) {
+        let all_in = self.answers.iter().all(Option::is_some);
+        if all_in || (self.overdue && found) {
+            return self.hand_over();
+        }
+        None
+    }
+
+    /// The wait is over: the answers that arrived, in the servers' order,
+    /// with what waited, if any found something. Else the first that does
+    /// is handed over when it comes.
+    fn overdue(&mut self) -> Option<(Vec<T>, W)> {
+        self.overdue = true;
+        let empty = self.empty;
+        if !self.answers.iter().flatten().any(|a| !empty(a)) {
             return None;
         }
         self.hand_over()
     }
 
-    /// The wait is over: the answers that arrived, in the servers' order,
-    /// with what waited. With none yet, the first to arrive is handed over
-    /// alone at once.
-    fn overdue(&mut self) -> Option<(Vec<T>, W)> {
-        self.overdue = true;
-        if self.answers.iter().all(Option::is_none) {
-            return None;
-        }
+    /// The question is given up: what arrived, empty or not, if it was not
+    /// handed over yet.
+    fn given_up(&mut self) -> Option<(Vec<T>, W)> {
         self.hand_over()
     }
 
     fn hand_over(&mut self) -> Option<(Vec<T>, W)> {
         let then = self.then.take()?;
         Some((self.answers.drain(..).flatten().collect(), then))
+    }
+}
+
+/// The answers to a question the user asked of several servers whose list
+/// can grow (find usages): every server waited for, up to [`ASKED_WAIT`].
+/// Once [`CODE_ACTIONS_WAIT`] is over, what has been found is shown
+/// ([`Patient::early`]) and each later answer that finds something grows
+/// the list; "none found" is said only when every server has answered.
+struct Patient<T> {
+    answers: Vec<Option<T>>,
+    empty: fn(&T) -> bool,
+    shown: bool,
+    done: bool,
+}
+
+/// What to do with a [`Patient`]'s answers.
+#[derive(Debug, PartialEq)]
+enum Landed<T> {
+    Wait,
+    /// Show these answers, in the servers' order; `complete` when every
+    /// server answered (with all empty: none found).
+    Show {
+        answers: Vec<T>,
+        complete: bool,
+    },
+    /// Shown already: the list is now these answers.
+    Grow {
+        answers: Vec<T>,
+        complete: bool,
+    },
+    /// Given up with nothing found: the servers that did not answer, by
+    /// their place.
+    Unanswered(Vec<usize>),
+}
+
+impl<T: Clone> Patient<T> {
+    fn new(asked: usize, empty: fn(&T) -> bool) -> Patient<T> {
+        Patient {
+            answers: (0..asked).map(|_| None).collect(),
+            empty,
+            shown: false,
+            done: false,
+        }
+    }
+
+    fn arrived(&self) -> Vec<T> {
+        self.answers.iter().flatten().cloned().collect()
+    }
+
+    fn found(&self) -> bool {
+        let empty = self.empty;
+        self.answers.iter().flatten().any(|a| !empty(a))
+    }
+
+    fn answer(&mut self, place: usize, answer: T) -> Landed<T> {
+        if self.done {
+            return Landed::Wait;
+        }
+        let found = !(self.empty)(&answer);
+        let Some(slot) = self.answers.get_mut(place) else {
+            return Landed::Wait;
+        };
+        if slot.is_some() {
+            return Landed::Wait;
+        }
+        *slot = Some(answer);
+        let complete = self.answers.iter().all(Option::is_some);
+        self.done = complete;
+        let answers = self.arrived();
+        match (self.shown, complete) {
+            (false, true) => {
+                self.shown = true;
+                Landed::Show { answers, complete }
+            }
+            (true, _) if found || complete => Landed::Grow { answers, complete },
+            _ => Landed::Wait,
+        }
+    }
+
+    /// The first wait is over: what was found is shown, if anything was.
+    fn early(&mut self) -> Landed<T> {
+        if self.done || self.shown || !self.found() {
+            return Landed::Wait;
+        }
+        self.shown = true;
+        Landed::Show {
+            answers: self.arrived(),
+            complete: false,
+        }
+    }
+
+    /// The question is given up: later answers are dropped. Shown already,
+    /// the list stays; else what was found, or the servers still out.
+    fn given_up(&mut self) -> Landed<T> {
+        if self.done {
+            return Landed::Wait;
+        }
+        self.done = true;
+        if self.shown {
+            return Landed::Wait;
+        }
+        if self.found() {
+            self.shown = true;
+            return Landed::Show {
+                answers: self.arrived(),
+                complete: false,
+            };
+        }
+        let out = self.answers.iter().enumerate();
+        Landed::Unanswered(out.filter(|(_, a)| a.is_none()).map(|(i, _)| i).collect())
     }
 }
 

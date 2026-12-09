@@ -308,7 +308,7 @@ Every request the pack can make, and what gates it. None is made by a test unles
 | js-debug's release archive (one GET, 120 s, at most 16 MiB) | `github.com`, redirected to GitHub's release storage | The user's click on "Install into WEEP's folder"; the version pinned in the source, its size and SHA-256 checked, never updated |
 | A missing server's install (M11's; now also the HTML, CSS and JSON servers, one package for the four rows) | npm's registry, through the `npm` on `PATH` | The user's click; into `servers/<folder>` |
 | A TypeScript server's type acquisition (npm, for `@types` packages) | npm's registry | Off unless `weep.typescript.disableAutomaticTypeAcquisition` is `false` in the user's own settings (review A10; a workspace cannot turn it back on) |
-| Step 7: a file a Vue or Astro component names by an `http:`/`https:` address, read by Volar | That address | Through a proxy no one listens on (`weep.http.proxy`, `http://127.0.0.1:9`) unless the user's own `weep.json.schemaDownload.enable` is on (decision 3; `docs/web/frameworks.md`) |
+| Step 7: a file a Vue or Astro component names by an `http:`/`https:` address, read by Volar | That address | Through a proxy no one listens on (`weep.http.proxy`, `http://127.0.0.1:9`) unless the user's own `weep.json.schemaDownload.enable` is on, in the `http` section and the process's `HTTP_PROXY`/`HTTPS_PROXY` (read before the section is asked for; decision 3; `docs/web/frameworks.md`) |
 
 What does not reach the network: the Node.js probe runs no version manager's shim (Volta, asdf,
 mise and nodenv can install a missing Node.js when run) and sets mise's auto-install switches

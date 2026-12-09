@@ -143,8 +143,14 @@ script's and a style's own.
   proxy), and saw the read once the user's own `weep.json.schemaDownload.enable` was on. One
   race was read in Volar's code: the proxy is set when the server's answer to its `http`
   configuration request arrives after `initialized`; a read before that would go out directly.
-  WEEP answers configuration requests in the same poll, and the only path to a read needs a
-  content entry WEEP never sends, so it is recorded, not worked around.
+  The lane recorded it, as WEEP sends Astro's server no content entry; the review fixed it for
+  Vue's and Astro's servers alike (a Vue component's `<i18n lang="json">` block with an
+  `http:` `$schema` is read on its first open): request-light 0.7.0 reads `HTTP_PROXY`,
+  `HTTPS_PROXY` and their lower-case forms while it has no proxy of its own (and no
+  `NO_PROXY`), so the server's process gets the section's proxy there too
+  (`ServerCommand::set_proxy_env`, `docs/web/frameworks.md`, decision 3).
+  `volars_http_reading_before_its_settings_goes_to_the_dead_proxy` opens the entry with the
+  section never answered: no read with the variables, a read without them (the control).
 
 ## Formatting
 

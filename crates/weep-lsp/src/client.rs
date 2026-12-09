@@ -220,6 +220,13 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Step 7: the proxy Volar's servers read before their settings.
+        for (name, value) in &command.env {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1262,6 +1269,7 @@ mod tests {
             args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
             row: None,
             init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
@@ -1908,6 +1916,7 @@ exec sleep 30
             ],
             row: None,
             init_patch: None,
+            env: Vec::new(),
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut h = Harness {
@@ -1992,6 +2001,7 @@ exec sleep 30
             ],
             row: None,
             init_patch: None,
+            env: Vec::new(),
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut harness = Harness {
@@ -2063,6 +2073,7 @@ exec sleep 30
             args: Vec::new(),
             row: None,
             init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar total int = \"one\"\n\tfmt.Println(total)\n}\n";
@@ -2131,6 +2142,7 @@ exec sleep 30
             args: Vec::new(),
             row: None,
             init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\ntype Shape interface {\n\tArea() float64\n}\n\ntype Named interface {\n\tName() string\n}\n\ntype Square struct{ side float64 }\n\nfunc (s Square) Area() float64 { return s.side * s.side }\nfunc (s Square) Name() string  { return \"square\" }\n\ntype Circle struct{}\n\nfunc (c Circle) Area() float64 { return 3 }\n\nfunc main() {\n\tvar _ Shape = Square{}\n\tvar _ Shape = Circle{}\n}\n";

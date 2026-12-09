@@ -460,6 +460,7 @@ fn script_files_see_components_through_the_typescript_plugin() {
         args: row.programs[0].args.iter().map(|a| a.to_string()).collect(),
         row: Some(row),
         init_patch: None,
+        env: Vec::new(),
     };
     let workspace =
         serde_json::from_str(r#"{"weep.typescript.preferences.useAliasesForRenames": false}"#)
