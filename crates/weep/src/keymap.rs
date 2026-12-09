@@ -33,6 +33,9 @@ const QUICK_FIXES: Option<&str> = Some("QuickFixes");
 const START_PAGE: Option<&str> = Some("StartPage");
 /// The databases pack, step 6: a focused data grid (`data_grid.rs`).
 const DATA_GRID: Option<&str> = Some("DataGrid");
+/// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
+/// a compact folder's names there, and are `back` and `forward` elsewhere.
+const FILE_TREE: Option<&str> = Some("FileTree");
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -170,6 +173,8 @@ action_table! {
     "markdown/create-code" => MarkdownCreateCode, EDITOR;
     "markdown/create-link" => MarkdownCreateLink, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
+    "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
+    "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
     "files/delete" => DeleteFile, WORKSPACE;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
@@ -405,6 +410,13 @@ action_table! {
     "delete-forward" => Delete, EDITOR;
     "delete-word-backward" => DeleteWordBackward, EDITOR;
     "delete-word-forward" => DeleteWordForward, EDITOR;
+    // Fleet binds these two on macOS alone (Cmd+Backspace; Cmd+Delete and
+    // Ctrl+K); elsewhere they run from Go to Action.
+    "editor/delete-backward-until-start-of-line" => DeleteToLineStart, EDITOR;
+    "editor/delete-forward-until-end-of-line" => DeleteToLineEnd, EDITOR;
+    // Ctrl+Down and Ctrl+Up (Ctrl+Shift on macOS): the structure's items.
+    "editor/move-caret-to-next-symbol" => NextSymbol, EDITOR;
+    "editor/move-caret-to-previous-symbol" => PreviousSymbol, EDITOR;
     "editor/delete-line" => DeleteLine, EDITOR;
     "editor/duplicate-line" => DuplicateLine, EDITOR;
     "move-line-up" => MoveLineUp, EDITOR;
@@ -426,6 +438,8 @@ action_table! {
     "editor/insert-new-line-below" => NewlineBelow, EDITOR;
     "editor/insert-new-line-above" => NewlineAbove, EDITOR;
     "tab" => Tab, EDITOR;
+    // Fleet's Shift+Tab in the editor: the outdent `editor.rs` also binds.
+    "remove-tab" => Outdent, EDITOR;
     "undo" => Undo, EDITOR;
     "redo" => Redo, EDITOR;
     "copy" => Copy, EDITOR;
@@ -460,6 +474,7 @@ pub fn is_plain_key(id: &str) -> bool {
             | "shift-page-up"
             | "shift-page-down"
             | "tab"
+            | "remove-tab"
             | "confirm"
             | "cancel"
             | "delete-backward"
@@ -1206,6 +1221,55 @@ mod tests {
         assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
         assert_eq!(bindings("ctrl-f", "find").len(), 1);
+    }
+
+    /// The keyboard navigation lane's ids, with Fleet's chords per platform
+    /// (`fleet.json`): the line-edge deletes on macOS alone, the symbol moves
+    /// with Shift on macOS, the compact folders' Alt+arrows everywhere.
+    #[test]
+    fn keyboard_lane_chords_are_fleets() {
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |platform, id: &str| -> Vec<String> {
+            keymap
+                .resolved(platform)
+                .into_iter()
+                .filter(|r| r.action == id)
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        let back = "editor/delete-backward-until-start-of-line";
+        let forward = "editor/delete-forward-until-end-of-line";
+        assert!(chords(Platform::Linux, back).is_empty());
+        assert!(chords(Platform::Windows, forward).is_empty());
+        assert_eq!(chords(Platform::Mac, back), vec!["cmd-backspace"]);
+        assert_eq!(chords(Platform::Mac, forward), vec!["cmd-delete", "ctrl-k"]);
+        let next = "editor/move-caret-to-next-symbol";
+        let previous = "editor/move-caret-to-previous-symbol";
+        assert_eq!(chords(Platform::Linux, next), vec!["ctrl-down"]);
+        assert_eq!(chords(Platform::Windows, previous), vec!["ctrl-up"]);
+        assert_eq!(chords(Platform::Mac, next), vec!["ctrl-shift-down"]);
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            assert_eq!(
+                chords(platform, "files/next-compact-folder"),
+                vec!["alt-right"]
+            );
+            assert_eq!(
+                chords(platform, "files/previous-compact-folder"),
+                vec!["alt-left"]
+            );
+            assert_eq!(chords(platform, "remove-tab"), vec!["shift-tab"]);
+        }
+        for id in [back, forward, next, previous, "remove-tab"] {
+            assert!(action_for(id).is_some(), "{id}");
+            assert!(is_editor_action(id), "{id}");
+        }
+        // The tree's own context, which gpui tries before the workspace's
+        // `back` and `forward` on the same chords.
+        assert_eq!(
+            bindings("alt-left", "files/previous-compact-folder").len(),
+            1
+        );
+        assert!(!is_editor_action("files/next-compact-folder"));
     }
 
     #[test]

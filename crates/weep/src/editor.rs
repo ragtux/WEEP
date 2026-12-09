@@ -2736,6 +2736,51 @@ impl EditorView {
         self.edit(cx, |c, b| c.delete_word_forward(b));
         self.after_edit(cx);
     }
+    fn delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |c, b| c.delete_to_line_start(b));
+        self.after_edit(cx);
+    }
+    fn delete_to_line_end(&mut self, _: &DeleteToLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, |c, b| c.delete_to_line_end(b));
+        self.after_edit(cx);
+    }
+    fn next_symbol(&mut self, _: &NextSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_symbol(true, cx);
+    }
+    fn previous_symbol(&mut self, _: &PreviousSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_symbol(false, cx);
+    }
+
+    /// `editor/move-caret-to-next-symbol` and its previous: the caret to
+    /// the next item of the file's structure (`weep_syntax::symbols::
+    /// caret_stops`), a single caret with no selection; past the last or
+    /// the first, and in a file with no structure, it stays.
+    fn step_symbol(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let head = self.caret(cx);
+        let to = self.document.update(cx, |doc, _| {
+            let stops = {
+                let outline = doc.outline_symbols().to_vec();
+                let rope = doc.buffer.rope();
+                weep_syntax::symbols::caret_stops(&outline, |b| {
+                    (b < rope.len_bytes()).then(|| rope.byte(b))
+                })
+            };
+            let byte = doc.buffer.char_to_byte(head.min(doc.buffer.len_chars()));
+            let end = doc.buffer.rope().len_bytes();
+            weep_syntax::symbols::step_stop(&stops, byte, forward)
+                .map(|b| doc.buffer.byte_to_char(b.min(end)))
+        });
+        let Some(to) = to else {
+            return;
+        };
+        self.go(cx, |c, b| c.set_cursor(b, to));
+        self.after_move(cx);
+    }
     fn delete_line(&mut self, _: &DeleteLine, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, |c, b| c.delete_line(b));
         self.after_edit(cx);
@@ -5418,6 +5463,10 @@ impl EditorView {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_backward))
             .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(Self::delete_to_line_end))
+            .on_action(cx.listener(Self::next_symbol))
+            .on_action(cx.listener(Self::previous_symbol))
             .on_action(cx.listener(Self::delete_line))
             .on_action(cx.listener(Self::duplicate_line))
             .on_action(cx.listener(Self::move_line_up))

@@ -356,6 +356,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 ### Files tool
 - As built: rows of whole cells, `├─ └─` guides, `▸ ▾` folders, a glyph per file type, git letters
   in the last column. Drag targets fill their row in `drag_bg`; a drop line is a rule.
+- The keyboard (2026-12-09): a compact chain's chosen name (Alt+Left, Alt+Right) underlined in
+  `tree.compactFolder.selector.*`; type-to-search's query as one row of cells at the tree's top
+  right, `›` in `input_focus_border` then the query, on `island_background`; the matched chars'
+  cells filled in `search.match.*`. "Highlight" mode's outline stays the hovered fill (rule 4).
 
 ### Search tool (find in files)
 - The query and, while open, the replace row as input rows, each with its label in a fixed

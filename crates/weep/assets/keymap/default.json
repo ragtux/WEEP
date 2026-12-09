@@ -361,6 +361,16 @@
       "action": "go-to-prev-history-item"
     },
     {
+      "mac": "ctrl-shift-down",
+      "key": "ctrl-down",
+      "action": "editor/move-caret-to-next-symbol"
+    },
+    {
+      "mac": "ctrl-shift-up",
+      "key": "ctrl-up",
+      "action": "editor/move-caret-to-previous-symbol"
+    },
+    {
       "key": "alt-down",
       "action": "move-line-down"
     },
@@ -473,6 +483,10 @@
       "win": "ctrl-shift-z",
       "linux": "ctrl-shift-z",
       "action": "redo"
+    },
+    {
+      "key": "shift-tab",
+      "action": "remove-tab"
     },
     {
       "mac": "ctrl-r",
@@ -764,6 +778,14 @@
       "win": "shift-f3",
       "linux": "shift-f3",
       "action": "prev-occurrence"
+    },
+    {
+      "key": "alt-left",
+      "action": "files/previous-compact-folder"
+    },
+    {
+      "key": "alt-right",
+      "action": "files/next-compact-folder"
     },
     {
       "mac": "ctrl-r",

@@ -284,6 +284,67 @@ pub fn outline(symbols: &[Symbol]) -> Vec<Symbol> {
     out
 }
 
+/// Where Fleet's `editor/move-caret-to-next-symbol` and
+/// `editor/move-caret-to-previous-symbol` stop, as sorted bytes, from the
+/// tool's rows (`outline`, [`outline`]'s depths): each item's name, or
+/// its start where it has no name of its own (an `impl`, a heading at
+/// column 1). A JSON key's value that is an object or an array is a stop
+/// of its own at its `{` or `[`; nothing inside an array is one, nor an
+/// object or array with no key (Fleet 1.48, the keyboard probe). `byte_at`
+/// reads the text, for a JSON value's opener after its key.
+pub fn caret_stops(outline: &[Symbol], byte_at: impl Fn(usize) -> Option<u8>) -> Vec<usize> {
+    let mut stops = Vec::new();
+    // The kinds of the rows around the next one.
+    let mut around: Vec<(usize, SymbolKind)> = Vec::new();
+    for s in outline {
+        while around.last().is_some_and(|(d, _)| *d >= s.depth) {
+            around.pop();
+        }
+        let in_array = around.iter().any(|(_, k)| *k == SymbolKind::Array);
+        around.push((s.depth, s.kind));
+        let unnamed = s.range.is_empty();
+        let json_value = matches!(s.kind, SymbolKind::Object | SymbolKind::Array);
+        if in_array || (unnamed && json_value) {
+            continue;
+        }
+        match s.kind {
+            SymbolKind::Impl | SymbolKind::Heading => stops.push(s.start),
+            _ if unnamed => stops.push(s.start),
+            _ => stops.push(s.range.start),
+        }
+        if json_value {
+            // The opener after the key's `:`.
+            let mut at = s.range.end;
+            let mut colon = false;
+            while at < s.end {
+                match byte_at(at) {
+                    Some(b' ' | b'\t' | b'\r' | b'\n') => {}
+                    Some(b':') if !colon => colon = true,
+                    Some(b'{' | b'[') if colon => {
+                        stops.push(at);
+                        break;
+                    }
+                    _ => break,
+                }
+                at += 1;
+            }
+        }
+    }
+    stops.sort_unstable();
+    stops.dedup();
+    stops
+}
+
+/// The stop after `byte` (`forward`) or before it, none past the first or
+/// the last: the symbol moves do not wrap.
+pub fn step_stop(stops: &[usize], byte: usize, forward: bool) -> Option<usize> {
+    if forward {
+        stops.iter().copied().find(|&s| s > byte)
+    } else {
+        stops.iter().copied().rev().find(|&s| s < byte)
+    }
+}
+
 /// What Goto's symbol search finds.
 pub fn searched(symbols: &[Symbol]) -> Vec<Symbol> {
     view(symbols, |s| s.shows.goto)
@@ -1389,5 +1450,98 @@ pub(crate) mod tests {
         for s in &symbols {
             assert_eq!(&text[s.range.clone()], s.name);
         }
+    }
+
+    /// The 1-based line:column a symbol move lands on, from `from` (also
+    /// 1-based), `steps` times down (or up), as the keyboard probe wrote
+    /// Fleet's.
+    fn symbol_walk(
+        language: Language,
+        text: &str,
+        from: (usize, usize),
+        forward: bool,
+    ) -> Vec<(usize, usize)> {
+        let symbols = SyntaxTree::parse(language, text).unwrap().symbols(text);
+        let stops = caret_stops(&outline(&symbols), |b| text.as_bytes().get(b).copied());
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        let to_byte = |(l, c): (usize, usize)| line_starts[l - 1] + c - 1;
+        let to_point = |b: usize| {
+            let l = line_starts.iter().rposition(|&s| s <= b).unwrap();
+            (l + 1, b - line_starts[l] + 1)
+        };
+        let mut at = to_byte(from);
+        let mut out = Vec::new();
+        while let Some(next) = step_stop(&stops, at, forward) {
+            out.push(to_point(next));
+            at = next;
+        }
+        out
+    }
+
+    /// The fixture's files (`tools/fleet-probe/make-fixture.py`).
+    const FIXTURE_RS: &str = "//! Fixture: one of each syntax element the highlighter maps.\n\nuse std::collections::HashMap;\n\n/// A small record.\n#[derive(Debug, Clone, PartialEq)]\npub struct Record {\n    pub id: u32,\n    pub name: String,\n    pub tags: Vec<&'static str>,\n}\n\nimpl Record {\n    pub fn new(id: u32, name: &str) -> Self {\n        Record { id, name: name.to_string(), tags: vec![\"alpha\", \"beta\"] }\n    }\n\n    fn score(&self) -> f64 {\n        let base = self.id as f64 * 1.5; // a comment after code\n        if self.name.is_empty() { 0.0 } else { base + 0x1F as f64 }\n    }\n}\n\nfn main() {\n    let mut index: HashMap<u32, Record> = HashMap::new();\n    for i in 0..10 {\n        index.insert(i, Record::new(i, &format!(\"record-{i}\")));\n    }\n    let total: f64 = index.values().map(Record::score).sum();\n    println!(\"total = {total:.2}, count = {}\", index.len());\n}\n";
+    const FIXTURE_JSON: &str = "{\n  \"name\": \"fixture\",\n  \"version\": 3,\n  \"enabled\": true,\n  \"ratio\": 0.75,\n  \"tags\": [\"alpha\", \"beta\", null],\n  \"nested\": {\n    \"depth\": 2,\n    \"items\": [{\"id\": 1}, {\"id\": 2}]\n  }\n}\n";
+    const FIXTURE_MD: &str = "# Fixture workspace\n\nA generated workspace that both editors open for a probe.\n\n## Contents\n\n- `src/` - Rust sources\n\n```rust\nfn main() { println!(\"fenced\"); }\n```\n";
+
+    #[test]
+    fn symbol_moves_stop_where_fleets_do_in_rust() {
+        let down = [
+            (7, 12),
+            (8, 9),
+            (9, 9),
+            (10, 9),
+            (13, 1),
+            (14, 12),
+            (18, 8),
+            (24, 4),
+        ];
+        assert_eq!(symbol_walk(Language::Rust, FIXTURE_RS, (1, 1), true), down);
+        // From 20:1 up to 18:8, down to 24:4; from the end up to 24:4.
+        assert_eq!(
+            symbol_walk(Language::Rust, FIXTURE_RS, (20, 1), false)[0],
+            (18, 8)
+        );
+        assert_eq!(
+            symbol_walk(Language::Rust, FIXTURE_RS, (20, 1), true),
+            [(24, 4)]
+        );
+        assert_eq!(
+            symbol_walk(Language::Rust, FIXTURE_RS, (32, 1), false)[0],
+            (24, 4)
+        );
+    }
+
+    #[test]
+    fn symbol_moves_stop_at_json_keys_and_their_values() {
+        assert_eq!(
+            symbol_walk(Language::Json, FIXTURE_JSON, (1, 1), true),
+            [
+                (2, 3),
+                (3, 3),
+                (4, 3),
+                (5, 3),
+                (6, 3),
+                (6, 11),
+                (7, 3),
+                (7, 13),
+                (8, 5),
+                (9, 5),
+                (9, 14)
+            ]
+        );
+    }
+
+    #[test]
+    fn symbol_moves_stop_at_markdown_headings() {
+        assert_eq!(
+            symbol_walk(Language::Markdown, FIXTURE_MD, (1, 1), true),
+            [(5, 1)]
+        );
+        assert_eq!(
+            symbol_walk(Language::Markdown, FIXTURE_MD, (5, 1), false),
+            [(1, 1)]
+        );
     }
 }

@@ -2526,7 +2526,14 @@ impl Workspace {
     }
 
     fn rename_file(&mut self, _: &RenameFile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.target_file(window, cx) else {
+        // In the tree, a compact chain's underlined name alone (F2 there).
+        let tree = self.file_tree.read(cx);
+        let in_tree = tree.focus_handle(cx).contains_focused(window, cx);
+        let path = match in_tree {
+            true => tree.rename_target(),
+            false => self.target_file(window, cx),
+        };
+        let Some(path) = path else {
             return;
         };
         if self

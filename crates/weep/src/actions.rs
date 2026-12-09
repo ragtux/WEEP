@@ -208,6 +208,10 @@ actions!(
         Delete,
         DeleteWordBackward,
         DeleteWordForward,
+        DeleteToLineStart,
+        DeleteToLineEnd,
+        NextSymbol,
+        PreviousSymbol,
         DeleteLine,
         DuplicateLine,
         MoveLineUp,
@@ -255,7 +259,14 @@ actions!(
         TreeOpen,
         TreeSelect,
         TreeExtendUp,
-        TreeExtendDown
+        TreeExtendDown,
+        TreeHome,
+        TreeEnd,
+        TreePageUp,
+        TreePageDown,
+        TreeEscape,
+        NextCompactFolder,
+        PreviousCompactFolder
     ]
 );
 

@@ -1647,6 +1647,20 @@ pub mod metrics {
     /// The Files tree's keyboard-highlight rectangle (`files.keyboardNavigation`
     /// highlight): 1 px of `tree.focusBorder` (estimate).
     pub const TREE_HIGHLIGHT_BORDER: f32 = 1.;
+    /// The underline under a compact chain's chosen name
+    /// (`files/next-compact-folder`): about 1 px (the keyboard probe's
+    /// `81-cf-start`, two device rows at 200 %; estimate).
+    pub const TREE_COMPACT_UNDERLINE: f32 = 1.;
+    /// The tree's type-to-search field (the keyboard probe, `55-type-ut`,
+    /// `56-type-util`, at 200 %): 56 by 24 with its border whatever the
+    /// query, 12 in from the island's right edge, its top 9 below the root
+    /// row's, the text 5.5 in from the border. Taken against the tree's own
+    /// box, whose offsets from the island are not measured (estimates).
+    pub const TREE_SEARCH_WIDTH: f32 = 56.;
+    pub const TREE_SEARCH_HEIGHT: f32 = 24.;
+    pub const TREE_SEARCH_RIGHT: f32 = 12.;
+    pub const TREE_SEARCH_TOP: f32 = 9.;
+    pub const TREE_SEARCH_PAD_X: f32 = 5.5;
     // M8 (D): the Debug and Breakpoints tools and the Debugger Console
     // (`debug_tool.rs`, `breakpoints_tool.rs`, `debug_console.rs`), batch 13
     // (Fleet 1.48: the right panel's island at 912-1272, its content 76
@@ -2464,6 +2478,12 @@ scaled_metrics!(
     search_menu_check_x = SEARCH_MENU_CHECK_X,
     search_menu_label_x = SEARCH_MENU_LABEL_X,
     tree_highlight_border = TREE_HIGHLIGHT_BORDER,
+    tree_compact_underline = TREE_COMPACT_UNDERLINE,
+    tree_search_width = TREE_SEARCH_WIDTH,
+    tree_search_height = TREE_SEARCH_HEIGHT,
+    tree_search_right = TREE_SEARCH_RIGHT,
+    tree_search_top = TREE_SEARCH_TOP,
+    tree_search_pad_x = TREE_SEARCH_PAD_X,
     settings_column_width = SETTINGS_COLUMN_WIDTH,
     settings_column_inset = SETTINGS_COLUMN_INSET,
     settings_field_top = SETTINGS_FIELD_TOP,
@@ -2725,6 +2745,12 @@ pub struct Theme {
     pub list_text_focused: Hsla,
     pub list_text_secondary: Hsla,
     pub tree_focus_border: Hsla,
+    /// `tree.compactFolder.selector.default` and `.focused`: the underline
+    /// under the name of a compact folder chain that
+    /// `files/next-compact-folder` and `files/previous-compact-folder` step
+    /// to (the keyboard probe, `v-cf`), in a tree without and with the focus.
+    pub tree_compact_selector: Hsla,
+    pub tree_compact_selector_focused: Hsla,
     // editor.*
     pub editor_text: Hsla,
     pub editor_caret: Hsla,
@@ -3232,6 +3258,8 @@ impl Theme {
             list_text_focused: c("listItem.text.focused", text_primary),
             list_text_secondary: c("listItem.text.secondary", text_primary.with_alpha(0x85)),
             tree_focus_border: c("tree.focusBorder", Color::rgb(0x2A, 0x7D, 0xEB)),
+            tree_compact_selector: c("tree.compactFolder.selector.default", text_primary),
+            tree_compact_selector_focused: c("tree.compactFolder.selector.focused", text_primary),
             editor_text: c("editor.text", text_primary),
             editor_caret: c("editor.caret.background", text_primary),
             current_line: c(
