@@ -309,6 +309,7 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
         return Vec::new();
     };
     let mut found: Vec<Found> = Vec::new();
+    let mut at_node: HashMap<Range<usize>, usize> = HashMap::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&embeds.query, tree.root_node(), NodeText(source));
     while let Some(m) = matches.next() {
@@ -366,15 +367,21 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
             fragment: *fragment,
             ranges,
         };
-        match found.iter_mut().find(|f| f.node == one.node) {
-            // Several patterns on one node: the last one wins.
-            Some(earlier) if earlier.pattern <= one.pattern => *earlier = one,
+        // Several patterns on one node: the last one wins. Looked up by
+        // the node (a large component has thousands: not searched).
+        match at_node.get(&one.node) {
+            Some(&ix) if found[ix].pattern <= one.pattern => found[ix] = one,
             Some(_) => {}
-            None => found.push(one),
+            None => {
+                at_node.insert(one.node.clone(), found.len());
+                found.push(one);
+            }
         }
     }
     found.sort_by_key(|f| (f.node.start, f.node.end));
-    let mut out: Vec<(Injection, Option<usize>)> = Vec::new();
+    let mut out: Vec<Injection> = Vec::new();
+    // A combined pattern's one injection per language, by where it is.
+    let mut joined_at: HashMap<(Language, usize), usize> = HashMap::new();
     for f in found {
         let Some(language) = f.language else {
             continue;
@@ -382,16 +389,18 @@ fn find<S: Source + ?Sized>(host: Language, tree: &Tree, source: &S) -> Vec<Inje
         if f.ranges.is_empty() {
             continue;
         }
-        let joined = f.combined.then_some(f.pattern);
-        let same = out
-            .iter_mut()
-            .find(|((l, _, _), p)| joined.is_some() && *l == language && *p == joined);
-        match same {
-            Some(((_, ranges, _), _)) => ranges.extend(f.ranges),
-            None => out.push(((language, f.ranges, f.fragment), joined)),
+        let joined = f.combined.then_some((language, f.pattern));
+        match joined.and_then(|key| joined_at.get(&key)) {
+            Some(&ix) => out[ix].1.extend(f.ranges),
+            None => {
+                if let Some(key) = joined {
+                    joined_at.insert(key, out.len());
+                }
+                out.push((language, f.ranges, f.fragment));
+            }
         }
     }
-    out.into_iter().map(|(found, _)| found).collect()
+    out
 }
 
 /// The layers of `tree` (of `host`'s grammar, the text `source`), each
