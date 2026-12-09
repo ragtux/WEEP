@@ -65,6 +65,12 @@ pub fn session_of(id: i64) -> usize {
     split(id).0
 }
 
+/// An id of the owner's as its session knows it: what the adapter calls
+/// the thread, for showing (a child session's ids carry its number).
+pub fn own_id(id: i64) -> i64 {
+    split(id).1
+}
+
 /// A session's id as the owner's.
 fn outer(session: usize, inner: i64) -> i64 {
     if session == 0 || !(0..=MASK).contains(&inner) {
@@ -1272,6 +1278,8 @@ mod tests {
         let thread = outer(2, 0);
         assert_ne!(thread, 0);
         assert_eq!(split(thread), (2, 0));
+        assert_eq!((session_of(thread), own_id(thread)), (2, 0));
+        assert_eq!(own_id(3212558), 3212558);
         assert_eq!(split(outer(3, 2_017_626_721)), (3, 2_017_626_721));
         // An id that does not fit is left alone rather than cut.
         assert_eq!(outer(1, 1 << SHIFT), 1 << SHIFT);
