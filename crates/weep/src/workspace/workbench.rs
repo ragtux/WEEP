@@ -2702,8 +2702,19 @@ impl Workspace {
                     .is_some_and(|w| w.read(cx).formatting_present())
             })
         };
+        // The registry lookups' rows, where their build tool is.
+        let lookups: crate::settings_view::LookupsPresent = {
+            let this = cx.weak_entity();
+            std::rc::Rc::new(move |cx: &App| {
+                this.upgrade()
+                    .map(|w| w.read(cx).present.lookups_keys())
+                    .unwrap_or_default()
+            })
+        };
         let view = cx.new(|cx| {
-            SettingsView::new(root_name, root, Some(rows), cx).with_formatting(formatting)
+            SettingsView::new(root_name, root, Some(rows), cx)
+                .with_formatting(formatting)
+                .with_lookups(lookups)
         });
         cx.subscribe(
             &view,

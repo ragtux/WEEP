@@ -118,6 +118,10 @@ pub type ToolchainRows = Rc<dyn Fn(&App) -> Vec<ToolchainRow>>;
 /// The web pack's step 2: whether the "On reformat" rows show, asked at each frame.
 pub type FormattingPresent = Rc<dyn Fn(&App) -> bool>;
 
+/// The registry lookups' keys whose rows show (the build tools present),
+/// asked at each frame.
+pub type LookupsPresent = Rc<dyn Fn(&App) -> Vec<&'static str>>;
+
 pub struct SettingsView {
     search: Entity<TextInput>,
     /// M10: the workspace's folder, and the scope shown.
@@ -131,6 +135,10 @@ pub struct SettingsView {
     /// the "On reformat" rows show only then.
     formatting: Option<FormattingPresent>,
     formatting_present: bool,
+    /// The registry lookups' rows that show, asked at each frame, and the
+    /// last answer; without it none does.
+    lookups: Option<LookupsPresent>,
+    lookups_present: Vec<&'static str>,
     query: String,
     root_name: SharedString,
     selected: TreeRow,
@@ -233,6 +241,8 @@ impl SettingsView {
             present_kinds: Vec::new(),
             formatting: None,
             formatting_present: false,
+            lookups: None,
+            lookups_present: Vec::new(),
             query: String::new(),
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
@@ -293,6 +303,13 @@ impl SettingsView {
         self
     }
 
+    /// What says which registry lookups' rows show (rule 4 of admission);
+    /// without it none does.
+    pub fn with_lookups(mut self, present: LookupsPresent) -> Self {
+        self.lookups = Some(present);
+        self
+    }
+
     fn toolchain_rows(&self, cx: &App) -> Vec<ToolchainRow> {
         self.toolchains.as_ref().map(|f| f(cx)).unwrap_or_default()
     }
@@ -343,6 +360,9 @@ impl SettingsView {
             }
         }
         if !self.formatting_present && crate::settings_schema::formatting_key(item.key) {
+            return false;
+        }
+        if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
             return false;
         }
         self.query.is_empty()
@@ -1402,6 +1422,7 @@ impl Render for SettingsView {
         // M10: the toolchain kinds in the workspace, for `matches`.
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         self.formatting_present = self.formatting.as_ref().is_some_and(|f| f(cx));
+        self.lookups_present = self.lookups.as_ref().map(|f| f(cx)).unwrap_or_default();
         let count = (!self.query.is_empty()).then(|| self.total_count());
         if Skin::current(cx) == Skin::Tui {
             return self

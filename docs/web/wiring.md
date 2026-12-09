@@ -89,13 +89,16 @@ and beside it.
   the caret (outside the dependency tables) and a server of the file's language runs on the
   file, the server is asked (`Workspace::complete`). The view remembers that its last list
   was the server's (`ManifestState::served`), so an accepted or resolved item of it goes to
-  the server; the manifest's own items stay the help's. `Cargo.toml` has no server: nothing
+  the server; the manifest's own items stay the help's. A server's answer that arrives after
+  the view's newest completion went to the help is dropped (review A7). `Cargo.toml` has no server: nothing
   changes there.
 - **Problems.** The help's findings are kept as a source of their own
   (`set_diagnostics_from("weep-manifest-help", …)`) beside the server's, and no longer clear
   the server's state: before, each survey wiped the JSON server's problems and tokens, and
   each publish of the server wiped the findings. Where no server runs on the file the parser's
-  errors go into the help's list as before (`Cargo.toml` unchanged). `Document::set_diagnostics`
+  errors go into the help's list as before (`Cargo.toml` unchanged); once a server starts on
+  the file the findings are handed over again without them, and when it ends or Smart Mode goes
+  off they are put back (review A6). `Document::set_diagnostics`
   had no other caller and was removed.
 - **Fixes** of problems stay the help's (`ProblemFixes`, the problem card): the JSON server
   offers no code action for its own problems.
@@ -197,3 +200,12 @@ nix-shell -p prettier stylelint --run 'HOME=$S/home target/debug/deps/weep_forma
 nix-shell shell.nix --run 'cargo test --offline -p weep'
 nix-shell shell.nix --run 'cargo test --offline --workspace'
 ```
+
+## Review fixes (2026-12-08)
+
+- **A14.** The debug refusal for a type WEEP does not debug listed every type WEEP debugs, the
+  web types among them, in a workspace of any language. It now names the row's type alone
+  ("WEEP does not debug 'gradle' configurations ('build all')"); `pack::debug_types` went.
+  Listing the types of the languages present needs `workspace/debug.rs` to pass the presence,
+  which the debugger's fixes own: **left** to the merge.
+- **A13, A15**: `package.md` and `markup.md`, "Review fixes" and "What starts a server".

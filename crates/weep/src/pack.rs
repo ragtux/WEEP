@@ -78,6 +78,17 @@ fn manifest_help_named(name: &str) -> Option<&'static weep_crates::Help> {
     weep_crates::help(name).or_else(|| weep_npm::manifest_help(name))
 }
 
+/// Whether `key` is a manifest help's switch for its registry lookups
+/// (`weep.cargo.registryLookups`, `weep.npm.registryLookups`): its
+/// settings row shows only where the build tool is present
+/// ([`Present::lookups_keys`], rule 4 of admission).
+pub fn is_lookups_key(key: &str) -> bool {
+    weep_lang::LANGUAGES
+        .iter()
+        .filter_map(|row| row.build_tool.and_then(manifest_help_named))
+        .any(|help| help.lookups_key == key)
+}
+
 /// The build tool that reads the file at `path` as its manifest.
 pub fn build_tool_of_manifest(path: &Path) -> Option<&'static BuildTool> {
     weep_lang::of_manifest(path).and_then(build_tool)
@@ -253,10 +264,13 @@ pub fn adapter_name(kind: &str) -> Option<&'static str> {
 /// what to say: that the type is not debugged, or that its adapter is
 /// missing and what brings it.
 pub fn adapter(kind: &str, name: &str) -> Result<AdapterCommand, Refusal> {
+    // The types WEEP does debug are not listed: they would name every
+    // language's in a workspace that has none of them (rule 4 of
+    // admission). Listing those of the languages present needs the
+    // caller's presence (`docs/web/wiring.md`, left).
     let Some(adapter) = adapter_name(kind) else {
         return Err(Refusal::Type(format!(
-            "WEEP debugs {} configurations, not '{kind}' ('{name}')",
-            debug_types()
+            "WEEP does not debug '{kind}' configurations ('{name}')"
         )));
     };
     weep_dap::find_adapter_in(adapter, adapters_dir().as_deref())
@@ -355,22 +369,6 @@ pub fn debuggable(kind: &str) -> bool {
 /// not a plain program's.
 pub fn debugs_its_language(kind: &str) -> bool {
     weep_lang::of_run_type(kind).is_some_and(|row| row.adapter.is_some())
-}
-
-/// The types WEEP debugs, as a sentence names them: the languages' own in
-/// the table's order, then `command` ("'cargo' and 'command'").
-pub fn debug_types() -> String {
-    let mut types: Vec<&str> = LANGUAGES
-        .iter()
-        .filter(|row| row.adapter.is_some())
-        .flat_map(|row| row.run_types.iter().copied())
-        .collect();
-    types.push(COMMAND);
-    let quoted: Vec<String> = types.iter().map(|t| format!("'{t}'")).collect();
-    match quoted.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => quoted.concat(),
-    }
 }
 
 /// The build a debug session of a configuration of this `"type"` starts
@@ -511,6 +509,16 @@ impl Present {
             }
         }
         tools
+    }
+
+    /// The registry lookups' settings keys of the build tools present
+    /// ([`is_lookups_key`]).
+    pub fn lookups_keys(&self) -> Vec<&'static str> {
+        self.0
+            .iter()
+            .filter_map(|row| row.build_tool.and_then(manifest_help_named))
+            .map(|help| help.lookups_key)
+            .collect()
     }
 
     /// What the build tool's tool is called here ([`build_tool_title`]).
@@ -866,14 +874,12 @@ mod tests {
         assert_eq!(adapter_name(COMMAND), Some(weep_dap::NATIVE_ADAPTER));
         // A plain program is launched as it is.
         assert!(debug_build(COMMAND).is_none());
-        // The web pack's three types stand between them.
-        let types = debug_types();
-        assert!(types.starts_with("'cargo', ") && types.ends_with(" and 'command'"));
+        // The refusal names no other language's types (quiet).
         assert_eq!(
             adapter("gradle", "build all"),
-            Err(Refusal::Type(format!(
-                "WEEP debugs {types} configurations, not 'gradle' ('build all')"
-            )))
+            Err(Refusal::Type(
+                "WEEP does not debug 'gradle' configurations ('build all')".into()
+            ))
         );
         let (title, _) = Refusal::Adapter(String::new()).words();
         assert_eq!(title, "No debug adapter found");
@@ -997,7 +1003,6 @@ mod tests {
         // A row that is launched as a command has no such module.
         assert!(debug_start("cargo").is_none());
         assert!(debug_start(COMMAND).is_none());
-        assert!(debug_types().contains("'node', 'nodeAttach', 'browser'"));
     }
 
     #[test]
