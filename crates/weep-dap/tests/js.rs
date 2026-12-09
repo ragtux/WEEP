@@ -1104,6 +1104,7 @@ fn a_page_stops_in_a_headless_browser() {
 #[test]
 fn a_running_process_is_attached_to_by_its_id() {
     let Some(adapter) = adapter() else { return };
+    let _port = inspector_port();
     // Node's inspector, turned on from outside, takes its one default port.
     if std::net::TcpStream::connect(("127.0.0.1", js::INSPECTOR_PORT)).is_ok() {
         eprintln!("skipped: something listens on Node's inspector port already");
@@ -1149,5 +1150,67 @@ fn a_running_process_is_attached_to_by_its_id() {
     drop(s);
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(node.id()), "the attached process runs on");
+    // Its inspector stays open: a second attach finds the process there.
+    let start = weep_dap::attach_to(weep_dap::JS_DEBUG, "node", node.id(), &root).unwrap();
+    let mut s = Session::start(&adapter, start, Vec::new());
+    s.next("the process's thread again", |e| match e {
+        Event::ThreadStarted(t) => Some(*t),
+        _ => None,
+    });
+    s.client.stop();
+    s.terminated();
     // `node` is killed as it goes out of scope.
+}
+
+/// The tests that use Node's one default inspector port, one at a time.
+static INSPECTOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn inspector_port() -> std::sync::MutexGuard<'static, ()> {
+    INSPECTOR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An attach by id never takes another process's inspector: with the
+/// port held by one Node process, attaching to a second is refused
+/// before the second is signalled.
+#[cfg(unix)]
+#[test]
+fn attaching_by_id_refuses_a_port_another_process_holds() {
+    let Some(adapter) = adapter() else { return };
+    let _port = inspector_port();
+    if std::net::TcpStream::connect(("127.0.0.1", js::INSPECTOR_PORT)).is_ok() {
+        eprintln!("skipped: something listens on Node's inspector port already");
+        return;
+    }
+    let (_dir, root) = fixture(&[("forever.js", FOREVER)]);
+    let spawn = |args: &[&str]| {
+        Reaped(
+            std::process::Command::new("node")
+                .args(args)
+                .current_dir(&root)
+                .envs(scratch_env(&root))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let holder = spawn(&["--inspect=127.0.0.1:9229", "forever.js", "child"]);
+    let deadline = Instant::now() + TIMEOUT;
+    while std::net::TcpStream::connect(("127.0.0.1", js::INSPECTOR_PORT)).is_err() {
+        assert!(Instant::now() < deadline, "the holder's inspector");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let other = spawn(&["forever.js", "child"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let start = weep_dap::attach_to(weep_dap::JS_DEBUG, "node", other.id(), &root).unwrap();
+    let refused = match Client::start(&adapter, start, Vec::new(), || {}) {
+        Ok(_) => panic!("attached to the port another process holds"),
+        Err(e) => e,
+    };
+    assert!(
+        refused.contains("port 9229 is taken by process")
+            && refused.ends_with(&format!(", not {}", other.id())),
+        "{refused}"
+    );
+    assert!(alive(holder.id()) && alive(other.id()));
 }
