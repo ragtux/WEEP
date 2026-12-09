@@ -243,10 +243,13 @@ fn setup(cache: Option<&Path>) -> Setup {
     }
 }
 
-/// The node program for a workspace root, and nothing else of the
-/// runtime: found on `PATH` when the run starts.
-// web pack merge: wire to weep-toolchain's node kind (the chosen
-// interpreter and its environment for this root; `nodejs.interpreters`).
+/// The node program of a test row that names none: the bare name, which
+/// every process this crate starts resolves under the workspace's
+/// Node.js toolchain when it starts (`Run::spawn` and the coverer go
+/// through `weep_toolchain::command`: the chosen or pinned node, its
+/// `bin` first on `PATH`), as `crate::node`'s rows do. The debugger
+/// resolves it the same way (`weep_toolchain::resolve`). Kept bare so the
+/// run tab's command line reads `node ...`.
 pub fn node_program(_root: &Path) -> String {
     "node".to_string()
 }

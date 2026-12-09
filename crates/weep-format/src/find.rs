@@ -171,10 +171,14 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The `node` program the tools run under for a workspace root.
-// web pack merge: wire to weep-toolchain's node kind
-pub fn node_program(_root: &Path) -> Option<PathBuf> {
-    on_path("node")
+/// The Node.js runtime the tools run under in a workspace root: the
+/// toolchain chosen (or pinned) for it, with its environment (its `bin`
+/// first on `PATH`), else the `node` on `PATH`
+/// (`weep_toolchain::node::runtime`). `None` when there is no `node` at
+/// all.
+pub fn node_runtime(root: &Path) -> Option<weep_toolchain::node::Runtime> {
+    let runtime = weep_toolchain::node::runtime(root);
+    runtime.node.is_absolute().then_some(runtime)
 }
 
 /// One of Fleet's glob keys, compiled. Fleet's defaults write a brace's

@@ -22,7 +22,7 @@ pub mod plan;
 pub mod run;
 
 pub use edit::minimal_edits;
-pub use find::{find, node_program, present, Found, Glob, Lookup};
+pub use find::{find, node_runtime, present, Found, Glob, Lookup};
 pub use plan::{plan, Notices, Step};
 pub use run::{start, Cancel, Failure, FailureKind, Outcome, Request, Running};
 

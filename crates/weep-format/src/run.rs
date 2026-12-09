@@ -8,6 +8,7 @@
 //! (`docs/web/format.md`, "The CLI's start") rather than a long-lived
 //! helper as WebStorm keeps.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -27,6 +28,10 @@ pub struct Request {
     pub node: Option<PathBuf>,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Variables set over the inherited environment: the Node.js
+    /// runtime's (its `bin` first on `PATH`), so a tool's own `node` and
+    /// the scripts it starts are the workspace's.
+    pub env: Vec<(OsString, OsString)>,
     pub text: String,
     pub timeout: Duration,
     /// The row's reading of the exit codes.
@@ -68,12 +73,21 @@ impl Request {
             node: if found.script { node } else { None },
             args,
             cwd: found.cwd.clone(),
+            env: Vec::new(),
             text,
             timeout,
             text_exits: cli.text_exits.to_vec(),
             unconfigured_exit: cli.unconfigured_exit,
             empty_is_unchanged: cli.empty_is_unchanged,
         })
+    }
+}
+
+impl Request {
+    /// The request run with `env` set (the Node.js runtime's).
+    pub fn with_env(mut self, env: Vec<(OsString, OsString)>) -> Request {
+        self.env = env;
+        self
     }
 }
 
@@ -155,6 +169,7 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
     command
         .args(&args)
         .current_dir(&request.cwd)
+        .envs(request.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -360,6 +375,7 @@ mod tests {
             node: None,
             args: args.iter().map(|a| a.to_string()).collect(),
             cwd: std::env::temp_dir(),
+            env: Vec::new(),
             text: text.into(),
             timeout: Duration::from_secs(10),
             text_exits: vec![0],
@@ -380,6 +396,19 @@ mod tests {
         let big = "x".repeat(4 << 20);
         let r = request("cat", &[], &big);
         assert_eq!(run(&r, &Cancel::default()), Outcome::Text(big));
+    }
+
+    /// The Node.js runtime's variables reach the tool (the web pack's
+    /// merge: the workspace's node first on `PATH`).
+    #[cfg(unix)]
+    #[test]
+    fn the_runtimes_environment_is_the_tools() {
+        let r = request("sh", &["-c", "echo \"$WEEP_FORMAT_PROBE\""], "")
+            .with_env(vec![("WEEP_FORMAT_PROBE".into(), "/n/bin".into())]);
+        assert_eq!(
+            run(&r, &Cancel::default()),
+            Outcome::Text("/n/bin\n".into())
+        );
     }
 
     #[cfg(unix)]

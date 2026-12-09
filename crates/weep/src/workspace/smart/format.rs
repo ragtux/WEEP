@@ -370,9 +370,15 @@ impl Workspace {
             let doc = editor.read(cx).document.read(cx);
             (doc.buffer.text(), doc.buffer.version())
         };
-        let node = weep_format::node_program(&self.root);
+        // The workspace's Node.js (chosen or pinned), with its `PATH`.
+        let runtime = weep_format::node_runtime(&self.root);
+        let (node, env) = match runtime {
+            Some(r) => (Some(r.node), r.env),
+            None => (None, Vec::new()),
+        };
         let Some(request) =
             weep_format::Request::new(cli, &found, node, &path, text.clone(), range, STEP_TIMEOUT)
+                .map(|r| r.with_env(env))
         else {
             // A script, and no `node` to run it.
             if self.smart.format.notices.missing("node") {

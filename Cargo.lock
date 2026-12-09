@@ -7227,6 +7227,7 @@ dependencies = [
  "tempfile",
  "weep-git",
  "weep-lang",
+ "weep-toolchain",
 ]
 
 [[package]]

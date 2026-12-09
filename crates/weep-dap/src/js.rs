@@ -360,12 +360,15 @@ pub fn browser_attach(
     configured(true, m, web_root)
 }
 
-/// The `node` that runs js-debug's server and, unless a configuration
-/// names another, the debuggee.
-// web pack merge: wire to weep-toolchain's node kind (lane `package`): the
-// node chosen for the workspace root `_dir`, with its environment.
-pub fn node(_dir: &Path) -> Option<PathBuf> {
-    crate::find_on_path("node")
+/// The `node` for processes in `dir`, unless a configuration names
+/// another: the Node.js toolchain chosen (or pinned) for the workspace
+/// that holds `dir`, else the `node` on `PATH`
+/// (`weep_toolchain::node::runtime`). `None` when there is none. Its
+/// environment reaches the debuggee through the adapter's server, which
+/// starts under the same toolchain (`Server::start`).
+pub fn node(dir: &Path) -> Option<PathBuf> {
+    let runtime = weep_toolchain::node::runtime(dir);
+    runtime.node.is_absolute().then_some(runtime.node)
 }
 
 #[cfg(test)]

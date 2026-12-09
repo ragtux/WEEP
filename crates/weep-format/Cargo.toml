@@ -13,6 +13,8 @@ weep-lang.workspace = true
 weep-git.workspace = true
 serde_json.workspace = true
 globset.workspace = true
+# The Node.js runtime a tool runs under (the workspace's chosen or pinned node).
+weep-toolchain.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

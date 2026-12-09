@@ -110,22 +110,34 @@ impl Server {
         tcp: bool,
     ) -> Result<Server, String> {
         let folder = if tcp { None } else { socket_folder() };
-        let mut cmd = Command::new(&adapter.program);
-        cmd.args(&adapter.args);
+        let mut args: Vec<std::ffi::OsString> = adapter.args.iter().map(|a| a.into()).collect();
         match &folder {
-            Some(folder) => {
-                cmd.arg(folder.join("dap"));
+            Some(folder) => args.push(folder.join("dap").into()),
+            None => args.extend(["0".into(), "127.0.0.1".into()]),
+        }
+        let cwd = cwd.filter(|c| c.is_dir());
+        let mut cmd = match cwd {
+            // Under the workspace's toolchain (its `bin` first on `PATH`),
+            // which the debuggees inherit: a server run by node runs on
+            // the workspace's node.
+            Some(dir) => {
+                let program = match crate::js::is_node(&adapter.program.to_string_lossy()) {
+                    true => crate::js::node(dir).unwrap_or_else(|| adapter.program.clone()),
+                    false => adapter.program.clone(),
+                };
+                let mut cmd = weep_toolchain::command(&program, &args, dir);
+                cmd.current_dir(dir);
+                cmd
             }
             None => {
-                cmd.args(["0", "127.0.0.1"]);
+                let mut cmd = Command::new(&adapter.program);
+                cmd.args(&args);
+                cmd
             }
-        }
+        };
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(cwd) = cwd.filter(|c| c.is_dir()) {
-            cmd.current_dir(cwd);
-        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

@@ -6,7 +6,7 @@
 //! the fixture: neither tool keeps a cache unless asked (`--cache`).
 
 use crate::edit::{apply, moved};
-use crate::find::{find, node_program, Lookup};
+use crate::find::{find, node_runtime, Lookup};
 use crate::plan::{plan, Notices, Step};
 use crate::run::{run, start, Cancel, FailureKind, Outcome, Request};
 use crate::{minimal_edits, Found};
@@ -39,7 +39,7 @@ struct Fixture {
 
 /// A project listing and holding both tools, or why not.
 fn fixture() -> Option<Fixture> {
-    let Some(node) = node_program(Path::new("/")) else {
+    let Some(node) = node_runtime(Path::new("/")).map(|r| r.node) else {
         eprintln!("skipped: no node on PATH");
         return None;
     };
