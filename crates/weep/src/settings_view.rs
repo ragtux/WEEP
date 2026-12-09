@@ -14,7 +14,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::scrollbar::scrollbar;
 use crate::search_tool::frame;
 use crate::settings::{self, AppSettings};
-use crate::settings_schema::{option_label, values_equal, Item, Kind, Section, SECTIONS};
+use crate::settings_schema::{option_label, values_equal, Group, Item, Kind, Section, SECTIONS};
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
@@ -55,6 +55,17 @@ fn entered(row: TreeRow, was: Option<usize>, collapsed: bool) -> (TreeRow, bool)
     } else {
         (row, open)
     }
+}
+
+/// Whether the search `query` finds a row labelled `label` in a group
+/// titled `title`: in either, ignoring case, so "reformat" shows the whole
+/// "On reformat" group (WEEP's reading; Fleet's search was not probed on
+/// a group's title).
+fn found(query: &str, label: &str, title: Option<&str>) -> bool {
+    let query = query.to_lowercase();
+    query.is_empty()
+        || label.to_lowercase().contains(&query)
+        || title.is_some_and(|t| t.to_lowercase().contains(&query))
 }
 
 /// The page list's row for a page scrolled to `at`: the last of `starts`
@@ -372,7 +383,10 @@ impl SettingsView {
         }
     }
 
-    fn matches(&self, item: &Item) -> bool {
+    /// Whether `item` of `group` shows: present, and the query found in
+    /// its label or in its group's title (a group found by its title shows
+    /// all its rows).
+    fn matches(&self, group: &Group, item: &Item) -> bool {
         if let Kind::Toolchain(kind) = item.kind {
             // A kind's row only while a file of it is in the workspace.
             if !self.present_kinds.contains(&kind) {
@@ -385,18 +399,15 @@ impl SettingsView {
         if crate::pack::is_lookups_key(item.key) && !self.lookups_present.contains(&item.key) {
             return false;
         }
-        self.query.is_empty()
-            || item
-                .label
-                .to_lowercase()
-                .contains(&self.query.to_lowercase())
+        found(&self.query, item.label, group.title)
     }
 
     fn group_count(&self, section: usize, group: usize) -> usize {
-        self.sections()[section].groups[group]
+        let group = &self.sections()[section].groups[group];
+        group
             .items
             .iter()
-            .filter(|i| self.matches(i))
+            .filter(|i| self.matches(group, i))
             .count()
     }
 
@@ -454,7 +465,7 @@ impl SettingsView {
                     }
                     y += m.settings_group_top + m.settings_group_title_line + m.settings_group_gap;
                 }
-                for item in group.items.iter().filter(|i| self.matches(i)) {
+                for item in group.items.iter().filter(|i| self.matches(group, i)) {
                     y += Self::item_height(item, m);
                 }
             }
@@ -1213,12 +1224,12 @@ impl SettingsView {
                             .text_size(px(m.settings_group_title_size))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_primary)
-                            .child(title)
+                            .child(self.highlighted(title, theme))
                             .into_any_element(),
                     );
                 }
                 for item in group.items.iter() {
-                    if self.matches(item) {
+                    if self.matches(group, item) {
                         card.push(self.render_item(item, theme, m, cx));
                     }
                 }
@@ -1901,7 +1912,7 @@ impl SettingsView {
                     lines.push(TuiLine::Blank);
                     lines.push(TuiLine::Group(s, g, title));
                 }
-                for item in group.items.iter().filter(|i| self.matches(i)) {
+                for item in group.items.iter().filter(|i| self.matches(group, i)) {
                     lines.push(TuiLine::Item(item));
                     if let Some(d) = item.description {
                         let indent = 2 + if item.indent { 2 } else { 0 };
@@ -2402,7 +2413,7 @@ impl SettingsView {
                         .flex_shrink_0()
                         .text_color(theme.text_primary)
                         .font_weight(FontWeight::BOLD)
-                        .child(SharedString::from(format!(" {title} ")))
+                        .child(self.highlighted(&format!(" {title} "), theme))
                         .into_any_element()],
                     theme.border,
                     theme.island_background,
@@ -2734,6 +2745,15 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_finds_a_label_or_its_groups_title() {
+        assert!(found("", "Anything", None));
+        assert!(found("SAVE", "Reformat code on save", Some("Editor")));
+        assert!(found("reformat", "Prettier", Some("On reformat")));
+        assert!(!found("reformat", "Font size", Some("Font")));
+        assert!(!found("reformat", "Font size", None));
+    }
 
     #[test]
     fn the_selected_row_follows_the_page() {
