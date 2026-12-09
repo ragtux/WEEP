@@ -20,7 +20,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Svelte lane | Built 2026-12-09 (`docs/web/svelte.md`): the queries on Fleet's keys, every `{…}` a TypeScript fragment layer (`weep.fragment`, shared with Astro) (decision 9, measured), the blocks' folds, the snippets as symbols; the server's nine sections at its start and pushed, `isTrusted`, a script file's unsaved text told; tested against the real server (Svelte 4 and 5, without Svelte, vtsls' plugin); seen in both skins |
 | Astro lane | Built 2026-12-09 (`docs/web/astro.md`): Astro's colours on Fleet's keys, the `{…}` expressions as TSX fragments (decision 9 measured: layers), folds and symbols; the server checked against the real one (tsdk fallbacks, `@astrojs/ts-plugin` in vtsls, the dead proxy, its two warnings said once in WEEP's words), Reformat Code with the project's Prettier and plugin; the completion popup matching each item against its own edit's text. Seen in both skins |
 | The review: start rules and the quiet rule | Fixed 2026-12-09 ("The review" below): Tailwind's marker read strictly, the markers in two parts off the main thread and asked again on a save, servers stopped when their reason goes, watched files by the registered watchers, Svelte told by root after a pause. Checked under `strace` |
-| Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Not started; the base lane's own quiet check is under "The quiet rule" |
+| Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Done on Linux 2026-12-09 ("The closing pass" below): the quiet test against `f8177b5` with the framework servers on `PATH` (the same verdict on all 335 shots, the same programs, no framework server, `node`, `sh` or `watchman` started), every pixel difference accounted for, the six scenes seen in both skins, the Settings page and the other merged work checked on screen; no fault found |
 
 ## The owner's decisions (2026-12-09)
 
@@ -404,11 +404,142 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
 - `version 3`'s `@tailwind …;` is read as the at-rule `@tailwind` followed by a char that is no
   part of a name (no regular expression in the table).
 
-## Left for the lanes and the closing
+## Left
 
-- The colours against Fleet for Svelte (Vue's measured; Fleet has no Astro). (Each lane's own
-  "Left" is in its record.)
-- The closing quiet test over the whole step.
+Each lane's own "Left" is in its record (`vue.md`, `tailwind.md`, `svelte.md`, `astro.md`).
+Across the step:
+
+- The colours against Fleet for Svelte (Fleet's Svelte plugin, rung 0, not measured) and for
+  Tailwind's surfaces (Fleet's server is bundled and the probes run Fleet offline); Fleet has
+  no Astro. Vue's are measured.
+- Several servers on one file: rename, links and inlay hints still go to the first server that
+  answers; the template's completion of a tag shows vtsls' names beside Vue's (`vue.md`).
+- The project checkers (`vue-tsc`, `svelte-check`, `astro check`): decision 10, out of the step.
+- macOS and Windows: nothing of the step run there.
+
+## The closing pass (Linux, `xprobe.py`, 2026-12-09)
+
+`docs/roadmap.md`'s "When a phase 2 milestone ends", over step 7 and everything else merged on
+`keyboard` since `f8177b5` (the Settings tab's Reset to default and group-title search, the
+panels' hold at their minimum, the toolbar's logo and icons at their measured sizes, a panel
+hidden at the first click on its toggle, the folder look for files made by other programs, the
+neutral build tool ids, the web pack's leftovers). Both builds from source in their own target
+folders (`target-closing-base` from `git archive f8177b5`, `target-closing-tip` at `f1b3472`),
+release, inside `shell.nix`. Every run with a scratch `HOME`, `XDG_*`, `CARGO_HOME`, `GOCACHE`,
+`GOMODCACHE`, npm cache and a short `TMPDIR`; `xprobe.py` gives WEEP its own
+`WEEP_CONFIG_DIR`. The servers: vtsls 0.3.0 (nixpkgs), `@vue/language-server` 3.4.1,
+`svelte-language-server` 0.18.8, `@astrojs/language-server` 2.17.3 and
+`@tailwindcss/language-server` 0.16.0 from the lanes' scratch installs (read only). Shots and
+logs stay in the session's scratch folder (`closing/`), not in the repo.
+
+### The quiet test
+
+`tools/fleet-probe/quiet.py` on the 46 scenes the web and keyboard closing passes ran (every
+scene with WEEP steps but `web-markup` and step 7's six), 335 shots a build, WEEP under
+`strace -f -e trace=execve`, **the five framework servers and vtsls first on `PATH`** in both
+runs, each shot compared with Fleet 1.48's shots of the databases' pass. The two builds were
+played on displays of their own (280–287, 290–297) and compared afterwards with
+`quiet.py --compare-only`.
+
+| What | Result |
+|---|---|
+| `compare.py` | the same verdict for both builds on all 335 shots: 15 pass, 178 differ, 113 without scans, 29 without a Fleet shot (the web closing pass' counts exactly) |
+| Programs | the same set from both: `git`, `cargo` (and `.cargo-wrapped`), `rustc`, `rust-analyzer` and its proc-macro server, `rustup`, the terminal scenes' `bash`, `sh` (`sh -c exit 3`, in both, the terminal scenes'), `ps`, `clear`, `dircolors`, `seq`, `less`. No `node`, no vtsls, no Vue, Svelte, Astro or Tailwind server, no `watchman`, no other `sh`. `rustup` shows in one build's scene and not the other's at random in 13 scenes, as in every pass |
+| Equal to the pixel | none: every shot carries the toolbar's new sizes |
+
+Every pixel difference, accounted for:
+
+- **The toolbar** (all 335; 98 shots differ in nothing else, 2,051 device px): the colour logo
+  at 16 px and the main menu, tools grid, separator and search icon at Fleet's measured ink
+  (`d3817fc`).
+- **`target/` and `Cargo.lock` in the Files tree, `Cargo.lock` in Goto** (212 shots together
+  with the toolbar, about 14,000 px more): the scenes' `cargo check` makes both while WEEP runs,
+  and the folder look now shows what another program creates (`6ad896f`, `d7fe29e`); before, they
+  showed only after WEEP's own next file operation. `target/` stays out of Goto (git ignores
+  it). Where a scene clicks the tree by position the click now lands a row lower, so a scene
+  opens or drags another file than before: `panels` `plus-popup` and `left-hidden` (`target`
+  selected where `.editorconfig` was opened), `splitters` `right-min`, `leftovers` `file-menu`
+  (the menu on `.hidden`), `tabs` `drag`, `split`, `overflow`, `preview` (`target/` expanded,
+  `.hidden` or `settings.toml` opened where `Cargo.toml` was), `goto-hover` `files` and
+  `files-hover` (`Cargo.lock` among the found files). The Fleet shots, in Preview, run no
+  `cargo check` and show neither.
+- **A Settings group found by its title** (`rings` `settings-typed`, `settings` `search-font`):
+  "font" shows the whole Font group (Line height and Enable ligatures too, the title lit) and
+  counts 6 (`51e3c56`).
+- **The harness' noise**: the terminal's prompt naming each build's fixture path (`terminal`,
+  `terminal2`, `terminal-linux`, `terminal-scroll`), the attach list's process ids (`debug`
+  `attach`, `attach-filtered`), the caret's blink and the moment `cargo check` and the inlay
+  hints arrived.
+
+Not shown by any scene, and checked by hand below: the panels' hold (the scenes drag a panel
+past 100 at once), a toggle's first click, a reset button. No scene's mark changed: the
+fixture sets no key whose value is Fleet's default.
+
+### The new scenes
+
+Each of step 7's six scenes on the tip, the lanes' fixtures copied fresh, the servers on `PATH`
+(Tailwind's through `tailwindcss.languageServerPath` in the user's settings, as its scene wants),
+under an execve trace. `web-astro-bare` was also played in the tui skin (a copy of the scene
+with `weep.skin` set first); the others end in the tui skin.
+
+| Scene | Fleet skin | tui skin |
+|---|---|---|
+| `web-frameworks` | the Vue component's script, template and SCSS style (its colour underlined); vtsls' string methods in its script; Tailwind's `bg-red-50` to `900` with swatches in a page; the Svelte component with its unused-variable hint and `toFixed`… in its script; the Astro component with its Less colour | the Vue component, Tailwind's completion (`■` swatches) |
+| `web-vue` | both servers' problems (the compiler's `v-else`, `nope` counted); `(property) count: number` in `{{ }}`; `<My` completing `MyButton` first (with vtsls' names after, as `vue.md` leaves it); ` v-` completing directives; usages of `useCount`: "5 in 3 files" | the component; the template's completion |
+| `web-tailwind` | the class colours underlined with `cssConflict` warnings; the swatches; `.bg-red-500`'s CSS as documentation; `bg-mint` in a Vue template; `@apply bg-mint text-white` | the completion |
+| `web-svelte` | runes, blocks, `{…}` as TypeScript, the three parts' problems and "Runes mode"; `greet` after `lib.`; `background…` in the style; Ctrl+B from `main.ts` into `Counter.svelte` ("Legacy mode"); `lib.ts` edited unsaved and `bee` completed; `{#each}` and `{#if}` folded | the page; `bee` beside `greet` |
+| `web-astro` | frontmatter, `Card`, `client:load`, the expressions' TSX, the SCSS colour; Emmet's row and TypeScript's methods after `{title.` and `{title.to`; Reformat Code by the project's Prettier and plugin; the missing Astro said once in WEEP's words | the reformatted page |
+| `web-astro-bare` | Reformat Code twice, the text unchanged; "Astro's formatter needs Prettier and its Astro plugin in the project: npm install --save-dev prettier prettier-plugin-astro" once in Notifications | the same two reformats, the bell's count 1; the scene's click for the bell lands on the tui toolbar's search (Goto opened): the popup itself not looked at |
+
+Programs (the traces): `web-frameworks` started vtsls (and its `tsserver`), Vue's server with
+its `--tsdk`, Tailwind's, Svelte's, Astro's and `node --version`, each once; `web-vue` vtsls
+and Vue's; `web-tailwind` Tailwind's from the configured path, vtsls and Vue's (the scene opens
+`App.vue`); `web-svelte` Svelte's and vtsls; `web-astro` Astro's and `node prettier
+--stdin-filepath`; `web-astro-bare` Astro's alone. No `sh`, no `watchman`, no `npm`; nothing
+written to the scratch `HOME` or npm cache.
+
+### The Settings page (both skins)
+
+On the Fleet fixture with the user's `autoSave` `"Off"`, `editor.fontSize` 15 and
+`editor.guides` `[100]`, and the workspace's `autoSave` `"AfterDelay"`:
+
+- **Tab**: from the search field the list, Theme, Skin, Zoom, Keymap, Auto save's reset button
+  (ringed, the button shown while it or its control has the focus), Auto save, the frame rate's
+  reset button, its check box. In the tui skin the same order, the `↩` mark a stop.
+- **A group title**: "smart mode" shows the whole Smart Mode group with its title lit (3);
+  "caret" the Caret group's three rows and the terminal's Caret shape (4), in both skins.
+- **Reset, Global**: Enter on Auto save's button wrote `"autoSave": "OnFocus"` into WEEP's file,
+  the mark gone, the focus on the drop-down ("On focus change"); in the tui skin Enter on the
+  `↩` did the same.
+- **Reset, Workspace**: in the workspace scope the button's tooltip "Reset to default: On focus
+  change", a click wrote `"OnFocus"` into `.fleet/settings.json` (Fleet's default, not the
+  user's `"Off"`); the same by clicking the tui mark.
+- **Scrolling to the stop**: 30 and 45 Tabs down the page (Fleet skin) and 30 and 55 (tui) left
+  the focused stop in view each time, the page scrolled under it.
+
+### The other merged work, on screen
+
+- **A panel toggle**: one click on the left panel's toolbar toggle hid the open, unfocused panel,
+  a second showed it, in both skins (`1396a6a`).
+- **The hold at the minimum** (`6d03ffa`): the left gap dragged from 370 to 260 left a panel of
+  248; at 160 the panel held at 200; at 110 and 90 it was gone; back at 160 it was there again
+  at 200, the resize line drawn through the drag, and stayed so on release. In the tui skin the
+  same, the collapse a cell later (held at 110, gone at 90).
+- **Files made outside WEEP** (`6ad896f`): `src/outside_new.rs` and `made/deeper/outside_deep.txt`
+  written by a shell showed in the tree (`made / deeper` folded as one row) and in Goto within the
+  three seconds waited, in a git repository and in the same folder without `.git`; Goto's
+  "target" found nothing in either (git's ignore inside a repository, `.gitignore` read outside
+  one).
+
+### Found, fixed, left
+
+Nothing found that needed fixing in the code. In the docs: `docs/weep-ids.md` lacked
+`WEEP_TEST_VUE2_NODE_MODULES` and the injection property `weep.fragment`, now listed; every
+constant of the step is in `docs/fleet-probe.md` ("The web pack, step 7" and the lanes' tables),
+as are the reset button's, the panels' hold and the folder look's. The docs added since
+`f8177b5` name no `javap`, decompiler or class file. Left: the tui notifications popup of `web-astro-bare` not
+opened (the scene's coordinates are the Fleet skin's); the rest is "Left" above and each lane's
+record.
 
 ## What was seen
 
