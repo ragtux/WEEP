@@ -134,9 +134,16 @@ one may be another WEEP's unpack under way and is left.
   storage) with the user agent `weep/<version>`. Nothing else, and never without the click.
 - **Never updated.** The version is pinned in the source; a newer adapter is a newer WEEP.
 - Lookup order: `js-debug` on `PATH` (nixpkgs' `vscode-js-debug`), then WEEP's folder.
-- A browser is **found, never downloaded** (`PATH`: `google-chrome-stable`, `google-chrome`,
-  `chromium`, `chromium-browser`, `chrome`; macOS's and Windows's usual places; Edge the same
-  way), or named by the row's `browserExecutablePath`.
+- A browser is **found, never downloaded**, the user's own choice first: the row's
+  `browserExecutablePath`; else `PATH` in its own order, each folder asked for
+  `google-chrome-stable`, `google-chrome`, `chromium`, `chromium-browser`, `chrome` in turn,
+  so a Chromium in a folder before Chrome's is the one started; else macOS's and Windows's
+  usual places (Edge the same way). Decided in the closing pass' fixes (2026-12-09): WebStorm
+  starts the browser its settings name ("First listed" or a custom path, the probe's
+  `02-run-tools.md`, 5.4), Fleet the one its row names; neither puts an installed Chrome over
+  a choice, and `PATH`'s order is the user's. Before, each name was looked for through the
+  whole `PATH`, so a Chrome late on `PATH` beat a Chromium early on it. js-debug's own lookup
+  is never asked: the program found goes as `runtimeExecutable`.
 
 This is a second kind of install beside "a package manager installs a package": the merger
 should say so where rule 4 is recorded.
@@ -244,7 +251,10 @@ adapter on its pipes (lldb-dap) takes the same path; it only spawns, so it is re
   So an end without a code marks the run tab failed only when the user stopped it or the
   adapter was due a code (`Client::gives_exit_code`).
 - **A thread's number** in the Debug tool is the adapter's own (`weep_dap::own_id`), not the
-  owner's id with the session in it.
+  owner's id with the session in it. For js-debug it is not shown at all (the closing pass'
+  fixes): its ids are 0 or 1 in every process and said nothing (`1: tid=0 "npm [pid]"`), its
+  names carry the process id, so a row reads `1: "main.js [4242]"` (`DebugSession::thread_ids`,
+  lldb-dap's alone; WEEP's form, Fleet's JavaScript debugging not probed).
 - **The attach dialog** hands a process to the adapter of a language present when the process
   is that adapter's own (`weep_dap::attach_to`: a program called `node` under js-debug); every
   other process, and every process in a folder without JavaScript, goes to the native adapter

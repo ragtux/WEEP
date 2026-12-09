@@ -709,6 +709,10 @@ pub struct DebugSession {
     pub output: Vec<RunLine>,
     /// Attached to a running process rather than launched (`debugger/attach-to-process`).
     pub attached: bool,
+    /// The adapter's thread ids are the system's and worth showing
+    /// (lldb-dap's `tid=`); js-debug numbers its threads 0 and 1 per
+    /// process, its thread names carry the process id instead.
+    pub thread_ids: bool,
     client: Option<Client>,
     pending: HashMap<RequestId, Pending>,
     evals: HashMap<RequestId, oneshot::Sender<Result<Variable, String>>>,
@@ -828,6 +832,7 @@ impl DebugSession {
             evaluations: Vec::new(),
             output: Vec::new(),
             attached: false,
+            thread_ids: true,
             client: None,
             pending: HashMap::new(),
             evals: HashMap::new(),
@@ -1028,6 +1033,7 @@ impl DebugSession {
         match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
                 self.exit_code_due = client.gives_exit_code();
+                self.thread_ids = client.is_lldb();
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.

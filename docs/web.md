@@ -571,10 +571,13 @@ the pack:
 
 - The tui skin: not seen for the hover, a browser session, the formatters or CSS (the closing
   pass).
-- From the closing pass (`docs/web/closing.md`, "Left"): Run with Coverage away from a test
-  measures the active file's project; thread rows read `tid=0`; js-debug launches Chrome before
-  a Chromium on `PATH`; the JavaScript Symbols tool names test callbacks `function()`; settings
-  search does not match group titles; the `+` chooser puts "npm" in Cargo's place.
+- From the closing pass (`docs/web/closing.md`, "What is left"): a js-debug session left
+  unstarted and unsaid under a long `TMPDIR`; settings search does not find the lookups rows
+  by "lookups"; the browser's order seen only in its unit test. The pass' six other points
+  were fixed afterwards ("The leftovers fixed" there): coverage measures the project of the
+  configuration it runs, js-debug's thread rows show no `tid=`, a browser is taken from
+  `PATH` in its order after the row's own choice, test calls are named in the Symbols tool,
+  settings search finds a group by its title, and the `+` chooser sorts "npm" by its name.
 - macOS and Windows: nothing of the pack run there. On Windows the debug server's port and its
   reaping (B5, B6), a formatter's leftovers once the tool has exited, `npm.cmd` in the server
   install.
