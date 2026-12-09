@@ -28,6 +28,7 @@ mod selection_shape; // a selection's outline over its rows, as Fleet's
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
+mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
@@ -162,6 +163,10 @@ pub enum EditorEvent {
     ProblemsSortMenu {
         at: Point<Pixels>,
     },
+    /// Vim mode: what the engine asked that only the workspace can do
+    /// (write, close, split, focus, open, go to the declaration;
+    /// `workspace/vim.rs`).
+    Vim(Vec<weep_vim::Effect>),
 }
 
 /// The editor's sizes at the current zoom and settings: `editor.fontSize`,
@@ -1221,6 +1226,8 @@ pub struct EditorView {
     /// M10: git's marker blocks of an unmerged file, per buffer version
     /// (`editor/markers.rs`).
     markers: Option<(u64, Vec<weep_git::MarkerBlock>)>,
+    /// Vim mode's state in this view, while the mode is on (`editor/vim.rs`).
+    vim: Option<vim::VimState>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1366,6 +1373,7 @@ impl EditorView {
             embed: None,
             embed_reveal: std::cell::Cell::new(None),
             markers: None,
+            vim: None,
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -3990,6 +3998,8 @@ impl EditorView {
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
+        // Vim mode: a drag's selection is visual mode, a click normal mode.
+        self.vim_observe(cx);
         cx.notify();
     }
 
@@ -4959,6 +4969,10 @@ impl EntityInputHandler for EditorView {
                     c.select(b, start, end);
                 }
             });
+        }
+        // Vim mode: typing goes through the engine (`editor/vim.rs`).
+        if self.vim_typed(text, cx) {
+            return;
         }
         self.marked = None;
         let pairs = self.language(cx).is_some_and(Language::auto_pairs);
@@ -6142,6 +6156,11 @@ impl Element for EditorElement {
             // the focus (merge-03 against merge-08).
             options.active_line = false;
         }
+        // Vim mode: the mode's caret (`editor/vim.rs`).
+        if let Some((shape, blink)) = self.editor.read(cx).vim_caret(options.caret_blink, cx) {
+            options.caret_shape = shape;
+            options.caret_blink = blink;
+        }
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -6181,6 +6200,7 @@ impl Element for EditorElement {
                 };
             }
             editor.space_px = space_width;
+            editor.vim_frame(cx);
             if editor.options != options {
                 let blink_changed = editor.options.caret_blink != options.caret_blink;
                 editor.options = options.clone();
@@ -6229,6 +6249,18 @@ impl Element for EditorElement {
                         .collect::<Vec<_>>(),
                 )
             });
+            // Vim's visual mode: the block carets on the chars they cover.
+            let selections = match editor.vim_caret_offsets(cx) {
+                Some(carets) if !carets.is_empty() => {
+                    let b = &editor.document.read(cx).buffer;
+                    selections
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (s, _))| (s, b.offset_to_point(carets[i.min(carets.len() - 1)])))
+                        .collect()
+                }
+                _ => selections,
+            };
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
                 Some(entries) => (entries, BoxKind::RenameEntry),
@@ -6251,6 +6283,8 @@ impl Element for EditorElement {
             )
         });
         let run_rows: Vec<(usize, usize)> = self.editor.update(cx, |e, cx| e.run_rows(cx));
+        // Vim mode's search highlight (`hlsearch`, incsearch, `:s///c`).
+        let vim_boxes = self.editor.update(cx, |e, cx| e.vim_boxes(cx));
         // M10: a snippet session's tabstops.
         let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
         // M10: the marker lines' chips stand where a line-end note would.
@@ -6419,6 +6453,7 @@ impl Element for EditorElement {
                     boxes.push((m.clone(), BoxKind::SearchMatch));
                 }
             }
+            boxes.extend(vim_boxes.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
             mark_rows.extend(search_marks.iter().copied());
             // The web pack: the colours a server found in the text, each
             // underlined in itself (before the problems, whose underline

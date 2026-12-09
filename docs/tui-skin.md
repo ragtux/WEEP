@@ -353,6 +353,27 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   the link colour at its end and a row per toolchain, a `✓` cell on the current one, the
   path dim after the name.
 
+### Vim mode (`vimEmulationEnabled`, `workspace/vim.rs`)
+- **The pill**: the last segment of the status bar, a cell after the item before it, ` NORMAL `
+  (` INSERT `, ` VISUAL `, ` V-LINE `, ...) in bold in the mode's `vim.mode.<mode>.text` on its
+  `.background` (V-BLOCK as visual, S-LINE and S-BLOCK as select, COMMAND as `cmdLine`), no
+  rule before it. While a macro records, ` ●A ` in `vim.recordingTag.*` and a blank cell go
+  before it.
+- **Pending keys** (`d`, `"a`, `3`, `^W`) go in the caret position's segment, before the
+  position, two cells apart.
+- **The command line** takes the whole row: `:` and the text from the first column, the caret
+  an inverted cell (`editor_caret` behind the char, the island's background as the char);
+  `:s///c`'s question the same without the caret.
+- **Messages**: a message replaces the crumbs (an error in `text_dangerous`); one of several
+  lines (`:reg`, `:marks`) is a box of cells over the status bar's left end on `popup_bg` with
+  a `popup_border` frame, its lines in `popup_text`, until the next key.
+- **Carets**: normal, visual and operator-pending mode draw the block caret (the editor's
+  `Block`: a filled cell, the char inverted, never blinking); insert and select the bar;
+  `r` and replace mode the underline. A single-line field in vim's normal mode
+  (`weep.vim.fields`) draws its block caret too.
+- **The search highlight** (`hlsearch`, incsearch, `:s///c`'s match) is the find bar's match
+  box.
+
 ### Files tool
 - As built: rows of whole cells, `├─ └─` guides, `▸ ▾` folders, a glyph per file type, git letters
   in the last column. Drag targets fill their row in `drag_bg`; a drop line is a rule.

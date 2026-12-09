@@ -47,12 +47,9 @@ fn substitute_confirm() {
     let mut r = Run::new("|a a");
     r.keys(":s/a/b/gc<CR>");
     assert_eq!(r.view.preview(), Some(0..1));
-    assert!(r
-        .view
-        .command_line()
-        .unwrap()
-        .text
-        .starts_with("replace with"));
+    let line = r.view.command_line().unwrap();
+    assert!(line.prompt);
+    assert_eq!(line.text, "Replace with b (y/n/a/q/l/^E/^Y)?");
     r.keys("yy");
     assert!(r.view.command_line().is_none());
     r.keys("u");

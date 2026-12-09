@@ -7165,6 +7165,7 @@ dependencies = [
  "weep-text",
  "weep-theme",
  "weep-toolchain",
+ "weep-vim",
 ]
 
 [[package]]

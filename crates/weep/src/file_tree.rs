@@ -274,6 +274,10 @@ pub struct FileTree {
     segment: Option<(PathBuf, usize)>,
     /// What was typed to search the rows (empty: no search).
     query: String,
+    /// Vim mode (`weep.vim.lists`): `/` typed (what follows searches, j and
+    /// k included), and a first `g` waiting for `gg`.
+    vim_slash: bool,
+    vim_g: bool,
     /// The matched chars of each matching row, as of the last render.
     match_marks: HashMap<usize, Vec<usize>>,
 }
@@ -492,6 +496,8 @@ impl FileTree {
             tui_reveal: None,
             segment: None,
             query: String::new(),
+            vim_slash: false,
+            vim_g: false,
             match_marks: HashMap::new(),
         };
         tree.rebuild_rows();
@@ -956,6 +962,33 @@ impl FileTree {
             return;
         }
         let ks = &event.keystroke;
+        // Vim mode (`weep.vim.lists`): j and k move where Fleet's open the
+        // search; `/` opens it (`list::vim_list_key`).
+        if self.query.is_empty() && !self.vim_slash && crate::vim::lists(cx) {
+            let g = std::mem::take(&mut self.vim_g);
+            let page = self.visible_rows(cx);
+            if let Some(key) = crate::list::vim_list_key(ks, g, page) {
+                use crate::list::{Move, VimListKey};
+                cx.stop_propagation();
+                let row = self.cursor_row();
+                let last = self.rows.len().saturating_sub(1);
+                let to = match key {
+                    VimListKey::G => {
+                        self.vim_g = true;
+                        return;
+                    }
+                    VimListKey::Search => {
+                        self.vim_slash = true;
+                        return;
+                    }
+                    VimListKey::Move(Move::Down, n) => (row + n).min(last),
+                    VimListKey::Move(Move::Up, n) => row.saturating_sub(n),
+                    VimListKey::Move(Move::End, _) => last,
+                    VimListKey::Move(_, _) => 0,
+                };
+                return self.arrow(to, cx);
+            }
+        }
         let m = ks.modifiers;
         if m.control || m.alt || m.platform || m.function {
             return;
@@ -985,6 +1018,9 @@ impl FileTree {
     /// Escape: a search's query goes first; with none the key goes on to
     /// the workspace's `focus-editor`.
     fn escape(&mut self, _: &TreeEscape, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.vim_slash) && self.query.is_empty() {
+            return;
+        }
         if self.query.is_empty() {
             cx.propagate();
             return;

@@ -30,6 +30,19 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `weep.skin` | setting, `"fleet"` or `"tui"`, default `"fleet"` | How WEEP draws itself: Fleet's look, or a terminal's on a grid of character cells (`docs/tui-skin.md`). Fleet has one look |
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
 
+## Vim mode
+
+Fleet's `vimEmulationEnabled` turns the mode on (its Settings row, "Enable Vim emulation",
+General). Fleet's plugin reaches only the editor; these take it further, and are read only
+while `vimEmulationEnabled` is on (`crates/weep-settings/src/vim.rs`). Fleet has no action ids
+for vim, and WEEP adds none: the keys go to the engine (`weep-vim`) before the keymap.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.vim.lists` | setting, bool, default `true` | j and k, gg and G, Ctrl+D and Ctrl+U (half a page) and `/` (the type-to-search, where a list has one) in every list (`list.rs`) and the Files tree, where Fleet's j and k open the tree's speed search; Ctrl+W then h/j/k/l/w in a panel moves to the editor or the panel on that side. Fleet's plugin leaves lists alone |
+| `weep.vim.fields` | setting, bool, default `true` | Escape in a single-line field (the find bar, Goto, the prompts) goes to vim's normal mode, a second Escape does what one did before; normal mode takes h l w b e 0 $ x, i a A I, dw cw dd cc D C and u (`crate::vim::FieldVim`). Fleet's plugin has no fields |
+| `weep.vim.ctrlKeys` | setting, string, default absent | The Ctrl chords vim mode takes from the keymap, as their keys (`"dufbeyorawx["`); absent, the ones Fleet's plugin takes (Ctrl+D U F B E Y O R A X W and Ctrl+[, `weep_vim::FLEET_CTRL_CHORDS`). Adding `v` gives Ctrl+V to visual block mode instead of Fleet's paste. Fleet's plugin has no such choice |
+
 ## Rust (M9), and what M10 added
 
 | Id | Kind | Does |

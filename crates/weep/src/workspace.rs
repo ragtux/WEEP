@@ -46,6 +46,7 @@ mod test_icons; // the web pack: run icons from the syntax tree
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
+mod vim; // vim mode: the keys before the keymap, the effects, the status bar's pill
 mod workbench;
 mod workspace_menu; // the workspace menu: a click on the toolbar's workspace name
 use crate::dialog::{ConfirmDialog, DialogButton};
@@ -1494,6 +1495,7 @@ impl Workspace {
         }
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
+        this.watch_vim_keys(cx);
         this.watch_drag_escape(cx);
         this.watch_inlay_hints(cx);
         // `autoSave: "OnFocus"`: every dirty document is written when the
@@ -1700,6 +1702,8 @@ impl Workspace {
                 }
                 // M10: the problems widget's sort menu.
                 EditorEvent::ProblemsSortMenu { at } => this.problems_sort_menu(&editor, *at, cx),
+                // Vim mode: what the engine asked of the workspace (`workspace/vim.rs`).
+                EditorEvent::Vim(effects) => this.vim_effects(&editor, effects.clone(), cx),
                 EditorEvent::CloseInterline
                 | EditorEvent::Completion { .. }
                 | EditorEvent::SignatureHelp
@@ -6025,11 +6029,36 @@ impl Workspace {
                     .into(),
             );
         }
+        // Vim mode (`workspace/vim.rs`): the command line in place of the
+        // bar's content, a message in place of the crumbs, the pending keys
+        // before the caret's place, the pill and tag at the right end.
+        let vim = self.vim_bar(cx);
+        let vim_error = vim
+            .as_ref()
+            .and_then(|v| v.message.as_ref())
+            .is_some_and(|m| m.1);
+        if let Some(vim) = &vim {
+            if let Some((text, _)) = vim.message.clone().filter(|m| !m.0.is_empty()) {
+                crumbs = vec![text.into()];
+            }
+            if !vim.status.pending.is_empty() && right.len() > 1 {
+                right[1] = format!("{}  {}", vim.status.pending, right[1]).into();
+            }
+        }
         let entity = cx.entity();
         if let Some((cell, cols)) = tui {
+            if let Some(line) = vim
+                .as_ref()
+                .and_then(|v| v.command_line_tui(cell, cols, theme))
+            {
+                return line;
+            }
             return self
                 .render_tui_status_bar(cell, cols, crumbs, right, theme, cx)
                 .into_any_element();
+        }
+        if let Some(line) = vim.as_ref().and_then(|v| v.command_line(theme, m)) {
+            return line;
         }
         let linter = self.linter_status(cx);
         let toolchain = self.toolchain_status(cx);
@@ -6047,6 +6076,8 @@ impl Workspace {
             .pl(px(m.island_margin + m.status_pad_x))
             .pr(px(m.island_margin + m.status_pad_right))
             .text_color(theme.status_text)
+            .relative()
+            .children(vim.as_ref().and_then(|v| v.output(theme, m, None)))
             .child(
                 div()
                     .flex()
@@ -6054,6 +6085,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .when(vim_error, |d| d.text_color(theme.text_dangerous))
                     .children(crumbs.into_iter().enumerate().flat_map(|(i, c)| {
                         let mut parts = Vec::new();
                         if i > 0 {
@@ -6135,6 +6167,7 @@ impl Workspace {
                             .child(status.text)
                     })),
             )
+            .children(vim.as_ref().map(|v| v.pill(theme, m)))
             .into_any_element()
     }
 
@@ -6167,7 +6200,17 @@ impl Workspace {
         let rule = |text: &'static str| seg(text.into()).text_color(theme.text_tertiary);
         let name = format!(" {} ", self.file_tree.read(cx).root_name());
         let entity = cx.entity();
+        // Vim mode: the pill and tag as cells at the end, a long message in
+        // a box over the bar (`workspace/vim.rs`).
+        let vim = self.vim_bar(cx);
+        let vim_error = vim
+            .as_ref()
+            .and_then(|v| v.message.as_ref())
+            .is_some_and(|m| m.1);
+        let m = *cx.global::<Metrics>();
         div()
+            .relative()
+            .children(vim.as_ref().and_then(|v| v.output(theme, &m, Some(cell))))
             .w(cells(cols))
             .h(px(cell.h))
             .flex()
@@ -6183,16 +6226,21 @@ impl Workspace {
                     .font_weight(FontWeight::BOLD),
             )
             .child(div().w(cells(1)).flex_shrink_0())
-            .child(div().flex().min_w_0().overflow_hidden().children(
-                crumbs.into_iter().enumerate().flat_map(|(i, c)| {
-                    let mut parts = Vec::new();
-                    if i > 0 {
-                        parts.push(rule(" / "));
-                    }
-                    parts.push(seg(c.to_string()));
-                    parts
-                }),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(vim_error, |d| d.text_color(theme.text_dangerous))
+                    .children(crumbs.into_iter().enumerate().flat_map(|(i, c)| {
+                        let mut parts = Vec::new();
+                        if i > 0 {
+                            parts.push(rule(" / "));
+                        }
+                        parts.push(seg(c.to_string()));
+                        parts
+                    })),
+            )
             .child(div().flex_1().min_w(cells(1)))
             // M9: the linter's state as a segment before the others (the lsp
             // lane's `linter_status`; nothing while it has none).
@@ -6280,6 +6328,10 @@ impl Workspace {
                     .child(seg(format!(" {} ", status.text)));
                 [rule("│").into_any_element(), item.into_any_element()]
             }))
+            .when_some(vim, |d, vim| {
+                d.child(div().w(cells(1)).flex_shrink_0())
+                    .children(vim.pill_tui(cell, theme))
+            })
     }
     /// The content area in the Fleet skin: the left panel, the editor splits
     /// with the bottom panel under them, the right panel (batch 2).

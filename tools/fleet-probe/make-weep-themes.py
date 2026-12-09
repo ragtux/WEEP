@@ -16,7 +16,7 @@ COLOR_PREFIXES = ("text.", "background.", "border", "focusOutline", "island.", "
   "button.primary.", "button.secondary.", "button.dangerous.", "button.warning.", "button.positive.", "button.ai.", "ghostButton.", "toggleButton.", "inputField.",
   "search.", "shortcut.", "gitBranchTag.", "smartMode.", "shadow.", "completion.", "link.",
   "dropdown.", "notification.", "banner.", "terminal.", "highlight.", "checkbox.", "progressBar.",
-  "problemsWidget.", "button.dangerous.", "toast.", "tileButton.",
+  "problemsWidget.", "button.dangerous.", "toast.", "tileButton.", "vim.",
   # M10 leftovers: keys theme.rs reads that no prefix above kept.
   "dragAndDrop.", "parameterInfo.match.", "scrollToBottom.", "settings.modified.")
 ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","editor.brace.match",

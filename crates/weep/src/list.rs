@@ -156,6 +156,93 @@ pub trait ListKeys: Sized + 'static {
     fn list_navigate_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.list_confirm(window, cx);
     }
+    /// Vim mode's `/` (`weep.vim.lists`): the list's type-to-search opens,
+    /// where it has one; whether it did (false: the key goes on).
+    fn list_search(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        false
+    }
+}
+
+/// Vim mode's keys in a list (`weep.vim.lists`, WEEP's own; on with vim
+/// mode): j and k a row, gg and G the ends, Ctrl+D and Ctrl+U half a
+/// page, `/` the type-to-search. Plain keys and chords no list binds, so
+/// they come as key events after the bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VimListKey {
+    Move(Move, usize),
+    /// The first `g` of `gg`.
+    G,
+    Search,
+}
+
+/// What a key is in a list under vim mode, `g_pending` after a first `g`;
+/// None for a key vim leaves to the list.
+pub fn vim_list_key(key: &gpui::Keystroke, g_pending: bool, page: usize) -> Option<VimListKey> {
+    let m = &key.modifiers;
+    if m.alt || m.platform || m.function {
+        return None;
+    }
+    let half = (page / 2).max(1);
+    if m.control {
+        return match key.key.as_str() {
+            "d" if !m.shift => Some(VimListKey::Move(Move::Down, half)),
+            "u" if !m.shift => Some(VimListKey::Move(Move::Up, half)),
+            _ => None,
+        };
+    }
+    match key.key_char.as_deref()? {
+        "j" => Some(VimListKey::Move(Move::Down, 1)),
+        "k" => Some(VimListKey::Move(Move::Up, 1)),
+        "G" => Some(VimListKey::Move(Move::End, 1)),
+        "g" if g_pending => Some(VimListKey::Move(Move::Home, 1)),
+        "g" => Some(VimListKey::G),
+        "/" => Some(VimListKey::Search),
+        _ => None,
+    }
+}
+
+thread_local! {
+    /// The list whose `g` waits for a second one.
+    static G_PENDING: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
+}
+
+/// One key event in a list with vim mode on: moved, searched or passed on.
+fn vim_key<T: ListKeys>(
+    this: &mut T,
+    event: &gpui::KeyDownEvent,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    if !crate::vim::lists(cx) || !active(this, window) {
+        return;
+    }
+    // A field or an editor inside the list types its own keys.
+    let typing = window
+        .context_stack()
+        .iter()
+        .any(|c| c.contains("Input") || c.contains("Editor") || c.contains("Terminal"));
+    if typing {
+        return;
+    }
+    let id = cx.entity_id();
+    let pending = G_PENDING.with(|g| g.take()) == Some(id);
+    let Some(key) = vim_list_key(&event.keystroke, pending, this.list_page()) else {
+        return;
+    };
+    match key {
+        VimListKey::G => G_PENDING.with(|g| g.set(Some(id))),
+        VimListKey::Move(mv, times) => {
+            for _ in 0..times {
+                moved(this, mv, window, cx);
+            }
+        }
+        VimListKey::Search => {
+            if !this.list_search(window, cx) {
+                return;
+            }
+        }
+    }
+    cx.stop_propagation();
 }
 
 fn moved<T: ListKeys>(this: &mut T, mv: Move, window: &mut Window, cx: &mut Context<T>) {
@@ -205,6 +292,7 @@ pub fn keys<T: ListKeys, E: InteractiveElement>(element: E, cx: &mut Context<T>)
         .on_action(cx.listener(on::<T, AlternativeConfirm>(T::list_alternative_confirm)))
         .on_action(cx.listener(on::<T, OpenInTab>(T::list_open_in_tab)))
         .on_action(cx.listener(on::<T, NavigateEdit>(T::list_navigate_edit)))
+        .on_key_down(cx.listener(vim_key::<T>))
 }
 
 #[cfg(test)]
@@ -257,6 +345,51 @@ mod tests {
         assert_eq!(wrap(None, 3, true), Some(0));
         assert_eq!(wrap(None, 3, false), Some(2));
         assert_eq!(wrap(None, 0, true), None);
+    }
+
+    #[test]
+    fn vim_keys_in_a_list() {
+        let k = |s: &str| gpui::Keystroke::parse(s).unwrap();
+        let typed = |c: &str| gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                shift: c.chars().all(|c| c.is_uppercase()),
+                ..Default::default()
+            },
+            key: c.to_lowercase(),
+            key_char: Some(c.into()),
+        };
+        assert_eq!(
+            vim_list_key(&typed("j"), false, 10),
+            Some(VimListKey::Move(Move::Down, 1))
+        );
+        assert_eq!(
+            vim_list_key(&typed("k"), false, 10),
+            Some(VimListKey::Move(Move::Up, 1))
+        );
+        assert_eq!(
+            vim_list_key(&typed("G"), false, 10),
+            Some(VimListKey::Move(Move::End, 1))
+        );
+        assert_eq!(vim_list_key(&typed("g"), false, 10), Some(VimListKey::G));
+        assert_eq!(
+            vim_list_key(&typed("g"), true, 10),
+            Some(VimListKey::Move(Move::Home, 1))
+        );
+        assert_eq!(
+            vim_list_key(&typed("/"), false, 10),
+            Some(VimListKey::Search)
+        );
+        assert_eq!(
+            vim_list_key(&k("ctrl-d"), false, 10),
+            Some(VimListKey::Move(Move::Down, 5))
+        );
+        assert_eq!(
+            vim_list_key(&k("ctrl-u"), false, 3),
+            Some(VimListKey::Move(Move::Up, 1))
+        );
+        assert_eq!(vim_list_key(&typed("x"), false, 10), None);
+        assert_eq!(vim_list_key(&k("alt-j"), false, 10), None);
+        assert_eq!(vim_list_key(&k("ctrl-shift-d"), false, 10), None);
     }
 
     #[test]

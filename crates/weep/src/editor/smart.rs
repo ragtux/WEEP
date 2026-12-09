@@ -116,6 +116,14 @@ pub struct SmartState {
 }
 
 impl SmartState {
+    /// A popup up that Escape closes (vim mode lets it have the named keys).
+    pub(super) fn any_popup(&self) -> bool {
+        self.completion.is_some()
+            || self.signature.is_some()
+            || self.hover.is_some()
+            || self.quick_fixes.is_some()
+    }
+
     /// The fix titles fetched for problem `ix`, primary first.
     pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
         self.fixes.titles(ix)

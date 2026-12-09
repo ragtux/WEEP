@@ -32,6 +32,7 @@ weep-markdown.workspace = true
 weep-db.workspace = true
 weep-format.workspace = true
 weep-npm.workspace = true
+weep-vim.workspace = true
 futures.workspace = true
 imagesize.workspace = true
 trash.workspace = true

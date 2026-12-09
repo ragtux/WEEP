@@ -246,6 +246,27 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                     "Count the frames the window paints in a second, with the last frame's time, the longest of that second and a graph of the rate, in its corner",
                 ),
+                // Fleet's row as its General page shows it (the vim probe,
+                // `21-settings-vim.png`); Fleet links "limited features".
+                described(
+                    "Enable Vim emulation",
+                    "vimEmulationEnabled",
+                    "false",
+                    "Experimental version with limited features",
+                ),
+                // WEEP's own rows: vim mode beyond the editor (`crate::vim`).
+                described(
+                    "Vim keys in lists",
+                    "weep.vim.lists",
+                    "true",
+                    "With Vim emulation, j and k, gg and G, Ctrl+D and Ctrl+U and / move in the tools' lists and the Files tree, and Ctrl+W moves between the panels and the editor",
+                ),
+                described(
+                    "Vim normal mode in fields",
+                    "weep.vim.fields",
+                    "true",
+                    "With Vim emulation, Escape in a single-line field (find, Goto, the prompts) goes to normal mode; a second Escape closes it",
+                ),
             ],
         }],
     },

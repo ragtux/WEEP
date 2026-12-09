@@ -1227,6 +1227,29 @@ pub mod metrics {
     /// The right group ends 12 px from the window edge: margin 8 + this.
     pub const STATUS_PAD_RIGHT: f32 = 4.;
     pub const STATUS_GAP: f32 = 12.;
+    /// Vim mode (the vim probe, `vim-probe/REPORT.md`, Fleet 1.48's plugin):
+    /// the mode pill at the status bar's right end, 69 x 20 whatever its
+    /// word, its right edge 8 from the window's (the status bar's right
+    /// padding less [`STATUS_PAD_RIGHT`]), 4 above the window's bottom.
+    pub const VIM_PILL_WIDTH: f32 = 69.;
+    pub const VIM_PILL_HEIGHT: f32 = 20.;
+    /// Estimate: the corners read ~4 off the shots.
+    pub const VIM_PILL_RADIUS: f32 = 4.;
+    /// Estimate: caps 8.5 tall read as a 12 px face (the status text's is 13).
+    pub const VIM_PILL_FONT: f32 = 12.;
+    /// Estimate: the gap between the language (or the item before) and the
+    /// pill or the recording tag, ~7 on the probe's shots at 200 %.
+    pub const VIM_PILL_GAP: f32 = 7.;
+    /// The recording tag: 32 x 20, 2 left of the pill, its record icon 12
+    /// with 4 of padding round the icon and the register's letter.
+    pub const VIM_TAG_WIDTH: f32 = 32.;
+    pub const VIM_TAG_GAP: f32 = 2.;
+    pub const VIM_TAG_ICON: f32 = 12.;
+    pub const VIM_TAG_PAD: f32 = 4.;
+    /// Estimate: the command line's text from the status bar's left edge
+    /// (~6 on the probe's `m11-cmdline-typed.png`), in the editor's face at
+    /// [`VIM_PILL_FONT`].
+    pub const VIM_COMMAND_LINE_X: f32 = 6.;
     /// A popup (the `+` tool chooser, batch 2): 1 px border, 6 px padding, a 24 px
     /// search field, 6, a separator, 6, 28 px rows with an 8 px left pad, a 16 px
     /// icon and a 4 px gap. Width 166, height capped at 316.67 (estimate: fixed).
@@ -2335,6 +2358,16 @@ scaled_metrics!(
     status_pad_x = STATUS_PAD_X,
     status_pad_right = STATUS_PAD_RIGHT,
     status_gap = STATUS_GAP,
+    vim_pill_width = VIM_PILL_WIDTH,
+    vim_pill_height = VIM_PILL_HEIGHT,
+    vim_pill_radius = VIM_PILL_RADIUS,
+    vim_pill_font = VIM_PILL_FONT,
+    vim_pill_gap = VIM_PILL_GAP,
+    vim_tag_width = VIM_TAG_WIDTH,
+    vim_tag_gap = VIM_TAG_GAP,
+    vim_tag_icon = VIM_TAG_ICON,
+    vim_tag_pad = VIM_TAG_PAD,
+    vim_command_line_x = VIM_COMMAND_LINE_X,
     popup_radius = POPUP_RADIUS,
     popup_pad = POPUP_PAD,
     popup_field_height = POPUP_FIELD_HEIGHT,
@@ -3082,8 +3115,71 @@ pub struct Theme {
     pub banner: crate::banner::BannerColors,
     /// M10: the problem cards' and quick fixes' buttons and preview washes.
     pub fixes: crate::editor::problems::FixColors,
+    /// Vim mode: `vim.mode.*` and `vim.recordingTag.*` (the status bar's
+    /// pill and recording tag, `workspace/vim.rs`).
+    pub vim: VimColors,
 
     syntax: HashMap<String, Syntax>,
+}
+
+/// One of Fleet's vim pills: `vim.mode.<mode>.text`, `.border` and
+/// `.background`, or `vim.recordingTag.*`.
+#[derive(Clone, Copy, Debug)]
+pub struct PillColors {
+    pub text: Hsla,
+    pub border: Hsla,
+    pub background: Hsla,
+}
+
+/// `vim.mode.*` and `vim.recordingTag.*`, as Fleet's themes have them (the
+/// keys Fleet's plugin paints its mode pill and recording tag with).
+#[derive(Clone, Copy, Debug)]
+pub struct VimColors {
+    /// `vim.mode.normal.*`.
+    pub normal: PillColors,
+    /// `vim.mode.insert.*`.
+    pub insert: PillColors,
+    /// `vim.mode.visual.*` (VISUAL, V-LINE and V-BLOCK).
+    pub visual: PillColors,
+    /// `vim.mode.select.*` (SELECT, S-LINE and S-BLOCK).
+    pub select: PillColors,
+    /// `vim.mode.replace.*`.
+    pub replace: PillColors,
+    /// `vim.mode.cmdLine.*`.
+    pub cmd_line: PillColors,
+    /// `vim.recordingTag.*`.
+    pub recording: PillColors,
+}
+
+impl VimColors {
+    fn from_theme(t: &weep_theme::Theme, text: Color, tint: Color) -> VimColors {
+        let pill = |key: &str| PillColors {
+            text: to_hsla(t.color_or(&format!("{key}.text"), text)),
+            border: to_hsla(t.color_or(&format!("{key}.border"), Color::TRANSPARENT)),
+            background: to_hsla(t.color_or(&format!("{key}.background"), tint)),
+        };
+        VimColors {
+            normal: pill("vim.mode.normal"),
+            insert: pill("vim.mode.insert"),
+            visual: pill("vim.mode.visual"),
+            select: pill("vim.mode.select"),
+            replace: pill("vim.mode.replace"),
+            cmd_line: pill("vim.mode.cmdLine"),
+            recording: pill("vim.recordingTag"),
+        }
+    }
+
+    /// The pill a mode's word (`VimView::mode_name`) is painted in.
+    pub fn for_mode(&self, name: &str) -> PillColors {
+        match name {
+            "INSERT" | "(INSERT)" => self.insert,
+            "VISUAL" | "V-LINE" | "V-BLOCK" => self.visual,
+            "SELECT" | "S-LINE" | "S-BLOCK" => self.select,
+            "REPLACE" => self.replace,
+            "COMMAND" => self.cmd_line,
+            _ => self.normal,
+        }
+    }
 }
 
 impl Global for Theme {}
@@ -3791,6 +3887,7 @@ impl Theme {
             popup_footer_text: c("popup.footer.text", text_primary.with_alpha(0x85)),
             banner: crate::banner::BannerColors::from_theme(&t),
             fixes: crate::editor::problems::FixColors::from_theme(&t),
+            vim: VimColors::from_theme(&t, text_primary, text_primary.with_alpha(0x2C)),
             syntax,
         }
         .with_transparent_fallbacks(transparent)

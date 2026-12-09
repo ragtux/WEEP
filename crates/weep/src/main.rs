@@ -95,6 +95,7 @@ mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
 mod usages;
+mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
 mod workspace;
 

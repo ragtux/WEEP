@@ -215,6 +215,9 @@ pub struct CommandLineView {
     pub text: String,
     /// The caret, in chars of `text`.
     pub caret: usize,
+    /// A question rather than a command line (`:s///c`'s), shown without
+    /// its prefix and with no caret, as Fleet's plugin shows it.
+    pub prompt: bool,
 }
 
 // ---- state ----------------------------------------------------------------
@@ -472,17 +475,19 @@ impl VimView {
 
     /// The command line while one is open.
     pub fn command_line(&self) -> Option<CommandLineView> {
-        if self.confirm.is_some() {
+        if let Some(c) = &self.confirm {
             return Some(CommandLineView {
                 prefix: ':',
-                text: "replace with this (y/n/a/q/l/^E/^Y)?".to_string(),
+                text: format!("Replace with {} (y/n/a/q/l/^E/^Y)?", c.replacement),
                 caret: 0,
+                prompt: true,
             });
         }
         self.cmd.as_ref().map(|c| CommandLineView {
             prefix: c.prefix,
             text: c.text.iter().collect(),
             caret: c.caret,
+            prompt: false,
         })
     }
 

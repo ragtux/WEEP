@@ -147,6 +147,9 @@ pub struct TextInput {
     /// Tab and Shift+Tab go on to the field's component as `focus-next`
     /// and `focus-prev` (`focus_cycle.rs`) instead of [`InputEvent::Tab`].
     pub pass_tab: bool,
+    /// Vim mode's normal mode in the field (`weep.vim.fields`), after an
+    /// Escape; None while it types (`crate::vim::FieldVim`).
+    vim: Option<crate::vim::FieldVim>,
 }
 
 /// What a masked field paints for each char.
@@ -196,6 +199,7 @@ impl TextInput {
             tui_prompt: true,
             masked: false,
             pass_tab: false,
+            vim: None,
         }
     }
 
@@ -234,6 +238,7 @@ impl TextInput {
     /// Replaces the text and selects all of it (what Fleet's find field does
     /// with the selection it opens on), without an event.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.vim = None;
         self.content = text.to_string();
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
@@ -469,6 +474,11 @@ impl TextInput {
         self.select_to(end, cx);
     }
     fn backspace(&mut self, _: &InputBackspace, window: &mut Window, cx: &mut Context<Self>) {
+        // Vim's normal mode: Backspace moves left.
+        if self.vim.is_some() {
+            let prev = self.previous_boundary(self.cursor_offset());
+            return self.move_to(prev, cx);
+        }
         if self.selected_range.is_empty() {
             let prev = self.previous_boundary(self.cursor_offset());
             if prev == self.cursor_offset() {
@@ -534,7 +544,56 @@ impl TextInput {
         cx.emit(InputEvent::Submit { shift: true });
     }
     fn cancel(&mut self, _: &InputCancel, _: &mut Window, cx: &mut Context<Self>) {
+        // Vim mode (`weep.vim.fields`): the first Escape is normal mode, the
+        // next one the field's.
+        if self.vim.is_none() && self.marked_range.is_none() && crate::vim::fields(cx) {
+            let caret = self.content[..self.cursor_offset()].chars().count();
+            let (field, at) = crate::vim::FieldVim::escape(&self.content, caret);
+            self.vim = Some(field);
+            let byte = self.byte_of_char(at);
+            return self.move_to(byte, cx);
+        }
+        self.vim = None;
         cx.emit(InputEvent::Cancel);
+    }
+
+    fn byte_of_char(&self, at: usize) -> usize {
+        self.content
+            .char_indices()
+            .nth(at)
+            .map_or(self.content.len(), |(i, _)| i)
+    }
+
+    /// A key in vim's normal mode (Escape, Enter and the bound keys came
+    /// as their actions before): a command on the text, nothing typed.
+    fn vim_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.vim.is_none() {
+            return;
+        }
+        if !crate::vim::fields(cx) {
+            self.vim = None;
+            return;
+        }
+        let Some(key) = crate::vim::key_of(&event.keystroke).filter(|k| !k.ctrl) else {
+            return;
+        };
+        cx.stop_propagation();
+        let caret = self.content[..self.cursor_offset()].chars().count();
+        let content = self.content.clone();
+        let Some(field) = self.vim.as_mut() else {
+            return;
+        };
+        let (text, at, insert) =
+            crate::vim::with(cx, |vim, _| field.key(vim, &content, caret, key));
+        if insert {
+            self.vim = None;
+        }
+        if text != self.content {
+            self.content = text;
+            cx.emit(InputEvent::Changed);
+        }
+        let byte = self.byte_of_char(at);
+        self.move_to(byte, cx);
     }
     fn tab(&mut self, _: &InputTab, _: &mut Window, cx: &mut Context<Self>) {
         if self.pass_tab {
@@ -705,6 +764,7 @@ impl Render for TextInput {
         div()
             .key_context("Input")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::vim_key_down))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
@@ -771,6 +831,8 @@ struct InputPrepaint {
     placeholder: bool,
     /// The tui skin's drawing, when it is on.
     tui: Option<TuiPaint>,
+    /// Vim's normal mode: the block caret's width, over the char at the caret.
+    block: Option<Pixels>,
 }
 
 /// What the tui skin paints besides the text: the field on whole cells.
@@ -909,6 +971,16 @@ impl Element for InputElement {
         let scroll = px(shift);
         caret = caret.map(|x| x - scroll);
         selection = selection.map(|r| r.start - scroll..r.end - scroll);
+        let block = input.vim.is_some().then(|| {
+            let head = input.cursor_offset();
+            let next = input.next_boundary(head);
+            let w = line.x_for_index(input.shown(next)) - line.x_for_index(input.shown(head));
+            if w > px(0.) {
+                w
+            } else {
+                px(font_size * 0.6)
+            }
+        });
         let tui = tui.map(|cell| {
             // Whole cells: the caret on a cell's edge, the selection in cells.
             let on_grid = |x: Pixels| px((f32::from(x) / cell.w).round() * cell.w);
@@ -919,6 +991,11 @@ impl Element for InputElement {
                 .settings
                 .editor_caret_shape()
                 .plain();
+            let shape = if block.is_some() {
+                CaretShape::Block
+            } else {
+                shape
+            };
             let shape_one = |text: String, color: gpui::Hsla, window: &mut Window| {
                 let run = TextRun {
                     len: text.len(),
@@ -978,6 +1055,7 @@ impl Element for InputElement {
             hitbox,
             placeholder,
             tui,
+            block,
         }
     }
 
@@ -1026,12 +1104,14 @@ impl Element for InputElement {
                 cx,
             );
             if let Some(x) = prepaint.caret {
+                // Vim's normal mode: a block over the char, as the editor's.
+                let (w, color) = match prepaint.block {
+                    Some(w) => (w, theme.input_caret.opacity(0.5)),
+                    None => (px(m.caret_width / 2.).max(px(1.)), theme.input_caret),
+                };
                 window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.origin.x + x, y),
-                        size(px(m.caret_width / 2.).max(px(1.)), line_height),
-                    ),
-                    theme.input_caret,
+                    Bounds::new(point(bounds.origin.x + x, y), size(w, line_height)),
+                    color,
                 ));
             }
         });
