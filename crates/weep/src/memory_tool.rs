@@ -384,6 +384,19 @@ impl MemoryTool {
         cx.notify();
     }
 
+    /// The address's row to the top of the view, as [`Self::show`] puts it.
+    fn scroll_to_address(&mut self, cx: &mut Context<Self>) {
+        let Some(location) = &self.location else {
+            return;
+        };
+        let (_, row) = window_of(location.address);
+        // Strict: a row already in view but lower is still brought to the top.
+        self.scroll
+            .scroll_to_item_strict(row, gpui::ScrollStrategy::Top);
+        self.tui_scroll.top = row;
+        cx.notify();
+    }
+
     /// Looks `expression` up in the selected frame and shows its bytes: a
     /// pointer's value, else the expression's address.
     pub fn show_expression(&mut self, expression: String, cx: &mut Context<Self>) {
@@ -573,10 +586,21 @@ impl Render for MemoryTool {
             self.tui_extent.clone(),
             |t: &mut MemoryTool| &mut t.tui_scroll,
         );
+        // Home goes to the address shown (the field's, or Show in Memory's)
+        // at the top, as the debuggers' memory views have it, not to the
+        // top of the rows loaded round it; End and the rest scroll.
+        let entity = cx.entity();
+        let keys = move |mv: crate::list::Move, window: &mut Window, cx: &mut App| {
+            if mv == crate::list::Move::Home {
+                entity.update(cx, |this, cx| this.scroll_to_address(cx));
+            } else {
+                scroller(mv, window, cx);
+            }
+        };
         let focus = self.shell.focus_handle();
         self.shell
             .list_root("MemoryTool", cx)
-            .map(|d| crate::list::scroll_keys(d, Some(focus), scroller))
+            .map(|d| crate::list::scroll_keys(d, Some(focus), keys))
             .child(body)
     }
 }
