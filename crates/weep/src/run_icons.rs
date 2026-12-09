@@ -121,6 +121,35 @@ impl RunIcons {
         }
     }
 
+    /// The icons of places in the file's own text (the web pack: a build
+    /// tool's manifest names what it starts, `weep_cargo::build::Place`;
+    /// a `package.json`'s scripts): each on the row of its name, which it
+    /// follows through edits as a runnable's does, and gone once an edit
+    /// touches the name, until the text is read again. No server is
+    /// asked.
+    pub fn of_places(
+        path: &Path,
+        version: u64,
+        places: Vec<(Range<usize>, Generated)>,
+    ) -> RunIcons {
+        RunIcons {
+            path: path.to_path_buf(),
+            version,
+            icons: places
+                .into_iter()
+                .map(|(name, generated)| Icon {
+                    anchor: if name.is_empty() {
+                        Anchor::Start(name.start)
+                    } else {
+                        Anchor::Name(name)
+                    },
+                    rank: 0,
+                    generated,
+                })
+                .collect(),
+        }
+    }
+
     /// The rows with an icon in `buffer`, the current text of the file at
     /// `path`, each with its icon's index; none for a file that has moved,
     /// or once the edit log no longer reaches back to the icons' text.
@@ -150,6 +179,22 @@ impl RunIcons {
     pub fn get(&self, ix: usize) -> Option<&Generated> {
         self.icons.get(ix).map(|icon| &icon.generated)
     }
+}
+
+/// A manifest's places (`weep_cargo::build::Place`) as
+/// [`RunIcons::of_places`] takes them: each name's chars with the
+/// in-memory configuration it starts. A row that is no configuration is
+/// left out. Debugged only where the build tool says the row launches
+/// what it runs and WEEP has an adapter for its type.
+pub fn place_icons(places: Vec<weep_cargo::build::Place>) -> Vec<(Range<usize>, Generated)> {
+    places
+        .into_iter()
+        .filter_map(|place| {
+            let config: RunConfig = serde_json::from_value(place.launch.row).ok()?;
+            let debug = place.launch.debug && crate::pack::debuggable(&config.kind);
+            Some((place.name, Generated { config, debug }))
+        })
+        .collect()
 }
 
 /// Which of several runnables on one row gets its icon, the lowest: the
@@ -335,6 +380,38 @@ mod tests {
         // A renamed file waits for its own answer.
         assert!(icons.rows(Some(&file("lib.rs")), &buffer).is_empty());
         assert!(icons.rows(None, &buffer).is_empty());
+    }
+
+    /// The web pack: a manifest's own places (a `package.json`'s
+    /// scripts) are icons on their names' rows, followed like the rest.
+    #[test]
+    fn places_in_the_text_are_icons_on_their_rows() {
+        let text =
+            "{\n  \"scripts\": {\n    \"dev\": \"node x\",\n    \"build\": \"tsc\"\n  }\n}\n";
+        let path = file("package.json");
+        let root = path.parent().unwrap();
+        let places = (weep_npm::NPM.places.unwrap())(&path, root, text);
+        let icons = RunIcons::of_places(&path, 0, place_icons(places));
+        let mut buffer = Buffer::new(text);
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(2, 0), (3, 1)]);
+        let dev = icons.get(0).unwrap();
+        assert_eq!(
+            (dev.config.kind.as_str(), dev.config.name.as_str()),
+            ("npm", "dev")
+        );
+        assert!(!dev.debug);
+        let command = dev.config.command(root, None).unwrap();
+        assert_eq!(command.display, "npm run dev");
+        // A line put above moves both; a name edited loses its icon until
+        // the text is read again.
+        let mut cursor = Cursor::new(&buffer);
+        cursor.replace_range(&mut buffer, 0..0, "\n");
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(3, 0), (4, 1)]);
+        let at = buffer.text().find("dev").unwrap();
+        cursor.replace_range(&mut buffer, at..at + 1, "D");
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(4, 1)]);
+        // Another file's are not this one's.
+        assert!(icons.rows(Some(&file("other.json")), &buffer).is_empty());
     }
 
     #[test]

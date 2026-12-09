@@ -344,6 +344,11 @@ pub struct GotoSources {
     /// lists too (Fleet's popup is its tool's tree; seen in Smart Mode).
     pub outline: Vec<Symbol>,
     pub tools: Vec<Tool>,
+    /// The tools called and shown otherwise in this workspace than by
+    /// their own name and icon (the build tool's tool, by the build tools
+    /// present), and the titles of their actions there, by id.
+    pub tool_titles: crate::workspace::ToolTitles,
+    pub action_titles: Vec<(&'static str, String)>,
     /// The tools in a panel right now, in panel order (the Tools tab's "Active").
     pub active_tools: Vec<Tool>,
     pub workspaces: Vec<PathBuf>,
@@ -960,7 +965,13 @@ impl GotoPanel {
                 !hidden.iter().any(|start| id.starts_with(start))
             })
             .filter_map(|id| {
-                let title = action_title(id);
+                let title = self
+                    .sources
+                    .action_titles
+                    .iter()
+                    .find(|(of, _)| **of == **id)
+                    .map(|(_, title)| title.clone())
+                    .unwrap_or_else(|| action_title(id));
                 let m = fuzzy_match(query, &title)?;
                 let mut item = Self::item(title, &m, GotoTarget::Action(id.to_string()));
                 item.disabled = self.sources.unavailable_actions.contains(*id);
@@ -972,9 +983,10 @@ impl GotoPanel {
             .collect()
     }
 
-    fn tool_item(tool: Tool, m: &FuzzyMatch) -> GotoItem {
-        let mut item = Self::item(tool.label().to_string(), m, GotoTarget::Tool(tool));
-        item.icon = Some(tool.icon());
+    fn tool_item(titles: &crate::workspace::ToolTitles, tool: Tool, m: &FuzzyMatch) -> GotoItem {
+        let (label, icon) = crate::workspace::tool_title(titles, tool);
+        let mut item = Self::item(label.to_string(), m, GotoTarget::Tool(tool));
+        item.icon = Some(icon);
         item
     }
 
@@ -1133,13 +1145,21 @@ impl GotoPanel {
                     .sources
                     .active_tools
                     .iter()
-                    .filter_map(|t| fuzzy_match(q, t.label()).map(|m| Self::tool_item(*t, &m)))
+                    .filter_map(|t| {
+                        let titles = &self.sources.tool_titles;
+                        let (label, _) = crate::workspace::tool_title(titles, *t);
+                        fuzzy_match(q, &label).map(|m| Self::tool_item(titles, *t, &m))
+                    })
                     .collect();
                 let all: Vec<GotoItem> = self
                     .sources
                     .tools
                     .iter()
-                    .filter_map(|t| fuzzy_match(q, t.label()).map(|m| Self::tool_item(*t, &m)))
+                    .filter_map(|t| {
+                        let titles = &self.sources.tool_titles;
+                        let (label, _) = crate::workspace::tool_title(titles, *t);
+                        fuzzy_match(q, &label).map(|m| Self::tool_item(titles, *t, &m))
+                    })
                     .collect();
                 if !active.is_empty() {
                     rows.push(Row::Header("Active".into()));

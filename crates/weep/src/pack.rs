@@ -62,7 +62,25 @@ pub fn test_runner_of_run_type(kind: &str) -> Option<&'static Runner> {
 
 /// The build tool of a language.
 pub fn build_tool(row: &Language) -> Option<&'static BuildTool> {
-    row.build_tool.and_then(weep_cargo::build_tool)
+    row.build_tool.and_then(build_tool_named)
+}
+
+/// The build tool with this name, in whichever crate implements it
+/// (cargo's in `weep-cargo`, where the neutral shape lives; the web
+/// pack's in `weep-npm`).
+pub fn build_tool_named(name: &str) -> Option<&'static BuildTool> {
+    weep_cargo::build_tool(name).or_else(|| weep_npm::build_tool(name))
+}
+
+/// The manifest help of the build tool with this name, in whichever
+/// crate implements it.
+fn manifest_help_named(name: &str) -> Option<&'static weep_crates::Help> {
+    weep_crates::help(name).or_else(|| weep_npm::manifest_help(name))
+}
+
+/// The build tool that reads the file at `path` as its manifest.
+pub fn build_tool_of_manifest(path: &Path) -> Option<&'static BuildTool> {
+    weep_lang::of_manifest(path).and_then(build_tool)
 }
 
 /// The checker of a language: what the status bar's item shows.
@@ -168,6 +186,29 @@ pub fn build_tools_among(files: &[&str]) -> Vec<Manifests<&'static BuildTool>> {
         .collect()
 }
 
+/// What the build tool's tool is called and shown with where `tools` are
+/// the build tools present: the one's own name and icon ("npm"), several
+/// by all their names ("Cargo and npm") under the first's icon. `None`
+/// where there is none: the tool keeps the name it has always had.
+pub fn build_tool_title(tools: &[&'static BuildTool]) -> Option<(String, &'static str)> {
+    let names: Vec<&str> = tools.iter().map(|t| t.words.name).collect();
+    let name = match names.split_last()? {
+        (one, []) => one.to_string(),
+        (last, rest) => format!("{} and {last}", rest.join(", ")),
+    };
+    Some((name, tools.first()?.words.icon))
+}
+
+/// The titles of the build tool's tool's actions under that name, by
+/// their ids (Goto's Actions; the ids keep cargo's name,
+/// `docs/weep-ids.md`).
+pub fn build_tool_action_titles(name: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("weep/cargo/jump-to-tool", format!("Jump to {name} Tool")),
+        ("weep/cargo/refresh", format!("Refresh {name} Projects")),
+    ]
+}
+
 /// A build tool compared by its name.
 #[derive(Clone, Copy)]
 struct ById(&'static BuildTool);
@@ -195,7 +236,7 @@ pub fn root_files(root: &Path) -> Vec<String> {
 pub fn manifest_help(path: &Path) -> Option<&'static weep_crates::Help> {
     weep_lang::of_manifest(path)?
         .build_tool
-        .and_then(weep_crates::help)
+        .and_then(manifest_help_named)
 }
 
 /// The name of the adapter that debugs a configuration of this `"type"`:
@@ -403,6 +444,11 @@ impl Present {
         tools
     }
 
+    /// What the build tool's tool is called here ([`build_tool_title`]).
+    pub fn build_tool_title(&self) -> Option<(String, &'static str)> {
+        build_tool_title(&self.build_tools())
+    }
+
     /// The checkers of the languages present, each with its language, in
     /// the table's order.
     pub fn checkers(
@@ -478,7 +524,7 @@ mod tests {
             Some("cargo")
         );
         let kinds: Vec<&str> = toolchain_kinds().iter().map(|k| k.id).collect();
-        assert_eq!(kinds, ["rust"]);
+        assert_eq!(kinds, ["rust", "node"]);
         // The kind's files are the files of the languages that name it.
         let kind = toolchain_kinds()[0];
         for path in ["src/main.rs", "A.RS", "Cargo.toml", "web/app.ts", "notes"] {
@@ -530,15 +576,91 @@ mod tests {
         assert!(test_runner_of_run_type(COMMAND).is_none());
         assert!(build_tool(web()).is_none());
         assert!(checker(web()).is_none());
-        assert!(manifest_help(Path::new("/w/package.json")).is_none());
+        assert!(manifest_help(Path::new("/w/tsconfig.json")).is_none());
         assert!(manifest_help(Path::new("/w/Cargo.lock")).is_none());
         // A type no row has is no language's: not debugged, nothing built.
-        for kind in ["npm", "jest", "gradle", ""] {
+        for kind in ["jest", "gradle", ""] {
             assert_eq!(adapter_name(kind), None, "{kind}");
             assert!(!debuggable(kind));
             assert!(debug_build(kind).is_none());
             assert!(build_tool_of_run_type(kind).is_none());
             assert_eq!(file_of_run_type(kind), None);
+        }
+    }
+
+    /// The web pack's step 4: `package.json` reaches the second build
+    /// tool and the second manifest help, each in its own crate, and the
+    /// four web languages one toolchain kind.
+    #[test]
+    fn package_json_reaches_the_second_build_tool() {
+        let js = weep_lang::language("javascript").unwrap();
+        assert_eq!(build_tool(js).map(|t| t.id), Some("npm"));
+        assert_eq!(build_tool_named("npm").map(|t| t.words.name), Some("npm"));
+        assert_eq!(build_tool_named("cargo").map(|t| t.id), Some("cargo"));
+        assert!(build_tool_named("gradle").is_none());
+        let file = Path::new("/w/web/package.json");
+        assert_eq!(manifest_help(file).map(|h| h.build_tool), Some("npm"));
+        assert_eq!(
+            manifest_help(file).map(|h| h.lookups_key),
+            Some("weep.npm.registryLookups")
+        );
+        assert_eq!(build_tool_of_manifest(file).map(|t| t.id), Some("npm"));
+        assert_eq!(
+            build_tool_of_manifest(Path::new("/w/Cargo.toml")).map(|t| t.id),
+            Some("cargo")
+        );
+        assert!(build_tool_of_manifest(Path::new("/w/package-lock.json")).is_none());
+        // Fleet's `npm` and `node` rows are npm's kind of project's: run,
+        // not debugged here (the debugger is its own lane's), nothing
+        // built first, JavaScript's icon.
+        for kind in ["npm", "node"] {
+            assert_eq!(build_tool_of_run_type(kind).map(|t| t.id), Some("npm"));
+            assert_eq!(adapter_name(kind), None, "{kind}");
+            assert!(debug_build(kind).is_none());
+            assert_eq!(file_of_run_type(kind).as_deref(), Some("a.js"));
+            assert!(test_runner_of_run_type(kind).is_none());
+        }
+        // No coverage and no checker of its own: those tools stay away.
+        let here = present(&["package.json", "src/app.ts"]);
+        assert!(here.has(Rung::BuildTool));
+        assert!(!here.has(Rung::Coverage) && !here.has(Rung::Checker));
+        assert!(here.offers(Tool::Cargo) && !here.offers(Tool::Coverage));
+        let node = weep_toolchain::kind("node").unwrap();
+        for path in ["a.js", "src/b.tsx", "c.mts", "d.cjs", "e.jsx"] {
+            assert!(kind_owns(node, path) && node.owns(path), "{path}");
+        }
+        for path in ["package.json", "src/main.rs", "notes.md"] {
+            assert!(!kind_owns(node, path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_build_tools_tool_is_called_by_the_build_tools_present() {
+        let title = |paths: &[&str]| present(paths).build_tool_title();
+        assert_eq!(title(&["README.md", "a.ts"]), None);
+        assert_eq!(
+            title(&["Cargo.toml"]),
+            Some(("Cargo".to_string(), "weep/cargo"))
+        );
+        assert_eq!(
+            title(&["web/package.json", "web/a.ts"]),
+            Some(("npm".to_string(), "weep/npm"))
+        );
+        // Both, in the table's order, under the first's icon.
+        assert_eq!(
+            title(&["package.json", "Cargo.toml"]),
+            Some(("Cargo and npm".to_string(), "weep/cargo"))
+        );
+        assert_eq!(
+            build_tool_action_titles("npm"),
+            [
+                ("weep/cargo/jump-to-tool", "Jump to npm Tool".to_string()),
+                ("weep/cargo/refresh", "Refresh npm Projects".to_string()),
+            ]
+        );
+        // Every id it retitles is an action.
+        for (id, _) in build_tool_action_titles("x") {
+            assert!(crate::keymap::ACTION_IDS.contains(&id), "{id}");
         }
     }
 
@@ -583,15 +705,30 @@ mod tests {
         );
         // A package in a folder below, beside a manifest no row reads.
         assert_eq!(
-            found(&[
-                "package.json",
-                "Cargo.lock",
-                "app/src/main.rs",
-                "app/Cargo.toml"
-            ]),
+            found(&["go.mod", "Cargo.lock", "app/src/main.rs", "app/Cargo.toml"]),
             [("cargo", vec!["app/Cargo.toml".to_string()])]
         );
-        assert!(found(&["package.json", "Cargo.lock"]).is_empty());
+        assert!(found(&["go.mod", "Cargo.lock"]).is_empty());
+        // The web pack: a repository with both shows both, each with its
+        // own manifests, in the table's order.
+        assert_eq!(
+            found(&[
+                "web/package.json",
+                "Cargo.toml",
+                "web/packages/ui/package.json",
+                "package-lock.json"
+            ]),
+            [
+                ("cargo", vec!["Cargo.toml".to_string()]),
+                (
+                    "npm",
+                    vec![
+                        "web/package.json".to_string(),
+                        "web/packages/ui/package.json".to_string()
+                    ]
+                ),
+            ]
+        );
         assert!(found(&[]).is_empty());
         let dir = Scratch::new("root");
         assert!(root_files(dir.path()).is_empty());
@@ -657,10 +794,11 @@ mod tests {
     #[test]
     fn a_tool_on_a_rung_waits_for_a_language_that_has_it() {
         let gated = [Tool::Tests, Tool::Coverage, Tool::Cargo];
-        // No file of Rust: none of its tools, every other one.
+        // No file of a language with the rungs: none of their tools, every
+        // other one.
         for here in [
             present(&[]),
-            present(&["README.md", "web/app.ts", "package.json"]),
+            present(&["README.md", "web/app.ts", "tsconfig.json"]),
         ] {
             for tool in Tool::ALL {
                 assert_eq!(here.offers(tool), !gated.contains(&tool), "{tool:?}");
@@ -714,7 +852,10 @@ mod tests {
                 .filter(|id| !hidden.iter().any(|start| id.starts_with(start)))
                 .count()
         };
-        assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 0);
+        assert_eq!(listed(&present(&["web/app.ts", "tsconfig.json"])), 0);
+        // A `package.json`: the build tool's tool's two, nothing of
+        // coverage or the linter.
+        assert_eq!(listed(&present(&["web/app.ts", "package.json"])), 2);
         assert_eq!(listed(&present(&["src/lib.rs"])), 9);
     }
 

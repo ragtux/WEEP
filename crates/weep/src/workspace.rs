@@ -450,6 +450,9 @@ struct Chooser {
     scroll: ScrollHandle,
     /// The tools offered in this workspace (`Workspace::offered_tools`).
     tools: Vec<Tool>,
+    /// The tools called and shown otherwise here than by their own name
+    /// and icon (`Workspace::tool_titles`: the build tool's tool).
+    titles: ToolTitles,
 }
 
 impl CellRect {
@@ -481,9 +484,30 @@ impl Chooser {
         self.tools
             .iter()
             .copied()
-            .filter(|t| q.is_empty() || t.label().to_lowercase().contains(&q))
+            .filter(|t| q.is_empty() || self.label(*t).to_lowercase().contains(&q))
             .collect()
     }
+
+    fn label(&self, tool: Tool) -> SharedString {
+        tool_title(&self.titles, tool).0
+    }
+
+    fn icon(&self, tool: Tool) -> &'static str {
+        tool_title(&self.titles, tool).1
+    }
+}
+
+/// The tools a workspace calls and shows otherwise than by their own name
+/// and icon: each with its name and icon there.
+pub(crate) type ToolTitles = Vec<(Tool, SharedString, &'static str)>;
+
+/// A tool's name and icon under `titles`.
+pub(crate) fn tool_title(titles: &ToolTitles, tool: Tool) -> (SharedString, &'static str) {
+    titles
+        .iter()
+        .find(|(t, _, _)| *t == tool)
+        .map(|(_, label, icon)| (label.clone(), *icon))
+        .unwrap_or_else(|| (tool.label().into(), tool.icon()))
 }
 
 /// The value carried while a splitter is dragged.
@@ -1548,6 +1572,8 @@ impl Workspace {
         self.smart_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
+        // The web pack: a `package.json`'s scripts as run icons.
+        self.manifest_places_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
         // M12: the TODO tool follows its edits.
@@ -3081,6 +3107,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tools: self.offered_tools(),
+            titles: self.tool_titles(),
         };
         chooser.focus_handle.focus(window, cx);
         self.chooser = Some(chooser);
@@ -5095,8 +5122,8 @@ impl Workspace {
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
                 })
-                .child(icon(tool.icon(), m.icon_size, theme.icon_primary))
-                .child(tool.label())
+                .child(icon(chooser.icon(tool), m.icon_size, theme.icon_primary))
+                .child(chooser.label(tool))
         });
         let close = entity.clone();
         let query: SharedString = chooser.query.clone().into();
@@ -5802,7 +5829,7 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
                     })
-                    .child(tool.label())
+                    .child(chooser.label(tool))
                     .into_any_element(),
             );
         }

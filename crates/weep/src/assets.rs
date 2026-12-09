@@ -75,6 +75,8 @@ bundle!(
     "icons/weep/tests.svg",
     "icons/weep/hierarchy.svg",
     "icons/weep/cargo.svg",
+    // The web pack: npm's kind of project in the build tool's tool.
+    "icons/weep/npm.svg",
     "icons/weep/coverage.svg",
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",

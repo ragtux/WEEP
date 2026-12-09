@@ -455,7 +455,13 @@ mod tests {
         assert_eq!(manifest("/w/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/member/Cargo.toml"), Some("rust"));
         assert_eq!(manifest("/w/Cargo.lock"), None);
-        assert_eq!(manifest("/w/package.json"), None);
+        // The web pack: `package.json` and Fleet's `npm` and `node` rows
+        // are JavaScript's row's, for all four web languages.
+        assert_eq!(manifest("/w/package.json"), Some("javascript"));
+        assert_eq!(manifest("/w/web/package.json"), Some("javascript"));
+        assert_eq!(manifest("/w/package-lock.json"), None);
+        assert_eq!(of_run_type("npm").map(|l| l.id), Some("javascript"));
+        assert_eq!(of_run_type("node").map(|l| l.id), Some("javascript"));
         // A runner hangs on a run type of its own language, one a type.
         assert_eq!(test_runner_of_run_type("cargo"), Some("libtest"));
         assert_eq!(test_runner_of_run_type("command"), None);
@@ -492,7 +498,18 @@ mod tests {
         );
         // A manifest alone makes its build tool's language present.
         assert_eq!(ids(&["Cargo.toml"]), ["rust", "toml"]);
-        assert_eq!(ids(&["package.json"]), ["json"]);
+        assert_eq!(ids(&["package.json"]), ["json", "javascript"]);
+        // Its lock alone does not, nor another JSON file.
+        assert_eq!(ids(&["package-lock.json", "tsconfig.json"]), ["json"]);
+        // The four web languages share one toolchain kind.
+        for id in [
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+        ] {
+            assert_eq!(language(id).unwrap().toolchain, Some("node"), "{id}");
+        }
     }
 
     #[test]

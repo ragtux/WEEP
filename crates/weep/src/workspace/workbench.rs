@@ -2074,6 +2074,8 @@ impl Workspace {
             symbols,
             outline,
             tools: self.offered_tools(),
+            tool_titles: self.tool_titles(),
+            action_titles: self.tool_action_titles(),
             active_tools,
             workspaces: Layout::recent_workspaces(),
             snippets: self.snippet_sources(cx),

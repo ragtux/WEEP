@@ -1595,6 +1595,13 @@ impl Document {
         }
     }
 
+    /// Whether run icons were set and not cleared since (a manifest's own
+    /// are put back after Smart Mode's end cleared them with the
+    /// server's).
+    pub fn has_run_icons(&self) -> bool {
+        self.run_icons.is_some()
+    }
+
     /// The rows of the current text with a run icon of the server's, each
     /// with the index [`Document::run_icon`] takes.
     pub fn run_icon_rows(&self) -> Vec<(usize, usize)> {

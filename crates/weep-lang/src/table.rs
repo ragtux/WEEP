@@ -82,6 +82,15 @@ pub static LANGUAGES: &[Language] = &[
         name: "JavaScript",
         extensions: &["js", "mjs", "cjs"],
         grammar: Some("javascript"),
+        // The web pack's step 4 (`docs/web/package.md`): `package.json`
+        // is the manifest of npm's kind of project, whichever package
+        // manager the project uses, and Fleet's `npm` and `node` rows are
+        // its run types. They hang on this one row of the four: a
+        // `package.json` makes it present, and a row of these types shows
+        // its file icon.
+        build_tool: Some("npm"),
+        manifests: &["package.json"],
+        run_types: &["npm", "node"],
         ..WEB
     },
     Language {
@@ -139,6 +148,9 @@ const WEB: Language = Language {
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
     servers: &["typescript", "eslint"],
+    // The web pack's step 4: their tools run under the Node.js runtime
+    // (`weep_toolchain::node`).
+    toolchain: Some("node"),
     ..TEXT
 };
 

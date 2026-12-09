@@ -52,6 +52,14 @@
 //!   Goto and from the keymap, only where a language present has the rung
 //!   (`pack::Present::hidden_actions`).
 //!
+//! - **A manifest's own run icons** (the web pack): a manifest whose
+//!   build tool names places in its text that start something
+//!   (`BuildTool::places`; a `package.json`'s scripts) shows a run icon
+//!   on each one's row, through the document's run icons as a source
+//!   file's are (`run_icons::RunIcons::of_places`), so the gutter, its
+//!   menu and the clicks are the same. The text is read again on every
+//!   edit, saved or not; no process starts and no server is asked.
+//!
 //! Nothing here starts a build unasked (decision 5).
 //!
 //! Which build tools the workspace has is the language table's to say
@@ -95,6 +103,9 @@ pub(super) struct CargoState {
     manifests: HashSet<gpui::EntityId>,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
+    /// The open manifests whose own text names what to run (the web
+    /// pack), each followed through its edits.
+    places: Vec<(gpui::WeakEntity<Document>, Subscription, Subscription)>,
 }
 
 /// The lane's actions on the workspace's root.
@@ -245,6 +256,61 @@ impl Workspace {
         let sub = cx.observe_self(|this, cx| this.watch_manifests(cx));
         self.cargo.subscriptions.push(sub);
         self.load_build_projects(cx);
+    }
+
+    /// A document was opened (`document_for`): a manifest whose build
+    /// tool names what its text starts gets its run icons, now and after
+    /// every edit.
+    pub(super) fn manifest_places_opened(
+        &mut self,
+        doc: &Entity<Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let names_places = doc
+            .read(cx)
+            .path
+            .as_deref()
+            .and_then(crate::pack::build_tool_of_manifest)
+            .is_some_and(|tool| tool.places.is_some());
+        if !names_places {
+            return;
+        }
+        let events = cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::Changed | DocumentEvent::Saved) {
+                this.set_manifest_places(&doc, cx);
+            }
+        });
+        // Smart Mode going off clears every document's run icons with the
+        // server's: a manifest's own are put back.
+        let observe = cx.observe(doc, |this, doc, cx| {
+            if !doc.read(cx).has_run_icons() {
+                this.set_manifest_places(&doc, cx);
+            }
+        });
+        self.cargo.places.retain(|(d, _, _)| d.upgrade().is_some());
+        self.cargo.places.push((doc.downgrade(), events, observe));
+        self.set_manifest_places(doc, cx);
+    }
+
+    /// Reads a manifest's text for what it starts and hands the document
+    /// the run icons.
+    fn set_manifest_places(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let (path, version, text) = {
+            let d = doc.read(cx);
+            let Some(path) = d.path.clone() else {
+                return;
+            };
+            (path, d.buffer.version(), d.buffer.text())
+        };
+        let Some(places) = crate::pack::build_tool_of_manifest(&path).and_then(|t| t.places) else {
+            return;
+        };
+        let icons = crate::run_icons::RunIcons::of_places(
+            &path,
+            version,
+            crate::run_icons::place_icons(places(&path, &self.root, &text)),
+        );
+        doc.update(cx, |d, cx| d.set_run_icons(icons, cx));
     }
 
     /// Subscribes to the saves of each open manifest not watched yet.
@@ -548,6 +614,28 @@ impl Workspace {
             cx.propagate();
         }
         answers
+    }
+
+    /// The tools this workspace calls otherwise than by their own name:
+    /// the build tool's tool, by the build tools present
+    /// (`pack::build_tool_title`: "npm" in a web workspace, "Cargo and
+    /// npm" where both are), for its tab, the `+` chooser and Goto's
+    /// Tools.
+    pub(super) fn tool_titles(&self) -> ToolTitles {
+        self.present
+            .build_tool_title()
+            .map(|(name, icon)| (Tool::Cargo, name.into(), icon))
+            .into_iter()
+            .collect()
+    }
+
+    /// The titles of the build tool's tool's actions here, for Goto's
+    /// Actions.
+    pub(super) fn tool_action_titles(&self) -> Vec<(&'static str, String)> {
+        self.present
+            .build_tool_title()
+            .map(|(name, _)| crate::pack::build_tool_action_titles(&name))
+            .unwrap_or_default()
     }
 
     /// `weep/cargo/jump-to-tool`.
