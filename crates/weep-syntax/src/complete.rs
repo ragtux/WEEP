@@ -131,7 +131,14 @@ fn inside_string_or_comment(
                 matches!(kind, "string" | "template_string" | "regex")
             }
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
-            Language::Markdown => false,
+            Language::Markdown
+            | Language::Html
+            | Language::Css
+            | Language::Scss
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro => false,
         };
         if string {
             if !(a < caret && caret < b) {
@@ -251,7 +258,17 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
         }
-        Language::Json | Language::Toml | Language::Markdown | Language::Sql => return None,
+        Language::Json
+        | Language::Toml
+        | Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Sql => return None,
     };
     let mut node = tree
         .tree()
@@ -298,7 +315,15 @@ fn statement_start(
                 WEB_ROOTS.contains(&kind),
                 WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
             ),
-            Language::Markdown | Language::Sql => return None,
+            Language::Markdown
+            | Language::Html
+            | Language::Css
+            | Language::Scss
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro
+            | Language::Sql => return None,
         };
         if root || (container && closes_after(parent, line_end)) {
             return Some(node.start_byte());
@@ -493,7 +518,16 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown | Language::Sql => {}
+        Language::Toml
+        | Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Sql => {}
     }
     let caret = insert.len() + tail_len;
     Some(StatementEdit {
@@ -646,7 +680,16 @@ fn complete_line(
                 insert.push(',');
             }
         }
-        Language::Toml | Language::Markdown | Language::Sql => {}
+        Language::Toml
+        | Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Sql => {}
     }
     if insert.is_empty() {
         return below("");
@@ -689,7 +732,14 @@ fn is_block_opener(language: Language, open: char, code: &str) -> bool {
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
-        Language::Markdown => false,
+        Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro => false,
     }
 }
 
@@ -752,7 +802,17 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
                 tree.and_then(|t| container_around(language, t, first)) == Some("class_body");
             is_web_head(code, in_class)
         }
-        Language::Json | Language::Toml | Language::Markdown | Language::Sql => false,
+        Language::Json
+        | Language::Toml
+        | Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Sql => false,
     }
 }
 
@@ -890,7 +950,14 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Tsx => rest.starts_with("//"),
             Language::Toml => b == b'#',
             Language::Sql => rest.starts_with("--"),
-            Language::Markdown => false,
+            Language::Markdown
+            | Language::Html
+            | Language::Css
+            | Language::Scss
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro => false,
         };
         if comment {
             code_end = i;

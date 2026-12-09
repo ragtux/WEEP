@@ -4,6 +4,12 @@
 //! written to `.fleet/run.json`. The gutter, the menu and the clicks are
 //! the run.json icons' own (`editor.rs`, `workspace/runs.rs`);
 //! `workspace/smart/runnables.rs` asks the server.
+//!
+//! The web pack: where no server names a file's tests, the syntax tree
+//! does (`weep_syntax::testcalls`), and the test runner that claims the
+//! file (`weep_run::testing::Runner::claims_source`, by the language
+//! table's order) makes the rows ([`source_owner`], [`source_rows`],
+//! [`RunIcons::from_source`]). `workspace/test_icons.rs` keeps them up.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -11,7 +17,9 @@ use std::path::{Path, PathBuf};
 use weep_lsp::edits::LineIndex;
 use weep_lsp::runnables::{Runnable, RunnableCommand};
 use weep_lsp::Encoding;
+use weep_run::testing::{Runner, SourceFile, SourceTest, SourceTitle};
 use weep_run::RunConfig;
+use weep_syntax::testcalls::{titles, TestCall};
 use weep_text::{Buffer, Edit};
 
 /// What holds an icon to its row while the text changes, in char offsets.
@@ -121,6 +129,58 @@ impl RunIcons {
         }
     }
 
+    /// The icons of tests the syntax tree found in the file at `path`,
+    /// whose text is buffer `version`: each on the chars of its function's
+    /// name, a test before the group that starts on its row.
+    pub fn from_source(
+        path: &Path,
+        version: u64,
+        rows: Vec<(Range<usize>, bool, Generated)>,
+    ) -> RunIcons {
+        let icons = rows
+            .into_iter()
+            .map(|(name, group, generated)| Icon {
+                anchor: Anchor::Name(name),
+                rank: usize::from(group),
+                generated,
+            })
+            .collect();
+        RunIcons {
+            path: path.to_path_buf(),
+            version,
+            icons,
+        }
+    }
+
+    /// The icons of places in the file's own text (the web pack: a build
+    /// tool's manifest names what it starts, `weep_cargo::build::Place`;
+    /// a `package.json`'s scripts): each on the row of its name, which it
+    /// follows through edits as a runnable's does, and gone once an edit
+    /// touches the name, until the text is read again. No server is
+    /// asked.
+    pub fn of_places(
+        path: &Path,
+        version: u64,
+        places: Vec<(Range<usize>, Generated)>,
+    ) -> RunIcons {
+        RunIcons {
+            path: path.to_path_buf(),
+            version,
+            icons: places
+                .into_iter()
+                .map(|(name, generated)| Icon {
+                    anchor: if name.is_empty() {
+                        Anchor::Start(name.start)
+                    } else {
+                        Anchor::Name(name)
+                    },
+                    rank: 0,
+                    generated,
+                })
+                .collect(),
+        }
+    }
+
     /// The rows with an icon in `buffer`, the current text of the file at
     /// `path`, each with its icon's index; none for a file that has moved,
     /// or once the edit log no longer reaches back to the icons' text.
@@ -150,6 +210,22 @@ impl RunIcons {
     pub fn get(&self, ix: usize) -> Option<&Generated> {
         self.icons.get(ix).map(|icon| &icon.generated)
     }
+}
+
+/// A manifest's places (`weep_cargo::build::Place`) as
+/// [`RunIcons::of_places`] takes them: each name's chars with the
+/// in-memory configuration it starts. A row that is no configuration is
+/// left out. Debugged only where the build tool says the row launches
+/// what it runs and WEEP has an adapter for its type.
+pub fn place_icons(places: Vec<weep_cargo::build::Place>) -> Vec<(Range<usize>, Generated)> {
+    places
+        .into_iter()
+        .filter_map(|place| {
+            let config: RunConfig = serde_json::from_value(place.launch.row).ok()?;
+            let debug = place.launch.debug && crate::pack::debuggable(&config.kind);
+            Some((place.name, Generated { config, debug }))
+        })
+        .collect()
 }
 
 /// Which of several runnables on one row gets its icon, the lowest: the
@@ -230,6 +306,63 @@ pub fn generated(runnable: &Runnable, path: &Path) -> Generated {
         }
     }
     Generated { config, debug }
+}
+
+/// The test runner whose tests a source file's are, with the folder of
+/// the file's project.
+#[derive(Clone, Debug)]
+pub struct SourceOwner {
+    pub runner: &'static Runner,
+    pub dir: PathBuf,
+}
+
+/// The first of `runners` (a language's, in its row's order) that claims
+/// the tests in `file`. Reads the project's files.
+pub fn source_owner(
+    runners: impl IntoIterator<Item = &'static Runner>,
+    file: &SourceFile,
+) -> Option<SourceOwner> {
+    runners.into_iter().find_map(|runner| {
+        let dir = (runner.claims_source)(file)?;
+        Some(SourceOwner { runner, dir })
+    })
+}
+
+/// The test calls of a file as `owner`'s rows: each with the chars of its
+/// function's name in `buffer` (the text the calls were read from) and
+/// whether it is a group. A row can be debugged where its type can.
+pub fn source_rows(
+    owner: &SourceOwner,
+    file: &SourceFile,
+    calls: &[TestCall],
+    buffer: &Buffer,
+) -> Vec<(Range<usize>, bool, Generated)> {
+    let tests: Vec<SourceTest> = (0..calls.len())
+        .map(|ix| SourceTest {
+            group: calls[ix].group,
+            titles: titles(calls, ix)
+                .into_iter()
+                .map(|(text, pattern)| SourceTitle {
+                    text: text.to_string(),
+                    pattern: pattern.map(str::to_string),
+                })
+                .collect(),
+        })
+        .collect();
+    let configs = (owner.runner.from_source)(file, &owner.dir, &tests);
+    calls
+        .iter()
+        .zip(configs)
+        .filter_map(|(call, config)| {
+            let config = config?;
+            let name = buffer.byte_to_char(call.name_range.start)
+                ..buffer.byte_to_char(call.name_range.end);
+            // The runners' types are the web languages', debugged as the
+            // row's command line under js-debug (`js_debug::start`).
+            let debug = crate::run_popup::debuggable(&config.kind);
+            Some((name, call.group, Generated { config, debug }))
+        })
+        .collect()
 }
 
 /// The last request about each file, so that only its answer is shown: an
@@ -335,6 +468,39 @@ mod tests {
         // A renamed file waits for its own answer.
         assert!(icons.rows(Some(&file("lib.rs")), &buffer).is_empty());
         assert!(icons.rows(None, &buffer).is_empty());
+    }
+
+    /// The web pack: a manifest's own places (a `package.json`'s
+    /// scripts) are icons on their names' rows, followed like the rest.
+    #[test]
+    fn places_in_the_text_are_icons_on_their_rows() {
+        let text =
+            "{\n  \"scripts\": {\n    \"dev\": \"node x\",\n    \"build\": \"tsc\"\n  }\n}\n";
+        let path = file("package.json");
+        let root = path.parent().unwrap();
+        let places = (weep_npm::NPM.places.unwrap())(&path, root, text);
+        let icons = RunIcons::of_places(&path, 0, place_icons(places));
+        let mut buffer = Buffer::new(text);
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(2, 0), (3, 1)]);
+        let dev = icons.get(0).unwrap();
+        assert_eq!(
+            (dev.config.kind.as_str(), dev.config.name.as_str()),
+            ("npm", "dev")
+        );
+        // Debugged as the command line it runs (`js_debug`).
+        assert!(dev.debug);
+        let command = dev.config.command(root, None).unwrap();
+        assert_eq!(command.display, "npm run dev");
+        // A line put above moves both; a name edited loses its icon until
+        // the text is read again.
+        let mut cursor = Cursor::new(&buffer);
+        cursor.replace_range(&mut buffer, 0..0, "\n");
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(3, 0), (4, 1)]);
+        let at = buffer.text().find("dev").unwrap();
+        cursor.replace_range(&mut buffer, at..at + 1, "D");
+        assert_eq!(icons.rows(Some(&path), &buffer), vec![(4, 1)]);
+        // Another file's are not this one's.
+        assert!(icons.rows(Some(&file("other.json")), &buffer).is_empty());
     }
 
     #[test]
@@ -461,6 +627,120 @@ mod tests {
             ["bench", "--package", "a", "--bench", "cb"]
         );
         assert!(!g.debug);
+    }
+
+    /// A scratch folder under the system's temporary one, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("weep-run-icons-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const SPEC: &str = "import { describe, it } from 'vitest'\n\ndescribe('math', () => {\n  it('adds', () => {})\n  it.each([1, 2])('takes %i', () => {})\n})\n";
+
+    /// The run icons of `SPEC` as the file `name` in a project whose
+    /// manifest is `manifest`, with the buffer they were read from.
+    fn spec_icons(root: &Path, name: &str, manifest: &str) -> (PathBuf, Buffer, Option<RunIcons>) {
+        std::fs::create_dir_all(root.join("app/test")).unwrap();
+        std::fs::write(root.join("app/package.json"), manifest).unwrap();
+        let path = root.join("app/test").join(name);
+        let buffer = Buffer::new(SPEC);
+        let language = weep_syntax::Language::from_path(&path).unwrap();
+        let tree = weep_syntax::SyntaxTree::parse(language, SPEC).unwrap();
+        let calls = tree.test_calls(SPEC);
+        let imports = tree.imports(SPEC);
+        let file = SourceFile {
+            path: &path,
+            root,
+            imports: &imports,
+        };
+        let row = weep_lang::of_path(&path).unwrap();
+        let icons = source_owner(crate::pack::test_runners(row), &file).map(|owner| {
+            let rows = source_rows(&owner, &file, &calls, &buffer);
+            RunIcons::from_source(&path, buffer.version(), rows)
+        });
+        (path, buffer, icons)
+    }
+
+    #[test]
+    fn test_calls_get_icons_from_the_projects_runner() {
+        let dir = Scratch::new("calls");
+        let root = dir.0.as_path();
+        // The file imports Vitest: its runner, whatever the manifest says.
+        let (path, mut buffer, icons) = spec_icons(root, "math.test.ts", "{}");
+        let icons = icons.unwrap();
+        assert_eq!(icons.rows(Some(&path), &buffer), [(2, 0), (3, 1), (4, 2)]);
+        let group = icons.get(0).unwrap();
+        assert_eq!(group.config.kind, "vitest");
+        assert_eq!(group.config.name, "math");
+        // The web languages' adapter debugs the type.
+        assert!(group.debug);
+        let command = group.config.command(root, None);
+        // The project's own runner is not installed in the scratch folder.
+        assert!(command.unwrap_err().contains("vitest is not installed in"));
+        let test = &icons.get(1).unwrap().config;
+        assert_eq!(test.name, "adds");
+        assert_eq!(
+            test.rest["vitestOptions"],
+            serde_json::json!(["--testNamePattern=^ ?math(?: > | )adds$"])
+        );
+        assert_eq!(test.rest["file"], serde_json::json!(path.to_str().unwrap()));
+        assert_eq!(test.working_dir.as_deref(), root.join("app").to_str());
+        // A table's rows run by a pattern over its placeholders.
+        assert_eq!(
+            icons.get(2).unwrap().config.rest["vitestOptions"],
+            serde_json::json!(["--testNamePattern=^ ?math(?: > | )takes .*$"])
+        );
+        // The icons follow an edit above them; one whose name is edited
+        // goes until the calls are read again.
+        let mut cursor = Cursor::new(&buffer);
+        cursor.replace_range(&mut buffer, 0..0, "// a line\n");
+        assert_eq!(icons.rows(Some(&path), &buffer), [(3, 0), (4, 1), (5, 2)]);
+        let at = buffer.text().find("describe('math'").unwrap();
+        let at = buffer.byte_to_char(at);
+        cursor.replace_range(&mut buffer, at..at + 1, "D");
+        assert_eq!(icons.rows(Some(&path), &buffer), [(4, 1), (5, 2)]);
+    }
+
+    #[test]
+    fn a_file_no_runner_claims_gets_no_icons() {
+        let dir = Scratch::new("none");
+        let root = dir.0.as_path();
+        // The same calls in a JavaScript file of a project that names Jest.
+        let jest = r#"{"devDependencies":{"jest":"^30"}}"#;
+        let (_, _, icons) = spec_icons(root, "math.test.js", jest);
+        // (The import of Vitest still wins.)
+        assert_eq!(icons.unwrap().get(0).unwrap().config.kind, "vitest");
+        // Rust's runner leaves the gutter to its server.
+        let rust = weep_lang::language("rust").unwrap();
+        let file = SourceFile {
+            path: &root.join("src/lib.rs"),
+            root,
+            imports: &[],
+        };
+        assert!(source_owner(crate::pack::test_runners(rust), &file).is_none());
+        // A project that names no runner, and a file that imports none.
+        let bare = Scratch::new("bare");
+        let path = bare.0.join("a.test.js");
+        let file = SourceFile {
+            path: &path,
+            root: &bare.0,
+            imports: &[],
+        };
+        let row = weep_lang::of_path(&path).unwrap();
+        assert!(source_owner(crate::pack::test_runners(row), &file).is_none());
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //!   than [`PROJECT_LIMIT`] a build tool). With cargo that is `cargo
 //!   metadata --no-deps` (it reads the manifests, builds nothing, writes
 //!   no lockfile). They are read when the workspace opens, when the index
-//!   finds other manifests than were read, on `weep/cargo/refresh`, and
+//!   finds other manifests than were read, on `weep/build/refresh`, and
 //!   when an open manifest is saved. A node's action runs through the same
 //!   in-memory `RunConfig` path as a source file's run icons
 //!   (`run_generated`, `debug_generated`), so the tests lane's
@@ -51,6 +51,14 @@
 //! - **Quiet until needed** (rule 4): the two tools' actions answer, in
 //!   Goto and from the keymap, only where a language present has the rung
 //!   (`pack::Present::hidden_actions`).
+//!
+//! - **A manifest's own run icons** (the web pack): a manifest whose
+//!   build tool names places in its text that start something
+//!   (`BuildTool::places`; a `package.json`'s scripts) shows a run icon
+//!   on each one's row, through the document's run icons as a source
+//!   file's are (`run_icons::RunIcons::of_places`), so the gutter, its
+//!   menu and the clicks are the same. The text is read again on every
+//!   edit, saved or not; no process starts and no server is asked.
 //!
 //! Nothing here starts a build unasked (decision 5).
 //!
@@ -95,6 +103,9 @@ pub(super) struct CargoState {
     manifests: HashSet<gpui::EntityId>,
     subscriptions: Vec<Subscription>,
     coverage_running: bool,
+    /// The open manifests whose own text names what to run (the web
+    /// pack), each followed through its edits.
+    places: Vec<(gpui::WeakEntity<Document>, Subscription, Subscription)>,
 }
 
 /// The lane's actions on the workspace's root.
@@ -190,6 +201,34 @@ pub(super) fn coverage_args(
     (what.into(), args.iter().map(|a| a.to_string()).collect())
 }
 
+/// Where the test configuration a coverage run takes from `candidates`
+/// (the first that its build tool's coverer runs, as [`coverage_args`]
+/// chooses) runs: its `file` (a test file, a `node` row's script), else
+/// its `packageFile`, else its `workingDir`, against the workspace's
+/// `root`. `None` when none is chosen or the row names no place; the
+/// project is then the active file's.
+pub(super) fn coverage_anchor(candidates: &[RunConfig], root: &Path) -> Option<PathBuf> {
+    let chosen = candidates.iter().find(|c| {
+        let row = serde_json::to_value(c).unwrap_or_default();
+        crate::pack::build_tool_of_run_type(&c.kind)
+            .and_then(|t| t.coverage)
+            .is_some_and(|coverer| (coverer.args)(&row).is_some())
+    })?;
+    let text = |key: &str| {
+        chosen
+            .rest
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    let place = text("file")
+        .or_else(|| text("packageFile"))
+        .or_else(|| chosen.working_dir.clone())
+        .filter(|p| !p.is_empty())?;
+    let place = weep_run::config::expand_variables(&place, root, None);
+    Some(root.join(place))
+}
+
 /// A project's label where several are shown: its folder in the workspace,
 /// `.` for the workspace's own.
 pub(super) fn project_title(workspace: &Path, project: &Path) -> String {
@@ -245,6 +284,61 @@ impl Workspace {
         let sub = cx.observe_self(|this, cx| this.watch_manifests(cx));
         self.cargo.subscriptions.push(sub);
         self.load_build_projects(cx);
+    }
+
+    /// A document was opened (`document_for`): a manifest whose build
+    /// tool names what its text starts gets its run icons, now and after
+    /// every edit.
+    pub(super) fn manifest_places_opened(
+        &mut self,
+        doc: &Entity<Document>,
+        cx: &mut Context<Self>,
+    ) {
+        let names_places = doc
+            .read(cx)
+            .path
+            .as_deref()
+            .and_then(crate::pack::build_tool_of_manifest)
+            .is_some_and(|tool| tool.places.is_some());
+        if !names_places {
+            return;
+        }
+        let events = cx.subscribe(doc, |this, doc, event: &DocumentEvent, cx| {
+            if matches!(event, DocumentEvent::Changed | DocumentEvent::Saved) {
+                this.set_manifest_places(&doc, cx);
+            }
+        });
+        // Smart Mode going off clears every document's run icons with the
+        // server's: a manifest's own are put back.
+        let observe = cx.observe(doc, |this, doc, cx| {
+            if !doc.read(cx).has_run_icons() {
+                this.set_manifest_places(&doc, cx);
+            }
+        });
+        self.cargo.places.retain(|(d, _, _)| d.upgrade().is_some());
+        self.cargo.places.push((doc.downgrade(), events, observe));
+        self.set_manifest_places(doc, cx);
+    }
+
+    /// Reads a manifest's text for what it starts and hands the document
+    /// the run icons.
+    fn set_manifest_places(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let (path, version, text) = {
+            let d = doc.read(cx);
+            let Some(path) = d.path.clone() else {
+                return;
+            };
+            (path, d.buffer.version(), d.buffer.text())
+        };
+        let Some(places) = crate::pack::build_tool_of_manifest(&path).and_then(|t| t.places) else {
+            return;
+        };
+        let icons = crate::run_icons::RunIcons::of_places(
+            &path,
+            version,
+            crate::run_icons::place_icons(places(&path, &self.root, &text)),
+        );
+        doc.update(cx, |d, cx| d.set_run_icons(icons, cx));
     }
 
     /// Subscribes to the saves of each open manifest not watched yet.
@@ -550,7 +644,29 @@ impl Workspace {
         answers
     }
 
-    /// `weep/cargo/jump-to-tool`.
+    /// The tools this workspace calls otherwise than by their own name:
+    /// the build tool's tool, by the build tools present
+    /// (`pack::build_tool_title`: "npm" in a web workspace, "Cargo and
+    /// npm" where both are), for its tab, the `+` chooser and Goto's
+    /// Tools.
+    pub(super) fn tool_titles(&self) -> ToolTitles {
+        self.present
+            .build_tool_title()
+            .map(|(name, icon)| (Tool::Cargo, name.into(), icon))
+            .into_iter()
+            .collect()
+    }
+
+    /// The titles of the build tool's tool's actions here, for Goto's
+    /// Actions.
+    pub(super) fn tool_action_titles(&self) -> Vec<(&'static str, String)> {
+        self.present
+            .build_tool_title()
+            .map(|(name, _)| crate::pack::build_tool_action_titles(&name))
+            .unwrap_or_default()
+    }
+
+    /// `weep/build/jump-to-tool`.
     fn cargo_jump_to_tool(
         &mut self,
         _: &CargoJumpToTool,
@@ -562,7 +678,7 @@ impl Workspace {
         }
     }
 
-    /// `weep/cargo/refresh`: the manifests read again.
+    /// `weep/build/refresh`: the manifests read again.
     fn cargo_refresh(&mut self, _: &CargoRefresh, window: &mut Window, cx: &mut Context<Self>) {
         if self.rung_answers(Rung::BuildTool, cx) {
             self.jump_to_tool(Tool::Cargo, window, cx);
@@ -588,13 +704,16 @@ impl Workspace {
             .update(cx, |tool, cx| tool.set_status(status, cx));
     }
 
-    /// What a coverage run runs with: the build tool of the project the
-    /// active file is in, else of the first project that measures
-    /// coverage, with that project's root and where it builds; with no
-    /// project read, the first build tool of a language present that
-    /// measures it, at the workspace's root.
+    /// What a coverage run runs with: the build tool of the project
+    /// `anchor` is in (where the configuration run stands,
+    /// [`coverage_anchor`]), else of the project the active file is in,
+    /// else of the first project that measures coverage, with that
+    /// project's root and where it builds; with no project read, the first
+    /// build tool of a language present that measures it, at the
+    /// workspace's root.
     fn coverage_target(
         &self,
+        anchor: Option<PathBuf>,
         cx: &App,
     ) -> Option<(&'static BuildTool, Coverer, PathBuf, Option<PathBuf>)> {
         let covering: Vec<(&Shown, &'static BuildTool, Coverer)> = self
@@ -606,9 +725,10 @@ impl Workspace {
             .filter_map(|(shown, tool)| Some((shown, *tool, tool.coverage?)))
             .collect();
         let roots: Vec<&Path> = covering.iter().map(|(s, ..)| s.project.root()).collect();
-        let active = self.active_editor().and_then(|e| e.read(cx).path(cx));
-        let ix = active
-            .and_then(|file| build::project_of(&file, &roots))
+        let active = || self.active_editor().and_then(|e| e.read(cx).path(cx));
+        let ix = anchor
+            .and_then(|place| build::project_of(&place, &roots))
+            .or_else(|| active().and_then(|file| build::project_of(&file, &roots)))
             .unwrap_or(0);
         if let Some((shown, tool, coverer)) = covering.get(ix) {
             let project = &shown.project;
@@ -643,7 +763,8 @@ impl Workspace {
             .into_iter()
             .chain(self.run_icons.last_run.clone())
             .collect();
-        let Some((tool, coverer, root, output)) = self.coverage_target(cx) else {
+        let anchor = coverage_anchor(&candidates, &self.root);
+        let Some((tool, coverer, root, output)) = self.coverage_target(anchor, cx) else {
             self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
             return;
         };
@@ -945,6 +1066,34 @@ mod tests {
             coverage_args("scripts", &other, &[test]),
             ("every test".to_string(), vec!["--all".to_string()])
         );
+    }
+
+    #[test]
+    fn coverage_runs_where_its_configuration_stands() {
+        let row = |value: Value| serde_json::from_value::<RunConfig>(value).unwrap();
+        let root = Path::new("/w");
+        let node_test = row(
+            json!({"name": "t", "type": "node", "file": "nodet/test/a.test.js",
+            "nodeOptions": "--test"}),
+        );
+        let plain = row(json!({"name": "m", "type": "node", "file": "main.js"}));
+        let vitest =
+            row(json!({"name": "v", "type": "vitest", "file": "$PROJECT_DIR$/web/a.test.ts"}));
+        let cargo = row(json!({"name": "c", "type": "cargo", "cargoArgs": ["test"],
+            "workingDir": "crates/x"}));
+        let bare = row(json!({"name": "c", "type": "cargo", "cargoArgs": ["test"]}));
+        let anchor = |rows: &[RunConfig]| coverage_anchor(rows, root);
+        // A row that runs no tests is passed over for the next.
+        assert_eq!(
+            anchor(&[plain.clone(), node_test]),
+            Some(PathBuf::from("/w/nodet/test/a.test.js"))
+        );
+        assert_eq!(anchor(&[plain]), None);
+        assert_eq!(anchor(&[vitest]), Some(PathBuf::from("/w/web/a.test.ts")));
+        assert_eq!(anchor(&[cargo]), Some(PathBuf::from("/w/crates/x")));
+        // No place named: the active file decides.
+        assert_eq!(anchor(&[bare]), None);
+        assert_eq!(anchor(&[]), None);
     }
 
     #[test]

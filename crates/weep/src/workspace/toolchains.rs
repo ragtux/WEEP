@@ -37,6 +37,18 @@
 //!   checked. A choice is written (the detected one takes the entry out
 //!   again, so the workspace follows rustup's own rules), applied, and the
 //!   language servers restart.
+//!
+//! The web pack (`docs/web/package.md`) brought the second kind, Node.js,
+//! and with it three things a kind now says of itself: its **noun** (the
+//! item's tooltip and the add row read "Select Node.js Interpreter..."
+//! and "Add Node.js Interpreter...", Fleet's own words, where Rust's read
+//! "Toolchain"); its **list key** (Fleet's `nodejs.interpreters`: each
+//! entry is a toolchain of the kind by its path, beside the ones found,
+//! and the selector's "Edit in settings.json" opens the user's file at
+//! that key, as Fleet's does for Node.js); and whether it **follows the
+//! pin** (a bare `node` reads no `.nvmrc`, so where the user chose
+//! nothing the detected toolchain is applied, once a file of the kind is
+//! in the workspace).
 
 use super::*;
 use crate::toolchain_popup::{ToolchainItem, ToolchainPopup, ToolchainPopupEvent};
@@ -112,13 +124,13 @@ pub(in crate::workspace) fn status_words(
     chosen: Option<&str>,
 ) -> ToolchainStatus {
     // Fleet's pattern: "Select Node.js Interpreter...".
-    let tooltip: SharedString = format!("Select {} Toolchain...", kind.name).into();
+    let tooltip: SharedString = format!("Select {} {}...", kind.name, kind.noun).into();
     let text = if found.chosen_missing(chosen) {
         format!("{}: not found", kind.name)
     } else {
         match found.effective(chosen) {
             Some(t) => display_name(kind, t.version.as_deref()),
-            None => format!("No {} toolchain", kind.name),
+            None => format!("No {} {}", kind.name, kind.noun.to_lowercase()),
         }
     };
     ToolchainStatus {
@@ -185,6 +197,67 @@ pub(in crate::workspace) fn no_toolchain_words(kind: &Kind, folder: &Path) -> St
     format!("{} holds no {}", folder.display(), programs.join(" or "))
 }
 
+/// The paths an entry list of a kind's own key holds (Fleet's
+/// `nodejs.interpreters`). Fleet's data gives the key and "Node.js
+/// interpreters", not the entries' shape, so this is an estimate: each
+/// entry a path as a string, or an object with a `path`.
+pub(in crate::workspace) fn listed_paths(value: Option<&serde_json::Value>) -> Vec<PathBuf> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match entry {
+            serde_json::Value::String(path) => Some(path.as_str()),
+            other => other.get("path").and_then(serde_json::Value::as_str),
+        })
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// What to put into a settings file's text so that it holds `key` with an
+/// empty list, when it does not yet: the char offset, the text to insert
+/// there, and where the caret then goes (inside the brackets). `None`
+/// when the text has the key (the caret then goes to it,
+/// `weep_settings::workspace::key_offset`) or is no object to add to.
+pub(in crate::workspace) fn list_key_insert(
+    text: &str,
+    key: &str,
+) -> Option<(usize, String, usize)> {
+    if text.contains(&format!("\"{key}\"")) {
+        return None;
+    }
+    let brace = text.find('{')?;
+    let at = text[..brace].chars().count() + 1;
+    // The first member, or the only one.
+    let alone = text[brace + 1..].trim_start().starts_with('}');
+    let head = format!("\n  \"{key}\": [");
+    let caret = at + head.chars().count();
+    Some((
+        at,
+        format!("{head}]{}", if alone { "" } else { "," }),
+        caret,
+    ))
+}
+
+/// The toolchain applied for a kind: the chosen one where it is here;
+/// with nothing chosen, the detected one for a kind whose programs do not
+/// read the workspace's pin themselves, once a file of the kind is in the
+/// workspace; else none (the processes run what they would without WEEP).
+pub(in crate::workspace) fn applied(
+    kind: &Kind,
+    found: Option<&Discovery>,
+    chosen: Option<&str>,
+    present: bool,
+) -> Option<weep_toolchain::Toolchain> {
+    match chosen {
+        Some(key) => found?.find(key).cloned(),
+        None if kind.follows_pin && present => found?.effective(None).cloned(),
+        None => None,
+    }
+}
+
 /// The workspace entry a choice of `key` writes: none when, without one,
 /// the workspace would use `key` anyway (the user's choice, else the
 /// detected toolchain).
@@ -234,6 +307,45 @@ impl Workspace {
         .detach();
     }
 
+    /// A kind's toolchains for this workspace: what its discovery finds
+    /// (with a chosen folder), and the entries of its own list key in the
+    /// settings (Fleet's `nodejs.interpreters`), each a toolchain by its
+    /// path where one is there.
+    fn discover_toolchains(
+        &self,
+        kind: &'static Kind,
+        chosen: Option<&str>,
+        cx: &App,
+    ) -> Discovery {
+        let mut found = kind.discover_with(&self.root, chosen);
+        let Some(key) = kind.list_key else {
+            return found;
+        };
+        let settings = settings::for_root(cx, &self.root);
+        for path in listed_paths(settings.get(key)) {
+            let path = typed_folder(&path.to_string_lossy(), &self.root);
+            if let Some(mut toolchain) = (kind.from_folder)(&path) {
+                if found.find(&toolchain.key).is_none() {
+                    toolchain.source = key.to_string();
+                    found.toolchains.push(toolchain);
+                }
+            }
+        }
+        found
+    }
+
+    /// Applies what [`applied`] says for the kind.
+    fn apply_toolchain(&mut self, ix: usize) {
+        let state = &self.toolchains.kinds[ix];
+        let toolchain = applied(
+            state.kind,
+            state.discovery.as_ref(),
+            state.chosen.as_deref(),
+            state.present,
+        );
+        weep_toolchain::activate(&self.root, state.kind.id, toolchain);
+    }
+
     /// Reads the kind's choice and applies it.
     fn read_toolchain_choice(&mut self, ix: usize, cx: &mut Context<Self>) {
         let kind = self.toolchains.kinds[ix].kind;
@@ -253,15 +365,16 @@ impl Workspace {
         }
         state.chosen = chosen.clone();
         let Some(key) = chosen else {
-            weep_toolchain::activate(&self.root, kind.id, None);
+            self.apply_toolchain(ix);
             return;
         };
         // Files only: fast enough to apply before the first server starts.
         let found = match state.discovery.take() {
             Some(d) if d.find(&key).is_some() => d,
-            _ => kind.discover_with(&self.root, Some(&key)),
+            _ => self.discover_toolchains(kind, Some(&key), cx),
         };
         let toolchain = found.find(&key).cloned();
+        let state = &mut self.toolchains.kinds[ix];
         state.discovery = Some(found);
         weep_toolchain::activate(&self.root, kind.id, toolchain.clone());
         if toolchain.is_none() && state.reported.as_deref() != Some(key.as_str()) {
@@ -293,16 +406,17 @@ impl Workspace {
             state.present = present;
             if present {
                 if state.discovery.is_none() {
-                    state.discovery = Some(
-                        state
-                            .kind
-                            .discover_with(&self.root, state.chosen.as_deref()),
-                    );
+                    let (kind, chosen) = (state.kind, state.chosen.clone());
+                    let found = self.discover_toolchains(kind, chosen.as_deref(), cx);
+                    self.toolchains.kinds[ix].discovery = Some(found);
                 }
                 if smart {
                     self.probe_toolchains(ix, cx);
                 }
             }
+            // A kind that follows the workspace's pin: the detected
+            // toolchain from now on, and none again once its files go.
+            self.apply_toolchain(ix);
             cx.notify();
         }
     }
@@ -340,13 +454,29 @@ impl Workspace {
                         }
                     }
                 }
-                // The choice applied keeps its toolchain (now with a version).
-                if let Some(key) = &state.chosen {
-                    if let Some(t) = found.find(key) {
-                        weep_toolchain::activate(&this.root, kind.id, Some(t.clone()));
-                    }
-                }
+                // The toolchain applied is now the one with a version;
+                // the detected one may be another now its version is
+                // known (a pin the `PATH`'s satisfies after all).
+                let before = applied(
+                    kind,
+                    state.discovery.as_ref(),
+                    state.chosen.as_deref(),
+                    state.present,
+                )
+                .map(|t| t.key);
                 state.discovery = Some(found);
+                this.apply_toolchain(ix);
+                let state = &this.toolchains.kinds[ix];
+                let after = applied(
+                    kind,
+                    state.discovery.as_ref(),
+                    state.chosen.as_deref(),
+                    state.present,
+                )
+                .map(|t| t.key);
+                if before != after {
+                    this.restart_servers(cx);
+                }
                 this.refresh_toolchain_popup(cx);
                 cx.notify();
             });
@@ -440,15 +570,16 @@ impl Workspace {
             );
             return;
         };
-        let root = self.root.clone();
-        let state = &mut self.toolchains.kinds[ix];
+        let state = &self.toolchains.kinds[ix];
         let kind = state.kind;
-        let found = state
-            .discovery
-            .get_or_insert_with(|| kind.discover_with(&root, state.chosen.as_deref()))
-            .clone();
+        let found = match &state.discovery {
+            Some(found) => found.clone(),
+            None => self.discover_toolchains(kind, state.chosen.as_deref(), cx),
+        };
+        let state = &mut self.toolchains.kinds[ix];
+        state.discovery = Some(found.clone());
         let items = popup_items(kind, &found, state.chosen.as_deref());
-        let add = format!("Add {} Toolchain...", kind.name);
+        let add = format!("Add {} {}...", kind.name, kind.noun);
         let popup = cx.new(|cx| ToolchainPopup::new(add, items, cx));
         cx.subscribe(&popup, |this, popup, event: &ToolchainPopupEvent, cx| {
             if this.toolchains.popup.as_ref().map(|(p, _)| p) != Some(&popup) {
@@ -472,7 +603,10 @@ impl Workspace {
                     return;
                 }
                 ToolchainPopupEvent::EditSettings => {
-                    this.edit_toolchains_setting(cx);
+                    match weep_toolchain::kind(kind).and_then(|k| k.list_key) {
+                        Some(key) => this.edit_toolchain_list(key, cx),
+                        None => this.edit_toolchains_setting(cx),
+                    }
                     cx.notify();
                     return;
                 }
@@ -546,7 +680,7 @@ impl Workspace {
         let folder = typed_folder(text, &self.root);
         let Some(toolchain) = (kind.from_folder)(&folder) else {
             self.notify_error(
-                &format!("No {} toolchain there", kind.name),
+                &format!("No {} {} there", kind.name, kind.noun.to_lowercase()),
                 no_toolchain_words(kind, &folder),
                 cx,
             );
@@ -578,6 +712,30 @@ impl Workspace {
         }
     }
 
+    /// "Edit in settings.json" for a kind with a list key of its own
+    /// (Fleet's `nodejs.interpreters`): the user's settings file, as
+    /// Fleet's link opens it, with the key in it and the caret in its
+    /// brackets. A file without the key gets it as an edit in the editor,
+    /// not on disk: nothing is saved that the user did not save.
+    fn edit_toolchain_list(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.open_own_file(settings::settings_file(cx), "{\n}\n", cx);
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        let text = editor.read(cx).document.read(cx).buffer.text();
+        let caret = match list_key_insert(&text, key) {
+            Some((at, insert, caret)) => {
+                editor.update(cx, |e, cx| e.replace_range(at..at, &insert, cx));
+                Some(caret)
+            }
+            None => weep_settings::workspace::key_offset(&text, key),
+        };
+        if let Some(at) = caret {
+            editor.update(cx, |e, cx| e.select_range(at..at, cx));
+        }
+        self.focus_active_editor(cx);
+    }
+
     /// A row was chosen: written to the workspace's settings, applied, the
     /// servers restarted.
     fn choose_toolchain(&mut self, kind_id: &str, key: &str, cx: &mut Context<Self>) {
@@ -606,10 +764,7 @@ impl Workspace {
         let state = &mut self.toolchains.kinds[ix];
         state.chosen_here = here;
         state.chosen = chosen.clone();
-        let toolchain = chosen
-            .as_deref()
-            .and_then(|k| state.discovery.as_ref()?.find(k).cloned());
-        weep_toolchain::activate(&self.root, kind_id, toolchain);
+        self.apply_toolchain(ix);
         self.restart_servers(cx);
         cx.notify();
     }
@@ -728,24 +883,122 @@ mod tests {
             no_toolchain_words(kind, Path::new("/opt/x")),
             "/opt/x holds no bin/cargo or bin/rustc"
         );
-        // Another kind's: its own programs and line.
-        let node = Kind {
-            id: "node",
-            name: "Node.js",
-            programs: &["node"],
-            install: |version| format!("nvm install {version}"),
-            ..*kind
-        };
+        // Another kind's: its own programs, line and noun (the web
+        // pack's Node.js, in Fleet's words).
+        let node = weep_toolchain::kind("node").unwrap();
         assert_eq!(
-            no_toolchain_words(&node, Path::new("/n")),
+            no_toolchain_words(node, Path::new("/n")),
             "/n holds no bin/node"
         );
+        let none = status_words(node, &Discovery::default(), None);
+        assert_eq!(none.text.as_ref(), "No Node.js interpreter");
+        assert_eq!(none.tooltip.as_ref(), "Select Node.js Interpreter...");
+        assert!((node.install)("22").starts_with("nvm install 22"));
+        let found = Discovery {
+            toolchains: vec![Toolchain {
+                kind: "node",
+                key: "PATH".into(),
+                version: Some("24.22.3".into()),
+                tools: vec![("node".into(), PathBuf::from("/usr/bin/node"))],
+                ..Toolchain::default()
+            }],
+            detected: Some("PATH".into()),
+            ..Discovery::default()
+        };
+        // Fleet's item: "Node.js 24.22.3".
         assert_eq!(
-            status_words(&node, &Discovery::default(), None)
-                .text
-                .as_ref(),
-            "No Node.js toolchain"
+            status_words(node, &found, None).text.as_ref(),
+            "Node.js 24.22.3"
         );
-        assert_eq!((node.install)("22"), "nvm install 22");
+        let items = popup_items(node, &found, None);
+        assert_eq!(
+            (items[0].name.as_str(), items[0].path.as_str()),
+            ("Node.js 24.22.3", "/usr/bin/node")
+        );
+    }
+
+    /// A kind whose programs do not read the workspace's pin gets the
+    /// detected toolchain where nothing is chosen, but only with a file
+    /// of the kind in the workspace; Rust's never does.
+    #[test]
+    fn the_detected_toolchain_is_applied_for_a_kind_that_follows_the_pin() {
+        let node = weep_toolchain::kind("node").unwrap();
+        let rust = weep_toolchain::kind("rust").unwrap();
+        let t = |key: &str| Toolchain {
+            key: key.into(),
+            ..Toolchain::default()
+        };
+        let found = Discovery {
+            toolchains: vec![t("PATH"), t("nvm:20.11.0")],
+            detected: Some("nvm:20.11.0".into()),
+            ..Discovery::default()
+        };
+        let key = |kind, chosen: Option<&str>, present| {
+            applied(kind, Some(&found), chosen, present).map(|t| t.key)
+        };
+        assert_eq!(key(node, None, true).as_deref(), Some("nvm:20.11.0"));
+        assert_eq!(key(node, None, false), None, "quiet until a file is there");
+        assert_eq!(key(node, Some("PATH"), true).as_deref(), Some("PATH"));
+        assert_eq!(key(node, Some("PATH"), false).as_deref(), Some("PATH"));
+        assert_eq!(key(node, Some("gone"), true), None);
+        assert_eq!(key(rust, None, true), None, "rustup's proxies read the pin");
+        assert_eq!(key(rust, Some("PATH"), true).as_deref(), Some("PATH"));
+        assert_eq!(applied(node, None, None, true), None);
+    }
+
+    #[test]
+    fn fleets_interpreters_key_lists_paths() {
+        let value = serde_json::json!([
+            "/opt/node-22/bin/node",
+            {"path": " ~/node "},
+            {"name": "no path"},
+            "",
+            7
+        ]);
+        assert_eq!(
+            listed_paths(Some(&value)),
+            [
+                PathBuf::from("/opt/node-22/bin/node"),
+                PathBuf::from("~/node")
+            ]
+        );
+        assert!(listed_paths(None).is_empty());
+        assert!(listed_paths(Some(&serde_json::json!("x"))).is_empty());
+        assert_eq!(
+            weep_toolchain::kind("node").unwrap().list_key,
+            Some("nodejs.interpreters")
+        );
+        assert_eq!(weep_toolchain::kind("rust").unwrap().list_key, None);
+    }
+
+    #[test]
+    fn the_list_key_goes_into_the_settings_text_as_an_edit() {
+        let key = "nodejs.interpreters";
+        let apply = |text: &str| {
+            let (at, insert, caret) = list_key_insert(text, key)?;
+            let mut chars: Vec<char> = text.chars().collect();
+            chars.splice(at..at, insert.chars());
+            let out: String = chars.iter().collect();
+            let before: String = chars[..caret].iter().collect();
+            Some((out, before.ends_with('[')))
+        };
+        assert_eq!(
+            apply("{\n}\n"),
+            Some(("{\n  \"nodejs.interpreters\": []\n}\n".to_string(), true))
+        );
+        assert_eq!(
+            apply("{\n  \"theme\": \"dark\"\n}\n"),
+            Some((
+                "{\n  \"nodejs.interpreters\": [],\n  \"theme\": \"dark\"\n}\n".to_string(),
+                true
+            ))
+        );
+        // Chars, not bytes, before the brace.
+        assert!(
+            apply("// für\n{}").is_some_and(|(out, caret)| out.starts_with("// für\n{\n") && caret)
+        );
+        // There already, or no object: nothing to insert.
+        assert_eq!(apply("{\"nodejs.interpreters\": [\"/x\"]}"), None);
+        assert_eq!(apply(""), None);
     }
 }

@@ -25,12 +25,14 @@ mod debug;
 mod debug_tools; // M9: the dap lane
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
+mod folders; // files other programs create, delete or rename: the tree and Goto follow
 mod git_forms; // M10: the git-forms lane (History chips, the main menu's Git rows)
 mod goto_kinds; // M12 (lane 8): run configurations, Git and snapshots in Goto
 mod grid_edits; // the databases pack, step 7: a result grid's edits submitted, the questions
 mod junctions; // WEEP's own: resizing at the junctions of two gaps
 mod manifest; // M9: the crates lane
 mod markdown; // the Markdown preview and the markdown/* edits
+mod panel_keys; // a panel's tool tabs by keys, the tab's menu by `show-context-menu`
 mod problems; // M12: the Problems tool's side (the common tools)
 mod recent_locations; // M12: the locations lane (`weep/recent-locations`)
 mod runs;
@@ -42,9 +44,11 @@ mod structure; // M12: the Symbols in File tool // the databases pack: completio
 mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
+mod test_icons; // the web pack: run icons from the syntax tree
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
+mod vim; // vim mode: the keys before the keymap, the effects, the status bar's pill
 mod workbench;
 mod workspace_menu; // the workspace menu: a click on the toolbar's workspace name
 use crate::dialog::{ConfirmDialog, DialogButton};
@@ -343,6 +347,48 @@ impl Half {
 /// right panels, left and right for the bottom one; never more). What is
 /// asked of the panel without naming a half goes to the current one, the
 /// half last used (`Deref`).
+/// What `toggle-*-panel` does to a panel (`Workspace::toggle_panel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelToggle {
+    Focus,
+    Hide,
+    ShowAndFocus,
+}
+
+/// Fleet's Alt+1 (the keyboard probe): open without the focus, focus it;
+/// open with it, hide; hidden, show and focus. The toolbar's toggle buttons
+/// (`by_button`) hide an open panel at once, focused or not, and show and
+/// focus a hidden one (Linux probe, 2026-12-09: a click on the left toggle
+/// with the editor focused hid the Files panel and the editor kept the
+/// focus; a second click showed it with Files focused, a third hid it).
+fn panel_toggle(open: bool, focused: bool, by_button: bool) -> PanelToggle {
+    match (open, focused) {
+        (false, _) => PanelToggle::ShowAndFocus,
+        (true, false) if !by_button => PanelToggle::Focus,
+        (true, _) => PanelToggle::Hide,
+    }
+}
+
+#[cfg(test)]
+mod panel_toggle_tests {
+    use super::*;
+
+    #[test]
+    fn alt_1_focuses_then_hides_then_shows() {
+        assert_eq!(panel_toggle(true, false, false), PanelToggle::Focus);
+        assert_eq!(panel_toggle(true, true, false), PanelToggle::Hide);
+        assert_eq!(panel_toggle(false, false, false), PanelToggle::ShowAndFocus);
+        assert_eq!(panel_toggle(false, true, false), PanelToggle::ShowAndFocus);
+    }
+
+    #[test]
+    fn the_toolbar_button_hides_an_open_panel_at_once() {
+        assert_eq!(panel_toggle(true, false, true), PanelToggle::Hide);
+        assert_eq!(panel_toggle(true, true, true), PanelToggle::Hide);
+        assert_eq!(panel_toggle(false, false, true), PanelToggle::ShowAndFocus);
+    }
+}
+
 struct Panel {
     open: bool,
     /// Width (left, right) or height (bottom), logical px at zoom 1.0.
@@ -450,6 +496,9 @@ struct Chooser {
     scroll: ScrollHandle,
     /// The tools offered in this workspace (`Workspace::offered_tools`).
     tools: Vec<Tool>,
+    /// The tools called and shown otherwise here than by their own name
+    /// and icon (`Workspace::tool_titles`: the build tool's tool).
+    titles: ToolTitles,
 }
 
 impl CellRect {
@@ -481,9 +530,38 @@ impl Chooser {
         self.tools
             .iter()
             .copied()
-            .filter(|t| q.is_empty() || t.label().to_lowercase().contains(&q))
+            .filter(|t| q.is_empty() || self.label(*t).to_lowercase().contains(&q))
             .collect()
     }
+
+    fn label(&self, tool: Tool) -> SharedString {
+        tool_title(&self.titles, tool).0
+    }
+
+    fn icon(&self, tool: Tool) -> &'static str {
+        tool_title(&self.titles, tool).1
+    }
+}
+
+/// The tools a workspace calls and shows otherwise than by their own name
+/// and icon: each with its name and icon there.
+pub(crate) type ToolTitles = Vec<(Tool, SharedString, &'static str)>;
+
+/// A tool's name and icon under `titles`.
+pub(crate) fn tool_title(titles: &ToolTitles, tool: Tool) -> (SharedString, &'static str) {
+    titles
+        .iter()
+        .find(|(t, _, _)| *t == tool)
+        .map(|(_, label, icon)| (label.clone(), *icon))
+        .unwrap_or_else(|| (tool.label().into(), tool.icon()))
+}
+
+/// `tools` in the order of the names they show under `titles`, ignoring
+/// case, as Fleet's chooser lists them: the build tool's tool called "npm"
+/// stands between Notifications and Parallel Stacks, not in Cargo's place.
+fn by_title(mut tools: Vec<Tool>, titles: &ToolTitles) -> Vec<Tool> {
+    tools.sort_by_cached_key(|t| tool_title(titles, *t).0.to_lowercase());
+    tools
 }
 
 /// The value carried while a splitter is dragged.
@@ -727,6 +805,8 @@ struct Pane {
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// M10: the selected row of the empty pane's recent files.
     recent_selected: usize,
+    /// The empty pane's three tiles as stops (`focus_cycle.rs`).
+    tile_focus: [FocusHandle; 3],
     /// The island and its tab row as last laid out, for a dragged tab.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     slots: Slots,
@@ -751,6 +831,7 @@ impl Pane {
             find,
             tui_grid: Rc::new(Cell::new((0, 0))),
             recent_selected: 0,
+            tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
         }
@@ -1019,6 +1100,9 @@ pub struct Workspace {
     /// Polls the open files' modification times once a second (Fleet's
     /// "File has been changed on disk").
     disk_poll: Option<gpui::Task<()>>,
+    /// The folders the disk poll looks at for files other programs create,
+    /// delete or rename (`workspace/folders.rs`).
+    folders: folders::Folders,
     chooser: Option<Chooser>,
     /// The prompt popup under the toolbar, when one is open.
     prompt: Option<Entity<Prompt>>,
@@ -1045,6 +1129,9 @@ pub struct Workspace {
     history_tool: Entity<HistoryTool>,
     notifications: Entity<Notifications>,
     goto: Option<Entity<GotoPanel>>,
+    /// What had the focus when Goto opened: it gets it back on Escape and
+    /// for an action that is not the editor's.
+    goto_return: Option<FocusHandle>,
     menu: Option<Entity<ContextMenu>>,
     /// The toolbar button the open menu hangs under, if one opened it.
     menu_button: Option<toolbar::Button>,
@@ -1093,6 +1180,8 @@ pub struct Workspace {
     smart: smart::SmartMode,
     /// The source files' run icons (M7): the requests, what they last ran.
     run_icons: smart::runnables::State,
+    /// The web pack: the documents whose tests the syntax tree names.
+    test_icons: test_icons::State,
     /// M8: the debug sessions this workspace started, the last one debugged.
     debug: debug::DebugState,
     /// M8: the Debug, Breakpoints and Debugger Console tools' views.
@@ -1139,8 +1228,9 @@ pub struct Workspace {
     /// frame: the window's first, and the one after a drag ended.
     drawers_hold: bool,
     /// A panel's gap or its edge of the window is being dragged: the one
-    /// drag the drawers slide under (`follow_drawers`).
-    splitter_dragged: bool,
+    /// drag the drawers slide under (`follow_drawers`), and the side whose
+    /// lines stay lit through it, the gap's and the edge's alike.
+    splitter_dragged: Option<Side>,
     /// The tui skin's content area (under the toolbar) as last laid out:
     /// the window grid's origin and extent.
     tui_area: Rc<Cell<Bounds<Pixels>>>,
@@ -1273,6 +1363,10 @@ impl Workspace {
             .detach();
         // M8: the debugger tools' views; their file opens and menus land here.
         let debug_views = crate::debug_tool::DebugViews::new(root.clone(), window, cx);
+        // Web pack: the Rust panic's breakpoint is listed where native
+        // programs are debugged (`workbench.rs` sets it again once indexed).
+        let native = present.has(crate::pack::Rung::NativeDebug);
+        debug_views.breakpoints.update(cx, |b, _| b.native = native);
         cx.subscribe_in(&debug_views.debug, window, Self::on_debug_view_event)
             .detach();
         cx.subscribe_in(&debug_views.breakpoints, window, Self::on_debug_view_event)
@@ -1323,6 +1417,7 @@ impl Workspace {
             closed: Vec::new(),
             documents: Vec::new(),
             disk_poll: None,
+            folders: Default::default(),
             chooser: None,
             prompt: None,
             jump_to: None,
@@ -1343,6 +1438,7 @@ impl Workspace {
                 n
             }),
             goto: None,
+            goto_return: None,
             menu: None,
             menu_button: None,
             name_menu,
@@ -1370,6 +1466,7 @@ impl Workspace {
             recent_runs: layout.recent_runs.clone(),
             smart: smart::SmartMode::new(layout.smart_mode),
             run_icons: Default::default(),
+            test_icons: Default::default(),
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
@@ -1392,7 +1489,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             last_title: String::new(),
             drawers_hold: true,
-            splitter_dragged: false,
+            splitter_dragged: None,
             tui_area: Rc::new(Cell::new(Bounds::default())),
         };
         this.window_opened(window, cx);
@@ -1428,6 +1525,7 @@ impl Workspace {
         }
         this.watch_disk(cx);
         this.watch_shortcuts(cx);
+        this.watch_vim_keys(cx);
         this.watch_drag_escape(cx);
         this.watch_inlay_hints(cx);
         // `autoSave: "OnFocus"`: every dirty document is written when the
@@ -1546,12 +1644,18 @@ impl Workspace {
         self.diff_follow_document(&doc, cx);
         self.locations_follow_document(&doc, cx);
         self.smart_document_opened(&doc, cx);
+        // The web pack's step 7: a save of a file a marker reads.
+        self.frameworks_document_opened(&doc, cx);
         // M9: a Cargo.toml's completion and hints (the crates lane).
         self.manifest_document_opened(&doc, cx);
+        // The web pack: a `package.json`'s scripts as run icons.
+        self.manifest_places_opened(&doc, cx);
         // The databases pack: a SQL file's inspections.
         self.sql_document_opened(&doc, cx);
         // M12: the TODO tool follows its edits.
         self.todo_document_opened(&doc, cx);
+        // The web pack: run icons on the tests the syntax tree shows.
+        self.test_icons_document_opened(&doc, cx);
         Some(doc)
     }
 
@@ -1630,6 +1734,8 @@ impl Workspace {
                 }
                 // M10: the problems widget's sort menu.
                 EditorEvent::ProblemsSortMenu { at } => this.problems_sort_menu(&editor, *at, cx),
+                // Vim mode: what the engine asked of the workspace (`workspace/vim.rs`).
+                EditorEvent::Vim(effects) => this.vim_effects(&editor, effects.clone(), cx),
                 EditorEvent::CloseInterline
                 | EditorEvent::Completion { .. }
                 | EditorEvent::SignatureHelp
@@ -2105,21 +2211,46 @@ impl Workspace {
         }
     }
 
-    fn toggle_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.panel_mut(side);
-        panel.open = !panel.open;
-        if panel.open && panel.tools.is_empty() {
-            // Fleet gives the empty panel's button the keyboard focus (batch 2).
-            panel.button_focus.focus(window, cx);
-        } else if !panel.open && panel.contains_focused(window, cx) {
-            self.focus_editor_now(window, cx);
+    /// Alt+1, Alt+2, Alt+3 as Fleet's (the keyboard probe, §6): an open
+    /// panel without the focus takes it, one holding it hides, a hidden one
+    /// shows and takes it. `by_button`: the toolbar's toggle, which hides an
+    /// open panel whatever holds the focus (`panel_toggle`).
+    fn toggle_panel(
+        &mut self,
+        side: Side,
+        by_button: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.panel(side);
+        let focused = panel.open && panel.contains_focused(window, cx);
+        match panel_toggle(panel.open, focused, by_button) {
+            PanelToggle::Hide => {
+                self.panel_mut(side).open = false;
+                // Only a panel that held the focus hands it to the editor:
+                // a button's click leaves it where it was, as Fleet's.
+                if focused {
+                    self.focus_editor_now(window, cx);
+                }
+            }
+            PanelToggle::Focus | PanelToggle::ShowAndFocus => {
+                let panel = self.panel_mut(side);
+                panel.open = true;
+                if panel.tools.is_empty() {
+                    // Fleet gives the empty panel's button the keyboard focus (batch 2).
+                    panel.button_focus.focus(window, cx);
+                } else {
+                    let active = panel.active;
+                    self.focus_tool_tab(side, active, window, cx);
+                }
+            }
         }
         self.save_layout();
         cx.notify();
     }
 
     fn toggle_left(&mut self, _: &ToggleLeftPanel, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Side::Left, window, cx);
+        self.toggle_panel(Side::Left, false, window, cx);
     }
     fn toggle_bottom(
         &mut self,
@@ -2127,10 +2258,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_panel(Side::Bottom, window, cx);
+        self.toggle_panel(Side::Bottom, false, window, cx);
     }
     fn toggle_right(&mut self, _: &ToggleRightPanel, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_panel(Side::Right, window, cx);
+        self.toggle_panel(Side::Right, false, window, cx);
     }
     fn hide_all(&mut self, _: &HideAllPanels, window: &mut Window, cx: &mut Context<Self>) {
         for panel in &mut self.panels {
@@ -2490,7 +2621,14 @@ impl Workspace {
     }
 
     fn rename_file(&mut self, _: &RenameFile, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.target_file(window, cx) else {
+        // In the tree, a compact chain's underlined name alone (F2 there).
+        let tree = self.file_tree.read(cx);
+        let in_tree = tree.focus_handle(cx).contains_focused(window, cx);
+        let path = match in_tree {
+            true => tree.rename_target(),
+            false => self.target_file(window, cx),
+        };
+        let Some(path) = path else {
             return;
         };
         if self
@@ -2954,7 +3092,8 @@ impl Workspace {
     // ---- splitters --------------------------------------------------------------
 
     /// The pointer dragging the gap beside a panel: the island's edge follows
-    /// it, and a panel pulled under its minimum collapses (batch 2).
+    /// it down to the panel's minimum, stays there while the pointer goes on,
+    /// and collapses past the hold zone (batch 2; the hold, 2026-12-09).
     fn splitter_moved(
         &mut self,
         side: Side,
@@ -2963,10 +3102,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let m = *cx.global::<Metrics>();
+        self.splitter_dragged = Some(side);
         if crate::skin::Skin::current(cx) == crate::skin::Skin::Tui {
             return self.tui_splitter_moved(side, pointer, cx);
         }
-        self.splitter_dragged = true;
         let viewport = window.viewport_size();
         let half = m.island_margin / 2.;
         let (size, min) = match side {
@@ -2983,17 +3122,29 @@ impl Workspace {
                 m.panel_min_height,
             ),
         };
-        let panel = self.panel_mut(side);
-        if size < min {
-            if panel.open {
-                panel.open = false;
-                panel.size = min / m.zoom;
-            }
-        } else {
-            panel.open = true;
-            panel.size = size / m.zoom;
-        }
+        self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
         cx.notify();
+    }
+
+    /// A panel's gap dragged so the panel would be `size` (zoomed pixels):
+    /// it follows down to `min`, holds there through the hold zone and
+    /// collapses once the pointer asks for less than `collapse`, with the
+    /// drawer's slide (`tiling::panel_drag`). A collapse keeps `min` as the
+    /// size it reopens at.
+    fn panel_dragged_to(&mut self, side: Side, size: f32, min: f32, collapse: f32, zoom: f32) {
+        let panel = self.panel_mut(side);
+        match crate::tiling::panel_drag(size, min, collapse) {
+            Some(size) => {
+                panel.open = true;
+                panel.size = size / zoom;
+            }
+            None => {
+                if panel.open {
+                    panel.open = false;
+                    panel.size = min / zoom;
+                }
+            }
+        }
     }
 
     /// The tui skin's grid: the content area's origin, columns and rows.
@@ -3048,17 +3199,12 @@ impl Workspace {
                 m.panel_min_height,
             ),
         };
+        // The minimum and the collapse line in whole cells, so the panel
+        // holds at a whole number of columns (rows) and the hold zone is
+        // counted in cells.
+        let whole = |px: f32| (px / pitch).ceil() * pitch;
         let size = cells as f32 * pitch;
-        let panel = self.panel_mut(side);
-        if size < min {
-            if panel.open {
-                panel.open = false;
-                panel.size = min / m.zoom;
-            }
-        } else {
-            panel.open = true;
-            panel.size = size / m.zoom;
-        }
+        self.panel_dragged_to(side, size, whole(min), whole(m.panel_collapse_size), m.zoom);
         cx.notify();
     }
 
@@ -3081,6 +3227,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tools: self.offered_tools(),
+            titles: self.tool_titles(),
         };
         chooser.focus_handle.focus(window, cx);
         self.chooser = Some(chooser);
@@ -3100,7 +3247,7 @@ impl Workspace {
     /// build tool's tool before a file of a language with a test runner or
     /// a build tool is here).
     pub(in crate::workspace) fn offered_tools(&self) -> Vec<Tool> {
-        Tool::ALL
+        let tools = Tool::ALL
             .iter()
             .copied()
             .filter(|t| self.present.offers(*t))
@@ -3108,7 +3255,8 @@ impl Workspace {
             .filter(|t| *t != Tool::Database || self.offers_databases())
             // The console's output is offered once something ran.
             .filter(|t| *t != Tool::QueryOutput || self.offers_query_output())
-            .collect()
+            .collect();
+        by_title(tools, &self.tool_titles())
     }
 
     fn choose_tool(&mut self, side: Side, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3239,7 +3387,8 @@ impl Workspace {
         let is_tool = matches!(tab.view, TabView::Tool(_));
         let slots = pane.slots.clone();
         let selected = pane.active == Some(ix);
-        let focused = selected && tab.focus_handle(cx).is_focused(window);
+        // A stop inside the tab (a Changed Files card's button) keeps it focused.
+        let focused = selected && tab.focus_handle(cx).contains_focused(window, cx);
         let title: SharedString = tab.title(cx).into();
         let dirty = tab.is_dirty(cx);
         let gone = tab.is_gone(cx);
@@ -3822,7 +3971,7 @@ impl Workspace {
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
-                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, cx))
+                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, window, cx))
             })
             .into_any_element()
     }
@@ -4624,8 +4773,11 @@ impl Workspace {
     fn follow_drawers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A panel's own gap dragged past its minimum, or its edge of the
         // window dragged in, slides shut or open like any other close.
-        self.splitter_dragged &= cx.has_active_drag();
-        let dragging = self.drag.is_some() || (cx.has_active_drag() && !self.splitter_dragged);
+        if !cx.has_active_drag() {
+            self.splitter_dragged = None;
+        }
+        let dragging =
+            self.drag.is_some() || (cx.has_active_drag() && self.splitter_dragged.is_none());
         let animate = !dragging
             && !self.drawers_hold
             && crate::skin::Skin::current(cx) != crate::skin::Skin::Tui
@@ -5011,7 +5163,8 @@ impl Workspace {
                     theme,
                     m,
                 )
-                .lit(self.gap_lit(&crate::tiling::Gap::Panel(side))),
+                .lit(self.gap_lit(&crate::tiling::Gap::Panel(side)))
+                .held(self.splitter_dragged == Some(side)),
             )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
@@ -5052,12 +5205,15 @@ impl Workspace {
                 Side::Bottom => d.cursor_row_resize(),
                 _ => d.cursor_col_resize(),
             })
-            .child(crate::resize_line::resize_line(
-                ElementId::NamedInteger("panel-edge-line".into(), side.index() as u64),
-                side != Side::Bottom,
-                theme,
-                m,
-            ))
+            .child(
+                crate::resize_line::resize_line(
+                    ElementId::NamedInteger("panel-edge-line".into(), side.index() as u64),
+                    side != Side::Bottom,
+                    theme,
+                    m,
+                )
+                .held(self.splitter_dragged == Some(side)),
+            )
             .on_drag(SplitterDrag { side }, |_, _, _, cx| cx.new(|_| EmptyView))
     }
 
@@ -5095,8 +5251,8 @@ impl Workspace {
                 .on_click(move |_, window, cx| {
                     entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
                 })
-                .child(icon(tool.icon(), m.icon_size, theme.icon_primary))
-                .child(tool.label())
+                .child(icon(chooser.icon(tool), m.icon_size, theme.icon_primary))
+                .child(chooser.label(tool))
         });
         let close = entity.clone();
         let query: SharedString = chooser.query.clone().into();
@@ -5339,7 +5495,8 @@ impl Workspace {
             ));
         }
         for (side, r) in g.splitters.iter().copied() {
-            let lit = self.gap_lit(&crate::tiling::Gap::Panel(side)).is_some();
+            let lit = self.gap_lit(&crate::tiling::Gap::Panel(side)).is_some()
+                || self.splitter_dragged == Some(side);
             children.push(self.render_tui_splitter(
                 ("tui-splitter", side.index() as u64),
                 side != Side::Bottom,
@@ -5802,7 +5959,7 @@ impl Workspace {
                     .on_click(move |_, window, cx| {
                         entity.update(cx, |this, cx| this.choose_tool(side, tool, window, cx));
                     })
-                    .child(tool.label())
+                    .child(chooser.label(tool))
                     .into_any_element(),
             );
         }
@@ -5932,11 +6089,36 @@ impl Workspace {
                     .into(),
             );
         }
+        // Vim mode (`workspace/vim.rs`): the command line in place of the
+        // bar's content, a message in place of the crumbs, the pending keys
+        // before the caret's place, the pill and tag at the right end.
+        let vim = self.vim_bar(cx);
+        let vim_error = vim
+            .as_ref()
+            .and_then(|v| v.message.as_ref())
+            .is_some_and(|m| m.1);
+        if let Some(vim) = &vim {
+            if let Some((text, _)) = vim.message.clone().filter(|m| !m.0.is_empty()) {
+                crumbs = vec![text.into()];
+            }
+            if !vim.status.pending.is_empty() && right.len() > 1 {
+                right[1] = format!("{}  {}", vim.status.pending, right[1]).into();
+            }
+        }
         let entity = cx.entity();
         if let Some((cell, cols)) = tui {
+            if let Some(line) = vim
+                .as_ref()
+                .and_then(|v| v.command_line_tui(cell, cols, theme))
+            {
+                return line;
+            }
             return self
                 .render_tui_status_bar(cell, cols, crumbs, right, theme, cx)
                 .into_any_element();
+        }
+        if let Some(line) = vim.as_ref().and_then(|v| v.command_line(theme, m)) {
+            return line;
         }
         let linter = self.linter_status(cx);
         let toolchain = self.toolchain_status(cx);
@@ -5954,6 +6136,8 @@ impl Workspace {
             .pl(px(m.island_margin + m.status_pad_x))
             .pr(px(m.island_margin + m.status_pad_right))
             .text_color(theme.status_text)
+            .relative()
+            .children(vim.as_ref().and_then(|v| v.output(theme, m, None)))
             .child(
                 div()
                     .flex()
@@ -5961,6 +6145,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .when(vim_error, |d| d.text_color(theme.text_dangerous))
                     .children(crumbs.into_iter().enumerate().flat_map(|(i, c)| {
                         let mut parts = Vec::new();
                         if i > 0 {
@@ -6042,6 +6227,7 @@ impl Workspace {
                             .child(status.text)
                     })),
             )
+            .children(vim.as_ref().map(|v| v.pill(theme, m)))
             .into_any_element()
     }
 
@@ -6074,7 +6260,17 @@ impl Workspace {
         let rule = |text: &'static str| seg(text.into()).text_color(theme.text_tertiary);
         let name = format!(" {} ", self.file_tree.read(cx).root_name());
         let entity = cx.entity();
+        // Vim mode: the pill and tag as cells at the end, a long message in
+        // a box over the bar (`workspace/vim.rs`).
+        let vim = self.vim_bar(cx);
+        let vim_error = vim
+            .as_ref()
+            .and_then(|v| v.message.as_ref())
+            .is_some_and(|m| m.1);
+        let m = *cx.global::<Metrics>();
         div()
+            .relative()
+            .children(vim.as_ref().and_then(|v| v.output(theme, &m, Some(cell))))
             .w(cells(cols))
             .h(px(cell.h))
             .flex()
@@ -6090,16 +6286,21 @@ impl Workspace {
                     .font_weight(FontWeight::BOLD),
             )
             .child(div().w(cells(1)).flex_shrink_0())
-            .child(div().flex().min_w_0().overflow_hidden().children(
-                crumbs.into_iter().enumerate().flat_map(|(i, c)| {
-                    let mut parts = Vec::new();
-                    if i > 0 {
-                        parts.push(rule(" / "));
-                    }
-                    parts.push(seg(c.to_string()));
-                    parts
-                }),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(vim_error, |d| d.text_color(theme.text_dangerous))
+                    .children(crumbs.into_iter().enumerate().flat_map(|(i, c)| {
+                        let mut parts = Vec::new();
+                        if i > 0 {
+                            parts.push(rule(" / "));
+                        }
+                        parts.push(seg(c.to_string()));
+                        parts
+                    })),
+            )
             .child(div().flex_1().min_w(cells(1)))
             // M9: the linter's state as a segment before the others (the lsp
             // lane's `linter_status`; nothing while it has none).
@@ -6187,6 +6388,10 @@ impl Workspace {
                     .child(seg(format!(" {} ", status.text)));
                 [rule("│").into_any_element(), item.into_any_element()]
             }))
+            .when_some(vim, |d, vim| {
+                d.child(div().w(cells(1)).flex_shrink_0())
+                    .children(vim.pill_tui(cell, theme))
+            })
     }
     /// The content area in the Fleet skin: the left panel, the editor splits
     /// with the bottom panel under them, the right panel (batch 2).
@@ -6421,7 +6626,7 @@ impl Render for Workspace {
                 let entity = entity.clone();
                 move |which, window, cx| {
                     entity.update(cx, |this, cx| {
-                        this.toggle_panel(Side::ALL[which], window, cx)
+                        this.toggle_panel(Side::ALL[which], true, window, cx)
                     })
                 }
             },
@@ -6591,6 +6796,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::toggle_notifications))
             .on_action(cx.listener(Self::clear_notifications))
+            .on_action(cx.listener(Self::next_tool_tab))
+            .on_action(cx.listener(Self::prev_tool_tab))
+            .on_action(cx.listener(Self::close_active_tool_tab))
+            .on_action(cx.listener(|this, _: &ShowSmartMode, _, cx| this.lightning_clicked(cx)))
+            .on_action(cx.listener(|this, _: &ShowWorkspaceMenu, window, cx| {
+                this.show_workspace_menu(window, cx)
+            }))
             .on_action(cx.listener(Self::make_snapshot))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::copy_relative_path))
@@ -6718,7 +6930,7 @@ impl Render for Workspace {
             .children(chooser)
             .children(prompt)
             .children(jump_to)
-            .children(self.render_workbench_overlays(&theme, &m, cx.entity(), cx))
+            .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
             .children(frame_meter)
     }
 }
@@ -6804,6 +7016,25 @@ fn one_per_document<View, Id: PartialEq>(views: impl Iterator<Item = (View, Id)>
         })
     });
     first.collect()
+}
+
+#[cfg(test)]
+mod chooser_order_tests {
+    use super::{by_title, Tool, ToolTitles};
+
+    #[test]
+    fn the_build_tools_tool_stands_where_its_name_sorts() {
+        let tools = Tool::ALL.to_vec();
+        let titled = |name: &str| -> ToolTitles { vec![(Tool::Cargo, name.into(), "weep/npm")] };
+        // Its own names keep the table's order.
+        assert_eq!(by_title(tools.clone(), &Vec::new()), tools);
+        assert_eq!(by_title(tools.clone(), &titled("Cargo and npm")), tools);
+        let npm = by_title(tools, &titled("npm"));
+        let at = |tool| npm.iter().position(|t| *t == tool).unwrap();
+        assert_eq!(at(Tool::Cargo), at(Tool::Notifications) + 1);
+        assert_eq!(at(Tool::ParallelStacks), at(Tool::Cargo) + 1);
+        assert_eq!(at(Tool::Coverage), at(Tool::BuildOutput) + 1);
+    }
 }
 
 #[cfg(test)]

@@ -197,13 +197,16 @@ impl Workspace {
     /// for whoever writes a server's key (the build tool's tool's check
     /// boxes); a call that changes nothing sends nothing.
     pub(in crate::workspace) fn server_config_changed(&mut self, cx: &mut Context<Self>) {
-        // The workspace's settings: its own file's keys over the user's.
+        // The workspace's settings: its own file's keys over the user's,
+        // what downloads the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root).values().clone();
+        let user = Self::settings(cx).values().clone();
         let mut changed = false;
         // M11: every server's own keys, as its row names them.
         for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
-            let config = weep_lsp::servers::config(server.row, &settings);
-            let sections = weep_lsp::servers::sections(server.row, &settings);
+            let (mut config, sections) = weep_lsp::servers::trusted(server.row, &settings, &user);
+            // The web pack's step 7: a TypeScript server's plugins stay.
+            Self::keep_plugins(server, &mut config);
             if server.client.config() != &config || server.client.sections() != sections {
                 server.client.set_sections(sections);
                 server.client.set_config(config);

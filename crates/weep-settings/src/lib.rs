@@ -18,8 +18,10 @@ use std::time::SystemTime;
 
 mod editorconfig;
 mod git;
+pub mod reset; // the Settings tool's "Reset to default"
 mod snippets;
 pub mod toolchains; // M10: Fleet's `toolchains` key
+mod vim; // vim mode: Fleet's `vimEmulationEnabled` and WEEP's `weep.vim.*`
 mod workbench;
 pub mod workspace; // M10: the workspace scope, `.fleet/settings.json`
 pub use editorconfig::{EditorConfig, EndOfLine};
@@ -190,6 +192,12 @@ pub struct Settings {
     own: Map<String, Value>,
     /// The keys set since and not written yet (what `save` adds to the file).
     unsaved: Map<String, Value>,
+    /// Fleet's own file's keys as last read: what a key taken out of
+    /// WEEP's file falls back to (`unset`).
+    fleet: Map<String, Value>,
+    /// The keys taken out since and not written yet (what `save` removes
+    /// from the file).
+    removed: Vec<String>,
 }
 
 impl Settings {
@@ -199,7 +207,7 @@ impl Settings {
         Ok(Settings {
             own: values.clone(),
             values,
-            unsaved: Map::new(),
+            ..Settings::default()
         })
     }
 
@@ -218,7 +226,8 @@ impl Settings {
                 Err(_) => Map::new(),
             }
         };
-        let mut values = read(&paths.fleet);
+        let fleet = read(&paths.fleet);
+        let mut values = fleet.clone();
         let own = read(&paths.weep);
         for (k, v) in &own {
             values.insert(k.clone(), v.clone());
@@ -226,7 +235,8 @@ impl Settings {
         Settings {
             values,
             own,
-            unsaved: Map::new(),
+            fleet,
+            ..Settings::default()
         }
     }
 
@@ -234,11 +244,16 @@ impl Settings {
     /// since and not written: those a failed save left for this session.
     pub fn reload(&mut self, paths: &Paths) {
         let unsaved = std::mem::take(&mut self.unsaved);
+        let removed = std::mem::take(&mut self.removed);
         *self = Settings::load(paths);
+        for key in &removed {
+            self.take_out(key);
+        }
         for (k, v) in &unsaved {
             self.values.insert(k.clone(), v.clone());
         }
         self.unsaved = unsaved;
+        self.removed = removed;
     }
 
     /// The raw value of a key, if either file sets it.
@@ -272,8 +287,29 @@ impl Settings {
     /// Sets a key (in the merged view at once, in WEEP's own file with the
     /// next `save`).
     pub fn set(&mut self, key: &str, value: Value) {
+        self.removed.retain(|k| k != key);
         self.values.insert(key.to_string(), value.clone());
         self.unsaved.insert(key.to_string(), value);
+    }
+
+    /// Takes a key out of WEEP's own file (with the next `save`): its
+    /// value is Fleet's file's again, else none (the default). The
+    /// Settings tool's reset of a key whose default WEEP cannot write
+    /// (`reset::Reset::Remove`).
+    pub fn unset(&mut self, key: &str) {
+        self.unsaved.remove(key);
+        if !self.removed.iter().any(|k| k == key) {
+            self.removed.push(key.to_string());
+        }
+        self.take_out(key);
+    }
+
+    /// The merged view without WEEP's value of `key`.
+    fn take_out(&mut self, key: &str) {
+        match self.fleet.get(key) {
+            Some(v) => self.values.insert(key.to_string(), v.clone()),
+            None => self.values.remove(key),
+        };
     }
 
     /// Writes the keys set since the last save into WEEP's file, over what
@@ -290,6 +326,9 @@ impl Settings {
         for (k, v) in &self.unsaved {
             own.insert(k.clone(), v.clone());
         }
+        for k in &self.removed {
+            own.remove(k);
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         }
@@ -297,6 +336,7 @@ impl Settings {
         std::fs::write(path, text + "\n").with_context(|| path.display().to_string())?;
         self.own = own;
         self.unsaved.clear();
+        self.removed.clear();
         Ok(())
     }
 
@@ -323,6 +363,21 @@ impl Settings {
     /// by default: WEEP sends nothing by itself.
     pub fn weep_cargo_registry_lookups(&self) -> bool {
         self.bool("weep.cargo.registryLookups").unwrap_or(false)
+    }
+
+    /// `weep.npm.registryLookups` (the web pack): whether WEEP may ask the
+    /// npm registry for package names and versions (`package.json`
+    /// completion and version hints). Off by default: WEEP sends nothing
+    /// by itself.
+    pub fn weep_npm_registry_lookups(&self) -> bool {
+        self.bool("weep.npm.registryLookups").unwrap_or(false)
+    }
+
+    /// `nodejs.interpreters` (Fleet's key, "Node.js interpreters"): the
+    /// list as it is written; what an entry is, is the Node.js toolchain
+    /// kind's to read.
+    pub fn nodejs_interpreters(&self) -> Option<&Value> {
+        self.get("nodejs.interpreters")
     }
 
     /// `weep.editor.showInlineProblems`: a problem's message after the end
@@ -676,10 +731,29 @@ impl Settings {
         }
     }
 
-    /// Whether WEEP's own file sets the key (the Settings tool's modified mark).
-    /// Set and not written yet counts too.
+    /// Whether WEEP's own file sets the key. Set and not written yet
+    /// counts too; taken out and not written yet does not.
     pub fn is_own(&self, key: &str) -> bool {
-        self.own.contains_key(key) || self.unsaved.contains_key(key)
+        self.own_value(key).is_some()
+    }
+
+    /// The value WEEP's own file gives the key (set and not written yet
+    /// included, taken out and not written yet excluded); `None` where only
+    /// Fleet's file, or neither, sets it. The Settings tool's mark of a key
+    /// WEEP has no default to write for (`reset::marked_value`).
+    pub fn own_value(&self, key: &str) -> Option<&Value> {
+        if let Some(v) = self.unsaved.get(key) {
+            return Some(v);
+        }
+        if self.removed.iter().any(|k| k == key) {
+            return None;
+        }
+        self.own.get(key)
+    }
+
+    /// Whether Fleet's own file, as last read, sets the key.
+    pub fn in_fleets_file(&self, key: &str) -> bool {
+        self.fleet.contains_key(key)
     }
 
     /// `autoSave.delay`: "Automatically save the edited file after a specified
@@ -1293,6 +1367,19 @@ mod tests {
         )
         .unwrap();
         assert!(s.weep_cargo_registry_lookups());
+        // The web pack's two: off and absent by default.
+        assert!(!s.weep_npm_registry_lookups() && s.nodejs_interpreters().is_none());
+        let web = Settings::parse(
+            r#"{"weep.npm.registryLookups": true, "nodejs.interpreters": ["/opt/node/bin/node"]}"#,
+        )
+        .unwrap();
+        assert!(web.weep_npm_registry_lookups());
+        assert_eq!(
+            web.nodejs_interpreters()
+                .and_then(|v| v.as_array())
+                .map(Vec::len),
+            Some(1)
+        );
         assert!(!s.weep_editor_show_inline_problems());
         assert_eq!(s.weep_tests_runner(), TestRunner::Nextest);
         assert_eq!(s.rust_analyzer_check_command(), "clippy");

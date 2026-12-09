@@ -61,17 +61,7 @@ pub fn render_bare(
             }))
             .when(caption, |d| d.window_control_area(WindowControlArea::Drag))
             .children(empty)
-            .when(!cfg!(target_os = "macos") && !tui, |d| {
-                d.child(
-                    div()
-                        .size(px(m.toolbar_button))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon("noto/logo", m.logo_size, theme.icon_primary)),
-                )
-            })
+            .when(!cfg!(target_os = "macos") && !tui, |d| d.child(logo(&m)))
             .child(div().flex_1())
             .when(caption, |d| {
                 d.child(
@@ -136,10 +126,29 @@ pub fn icon_button(
         .child(icon(icon_path, m.icon_size, theme.icon_primary))
 }
 
+/// The logo at the bar's left end: Noto's face in its own colours, at the
+/// toolbar icons' 16 px and on their centre line (`LOGO_SIZE`). gpui's `svg`
+/// is a one-colour mask, so the logo goes through `img`, which renders the
+/// file in colour at twice its 16 px.
+fn logo(m: &Metrics) -> Div {
+    div()
+        .size(px(m.toolbar_button))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .pr(px(m.logo_inset_right))
+        .child(
+            gpui::img("icons/noto/logo-toolbar.svg")
+                .size(px(m.logo_size))
+                .flex_shrink_0(),
+        )
+}
+
 pub fn separator(theme: &Theme, m: &Metrics) -> Div {
     div()
         .w(px(1.))
-        .h(px(16. * m.zoom))
+        .h(px(m.toolbar_separator_height))
         .flex_shrink_0()
         .mx(px(m.toolbar_separator_margin))
         .bg(theme.separator)
@@ -619,17 +628,8 @@ fn render_fleet(
         .children(empty)
         .child(title)
         .when(!mac, |d| {
-            d.child(
-                div()
-                    .size(px(m.toolbar_button))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("noto/logo", m.logo_size, theme.icon_primary)),
-            )
-            .child(
-                icon_button("menu", "expui/general/menu", theme, m)
+            d.child(logo(m)).child(
+                icon_button("menu", "weep/menu", theme, m)
                     .tooltip(Tooltip::text("Main Menu"))
                     .on_click(|_, window, cx| {
                         if may_open(Button::MainMenu, cx) {
@@ -716,7 +716,7 @@ fn render_fleet(
                 }),
         )
         .child(
-            icon_button("search", "expui/general/search", theme, m)
+            icon_button("search", "weep/search", theme, m)
                 .tooltip(Tooltip::text("Search Everywhere"))
                 .on_click(|_, window, cx| {
                     if may_open(Button::Search, cx) {

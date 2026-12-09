@@ -709,6 +709,10 @@ pub struct DebugSession {
     pub output: Vec<RunLine>,
     /// Attached to a running process rather than launched (`debugger/attach-to-process`).
     pub attached: bool,
+    /// The adapter's thread ids are the system's and worth showing
+    /// (lldb-dap's `tid=`); js-debug numbers its threads 0 and 1 per
+    /// process, its thread names carry the process id instead.
+    pub thread_ids: bool,
     client: Option<Client>,
     pending: HashMap<RequestId, Pending>,
     evals: HashMap<RequestId, oneshot::Sender<Result<Variable, String>>>,
@@ -767,8 +771,16 @@ pub struct DebugSession {
     origin: Option<Origin>,
     /// A restart waits for the stop to end the session.
     restart_pending: bool,
+    /// Web pack: the user asked for the stop ([`DebugSession::stop`]), and
+    /// whether the adapter tells an exit code when the debuggee ends by
+    /// itself (`Client::gives_exit_code`): an end without a code is a
+    /// failure when it was stopped, or when a code was due.
+    stop_asked: bool,
+    exit_code_due: bool,
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
+    /// The adapter being started off the main thread ([`DebugSession::start`]).
+    _starting: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
     // ---- M9 ----
     /// The data breakpoints, in the order added.
@@ -820,6 +832,7 @@ impl DebugSession {
             evaluations: Vec::new(),
             output: Vec::new(),
             attached: false,
+            thread_ids: true,
             client: None,
             pending: HashMap::new(),
             evals: HashMap::new(),
@@ -844,8 +857,11 @@ impl DebugSession {
             build: None,
             origin: None,
             restart_pending: false,
+            stop_asked: false,
+            exit_code_due: true,
             _pump: None,
             _build_pump: None,
+            _starting: None,
             _breakpoints: None,
             data_breakpoints: Vec::new(),
             next_data_breakpoint: 1,
@@ -955,8 +971,9 @@ impl DebugSession {
         self.push_output(RunLineKind::Command, adapter_line(adapter));
         // M8 console: the Debugger Console's first lines.
         self.console_intro(&start);
-        // Every start but a launch is an attach: a stop detaches.
-        self.attached = !matches!(start, Start::Launch(_));
+        // A stop detaches from what the session attached to (an adapter's
+        // own configuration says which it is).
+        self.attached = start.is_attach();
         self.follow_breakpoints(cx);
         let store = BreakpointStore::global(cx);
         let breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)> = store
@@ -974,11 +991,51 @@ impl DebugSession {
         }
         // Whatever changes from here on is sent once the configuration is done.
         self.unsent.clear();
-        let (tx, mut rx) = unbounded::<()>();
-        match Client::start(adapter, start, breakpoints, move || {
-            let _ = tx.unbounded_send(());
-        }) {
+        let (tx, rx) = unbounded::<()>();
+        // What may wait (a server adapter's start, its announcement, a
+        // command run first) runs off the main thread; the session shows
+        // as starting meanwhile, and the client is opened back here.
+        let prepare = {
+            let adapter = adapter.clone();
+            let start = start.clone();
+            cx.background_spawn(async move {
+                Client::prepare(&adapter, &start, move || {
+                    let _ = tx.unbounded_send(());
+                })
+            })
+        };
+        let adapter = adapter.clone();
+        self._starting = Some(cx.spawn(async move |this, cx| {
+            let prepared = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opened(&adapter, prepared, start, breakpoints, rx, cx)
+            });
+        }));
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
+    /// [`DebugSession::start`]'s second half, on the main thread: the
+    /// client opened on what was prepared, unless the session ended (or
+    /// started again) meanwhile, when the prepared server is dropped.
+    fn opened(
+        &mut self,
+        adapter: &AdapterCommand,
+        prepared: Result<weep_dap::Prepared, String>,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<()>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.is_over() || self.client.is_some() {
+            return;
+        }
+        match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
+                self.exit_code_due = client.gives_exit_code();
+                // Only js-debug's are its own numbering; any other
+                // adapter's are shown.
+                self.thread_ids = adapter.name != weep_dap::JS_DEBUG;
                 self.client = Some(client);
                 // Queued by the client into the configuration, before
                 // `configurationDone`, as the line breakpoints.
@@ -1154,10 +1211,14 @@ impl DebugSession {
         if self.state.is_over() {
             return;
         }
-        // No client yet (a build runs): `start` reads the store. The client
-        // queues a `setBreakpoints` made before `initialized` and sends it
-        // ahead of `configurationDone`.
+        // No client yet: a build runs (`start` reads the store), or the
+        // adapter is starting off the main thread (sent once it runs). The
+        // client queues a `setBreakpoints` made before `initialized` and
+        // sends it ahead of `configurationDone`.
         if self.client.is_none() {
+            if self._starting.is_some() {
+                self.unsent.insert(path);
+            }
             return;
         }
         self.send_breakpoints(&path, cx);
@@ -2142,10 +2203,13 @@ impl DebugSession {
             build.kill();
             return;
         }
+        self.stop_asked = true;
         match self.client.as_mut() {
             // The adapter's `terminated` (or its closed pipes) ends the session.
             Some(client) => client.stop(),
             None => {
+                // An adapter still starting is dropped with what it started.
+                self._starting = None;
                 self.state = SessionState::Exited(None);
                 let effects = self.finish();
                 self.apply(effects, cx);
@@ -2222,8 +2286,10 @@ impl DebugSession {
         self.stop_thread = None;
         self.ended = false;
         self.restart_pending = false;
+        self.stop_asked = false;
         self._pump = None;
         self._build_pump = None;
+        self._starting = None;
         // M9: the data breakpoints are the old process's addresses.
         self.data_breakpoints.clear();
         self.hit_data_breakpoint = None;
@@ -2240,6 +2306,7 @@ impl DebugSession {
     pub fn failed(&self) -> bool {
         match self.state {
             SessionState::Failed(_) => true,
+            SessionState::Exited(None) => self.stop_asked || self.exit_code_due,
             SessionState::Exited(code) => code != Some(0),
             _ => false,
         }
@@ -2656,6 +2723,18 @@ impl DebugSession {
 
 /// [`DebugSession::console_intro`]'s lines.
 fn intro_lines(start: &Start) -> Vec<String> {
+    // An adapter's own configuration (web pack): its console evaluates
+    // the language, so no word of LLDB's "commands" mode; what it
+    // launches, by the first of the names such configurations give it.
+    if let Start::Configured(configuration) = start {
+        let what = ["program", "url", "runtimeExecutable"]
+            .iter()
+            .find_map(|key| configuration.arguments.get(key)?.as_str());
+        return match what {
+            Some(what) if !configuration.attach => vec![format!("Launching: {what}")],
+            _ => Vec::new(),
+        };
+    }
     let mut lines = vec![CONSOLE_MODE_LINE.to_string()];
     if let Start::Launch(launch) = start {
         lines.push(String::new());
@@ -2977,6 +3056,7 @@ mod tests {
             name: "lldb-dap".into(),
             program: PathBuf::from("/usr/bin/lldb-dap"),
             args: vec!["--x".into()],
+            server: false,
         };
         assert_eq!(adapter_line(&adapter), "/usr/bin/lldb-dap --x");
     }
@@ -3723,6 +3803,14 @@ note: run with `RUST_BACKTRACE=1`
             CONSOLE_MODE_LINE,
             "Console is in 'commands' mode, prefix expressions with '?'."
         );
+        // Web pack: another adapter's console has no such mode.
+        let node = weep_dap::js::node_launch(&weep_dap::js::NodeLaunch {
+            program: Some(PathBuf::from("/w/main.js")),
+            ..Default::default()
+        });
+        assert_eq!(intro_lines(&node), vec!["Launching: /w/main.js"]);
+        let attach = weep_dap::js::node_attach_pid("a", 1, Path::new("/w"), &[]);
+        assert!(intro_lines(&attach).is_empty());
         assert_eq!(elapsed_text(std::time::Duration::from_micros(3400)), "3ms");
         assert_eq!(elapsed_text(std::time::Duration::from_millis(1250)), "1.2s");
     }

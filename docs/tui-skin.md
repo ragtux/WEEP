@@ -59,7 +59,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 | `paint_scrollbar` | a one-cell column: rail and a thumb half a cell wide, in whole rows |
 | `button` | `[ Label ]`, a filled block when primary |
 | `checkbox`, `radio` | `[x]` `[ ]`, `(•)` `( )` |
-| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue), else by extension (`■` a lock file, `·` the rest) |
+| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow), else by extension (`■` a lock file, `·` the rest) |
 | `redraw` | another frame, for grids read back while painting |
 | `RowScroll` | a list's first row in whole rows: wheel, reveal, reset (rule 6) |
 | `FrameBars` | the scroll bars a view's lists set on its island's right frame line, dragged and paged by rows |
@@ -70,7 +70,13 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 - The window is one grid. Islands (panels, editor splits) are `framed`, separated by one empty
   cell, so their frames sit a cell apart and their rows line up across the window. The gap
   column between two islands is the splitter: hovering it draws a `┃` (two strokes) in
-  `border_focused`, and dragging moves it by whole columns. The cell where an upright gap
+  `border_focused`, and dragging moves it by whole columns. A panel's gap dragged inward stops
+  the panel at its minimum (200 px at the cell's pitch, rounded up to whole columns or rows) and
+  holds it there while the pointer goes on through the hold zone, the `┃` kept lit in the gap;
+  the panel collapses when the gap's cell asks for fewer cells than `PANEL_COLLAPSE_SIZE`'s
+  (100 px, rounded up), and dragged back out reopens at its minimum on that same cell
+  (`docs/fleet-probe.md`, "A panel's gap dragged past its minimum"). No slide: the panel goes
+  in one frame. The cell where an upright gap
   meets a level one is a junction (WEEP's own, `docs/fleet-probe.md`, "Junctions"): hovering it
   draws both gaps' strokes, and dragging moves both, each by whole cells along its own axis.
 - A panel or split that is focused has its frame in `border_focused`, the rest in `border`.
@@ -264,9 +270,10 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 
 ### Completion, parameter info, documentation
 - Completion: a box at the caret's cell, one row below it (above when there's no room), no
-  title. Rows: kind glyph (1 cell: `ƒ` function, `◇` struct/type, `▪` field, `·` other), the
-  label with matched chars in `completion_match_text`, the detail right-aligned in
-  `text_tertiary`. The selected row is filled.
+  title. Rows: kind glyph (1 cell: `ƒ` function, `◇` struct/type, `▪` field, `·` other; a
+  colour item, Tailwind's or the CSS server's, `■` in its own colour), the label with
+  matched chars in `completion_match_text`, the detail right-aligned in `text_tertiary`.
+  The selected row is filled.
 - Documentation: a box beside the completion box (sharing its frame column when they touch),
   the Markdown as plain wrapped lines on the grid.
 - Parameter info: a one-row box above the caret, the current parameter in
@@ -353,9 +360,34 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   the link colour at its end and a row per toolchain, a `✓` cell on the current one, the
   path dim after the name.
 
+### Vim mode (`vimEmulationEnabled`, `workspace/vim.rs`)
+- **The pill**: the last segment of the status bar, a cell after the item before it, ` NORMAL `
+  (` INSERT `, ` VISUAL `, ` V-LINE `, ...) in bold in the mode's `vim.mode.<mode>.text` on its
+  `.background` (V-BLOCK as visual, S-LINE and S-BLOCK as select, COMMAND as `cmdLine`), no
+  rule before it. While a macro records, ` ●A ` in `vim.recordingTag.*` and a blank cell go
+  before it.
+- **Pending keys** (`d`, `"a`, `3`, `^W`) go in the caret position's segment, before the
+  position, two cells apart.
+- **The command line** takes the whole row: `:` and the text from the first column, the caret
+  an inverted cell (`editor_caret` behind the char, the island's background as the char);
+  `:s///c`'s question the same without the caret.
+- **Messages**: a message replaces the crumbs (an error in `text_dangerous`); one of several
+  lines (`:reg`, `:marks`) is a box of cells over the status bar's left end on `popup_bg` with
+  a `popup_border` frame, its lines in `popup_text`, until the next key.
+- **Carets**: normal, visual and operator-pending mode draw the block caret (the editor's
+  `Block`: a filled cell, the char inverted, never blinking); insert and select the bar;
+  `r` and replace mode the underline. A single-line field in vim's normal mode
+  (`weep.vim.fields`) draws its block caret too.
+- **The search highlight** (`hlsearch`, incsearch, `:s///c`'s match) is the find bar's match
+  box.
+
 ### Files tool
 - As built: rows of whole cells, `├─ └─` guides, `▸ ▾` folders, a glyph per file type, git letters
   in the last column. Drag targets fill their row in `drag_bg`; a drop line is a rule.
+- The keyboard (2026-12-09): a compact chain's chosen name (Alt+Left, Alt+Right) underlined in
+  `tree.compactFolder.selector.*`; type-to-search's query as one row of cells at the tree's top
+  right, `›` in `input_focus_border` then the query, on `island_background`; the matched chars'
+  cells filled in `search.match.*`. "Highlight" mode's outline stays the hovered fill (rule 4).
 
 ### Search tool (find in files)
 - The query and, while open, the replace row as input rows, each with its label in a fixed
@@ -379,6 +411,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   chip `[ ≡ ▾ ]` opens Fleet's options menu ("Group by / Directory", "Amend Commit"), whose
   button then reads `[ Amend Commit ]`. Grouping by directory is not drawn in cells yet (the
   tui list stays flat).
+- The keyboard (2026-12-09): the files list holding the focus fills its selected row with
+  `list_bg_focused` (`list_bg_selected` otherwise); with no row selected its first file, where
+  Down goes, is the cursor, filled with `list_bg_hovered` as the Files tree's highlighted row.
 - History tool: a graph column painted as geometry (`│` rails, `●` commits, merges as diagonals
   through cell centres), then `3aa57f3  subject…  author  2h` columns. Chips (branch, path,
   author filters) are `[ label ▾ ]` segments, filled while their menu is open. A chip's menu is
@@ -445,9 +480,21 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   the leader dots in `text_tertiary`, the value right-aligned: check boxes `[x]`, dropdowns
   `[ dark          ▾ ]` (opening a menu box), numbers and text as inputs; a modified setting
   has `●` in `settings_modified` before its label. Group headings are rules with a title set in.
+- Reset to default: on a modified row under the pointer the `●` turns into `↩` in
+  `text_primary` (an arrow the font has; it lacks `↻`), a cell that resets on a click with Fleet's
+  tooltip ("Reset to default: On focus change"); it is a Tab stop before the row's control
+  (`tui_stops`; a link row's mark is its only stop), filled while focused, showing `↩` then
+  too. Enter or Space on it resets and hands the focus to the stop after it.
 - The scope row (M10): ` Global ` and ` workspace ` side by side after the search field, the scope
   shown filled as a selected tab, the other a click away; the workspace scope's toolchain row is
   `[ Rust 1.95.0  ▾ ]` and opens the Toolchains box.
+- The keyboard (2026-12-09): Tab walks the Fleet skin's order, the search field, the page
+  list, then every reset mark, check box, drop-down and field of the page top to bottom, the page scrolled
+  by whole rows to bring the one reached into view. A check box or drop-down holding the
+  focus has its cells (`[x]`, `[ dark ▾ ]`) filled with `list_bg_focused` in
+  `list_text_focused`, as a focused stop; a field shows its `›`; the page list holding it
+  fills its selected row with `list_bg_focused`. Space and Enter press, Up and Down set a
+  drop-down's option.
 
 ### Prompts (popup under the toolbar), recent workspaces
 - Boxes, as Goto.
@@ -791,6 +838,37 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   and snippet rows with Enter and `weep/goto/git`; a Cargo target run; Rerun Failed; the
   Problems tool's click, Enter, filter and sort; TODO's `[Refresh]` and empty state; recent
   locations' Delete and Changed chip; the Symbols tool's two switches.
+
+### The web pack (`docs/web.md`)
+
+The pack draws almost nothing new: its surfaces are the forms above (the run icons and their
+menu, the Tests tool, the build tool's tool, the toolchain's item and selector, the Debug
+tools, the notifications, the Settings rows), filled by other data.
+
+- **File glyphs** (`file_glyph`): `<` in `icon_green` for HTML; `#` for the style sheets, in
+  `icon_blue` for CSS, `icon_red` for SCSS and `icon_yellow` for Less (all ASCII, in the mono
+  font; Fleet's `<>` and coloured braces and swirl have no one-cell form, and `{` is JSON's).
+  `jsonc` files (`tsconfig.json` among them) take JSON's `{` in `icon_green`.
+- **A colour in the text** (`BoxKind::Colour`): a straight stroke along the bottom of its cells
+  in the colour itself, drawn before a problem's stroke on the same cells, so a problem's lies
+  over it. Seen on `red`, `#3366cc` and `rgb(…)`.
+- **npm's kind of project** in the build tool's tool: `◇` where cargo's package is `◆`
+  (`Words::glyph`, in the bundled JetBrains Mono, checked by hand against its `cmap`: the
+  app's glyph test does not read `weep-npm`); a script row is the build tool's `$`. In the
+  Fleet skin the same row shows `weep/npm`. With a `Cargo.toml` and a `package.json` the
+  tab reads `Cargo and npm`, and each project gets the header row M12 gave several projects
+  (`▾ web npm`).
+- **Test calls** take the run icon's `▶` in the gutter's first cell on every `describe`, `it`
+  and `test` row (seen), as a Rust test does; their run fills the Tests tool's tree as above.
+- **A web debug session**: a process is a thread of the one session (`main.js [<pid>]`), so the
+  Debug tool's thread list reads as the process list with no new row form; "Starting…" while
+  the adapter starts. Not seen in this skin.
+- Seen under `xprobe.py`, 2026-12-08 and 09: the page's colours with the style's and the
+  script's layers, the file glyphs in the tree and on the tabs, the HTML server's problems, the
+  colour strokes; the scripts' run icons, the version hints and findings, the Node.js item and
+  the "Toolchains" selector, the npm tool's tree; the test calls' icons and a run in the Tests
+  tool. Not seen: the reformat's notifications, the "On reformat" and lookups rows, the
+  debugger on a web session, the attach dialog's js-debug choice.
 
 ## Checking it
 

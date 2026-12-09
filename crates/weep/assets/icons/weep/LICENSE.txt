@@ -1,6 +1,6 @@
 WEEP's own icon drawings (MIT, like the rest of WEEP): panel toggles, the tools
 grid, the terminal, the collaboration mark, the git branch, the
-file-type monograms (M11 added "JS", "TS" and an atom for JSX and TSX), the gutter's run triangle, the toolbar's outlined one, the status badge's check, the find bar's up and down arrows and its
+file-type monograms (M11 added "JS", "TS" and an atom for JSX and TSX; the web pack angle brackets for HTML and a hash for the style sheets), the gutter's run triangle, the toolbar's outlined one, the toolbar's main menu lines and search lens, the status badge's check, the find bar's up and down arrows and its
 Aa, W and .* toggles, the Debug tool's watch glasses, the floating debug panel's
 pause bars, restart and step-over arrows and its last button's box, the
 empty Debug tool's bug, the
@@ -10,7 +10,7 @@ hierarchy's tree, cargo's crate, the coverage stripe, the memory chip, the
 disassembly's rows, the parallel stacks' boxes) and gutter marks (an arrow down from a ring, an
 arrow up from one, a loop), and M10's outlined sliders and folder of the Search
 tool and the Notifications popup's crossed bell, and the Database tool's marks (a
-database's cylinder, a table, a column, a key), and the data grid's last-page chevron with its bar). Drawn on the same 16-unit grid with 1 px strokes as the
+database's cylinder, a table, a column, a key), and the data grid's last-page chevron with its bar), and the web pack's mark for npm's kind of project (a six-sided box with a gate in it), and the Settings tool's reset arrow (a ring turning back, its head a corner). Drawn on the same 16-unit grid with 1 px strokes as the
 expui set beside them, so the two mix in one toolbar.
 
 Not WEEP's own: `weep.ico`, `weep.icns` and `weep.png`, the application icons, are

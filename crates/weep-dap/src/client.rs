@@ -7,19 +7,19 @@
 //! `configurationDone`, so nothing here waits for that answer.
 //!
 //! Nothing blocks: a request is written by the writer thread and its
-//! answer arrives on a later [`Client::poll`] as [`Event::Response`] with
+//! answer arrives on a later [`Connection::poll`] as [`Event::Response`] with
 //! the id the request was given; `wake` tells the owner to poll. Requests
 //! made before the configuration is sent wait in a queue: breakpoints (line,
 //! function and exception ones) go out with the configuration, the rest
 //! right after it.
 //!
 //! The adapter's reverse requests: `runInTerminal` becomes
-//! [`Event::RunInTerminal`], answered by [`Client::answer_run_in_terminal`];
+//! [`Event::RunInTerminal`], answered by [`Connection::answer_run_in_terminal`];
 //! any other is declined.
 //!
 //! What the client does on its own with LLDB (M9): the Rust panic's
 //! function breakpoint becomes a regex breakpoint set through LLDB's
-//! command channel ([`Client::set_function_breakpoints`]); the launch's
+//! command channel ([`Connection::set_function_breakpoints`]); the launch's
 //! `initCommands` set `stop-disassembly-display never` (a frame keeps its
 //! file after a call that never returns) and its arguments turn on
 //! lldb-dap's auto summaries; lldb-dap's one-time "baseline" answer to
@@ -40,11 +40,27 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+
+/// What a connection ends with: the adapter's own process (an adapter on
+/// its pipes), or one connection to a server adapter (`server.rs`), whose
+/// process the session tree owns.
+enum Link {
+    Process(Child),
+    Stream(crate::server::Closer),
+}
+
+/// The adapter's `startDebugging` reverse request, for the session tree
+/// (`tree.rs`): the request's seq, `launch` or `attach`, and the child
+/// session's configuration.
+pub(crate) struct StartDebugging {
+    pub seq: i64,
+    pub attach: bool,
+    pub configuration: Value,
+}
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
 
 /// lldb-dap's default `commandEscapePrefix`: a `repl` evaluation starting
-/// with it is an LLDB command ([`Client::command`]).
+/// with it is an LLDB command ([`Connection::command`]).
 pub const COMMAND_ESCAPE: &str = "`";
 
 #[cfg(windows)]
@@ -66,7 +82,7 @@ enum Phase {
 /// (`breakpoint list weep_rust_panic`).
 const PANIC_BREAKPOINT_NAME: &str = "weep_rust_panic";
 
-/// LLDB's setting behind [`Client::set_step_filter`].
+/// LLDB's setting behind [`Connection::set_step_filter`].
 const STEP_AVOID: &str = "target.process.thread.step-avoid-regexp";
 
 /// A `setFunctionBreakpoints` split in parts, waiting for their answers.
@@ -78,7 +94,7 @@ struct FunctionJoin {
     waiting: usize,
 }
 
-/// [`Client::all_stacks`] waiting for the threads' stacks.
+/// [`Connection::all_stacks`] waiting for the threads' stacks.
 struct StacksJoin {
     threads: Vec<Thread>,
     frames: Vec<Option<Vec<StackFrame>>>,
@@ -94,11 +110,15 @@ struct Queued {
 }
 
 /// One debug session: the adapter process and the protocol state.
-pub struct Client {
+pub(crate) struct Connection {
     name: String,
     /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]).
     lldb: bool,
-    child: Child,
+    link: Link,
+    /// The adapter's process id (a server's, for a connection to one).
+    pid: u32,
+    /// `startDebugging` requests not yet taken by the tree.
+    start_requests: Vec<StartDebugging>,
     out: Sender<Vec<u8>>,
     incoming: Receiver<Incoming>,
     stderr: Receiver<String>,
@@ -153,12 +173,12 @@ pub struct Client {
     memory_references: HashMap<(i64, String), String>,
 }
 
-impl Client {
+impl Connection {
     /// Starts `adapter`, sends `initialize`, then `launch`/`attach`; on the
     /// adapter's `initialized` event sends `breakpoints` (per file) and
     /// `configurationDone`, then reports [`Event::Running`]. `wake` runs on
     /// a worker thread whenever something arrived, so the owner knows to
-    /// [`Client::poll`].
+    /// [`Connection::poll`].
     ///
     /// The answers to these first `setBreakpoints` arrive as
     /// [`Response::SetBreakpoints`] with ids the owner never saw: match
@@ -168,17 +188,16 @@ impl Client {
         adapter: &AdapterCommand,
         start: Start,
         breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Client, String> {
-        let wake: Wake = Arc::new(wake);
+        wake: Wake,
+    ) -> Result<Connection, String> {
         let mut cmd = std::process::Command::new(&adapter.program);
         cmd.args(&adapter.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Start::Launch(launch) = &start {
-            if launch.cwd.is_dir() {
-                cmd.current_dir(&launch.cwd);
+        if let Some(cwd) = start.cwd() {
+            if cwd.is_dir() {
+                cmd.current_dir(cwd);
             }
         }
         #[cfg(windows)]
@@ -192,18 +211,72 @@ impl Client {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
+        let (err_tx, err_rx) = channel::<String>();
+        transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
+        let pid = child.id();
+        Ok(Connection::open(
+            adapter,
+            Link::Process(child),
+            pid,
+            Box::new(stdout),
+            Box::new(stdin),
+            err_rx,
+            start,
+            breakpoints,
+            wake,
+        ))
+    }
+
+    /// A session on one connection to a server adapter (`server.rs`):
+    /// the same handshake as [`Connection::start`]. `stderr` carries the
+    /// server's own stderr (the first session's; the others get a channel
+    /// nothing writes to).
+    pub fn connect(
+        adapter: &AdapterCommand,
+        stream: crate::server::Stream,
+        pid: u32,
+        stderr: Receiver<String>,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+        wake: Wake,
+    ) -> Connection {
+        Connection::open(
+            adapter,
+            Link::Stream(stream.closer),
+            pid,
+            stream.reader,
+            stream.writer,
+            stderr,
+            start,
+            breakpoints,
+            wake,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        adapter: &AdapterCommand,
+        link: Link,
+        pid: u32,
+        reader: Box<dyn std::io::Read + Send>,
+        writer: Box<dyn std::io::Write + Send>,
+        err_rx: Receiver<String>,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+        wake: Wake,
+    ) -> Connection {
         let (out_tx, out_rx) = channel::<Vec<u8>>();
         let (in_tx, in_rx) = channel::<Incoming>();
-        let (err_tx, err_rx) = channel::<String>();
-        transport::spawn_writer(Box::new(stdin), out_rx);
-        transport::spawn_reader(Box::new(stdout), in_tx, wake.clone());
-        transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
-        let attach = !matches!(start, Start::Launch(_));
+        transport::spawn_writer(writer, out_rx);
+        transport::spawn_reader(reader, in_tx, wake.clone());
+        let attach = start.is_attach();
         let entry_pending = matches!(&start, Start::Launch(l) if l.stop_on_entry);
-        let mut client = Client {
+        let mut client = Connection {
             name: adapter.name.clone(),
             lldb: adapter.is_lldb(),
-            child,
+            link,
+            pid,
+            start_requests: Vec::new(),
             out: out_tx,
             incoming: in_rx,
             stderr: err_rx,
@@ -240,14 +313,23 @@ impl Client {
         client.write(
             None,
             "initialize",
-            protocol::initialize_arguments(),
+            protocol::initialize_arguments(&adapter.name),
             Pending::Initialize,
         );
-        Ok(client)
+        client
     }
 
-    pub fn name(&self) -> &str {
-        &self.name
+    /// The `startDebugging` requests that arrived since the last call,
+    /// each to be answered with [`Connection::answer_start_debugging`].
+    pub fn take_start_requests(&mut self) -> Vec<StartDebugging> {
+        std::mem::take(&mut self.start_requests)
+    }
+
+    pub fn answer_start_debugging(&mut self, seq: i64, result: Result<(), String>) {
+        if self.phase == Phase::Over {
+            return;
+        }
+        self.respond(seq, "startDebugging", result.map(|()| json!({})));
     }
 
     /// The adapter's answer to `initialize` (`supportsConditionalBreakpoints`,
@@ -278,7 +360,7 @@ impl Client {
 
     /// The adapter's process id.
     pub fn adapter_pid(&self) -> u32 {
-        self.child.id()
+        self.pid
     }
 
     /// The adapter is LLDB's ([`AdapterCommand::is_lldb`]): its `repl`
@@ -287,7 +369,7 @@ impl Client {
         self.lldb
     }
 
-    /// Whether [`Client::drop_frame`] can work: the adapter's
+    /// Whether [`Connection::drop_frame`] can work: the adapter's
     /// `restartFrame`, or LLDB's `thread return`.
     pub fn can_drop_frame(&self) -> bool {
         self.supports("supportsRestartFrame") || self.is_lldb()
@@ -539,7 +621,7 @@ impl Client {
         events.push(Event::Response { id: owner, result });
     }
 
-    /// [`Client::all_stacks`]: the threads answered; a `stackTrace` for
+    /// [`Connection::all_stacks`]: the threads answered; a `stackTrace` for
     /// each goes out.
     fn stacks_threads(
         &mut self,
@@ -585,7 +667,7 @@ impl Client {
         );
     }
 
-    /// One thread's stack for [`Client::all_stacks`]; the answer once all
+    /// One thread's stack for [`Connection::all_stacks`]; the answer once all
     /// came (a thread gone meanwhile has no frames).
     fn stacks_trace(
         &mut self,
@@ -706,7 +788,7 @@ impl Client {
         }
         if closed && self.phase != Phase::Over {
             // The adapter's stdout closed: it is gone, whatever it said.
-            let _ = self.child.wait();
+            self.close_link(false);
             self.phase = Phase::Over;
             self.fail_queued(&mut events);
             self.report_terminated(&mut events);
@@ -785,7 +867,18 @@ impl Client {
                         return;
                     }
                 }
-                // startDebugging (child sessions) is not WEEP's yet.
+                if command == "startDebugging" {
+                    // A child session, the tree's to open (`tree.rs`).
+                    if let Some(configuration) = arguments.get("configuration") {
+                        self.start_requests.push(StartDebugging {
+                            seq,
+                            attach: arguments.get("request").and_then(Value::as_str)
+                                == Some("attach"),
+                            configuration: configuration.clone(),
+                        });
+                        return;
+                    }
+                }
                 let message = format!("WEEP does not support the {command} request");
                 self.respond(seq, &command, Err(message));
             }
@@ -808,7 +901,9 @@ impl Client {
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
                     // M10: the formatters of the toolchain chosen for the
                     // folder the debuggee starts in (an attach: WEEP's own).
+                    // LLDB's alone: another adapter runs no `rustc` for them.
                     let mut init = match &self.start {
+                        _ if !self.is_lldb() => Vec::new(),
                         Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
                         _ => crate::rust_init_commands(),
                     };
@@ -858,6 +953,14 @@ impl Client {
                             ),
                             Pending::Attach,
                         ),
+                        Some(Start::Configured(configuration)) => {
+                            let (command, pending) = if configuration.attach {
+                                ("attach", Pending::Attach)
+                            } else {
+                                ("launch", Pending::Launch)
+                            };
+                            self.write(None, command, configuration.arguments, pending)
+                        }
                         None => {}
                     }
                 }
@@ -1085,6 +1188,14 @@ impl Client {
         }
     }
 
+    /// The `setBreakpoints` the connection sends by itself as it starts
+    /// (each file's and its request id), until `initialized` sends them.
+    pub(crate) fn initial_breakpoint_requests(&self) -> impl Iterator<Item = (&Path, i64)> {
+        self.initial_breakpoints
+            .iter()
+            .map(|(id, path, _)| (path.as_path(), id.0))
+    }
+
     /// Replaces the breakpoints of one file (an empty list clears them).
     pub fn set_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) -> RequestId {
         let args = protocol::set_breakpoints_arguments(path, breakpoints);
@@ -1133,7 +1244,7 @@ impl Client {
     }
 
     /// The LLDB id of the Rust panic's regex breakpoint while one is set
-    /// (see [`Client::set_function_breakpoints`]).
+    /// (see [`Connection::set_function_breakpoints`]).
     pub fn panic_breakpoint_id(&self) -> Option<i64> {
         self.panic_breakpoint
     }
@@ -1142,7 +1253,7 @@ impl Client {
     /// [`Response::ReadMemory`]: what could be read, and how many bytes
     /// past it could not (lldb-dap: all of them when the first byte is
     /// unmapped). A variable's reference is
-    /// [`Client::memory_reference`]; any address is one
+    /// [`Connection::memory_reference`]; any address is one
     /// ([`crate::memory::reference`]).
     pub fn read_memory(&mut self, memory_reference: &str, offset: i64, count: usize) -> RequestId {
         self.request(
@@ -1195,7 +1306,7 @@ impl Client {
         )
     }
 
-    /// [`Client::disassemble`] around the frame's instruction pointer:
+    /// [`Connection::disassemble`] around the frame's instruction pointer:
     /// `before` instructions, then the frame's and the ones after it,
     /// `count` in all. An error when the frame's stack was not asked for
     /// since the stop.
@@ -1207,7 +1318,7 @@ impl Client {
     }
 
     /// Answers a request at once with an error.
-    fn refuse(&mut self, message: String) -> RequestId {
+    pub(crate) fn refuse(&mut self, message: String) -> RequestId {
         let id = self.allocate();
         self.local.push(Event::Response {
             id,
@@ -1217,7 +1328,7 @@ impl Client {
         id
     }
 
-    /// Whether the adapter can watch memory ([`Client::data_breakpoint_info`]).
+    /// Whether the adapter can watch memory ([`Connection::data_breakpoint_info`]).
     pub fn supports_data_breakpoints(&self) -> bool {
         self.supports("supportsDataBreakpoints")
     }
@@ -1233,7 +1344,7 @@ impl Client {
         )
     }
 
-    /// [`Client::data_breakpoint_info`] for an expression evaluated in the
+    /// [`Connection::data_breakpoint_info`] for an expression evaluated in the
     /// frame. lldb-dap watches the address the expression yields, as many
     /// bytes as its pointee's type: `&total` watches `total` (`total`
     /// itself would watch the address its value names).
@@ -1341,7 +1452,7 @@ impl Client {
         self.request("evaluate", args, Pending::DropFrame { returned: false })
     }
 
-    /// One step of [`Client::drop_frame`] through LLDB answered.
+    /// One step of [`Connection::drop_frame`] through LLDB answered.
     fn frame_dropped(
         &mut self,
         id: RequestId,
@@ -1699,10 +1810,30 @@ impl Client {
 
     fn kill_now(&mut self) {
         if self.phase != Phase::Over {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.close_link(true);
             self.phase = Phase::Over;
         }
+    }
+
+    /// Ends the link: the adapter's process killed (`kill`) and reaped, a
+    /// server's connection shut down.
+    fn close_link(&mut self, kill: bool) {
+        match &mut self.link {
+            Link::Process(child) => {
+                if kill {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            }
+            Link::Stream(closer) => closer.close(),
+        }
+    }
+
+    /// Closes the session without a word to its owner (the tree's, for a
+    /// child session that ended): no event follows.
+    pub fn close(&mut self) {
+        self.kill_now();
+        self.terminated_reported = true;
     }
 
     /// Kills the adapter without asking (the window closes);
@@ -1731,7 +1862,7 @@ fn names_panic(arguments: &Value) -> bool {
         })
 }
 
-/// The `repl` line [`Client::command`] sends: LLDB's behind its command
+/// The `repl` line [`Connection::command`] sends: LLDB's behind its command
 /// escape, so it is a command whatever lldb-dap's mode; another adapter's
 /// as typed.
 fn command_line(command: &str, lldb: bool) -> String {
@@ -1755,7 +1886,7 @@ fn panic_breakpoint_command(condition: Option<&str>) -> String {
     line
 }
 
-impl Drop for Client {
+impl Drop for Connection {
     fn drop(&mut self) {
         self.kill_now();
     }
@@ -1764,7 +1895,7 @@ impl Drop for Client {
 #[allow(dead_code)]
 fn _assert_send() {
     fn is_send<T: Send>() {}
-    is_send::<Client>();
+    is_send::<Connection>();
 }
 
 #[cfg(test)]

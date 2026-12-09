@@ -669,9 +669,34 @@ impl Render for MarkdownPreview {
                 .into_any_element()
         })
         .size_full();
+        // Fleet's list keys scroll it while it has the focus: a click gives
+        // it the focus, as the Only layout does (the sweep: focus never
+        // entered, nothing moved it).
+        let state = self.list.clone();
+        let step = f32::from(line);
+        let focus = self.focus_handle.clone();
         div()
             .id("markdown-preview")
+            .key_context(crate::list::CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                focus.focus(window, cx);
+            })
+            .map(|d| {
+                crate::list::scroll_keys(d, None, move |mv, window, _| {
+                    use crate::list::Move;
+                    let page = f32::from(state.viewport_bounds().size.height);
+                    match mv {
+                        Move::Up => state.scroll_by(px(-step)),
+                        Move::Down => state.scroll_by(px(step)),
+                        Move::PageUp => state.scroll_by(px(-(page - step).max(step))),
+                        Move::PageDown => state.scroll_by(px((page - step).max(step))),
+                        Move::Home => state.scroll_to(ListOffset::default()),
+                        Move::End => state.scroll_to_end(),
+                    }
+                    window.refresh();
+                })
+            })
             .size_full()
             .font_family(font)
             .text_size(font_size)

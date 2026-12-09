@@ -306,7 +306,30 @@ impl RunConfig {
         home: Option<&Path>,
     ) -> Result<Command, String> {
         let x = |text: &str| expand_variables(text, root, home);
+        // Where a row runs that names no `workingDir`, when not the root
+        // (an `npm` row's `packageFile`, a test row's project).
+        let mut default_cwd: Option<PathBuf> = None;
         let (program, args) = match self.kind.as_str() {
+            // The web pack's test rows (`vitest`, `jest`, `mocha`, and a
+            // `node` row passing `--test`, Node's own runner), in their
+            // project's folder with the names they pick.
+            kind if crate::testing::web::is_row(kind)
+                && (kind != "node" || crate::node::passes_test(self)) =>
+            {
+                let row = crate::testing::web::row_command(self, root, &x)?;
+                default_cwd = row.cwd;
+                (row.program, row.args)
+            }
+            // The web pack: Fleet's `npm` and `node` rows (`node.rs`).
+            "npm" | "node" => {
+                let line = if self.kind == "npm" {
+                    crate::node::npm_line(self, root, &x)?
+                } else {
+                    crate::node::node_line(self, root, &x)?
+                };
+                default_cwd = line.dir;
+                (line.program, line.args)
+            }
             "command" => {
                 let program = self
                     .program
@@ -332,6 +355,43 @@ impl RunConfig {
                 ))
             }
         };
+        let (cwd, env) = self.place_with_home(root, default_env_file, default_cwd, home);
+        let display = std::iter::once(program.as_str())
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(Command {
+            program,
+            args,
+            cwd,
+            env,
+            display,
+        })
+    }
+
+    /// The folder and the environment a row of any type runs with, by the
+    /// fields every type shares (`workingDir`, else `default_cwd`, else
+    /// `root`; `environmentFile`, else `default_env_file`; `environment`),
+    /// Fleet's variables expanded: what a debugger that starts a row in
+    /// its own way (the web pack's `nodeAttach` and `browser` rows) runs
+    /// it with.
+    pub fn place(
+        &self,
+        root: &Path,
+        default_env_file: Option<&Path>,
+        default_cwd: Option<PathBuf>,
+    ) -> (PathBuf, Vec<(String, String)>) {
+        self.place_with_home(root, default_env_file, default_cwd, user_home().as_deref())
+    }
+
+    fn place_with_home(
+        &self,
+        root: &Path,
+        default_env_file: Option<&Path>,
+        default_cwd: Option<PathBuf>,
+        home: Option<&Path>,
+    ) -> (PathBuf, Vec<(String, String)>) {
+        let x = |text: &str| expand_variables(text, root, home);
         let cwd = match &self.working_dir {
             Some(dir) if !dir.is_empty() => {
                 let dir = x(dir);
@@ -342,7 +402,7 @@ impl RunConfig {
                     root.join(p)
                 }
             }
-            _ => root.to_path_buf(),
+            _ => default_cwd.unwrap_or_else(|| root.to_path_buf()),
         };
         let mut env = Vec::new();
         let env_file = self
@@ -368,17 +428,7 @@ impl RunConfig {
             env.retain(|(ek, _)| ek != k);
             env.push((k.clone(), x(v)));
         }
-        let display = std::iter::once(program.as_str())
-            .chain(args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ");
-        Ok(Command {
-            program,
-            args,
-            cwd,
-            env,
-            display,
-        })
+        (cwd, env)
     }
 }
 

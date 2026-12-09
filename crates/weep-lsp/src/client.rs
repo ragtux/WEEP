@@ -123,6 +123,21 @@ pub enum Event {
     RefreshCodeLens,
     /// `workspace/inlayHint/refresh`.
     RefreshInlayHints,
+    /// `vscode/content` (the web pack): the JSON server asks for the text
+    /// at an address it does not read itself, a schema's `https:` one. The
+    /// owner answers with [`Client::respond`]: the text as a string, or an
+    /// error whose message the server shows (`crate::schemas` decides).
+    Content {
+        id: Value,
+        uri: String,
+    },
+    /// The web pack's step 7: a notification of the server's own that
+    /// the client does not read itself (Vue's `tsserver/request`,
+    /// Tailwind's `@/tailwindCSS/*`), for the owner to act on.
+    Notification {
+        method: String,
+        params: Value,
+    },
     /// The server's stdout closed; its exit code when it had exited.
     Exited(Option<i32>),
 }
@@ -163,9 +178,19 @@ pub struct Client {
     /// M11: the further sections the server asks for, by name (the
     /// language table's `Server::more_sections`).
     sections: Vec<(String, Value)>,
+    /// The web pack: the settings are pushed, after the handshake and at
+    /// every change (the language table's `Server::push_settings`).
+    push_settings: bool,
+    /// The web pack's step 7: a change of settings is sent whole, never
+    /// `null` (the language table's `Server::settings_in_change`).
+    settings_in_change: bool,
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
+    /// The web pack's step 7: the files the server asked to hear of through
+    /// a registration of `workspace/didChangeWatchedFiles`, by registration
+    /// id ([`Client::file_watchers`]).
+    watchers: HashMap<String, Vec<lsp_types::FileSystemWatcher>>,
     /// The workspace folders sent with `initialize`, the answer to
     /// `workspace/workspaceFolders`.
     folders: Value,
@@ -195,6 +220,13 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Step 7: the proxy Volar's servers read before their settings.
+        for (name, value) in &command.env {
+            match value {
+                Some(value) => cmd.env(name, value),
+                None => cmd.env_remove(name),
+            };
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -229,7 +261,10 @@ impl Client {
             encoding: Encoding::Utf16,
             config,
             sections: Vec::new(),
+            push_settings: command.push_settings(),
+            settings_in_change: command.settings_in_change(),
             registered: HashMap::new(),
+            watchers: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
             flycheck: Default::default(),
@@ -247,7 +282,13 @@ impl Client {
             } else {
                 command.init_options()
             },
-            capabilities: client_capabilities(command.rust_analyzer()),
+            capabilities: {
+                let mut capabilities = client_capabilities(command.rust_analyzer());
+                if command.watched_files() {
+                    watches_files(&mut capabilities);
+                }
+                capabilities
+            },
             workspace_folders: root_uri.map(|uri| {
                 vec![WorkspaceFolder {
                     name: root
@@ -297,6 +338,14 @@ impl Client {
 
     pub fn capabilities(&self) -> Option<&ServerCapabilities> {
         self.capabilities.as_ref()
+    }
+
+    /// The web pack's step 7: every watcher the server registered for
+    /// `workspace/didChangeWatchedFiles` (Tailwind's: its configuration
+    /// files, lock files, style sheets, then each project's own files).
+    /// None before it registers any: it wants to hear of nothing yet.
+    pub fn file_watchers(&self) -> impl Iterator<Item = &lsp_types::FileSystemWatcher> {
+        self.watchers.values().flatten()
     }
 
     /// Whether the server answers `method`: advertised in its capabilities
@@ -367,14 +416,27 @@ impl Client {
     /// Replaces the settings subtree and tells the server
     /// (`workspace/didChangeConfiguration` with no settings): rust-analyzer
     /// asks `workspace/configuration` again and takes the new values
-    /// without a restart (`check.command`, `checkOnSave` included).
+    /// without a restart (`check.command`, `checkOnSave` included). A
+    /// server whose settings are pushed is sent them whole.
     pub fn set_config(&mut self, config: Value) {
         self.config = config;
+        // vtsls takes the notification's settings as all of its own: a
+        // `null` would drop the frameworks' plugins (step 7).
+        let whole = self
+            .settings_in_change
+            .then(|| configuration(&self.config, &self.section, &self.sections, None));
+        let settings = self.pushed_settings().or(whole).unwrap_or(Value::Null);
         self.notify::<lsp_types::notification::DidChangeConfiguration>(
-            lsp_types::DidChangeConfigurationParams {
-                settings: Value::Null,
-            },
+            lsp_types::DidChangeConfigurationParams { settings },
         );
+    }
+
+    /// What a server that takes its settings pushed is sent: its own
+    /// section and the further ones, each under its name. `None` for a
+    /// server that asks.
+    fn pushed_settings(&self) -> Option<Value> {
+        self.push_settings
+            .then(|| pushed(&self.config, &self.section, &self.sections))
     }
 
     /// What the server's checks (`cargo check`, `cargo clippy`) are doing,
@@ -418,6 +480,20 @@ impl Client {
         N::Params: Serialize,
     {
         self.send(notification_body(N::METHOD, &params));
+    }
+
+    /// The web pack's step 7: a notification of a method no type names
+    /// (Vue's `tsserver/response`, Svelte's `$/onDidChangeTsOrJsFile`).
+    pub fn notify_raw(&mut self, method: &str, params: Value) {
+        self.send(notification_body(method, &params));
+    }
+
+    /// The web pack's step 7: a request of a method no type names; its
+    /// answer comes back as [`Event::Response`].
+    pub fn request_raw(&mut self, method: &str, params: Value) -> RequestId {
+        let id = self.allocate();
+        self.send(request_body(id, method, &params));
+        id
     }
 
     /// Answers one of the server's requests ([`Event::ApplyEdit`]).
@@ -573,6 +649,14 @@ impl Client {
                     lsp_types::notification::Initialized::METHOD,
                     &InitializedParams {},
                 ));
+                // Before anything queued: the server reads its files by
+                // the settings.
+                if let Some(settings) = self.pushed_settings() {
+                    self.send_now(&notification_body(
+                        lsp_types::notification::DidChangeConfiguration::METHOD,
+                        &lsp_types::DidChangeConfigurationParams { settings },
+                    ));
+                }
                 for frame in std::mem::take(&mut self.queued) {
                     let _ = self.out.send(frame);
                 }
@@ -642,7 +726,13 @@ impl Client {
                     events.push(Event::Log(p.message));
                 }
             }
-            _ => {}
+            // LSP's own that nothing reads ($/logTrace, telemetry) stay
+            // here; a server's own go to the owner.
+            method if method.starts_with("$/") || method.starts_with("telemetry/") => {}
+            method => events.push(Event::Notification {
+                method: method.to_string(),
+                params,
+            }),
         }
     }
 
@@ -651,6 +741,16 @@ impl Client {
             "client/registerCapability" => {
                 if let Ok(p) = serde_json::from_value::<lsp_types::RegistrationParams>(params) {
                     for r in p.registrations {
+                        if r.method == lsp_types::notification::DidChangeWatchedFiles::METHOD {
+                            let options = r.register_options.clone().and_then(|o| {
+                                serde_json::from_value::<
+                                    lsp_types::DidChangeWatchedFilesRegistrationOptions,
+                                >(o)
+                                .ok()
+                            });
+                            let watchers = options.map(|o| o.watchers).unwrap_or_default();
+                            self.watchers.insert(r.id.clone(), watchers);
+                        }
                         self.registered.insert(r.id, r.method);
                     }
                 }
@@ -659,6 +759,7 @@ impl Client {
             "client/unregisterCapability" => {
                 if let Ok(p) = serde_json::from_value::<lsp_types::UnregistrationParams>(params) {
                     for r in p.unregisterations {
+                        self.watchers.remove(&r.id);
                         self.registered.remove(&r.id);
                     }
                 }
@@ -703,6 +804,20 @@ impl Client {
                 let folders = self.folders.clone();
                 self.respond(id, Ok(folders));
             }
+            // The JSON server sends the address alone, in a list.
+            "vscode/content" => {
+                let uri = match &params {
+                    Value::Array(items) => items.first().and_then(Value::as_str),
+                    other => other.as_str().or(other.get("uri").and_then(Value::as_str)),
+                };
+                match uri {
+                    Some(uri) => events.push(Event::Content {
+                        id,
+                        uri: uri.to_string(),
+                    }),
+                    None => self.respond(id, Err(ResponseError::new(-32602, "no address"))),
+                }
+            }
             _ => self.respond(
                 id,
                 Err(ResponseError::new(
@@ -724,6 +839,17 @@ impl Client {
 /// one the same, or every section by its name where there are further
 /// ones (vtsls asks for all of them at once); a further section's tree or
 /// the dotted path into it; else the dotted path into the server's own.
+/// The settings a server that takes them pushed is sent: its own section
+/// (`config`, named `own`) and the further ones, each under its name.
+pub(crate) fn pushed(config: &Value, own: &str, sections: &[(String, Value)]) -> Value {
+    let all = configuration(config, own, sections, None);
+    if sections.is_empty() && !own.is_empty() {
+        json!({ own: all })
+    } else {
+        all
+    }
+}
+
 fn configuration(
     config: &Value,
     own: &str,
@@ -813,6 +939,9 @@ pub fn advertises(c: &ServerCapabilities, method: &str) -> bool {
             Some(CodeAction::Options(o)) if o.resolve_provider == Some(true)
         ),
         "textDocument/formatting" => one_of(&c.document_formatting_provider),
+        // The web pack: asked of the first server on a file that answers.
+        "textDocument/documentColor" => crate::color::provided(c),
+        "textDocument/documentLink" => crate::links::provided(c),
         "textDocument/semanticTokens/full" => match &c.semantic_tokens_provider {
             None => false,
             Some(SemanticTokensServerCapabilities::SemanticTokensOptions(o)) => {
@@ -884,6 +1013,21 @@ pub fn config_from_settings(prefix: &str, settings: &serde_json::Map<String, Val
         }
     }
     Value::Object(root)
+}
+
+/// The web pack's step 7: `capabilities` say WEEP reports the files a
+/// server registers watchers for (`workspace/didChangeWatchedFiles` with
+/// dynamic registration), for a row with `watched_files` only: Tailwind's
+/// server then registers its watchers and reads WEEP's notifications
+/// instead of watching the workspace itself (`@parcel/watcher`, which
+/// first runs `sh -c "watchman … get-sockname"`). rust-analyzer and the
+/// others keep their own watching.
+pub fn watches_files(capabilities: &mut ClientCapabilities) {
+    let workspace = capabilities.workspace.get_or_insert_with(Default::default);
+    workspace.did_change_watched_files = Some(lsp_types::DidChangeWatchedFilesClientCapabilities {
+        dynamic_registration: Some(true),
+        relative_pattern_support: Some(false),
+    });
 }
 
 /// What WEEP can do with a server's answers, as the handshake declares it;
@@ -1002,6 +1146,14 @@ pub fn client_capabilities(rust_analyzer: bool) -> ClientCapabilities {
             code_lens: Some(CodeLensClientCapabilities {
                 dynamic_registration: Some(false),
             }),
+            // The web pack: colour swatches and links, each asked whole.
+            color_provider: Some(lsp_types::DocumentColorClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
+            document_link: Some(lsp_types::DocumentLinkClientCapabilities {
+                dynamic_registration: Some(false),
+                tooltip_support: Some(false),
+            }),
             // `editor.showInlayHints`; nothing is resolved later, so a
             // label comes whole.
             inlay_hint: Some(InlayHintClientCapabilities {
@@ -1116,6 +1268,8 @@ mod tests {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "printf 'banner\\n\\n'; exec sleep 30".into()],
             row: None,
+            init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let mut client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
@@ -1191,6 +1345,16 @@ mod tests {
         assert_eq!(
             v["textDocument"]["inlayHint"],
             json!({"dynamicRegistration": false})
+        );
+        // No server is told WEEP watches files for it, but one whose row
+        // asks (Tailwind's: step 7).
+        assert!(v["workspace"].get("didChangeWatchedFiles").is_none());
+        let mut caps = client_capabilities(false);
+        watches_files(&mut caps);
+        let v = serde_json::to_value(caps).unwrap();
+        assert_eq!(
+            v["workspace"]["didChangeWatchedFiles"],
+            json!({"dynamicRegistration": true, "relativePatternSupport": false})
         );
     }
 
@@ -1735,6 +1899,8 @@ exec 3<&0
 cat <&3 > "$log" &
 msg '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"hoverProvider":true}}}'
 msg '{"jsonrpc":"2.0","id":7,"method":"client/registerCapability","params":{"registrations":[{"id":"f","method":"textDocument/formatting"},{"id":"r","method":"textDocument/rename"}]}}'
+msg '{"jsonrpc":"2.0","id":5,"method":"client/registerCapability","params":{"registrations":[{"id":"w1","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.css"},{"globPattern":"**/package.json","kind":2}]}},{"id":"w2","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.ts"}]}}]}}'
+msg '{"jsonrpc":"2.0","id":6,"method":"client/unregisterCapability","params":{"unregisterations":[{"id":"w2","method":"workspace/didChangeWatchedFiles"}]}}'
 msg '{"jsonrpc":"2.0","id":8,"method":"client/unregisterCapability","params":{"unregisterations":[{"id":"r","method":"textDocument/rename"}]}}'
 msg '{"jsonrpc":"2.0","id":9,"method":"workspace/workspaceFolders"}'
 exec sleep 30
@@ -1749,6 +1915,8 @@ exec sleep 30
                 log.display().to_string(),
             ],
             row: None,
+            init_patch: None,
+            env: Vec::new(),
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut h = Harness {
@@ -1772,6 +1940,20 @@ exec sleep 30
         assert!(h.client.provides("textDocument/formatting"));
         assert!(!h.client.provides("textDocument/rename"));
         assert!(!h.client.provides("textDocument/definition"));
+        // Step 7: the watchers of the registration still held, with their kinds.
+        let watchers: Vec<String> = h
+            .client
+            .file_watchers()
+            .map(|w| serde_json::to_string(w).unwrap())
+            .collect();
+        assert_eq!(
+            watchers,
+            [
+                r#"{"globPattern":"**/*.css"}"#,
+                r#"{"globPattern":"**/package.json","kind":2}"#
+            ]
+        );
+        assert!(h.client.provides("workspace/didChangeWatchedFiles"));
         let uri = crate::uri(dir.path()).unwrap();
         let body = answered
             .split("Content-Length")
@@ -1818,6 +2000,8 @@ exec sleep 30
                 log.display().to_string(),
             ],
             row: None,
+            init_patch: None,
+            env: Vec::new(),
         };
         let client = Client::spawn(&command, dir.path(), Value::Null, || {}).unwrap();
         let mut harness = Harness {
@@ -1888,6 +2072,8 @@ exec sleep 30
             program,
             args: Vec::new(),
             row: None,
+            init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tvar total int = \"one\"\n\tfmt.Println(total)\n}\n";
@@ -1955,6 +2141,8 @@ exec sleep 30
             program,
             args: Vec::new(),
             row: None,
+            init_patch: None,
+            env: Vec::new(),
         };
         let dir = tempfile::tempdir().unwrap();
         let text = "package main\n\ntype Shape interface {\n\tArea() float64\n}\n\ntype Named interface {\n\tName() string\n}\n\ntype Square struct{ side float64 }\n\nfunc (s Square) Area() float64 { return s.side * s.side }\nfunc (s Square) Name() string  { return \"square\" }\n\ntype Circle struct{}\n\nfunc (c Circle) Area() float64 { return 3 }\n\nfunc main() {\n\tvar _ Shape = Square{}\n\tvar _ Shape = Circle{}\n}\n";

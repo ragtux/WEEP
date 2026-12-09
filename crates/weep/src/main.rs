@@ -42,16 +42,19 @@ mod empty_state;
 mod file_states; // M10: gone, read-only and big files as Fleet shows them
 mod file_tree;
 mod find;
+mod focus_cycle; // `focus-next`, `focus-prev`: a component's own stops, their rings
 mod frame_meter; // the frame rate counter (`weep.showFrameRate`)
 mod gallery_tool; // M10: the devkit Gallery tool, its Banners page (the history lane)
 mod git_tool;
 mod goto;
 mod hierarchy_tool; // M9: the Call Hierarchy tool (the lsp lane)
 mod input;
+mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod jump_to;
 mod keymap;
 mod label; // a label cut only when its box is narrower than its text
 mod layout;
+mod list; // every list's keys, built once (Fleet's ids in the `List` context)
 mod list_popup;
 mod markdown_preview;
 mod memory_tool; // M9: the Memory tool (the dap lane)
@@ -92,6 +95,7 @@ mod toolbar;
 mod toolchain_popup; // M10: Fleet's "Toolchains" selector
 mod tooltip;
 mod usages;
+mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
 mod workspace;
 

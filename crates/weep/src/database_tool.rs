@@ -26,9 +26,7 @@
 //! (`docs/fleet-probe.md`). DataGrip's explorer gave the behaviour only:
 //! groups with counts, a column's type and default beside its name.
 
-use crate::actions::{
-    DatabaseOpenConnections, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp,
-};
+use crate::actions::DatabaseOpenConnections;
 use crate::assets::icon;
 use crate::database_store::{
     Busy, ConnectionId, ConnectionInfo, ConnectionState, DatabaseStore, StoreEvent,
@@ -44,8 +42,8 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, uniform_list, AnyElement, App, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, Global, Hsla, KeyBinding, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, SharedString, Subscription, UniformListScrollHandle, Window,
+    EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render,
+    SharedString, Subscription, UniformListScrollHandle, Window,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -950,25 +948,6 @@ pub enum DatabaseToolEvent {
     },
 }
 
-struct KeysBound;
-impl Global for KeysBound {}
-
-fn bind_keys_once(cx: &mut App) {
-    if cx.has_global::<KeysBound>() {
-        return;
-    }
-    cx.set_global(KeysBound);
-    let c = Some("DatabaseTool");
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, c),
-        KeyBinding::new("down", PopupDown, c),
-        KeyBinding::new("left", PopupLeft, c),
-        KeyBinding::new("right", PopupRight, c),
-        KeyBinding::new("enter", PopupConfirm, c),
-        KeyBinding::new("space", PopupConfirm, c),
-    ]);
-}
-
 pub struct DatabaseTool {
     shell: ToolShell,
     store: Entity<DatabaseStore>,
@@ -997,7 +976,6 @@ impl Focusable for DatabaseTool {
 
 impl DatabaseTool {
     pub fn new(store: Entity<DatabaseStore>, cx: &mut Context<Self>) -> Self {
-        bind_keys_once(cx);
         let subscription = cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
             if let StoreEvent::Connection(id) = event {
                 this.connection_changed(id, cx);
@@ -1093,27 +1071,8 @@ impl DatabaseTool {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let ix = self.selected_ix(&rows).unwrap_or(0).saturating_sub(1);
-        if let Some(row) = rows.get(ix) {
-            self.select(row.node.clone(), cx);
-        }
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        let ix = match self.selected_ix(&rows) {
-            Some(ix) => (ix + 1).min(rows.len().saturating_sub(1)),
-            None => 0,
-        };
-        if let Some(row) = rows.get(ix) {
-            self.select(row.node.clone(), cx);
-        }
-    }
-
     /// Left folds the row (or goes to its parent), Right unfolds it.
-    fn left(&mut self, _: &PopupLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let Some(ix) = self.selected_ix(&rows) else {
             return;
@@ -1130,7 +1089,7 @@ impl DatabaseTool {
         }
     }
 
-    fn right(&mut self, _: &PopupRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn right(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let Some(row) = self.selected_ix(&rows).map(|ix| &rows[ix]) else {
             return;
@@ -1140,7 +1099,7 @@ impl DatabaseTool {
         }
     }
 
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         if let Some(row) = self.selected_ix(&rows).map(|ix| rows[ix].clone()) {
             self.activate(&row, true, cx);
@@ -1320,16 +1279,45 @@ fn quick_look(verb: Verb) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+impl crate::list::ListKeys for DatabaseTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.rows(cx).len()
+    }
+    fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let rows = self.rows(cx);
+        self.selected_ix(&rows)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows(cx).get(ix) {
+            let node = row.node.clone();
+            self.select(node, cx);
+        }
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.left(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.right(cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+    /// Space does what Enter does (the tool's since step 4).
+    fn list_select(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(ix) = self.selected_ix(&rows) {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.row_menu(&rows[ix], at, cx);
+        }
+    }
+}
+
 impl Render for DatabaseTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("DatabaseTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("DatabaseTool", cx), cx);
         let store = self.store.read(cx);
         let problems = store.problems();
         let connections = store.connections();
@@ -1360,6 +1348,7 @@ impl DatabaseTool {
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         let selected = self.selected_ix(&rows);
         if std::mem::take(&mut self.reveal) {
             if let Some(ix) = selected {
@@ -1442,6 +1431,7 @@ impl DatabaseTool {
                         &list_theme,
                         &m,
                         &entity,
+                        &anchor,
                     )
                 })
                 .collect()
@@ -1487,6 +1477,7 @@ impl DatabaseTool {
     ) -> AnyElement {
         let theme = cx.global::<Theme>().clone();
         let cell = Cell::current(cx);
+        let anchor = self.shell.anchor.clone();
         let (cols, grid_rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
@@ -1559,6 +1550,7 @@ impl DatabaseTool {
                     cell,
                     &theme,
                     &entity,
+                    &anchor,
                 )
             })
             .collect();
@@ -1608,6 +1600,7 @@ fn tone_colors(row: &Row, selected: bool, focused: bool, theme: &Theme) -> (Hsla
 /// in, 16 px a level), a chevron's box where the row folds, the kind's
 /// icon, the label, the note in the secondary colour, and on a
 /// connection's row its button, shown under the pointer or when selected.
+#[allow(clippy::too_many_arguments)]
 fn fleet_row(
     ix: usize,
     row: &Row,
@@ -1616,6 +1609,7 @@ fn fleet_row(
     theme: &Theme,
     m: &Metrics,
     entity: &Entity<DatabaseTool>,
+    anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
     let indent = m.tree_pad_left + row.node.depth() as f32 * m.tree_indent;
@@ -1683,6 +1677,7 @@ fn fleet_row(
         .then(|| format!("{} {}", row.label, row.note));
     div()
         .id(ElementId::NamedInteger("database-row".into(), ix as u64))
+        .when(selected, |d| d.child(anchor.child()))
         .h(px(m.tree_row_height))
         .py(px(m.tree_row_inset))
         .w_full()
@@ -1748,6 +1743,7 @@ fn tui_row(
     cell: Cell,
     theme: &Theme,
     entity: &Entity<DatabaseTool>,
+    anchor: &crate::list::Anchor,
 ) -> AnyElement {
     let (label_color, note_color) = tone_colors(row, selected, focused, theme);
     let indent = 1 + 2 * row.node.depth();
@@ -1791,6 +1787,7 @@ fn tui_row(
         // Named by its place on screen, so the hover stays with the pointer
         // when the rows scroll under it (as the file tree's rows are).
         .id(ElementId::NamedInteger("database-row".into(), slot as u64))
+        .when(selected, |d| d.child(anchor.child()))
         .h(px(cell.h))
         .w(cell.cols(cols))
         .flex_shrink_0()

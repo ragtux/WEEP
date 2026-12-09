@@ -942,7 +942,13 @@ A feature from an IDE comes in when it passes all of these.
    it, WEEP may offer to run that install into a folder of its own; it does
    so only on the user's click, once per server, and never updates one
    unasked (decided 2026-12-02, for the web servers, which no machine has by
-   default).
+   default). Where no package manager installs a tool, the offer may fetch
+   one release archive the source pins, checked against its size and SHA-256
+   before it is unpacked into that folder, on the click alone and never
+   updated: a newer one comes with a newer WEEP (2026-12-08, vscode-js-debug
+   for the web pack, `docs/web.md`). A key that turns on the network is read
+   from the user's own settings, never from a workspace's
+   `.fleet/settings.json`, which a cloned repository brings.
 5. **Fleet's forms, not the IDE's.** No project model: a folder is opened. No
    wizard and no tree of modal dialogs. What an IDE asks in a dialog is a
    JSON file in Fleet's format (as `run.json` is), a list in the Goto frame,
@@ -977,12 +983,12 @@ means built; "Rust" means built for Rust alone and to be made common.
 | Status bar: position, line ending, encoding, branch, read-only, indent | The status bar | Have but the read-only mark; the indent to check |
 | Status bar, per language: the toolchain, the checker | The linter's item, the toolchain's item | Have, as slots a language's row fills (M12); Rust fills them |
 | Code vision: the author from VCS | An entry in the code vision row, from blame | Have (M12; `weep.editor.showCodeAuthor`, off by default) |
-| The test runner's tree | The Tests tool | Have, common (M12); libtest is the one runner |
-| Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's is the one coverer |
-| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo is the one build tool, and the tab still reads "Cargo" |
-| Help in the dependency manifest | `Cargo.toml` help | Have, common (M12); crates.io is the one registry |
+| The test runner's tree | The Tests tool | Have, common (M12); libtest, and since the web pack Vitest, Jest, Mocha and node:test through reporters of WEEP's own (`docs/web.md`) |
+| Coverage | The Coverage tool, gutter stripes | Have, common (M12); cargo's, and the web test runners' own as lcov through npm's build tool (the web pack) |
+| The build tool's window (Cargo, Gradle, Maven, npm, CMake) | The Cargo tool | Have, common (M12); cargo and npm's kind of project (the web pack), the tab named by the build tools present ("Cargo", "npm", "Cargo and npm"); the ids still name cargo |
+| Help in the dependency manifest | `Cargo.toml` and `package.json` help | Have, common (M12); crates.io and, since the web pack, npm's public registry, each behind its own `weep.` key |
 | Hierarchy | The Hierarchy tool: calls and types | Have (M12); no server in the table answers a type hierarchy yet |
-| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector) |
+| SDK, interpreter or toolchain chooser | Fleet's `toolchains`, `select-toolchain`, `python.interpreters`, `nodejs.interpreters`, `java.runtimes` | Rust (M10: `weep-toolchain`'s kinds, the selector) and Node.js (the web pack, with `nodejs.interpreters`) |
 | Problems for the whole project | A Problems tool beside the per-file widget | Have (M12) |
 | Structure | Fleet's Symbols tool (`show-file-symbols` is the popup) | Have (M12) |
 | Bookmarks | A Bookmarks tool, gutter marks | Have (M12); mnemonics and lists left |
@@ -1016,7 +1022,11 @@ stands on the one below.
 | 6 The IDE's own | What that IDE adds beyond the above, sorted into tiers as RustRover's was | A probe of the IDE |
 
 Rust stands on rung 6 (M7 to M9). JavaScript, TypeScript and their JSX
-forms on rung 1 (M11's proof). JSON, TOML and Markdown on rung 0.
+forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
+the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
+SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
+on rung 1 through their servers, with Tailwind's beside the host languages
+(step 7); TOML and Markdown on rung 0.
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1044,7 +1054,9 @@ Rust's shape, below). M12 is built (2026-12-07, on Linux; its closing
 look and quiet test are recorded in its section, with what Windows and
 macOS found the same day). The
 database tools needed neither and ran beside them (closed 2026-12-06,
-`docs/databases.md`); the other packs follow M12, in the order below.
+`docs/databases.md`); the other packs follow M12, in the order below. The
+web pack's steps 2 to 6 were built after M12 (2026-12-08 and 09,
+`docs/web.md`).
 
 #### M10 Close the Fleet base (M; built and measured 2026-12-02 on Linux, macOS and Windows unseen)
 
@@ -1328,6 +1340,18 @@ on the screen.
   the actions of the three tools in Goto's Actions and the keymap
   (`weep/tests/*`, `weep/cargo/*`, `weep/coverage/*`), which still answer
   in a workspace with no Rust file.
+  **Settled** by M12 and the web pack (2026-12-08, `docs/web.md`): the
+  runner hangs on the type (`vitest`, `jest`, `mocha`, and `node` with
+  `--test`, beside `cargo`); the plan, reader and events are neutral, and
+  four web runners use them, with a failure event and the source-file
+  questions added; `package.json` is a `Project` of scripts beside cargo's
+  packages; a repository with both manifests shows both projects under one
+  tab, "Cargo and npm"; manifest help is called through
+  `Helper::survey_at`/`complete_at`, each registry inside its helper; a
+  source file's run icons come from the runner seam where no server gives
+  them (`run_icons.rs`'s `source_rows`); the actions are gated by presence
+  (M12). Still Rust's by name: the files and fields named `rust_tools` and
+  `cargo`, the ids, and `weep.tests.runner`'s values (libtest's alone).
 - The quiet test, run as scenes on 2026-12-05 (`tools/fleet-probe/quiet.py`;
   `docs/fleet-probe.md`, "M11's end"): every scene on the tree and on the
   commit before that day's lanes, 311 shots each, the same `compare.py`
@@ -1342,18 +1366,22 @@ on the screen.
 - A server's root other than the workspace's (`Roots::Marker`) is tested
   and used by no row (rust-analyzer keeps one server per workspace).
 - A second server's formatting is never asked for (the on-save pipeline
-  is the web pack's step 2). The labels per server and the code actions'
+  is the web pack's step 2; **settled** 2026-12-08: Reformat Code and a
+  save run the reformat's steps, the first server that formats, then
+  Stylelint, ESLint's fix-all action through its own server and Prettier,
+  `docs/web.md`, step 2). The labels per server and the code actions'
   wait were seen on 2026-12-05 (the type server's related label beside
   ESLint's problems; with a stand-in linter that never answers, the popup
   between 1.5 and 2.0 s with the other server's fixes). Seen then and not
   settled: the problem hover card stays beside an open quick fixes popup,
   and a two-row popup's preview is cut to its width.
 - The web languages have no `weep-toolchain` kind (Node is the web pack's
-  step 4). TypeScript's version is whatever the server finds. Their
-  `complete-statement` always ends a statement with `;`, whatever the
-  project's style.
+  step 4; **settled** 2026-12-08: `weep_toolchain::node`, the four web rows
+  naming the kind `node`, `docs/web.md`). TypeScript's version is whatever
+  the server finds. Their `complete-statement` always ends a statement
+  with `;`, whatever the project's style.
 - macOS and Windows unseen; on Windows npm is `npm.cmd`, which the install
-  finds on `PATH` but has not run.
+  finds on `PATH` but has not run. (The web pack ran nothing there either.)
 
 What an older branch showed (`roadmap-leftovers`, `de958dc`, built before
 this milestone was written and not merged; looked at again 2026-12-02). It
@@ -1433,7 +1461,8 @@ each lane took what both do and looked at Fleet first for a form. Ids are in
   checker's status item is a `weep_lsp::checker::Checker` named by the
   row's new `checker` field; the toolchain's item and the Settings rows
   take their words from the kind. Neither IDE shows a toolchain item, so
-  that one rests on Fleet's `toolchains` alone. `weep/cargo/*`,
+  that one rests on Fleet's `toolchains` alone. `weep/cargo/*` (now
+  `weep/build/*`),
   `weep/coverage/*` and `weep/linter/*` are gated by presence.
 - **Problems for the workspace** (`problem_store.rs`, `problems_tool.rs`,
   `workspace/problems.rs`). One store: what servers publish for any file,
@@ -1621,6 +1650,14 @@ typed (the same program, a new subcommand; not narrowed to its call).
   `weep/cargo/jump-to-tool`, `weep/cargo/refresh`,
   `weep.cargo.registryLookups`, `weep/linter/use-check`,
   `weep/linter/use-clippy`, `layout.json`'s `cargoFeatures`.
+  **Decided** 2026-12-09: neutral ids with the old ones as aliases;
+  `weep/build/jump-to-tool`, `weep/build/refresh` and `buildChoices`,
+  `weep.cargo.registryLookups` kept as crates.io's own
+  (`docs/weep-ids.md`).
+  The second user came with the web pack (2026-12-08, `docs/web.md`):
+  four test runners, npm's build tool with its coverage and manifest help,
+  the Node.js toolchain kind. The tab and Goto's titles now name the build
+  tools present; the names and ids above stay for the owner.
 - Tests: Show Passed and Show Ignored, export, gutter icons taking a
   test's status; a test that is also a container (Go's subtests). Of
   several projects of one build tool only the first keeps its choices.
@@ -1784,6 +1821,63 @@ Rust, databases and the web first, then C#, Python, Go and Java.
    formatter's 250 options (Prettier stands in; without it the TypeScript
    server's formatter), Live Edit. None of these servers is on a machine
    by default, which is what rule 4's asked-for install is for.
+   - **Built.** Step 1 with M11 (2026-12-03 and 05); steps 2 to 6 on
+     2026-12-08 and 09, in five lanes at once (format, markup, package,
+     tests, debug), merged and wired on the branch `web` the same days,
+     then reviewed by three independent passes and fixed (2026-12-08 and
+     09). The record is `docs/web.md`, with each lane's own in
+     `docs/web/`. Two new crates, `weep-format` (Prettier and Stylelint on
+     unsaved text, their answers as minimal edits) and `weep-npm`
+     (`package.json` behind the common build tool's tool, coverage and
+     manifest help); Node.js is a second `weep-toolchain` kind, Fleet's
+     seven run.json types run and debug, four reporters of WEEP's own feed
+     the Tests tool, js-debug runs as a server with a session per child
+     process, HTML, CSS, SCSS and Less have their grammars, with embedded
+     languages as layers, and they and JSON their servers. Every web process
+     starts under the workspace's Node.js. Nothing goes to the network
+     unless a key in the user's own settings turns it on or the user
+     clicks an install.
+   - The review found 26 points (`docs/web.md`, "The review"): among them
+     a clean-room breach (labels and defaults read from Fleet's class
+     files, withdrawn and taken again from Fleet's own page), a CRLF file
+     written with doubled returns, a save lost or written under a dialog,
+     a formatter's grandchild holding a save, private package names sent
+     to the public registry, schema downloads a cloned repository could
+     turn on, a Vitest group's icon running a sibling's tests, test runs
+     installing from the network, and the debugger blocking the window
+     while js-debug started. All fixed but two on Windows (the debug
+     server's TCP port, its children unreaped).
+   - Closed on Linux on 2026-12-09 (`docs/web.md`, "The closing pass"):
+     the quiet test as scenes against the commit before the pack, the same
+     verdict on all 335 shots and no process of the pack started; one leak
+     found and fixed (the JSON server for `.fleet/run.json`), and three
+     faults (rename without `prepareRename`, a hover's image, Coverage's
+     empty words); the pack's surfaces seen in both skins, less far in the
+     tui one.
+   - **Step 7 built** on 2026-12-09 on `keyboard` (`docs/web/frameworks.md`,
+     with a record per lane): a base lane (the language and server rows,
+     markers for Tailwind's start, a TypeScript server's plugins, Vue's
+     relay to vtsls, the tsdk, the three grammars generated again from
+     their pinned upstreams and found the same, several servers answering
+     one request), then Vue, Tailwind, Svelte and Astro in lanes of their
+     own, then two reviews (the start rules and the quiet rule; requests
+     and settings) and their fixes.
+   - **Step 7 closed** on Linux on 2026-12-09 (`docs/web/frameworks.md`,
+     "The closing pass"), with everything else merged on `keyboard` since
+     `f8177b5`: the quiet test against `f8177b5` with every framework
+     server on `PATH`, the same verdict on all 335 shots, the same
+     programs and none of the frameworks' (no `node`, `sh` or `watchman`);
+     every pixel difference accounted for (the toolbar's sizes, `target/`
+     and `Cargo.lock` shown by the folder look, the Settings group
+     search); the six framework scenes seen in both skins, the Settings
+     page's Tab stops, group search, resets in both scopes and scrolling,
+     a panel toggle, the panels' hold and files made outside WEEP checked
+     on screen. Nothing found to fix.
+   - What stays: `docs/web.md`'s "Left" and each lane's; the TypeScript 7
+     server as a choice (step 1); step 7's "Left" (Svelte's colours and
+     Tailwind's surfaces not measured against Fleet, rename, links and
+     inlay hints from the first server only, the project checkers of
+     decision 10); macOS and Windows.
 4. **C# and F#** (Rider; XL). Where the open servers are furthest behind
    JetBrains' engine, with Java: it starts with a written list of what will
    be missing. Fleet's 26 `dotnet/*` actions and 8 keys are the forms.

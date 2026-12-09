@@ -21,7 +21,7 @@
 //! (an invalid one dim), the selected row filled; the field after the
 //! line's number while renaming.
 
-use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupUp};
+use crate::actions::PopupCancel;
 use crate::assets::{file_icon, icon};
 use crate::bookmarks::{row_text, BookmarkStore, FileBookmarks};
 use crate::empty_state::EmptyState;
@@ -42,10 +42,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
-gpui::actions!(
-    bookmarks_tool,
-    [DeleteBookmark, RenameBookmark, FoldFile, UnfoldFile]
-);
+gpui::actions!(bookmarks_tool, [DeleteBookmark, RenameBookmark]);
 
 /// What the tool asks of the workspace.
 pub enum BookmarksToolEvent {
@@ -167,11 +164,6 @@ fn bind_keys(cx: &mut App) {
     }
     let ctx = Some("BookmarksTool");
     cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("left", FoldFile, ctx),
-        KeyBinding::new("right", UnfoldFile, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
         KeyBinding::new("delete", DeleteBookmark, ctx),
         KeyBinding::new("backspace", DeleteBookmark, ctx),
         KeyBinding::new("f2", RenameBookmark, ctx),
@@ -300,20 +292,6 @@ impl BookmarksTool {
         }
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        if let Some(ix) = self.selected_index(&rows) {
-            self.select(ix.saturating_sub(1), cx);
-        }
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        if let Some(ix) = self.selected_index(&rows) {
-            self.select((ix + 1).min(rows.len() - 1), cx);
-        }
-    }
-
     fn set_folded(&mut self, fold: bool, cx: &mut Context<Self>) {
         let Some((path, _)) = self.selected.clone() else {
             return;
@@ -330,14 +308,6 @@ impl BookmarksTool {
         }
     }
 
-    fn fold(&mut self, _: &FoldFile, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_folded(true, cx);
-    }
-
-    fn unfold(&mut self, _: &UnfoldFile, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_folded(false, cx);
-    }
-
     fn toggle_fold(&mut self, path: &Path, cx: &mut Context<Self>) {
         if !self.folded.remove(path) {
             self.folded.insert(path.to_path_buf());
@@ -345,7 +315,7 @@ impl BookmarksTool {
         cx.notify();
     }
 
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let row = self
             .selected_index(&rows)
@@ -484,16 +454,38 @@ fn remove(path: &Path, id: u64, cx: &mut App) {
     }
 }
 
+impl crate::list::ListKeys for BookmarksTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.rows(cx).len()
+    }
+    fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let rows = self.rows(cx);
+        self.selected_index(&rows)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_folded(true, cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_folded(false, cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        if let Some(ix) = self.selected_index(&rows) {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.menu(ix, at, cx);
+        }
+    }
+}
+
 impl Render for BookmarksTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("BookmarksTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::fold))
-            .on_action(cx.listener(Self::unfold))
-            .on_action(cx.listener(Self::confirm))
+        let root = crate::list::keys(self.shell.list_root("BookmarksTool", cx), cx)
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::rename));
         let rows = self.rows(cx);
@@ -554,6 +546,7 @@ impl BookmarksTool {
                 self.scroll.scroll_to_item(ix);
             }
         }
+        let anchor = self.shell.anchor.clone();
         let renaming = self.renaming.clone();
         let children: Vec<AnyElement> =
             rows.into_iter()
@@ -684,6 +677,7 @@ impl BookmarksTool {
                             let at = e.position;
                             menu.update(cx, |t, cx| t.menu(ix, at, cx));
                         })
+                        .when(selected == Some(ix), |d| d.child(anchor.child()))
                         .child(inner)
                         .into_any_element()
                 })
@@ -722,6 +716,7 @@ impl BookmarksTool {
         }
         self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
         let top = self.tui_scroll.top;
+        let anchor = self.shell.anchor.clone();
         let renaming = self.renaming.clone();
         let mark = |text: String, color| {
             div()
@@ -761,7 +756,8 @@ impl BookmarksTool {
                     .on_mouse_down(MouseButton::Right, move |e, _, cx| {
                         let at = e.position;
                         menu.update(cx, |t, cx| t.menu(ix, at, cx));
-                    });
+                    })
+                    .when(is_selected, |d| d.child(anchor.child()));
                 match row {
                     Row::File {
                         name,

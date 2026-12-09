@@ -28,11 +28,19 @@ pub mod metrics {
     pub const TOOLBAR_HEIGHT: f32 = if cfg!(target_os = "macos") { 37. } else { 36. };
     pub const TOOLBAR_BUTTON: f32 = 28.;
     pub const TOOLBAR_GAP: f32 = 4.;
-    /// Window edge to the logo's 24 px box (Windows probe: logo centred at 16.7).
+    /// Window edge to the logo's button-sized box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
     /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
     pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
-    pub const LOGO_SIZE: f32 = 24.;
+    /// The separator's height: 20, 8 to 28 in the 36 px bar (Linux probe, 2026-12-09).
+    pub const TOOLBAR_SEPARATOR_HEIGHT: f32 = 20.;
+    /// The logo: Fleet's is 16 px of ink, centred at 17 across and 18 down
+    /// (Linux probe, 2026-12-09; 16.7 across on Windows), the other icons'
+    /// 16 px boxes centred on their 28 px buttons. WEEP's colour face fills
+    /// a 16 px box, held this far in from its box's right so its centre
+    /// lands 1 left of the button's.
+    pub const LOGO_SIZE: f32 = 16.;
+    pub const LOGO_INSET_RIGHT: f32 = 2.;
     pub const ICON_SIZE: f32 = 16.;
     /// The Markdown preview (`markdown_preview.rs`). Fleet's is Chromium with
     /// its own stylesheet, and its JCEF never painted on the probe's display
@@ -149,10 +157,20 @@ pub mod metrics {
     /// is 300 tall in an 800 window (batch 2).
     pub const RIGHT_PANEL_WIDTH: f32 = 360.;
     pub const BOTTOM_PANEL_HEIGHT: f32 = 300.;
-    /// A panel dragged narrower than this collapses; it reopens at this width (batch 2).
+    /// A side panel's gap dragged inward stops the panel at this width and
+    /// holds it there while the pointer goes on; it reopens at this width
+    /// (batch 2; the hold measured on Linux, "A panel's gap dragged past its
+    /// minimum", 2026-12-09).
     pub const PANEL_MIN_WIDTH: f32 = 200.;
-    /// Estimate: the bottom panel's minimum was not measured (batch 2 hid it below 254 px tall).
-    pub const PANEL_MIN_HEIGHT: f32 = 100.;
+    /// The bottom panel's least height, held as the side panels' width is
+    /// (measured on Linux, 2026-12-09: the island stopped at 572-772).
+    pub const PANEL_MIN_HEIGHT: f32 = 200.;
+    /// A panel held at its minimum collapses once the pointer asks for less
+    /// than this, and a collapsed one dragged back out opens at its minimum
+    /// once the pointer asks for this much: the left, right and bottom panels
+    /// all held to 100 and collapsed at 98 (Linux, 2026-12-09). Half the
+    /// minimum on every side; which of the two Fleet means is not told apart.
+    pub const PANEL_COLLAPSE_SIZE: f32 = 100.;
     /// A tool panel's own tab row ("Files", "Search", "Git", "History", "+").
     pub const PANEL_TAB_HEIGHT: f32 = 28.;
     pub const PANEL_TAB_RADIUS: f32 = 6.;
@@ -1227,6 +1245,29 @@ pub mod metrics {
     /// The right group ends 12 px from the window edge: margin 8 + this.
     pub const STATUS_PAD_RIGHT: f32 = 4.;
     pub const STATUS_GAP: f32 = 12.;
+    /// Vim mode (the vim probe, `vim-probe/REPORT.md`, Fleet 1.48's plugin):
+    /// the mode pill at the status bar's right end, 69 x 20 whatever its
+    /// word, its right edge 8 from the window's (the status bar's right
+    /// padding less [`STATUS_PAD_RIGHT`]), 4 above the window's bottom.
+    pub const VIM_PILL_WIDTH: f32 = 69.;
+    pub const VIM_PILL_HEIGHT: f32 = 20.;
+    /// Estimate: the corners read ~4 off the shots.
+    pub const VIM_PILL_RADIUS: f32 = 4.;
+    /// Estimate: caps 8.5 tall read as a 12 px face (the status text's is 13).
+    pub const VIM_PILL_FONT: f32 = 12.;
+    /// Estimate: the gap between the language (or the item before) and the
+    /// pill or the recording tag, ~7 on the probe's shots at 200 %.
+    pub const VIM_PILL_GAP: f32 = 7.;
+    /// The recording tag: 32 x 20, 2 left of the pill, its record icon 12
+    /// with 4 of padding round the icon and the register's letter.
+    pub const VIM_TAG_WIDTH: f32 = 32.;
+    pub const VIM_TAG_GAP: f32 = 2.;
+    pub const VIM_TAG_ICON: f32 = 12.;
+    pub const VIM_TAG_PAD: f32 = 4.;
+    /// Estimate: the command line's text from the status bar's left edge
+    /// (~6 on the probe's `m11-cmdline-typed.png`), in the editor's face at
+    /// [`VIM_PILL_FONT`].
+    pub const VIM_COMMAND_LINE_X: f32 = 6.;
     /// A popup (the `+` tool chooser, batch 2): 1 px border, 6 px padding, a 24 px
     /// search field, 6, a separator, 6, 28 px rows with an 8 px left pad, a 16 px
     /// icon and a 4 px gap. Width 166, height capped at 316.67 (estimate: fixed).
@@ -1611,6 +1652,13 @@ pub mod metrics {
     /// 3.33 under it, 4.67 padding, rows 26.67 apart with a 24 px wash.
     pub const SETTINGS_MODIFIED_WIDTH: f32 = 2.;
     pub const SETTINGS_MODIFIED_HEIGHT: f32 = 24.;
+    /// "Reset to default" (Linux probe 2026-12-09, "Reset to default"): a
+    /// 16 px ghost button left of the card, its right edge 6 before the
+    /// card's (the modified bar's) left edge, centred on the row's control
+    /// line; the hovered fill's corners about 2.
+    pub const SETTINGS_RESET_BOX: f32 = 16.;
+    pub const SETTINGS_RESET_GAP: f32 = 6.;
+    pub const SETTINGS_RESET_RADIUS: f32 = 2.;
     pub const SETTINGS_OPTIONS_OVERHANG: f32 = 2.33;
     pub const SETTINGS_OPTIONS_GAP: f32 = 0.67;
     pub const SETTINGS_OPTIONS_PAD: f32 = 1.;
@@ -1647,6 +1695,20 @@ pub mod metrics {
     /// The Files tree's keyboard-highlight rectangle (`files.keyboardNavigation`
     /// highlight): 1 px of `tree.focusBorder` (estimate).
     pub const TREE_HIGHLIGHT_BORDER: f32 = 1.;
+    /// The underline under a compact chain's chosen name
+    /// (`files/next-compact-folder`): about 1 px (the keyboard probe's
+    /// `81-cf-start`, two device rows at 200 %; estimate).
+    pub const TREE_COMPACT_UNDERLINE: f32 = 1.;
+    /// The tree's type-to-search field (the keyboard probe, `55-type-ut`,
+    /// `56-type-util`, at 200 %): 56 by 24 with its border whatever the
+    /// query, 12 in from the island's right edge, its top 9 below the root
+    /// row's, the text 5.5 in from the border. Taken against the tree's own
+    /// box, whose offsets from the island are not measured (estimates).
+    pub const TREE_SEARCH_WIDTH: f32 = 56.;
+    pub const TREE_SEARCH_HEIGHT: f32 = 24.;
+    pub const TREE_SEARCH_RIGHT: f32 = 12.;
+    pub const TREE_SEARCH_TOP: f32 = 9.;
+    pub const TREE_SEARCH_PAD_X: f32 = 5.5;
     // M8 (D): the Debug and Breakpoints tools and the Debugger Console
     // (`debug_tool.rs`, `breakpoints_tool.rs`, `debug_console.rs`), batch 13
     // (Fleet 1.48: the right panel's island at 912-1272, its content 76
@@ -1798,7 +1860,9 @@ scaled_metrics!(
     toolbar_gap = TOOLBAR_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
+    toolbar_separator_height = TOOLBAR_SEPARATOR_HEIGHT,
     logo_size = LOGO_SIZE,
+    logo_inset_right = LOGO_INSET_RIGHT,
     icon_size = ICON_SIZE,
     md_padding_x = MD_PADDING_X,
     md_padding_y = MD_PADDING_Y,
@@ -1847,6 +1911,7 @@ scaled_metrics!(
     bottom_panel_height = BOTTOM_PANEL_HEIGHT,
     panel_min_width = PANEL_MIN_WIDTH,
     panel_min_height = PANEL_MIN_HEIGHT,
+    panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
     panel_tab_pad_x = PANEL_TAB_PAD_X,
@@ -2321,6 +2386,16 @@ scaled_metrics!(
     status_pad_x = STATUS_PAD_X,
     status_pad_right = STATUS_PAD_RIGHT,
     status_gap = STATUS_GAP,
+    vim_pill_width = VIM_PILL_WIDTH,
+    vim_pill_height = VIM_PILL_HEIGHT,
+    vim_pill_radius = VIM_PILL_RADIUS,
+    vim_pill_font = VIM_PILL_FONT,
+    vim_pill_gap = VIM_PILL_GAP,
+    vim_tag_width = VIM_TAG_WIDTH,
+    vim_tag_gap = VIM_TAG_GAP,
+    vim_tag_icon = VIM_TAG_ICON,
+    vim_tag_pad = VIM_TAG_PAD,
+    vim_command_line_x = VIM_COMMAND_LINE_X,
     popup_radius = POPUP_RADIUS,
     popup_pad = POPUP_PAD,
     popup_field_height = POPUP_FIELD_HEIGHT,
@@ -2464,6 +2539,12 @@ scaled_metrics!(
     search_menu_check_x = SEARCH_MENU_CHECK_X,
     search_menu_label_x = SEARCH_MENU_LABEL_X,
     tree_highlight_border = TREE_HIGHLIGHT_BORDER,
+    tree_compact_underline = TREE_COMPACT_UNDERLINE,
+    tree_search_width = TREE_SEARCH_WIDTH,
+    tree_search_height = TREE_SEARCH_HEIGHT,
+    tree_search_right = TREE_SEARCH_RIGHT,
+    tree_search_top = TREE_SEARCH_TOP,
+    tree_search_pad_x = TREE_SEARCH_PAD_X,
     settings_column_width = SETTINGS_COLUMN_WIDTH,
     settings_column_inset = SETTINGS_COLUMN_INSET,
     settings_field_top = SETTINGS_FIELD_TOP,
@@ -2511,6 +2592,9 @@ scaled_metrics!(
     settings_card_gap = SETTINGS_CARD_GAP,
     settings_modified_width = SETTINGS_MODIFIED_WIDTH,
     settings_modified_height = SETTINGS_MODIFIED_HEIGHT,
+    settings_reset_box = SETTINGS_RESET_BOX,
+    settings_reset_gap = SETTINGS_RESET_GAP,
+    settings_reset_radius = SETTINGS_RESET_RADIUS,
     settings_options_overhang = SETTINGS_OPTIONS_OVERHANG,
     settings_options_gap = SETTINGS_OPTIONS_GAP,
     settings_options_pad = SETTINGS_OPTIONS_PAD,
@@ -2725,6 +2809,12 @@ pub struct Theme {
     pub list_text_focused: Hsla,
     pub list_text_secondary: Hsla,
     pub tree_focus_border: Hsla,
+    /// `tree.compactFolder.selector.default` and `.focused`: the underline
+    /// under the name of a compact folder chain that
+    /// `files/next-compact-folder` and `files/previous-compact-folder` step
+    /// to (the keyboard probe, `v-cf`), in a tree without and with the focus.
+    pub tree_compact_selector: Hsla,
+    pub tree_compact_selector_focused: Hsla,
     // editor.*
     pub editor_text: Hsla,
     pub editor_caret: Hsla,
@@ -3042,6 +3132,11 @@ pub struct Theme {
     pub checkbox_off_bg: Hsla,
     pub checkbox_off_border: Hsla,
     pub checkbox_icon: Hsla,
+    // checkbox.on.focusBorder and .focusOutline: a ticked check box holding
+    // the keyboard focus (an unticked one has the generic ring's colours,
+    // `checkbox.off.focus*` being `border.focused` and `focusOutline`).
+    pub checkbox_on_focus_border: Hsla,
+    pub checkbox_on_focus_outline: Hsla,
     // popup.goto.background, popup.footer.*
     pub popup_goto_bg: Hsla,
     pub popup_footer_bg: Hsla,
@@ -3051,8 +3146,71 @@ pub struct Theme {
     pub banner: crate::banner::BannerColors,
     /// M10: the problem cards' and quick fixes' buttons and preview washes.
     pub fixes: crate::editor::problems::FixColors,
+    /// Vim mode: `vim.mode.*` and `vim.recordingTag.*` (the status bar's
+    /// pill and recording tag, `workspace/vim.rs`).
+    pub vim: VimColors,
 
     syntax: HashMap<String, Syntax>,
+}
+
+/// One of Fleet's vim pills: `vim.mode.<mode>.text`, `.border` and
+/// `.background`, or `vim.recordingTag.*`.
+#[derive(Clone, Copy, Debug)]
+pub struct PillColors {
+    pub text: Hsla,
+    pub border: Hsla,
+    pub background: Hsla,
+}
+
+/// `vim.mode.*` and `vim.recordingTag.*`, as Fleet's themes have them (the
+/// keys Fleet's plugin paints its mode pill and recording tag with).
+#[derive(Clone, Copy, Debug)]
+pub struct VimColors {
+    /// `vim.mode.normal.*`.
+    pub normal: PillColors,
+    /// `vim.mode.insert.*`.
+    pub insert: PillColors,
+    /// `vim.mode.visual.*` (VISUAL, V-LINE and V-BLOCK).
+    pub visual: PillColors,
+    /// `vim.mode.select.*` (SELECT, S-LINE and S-BLOCK).
+    pub select: PillColors,
+    /// `vim.mode.replace.*`.
+    pub replace: PillColors,
+    /// `vim.mode.cmdLine.*`.
+    pub cmd_line: PillColors,
+    /// `vim.recordingTag.*`.
+    pub recording: PillColors,
+}
+
+impl VimColors {
+    fn from_theme(t: &weep_theme::Theme, text: Color, tint: Color) -> VimColors {
+        let pill = |key: &str| PillColors {
+            text: to_hsla(t.color_or(&format!("{key}.text"), text)),
+            border: to_hsla(t.color_or(&format!("{key}.border"), Color::TRANSPARENT)),
+            background: to_hsla(t.color_or(&format!("{key}.background"), tint)),
+        };
+        VimColors {
+            normal: pill("vim.mode.normal"),
+            insert: pill("vim.mode.insert"),
+            visual: pill("vim.mode.visual"),
+            select: pill("vim.mode.select"),
+            replace: pill("vim.mode.replace"),
+            cmd_line: pill("vim.mode.cmdLine"),
+            recording: pill("vim.recordingTag"),
+        }
+    }
+
+    /// The pill a mode's word (`VimView::mode_name`) is painted in.
+    pub fn for_mode(&self, name: &str) -> PillColors {
+        match name {
+            "INSERT" | "(INSERT)" => self.insert,
+            "VISUAL" | "V-LINE" | "V-BLOCK" => self.visual,
+            "SELECT" | "S-LINE" | "S-BLOCK" => self.select,
+            "REPLACE" => self.replace,
+            "COMMAND" => self.cmd_line,
+            _ => self.normal,
+        }
+    }
 }
 
 impl Global for Theme {}
@@ -3232,6 +3390,8 @@ impl Theme {
             list_text_focused: c("listItem.text.focused", text_primary),
             list_text_secondary: c("listItem.text.secondary", text_primary.with_alpha(0x85)),
             tree_focus_border: c("tree.focusBorder", Color::rgb(0x2A, 0x7D, 0xEB)),
+            tree_compact_selector: c("tree.compactFolder.selector.default", text_primary),
+            tree_compact_selector_focused: c("tree.compactFolder.selector.focused", text_primary),
             editor_text: c("editor.text", text_primary),
             editor_caret: c("editor.caret.background", text_primary),
             current_line: c(
@@ -3748,6 +3908,8 @@ impl Theme {
             ),
             checkbox_off_border: c("checkbox.off.border.default", text_primary.with_alpha(0x59)),
             checkbox_icon: c("checkbox.icon.default", Color::rgb(0xFF, 0xFF, 0xFF)),
+            checkbox_on_focus_border: c("checkbox.on.focusBorder", Color::rgb(0x18, 0x19, 0x1B)),
+            checkbox_on_focus_outline: c("checkbox.on.focusOutline", Color::rgb(0x08, 0x70, 0xE4)),
             popup_goto_bg: first(&["popup.goto.background", "popup.background"], bg_secondary),
             popup_footer_bg: first(
                 &["popup.footer.background", "popup.background"],
@@ -3756,6 +3918,7 @@ impl Theme {
             popup_footer_text: c("popup.footer.text", text_primary.with_alpha(0x85)),
             banner: crate::banner::BannerColors::from_theme(&t),
             fixes: crate::editor::problems::FixColors::from_theme(&t),
+            vim: VimColors::from_theme(&t, text_primary, text_primary.with_alpha(0x2C)),
             syntax,
         }
         .with_transparent_fallbacks(transparent)

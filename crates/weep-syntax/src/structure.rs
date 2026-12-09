@@ -4,6 +4,7 @@
 //! Every offset here is a BYTE offset into the source text (the editor maps
 //! them to char offsets itself); rows are 0-based line indices.
 
+use crate::layers::{self, Layer};
 use crate::source::Source;
 use crate::Language;
 use std::cmp::Reverse;
@@ -29,10 +30,16 @@ pub struct Fold {
 
 /// A parsed document: the tree plus the parser that produced it, kept so a
 /// re-parse can reuse the old tree.
+///
+/// A grammar with embedded languages (the web pack: HTML's `<style>` and
+/// `<script>`) has a tree per embedded range beside its own, its layers
+/// (`crate::layers`): parsed with it, told the same edits, and read by
+/// everything below, each range by its own grammar.
 pub struct SyntaxTree {
     language: Language,
     parser: Parser,
     tree: Tree,
+    layers: Vec<Layer>,
 }
 
 impl std::fmt::Debug for SyntaxTree {
@@ -54,6 +61,13 @@ pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
         Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
         Language::Sql => tree_sitter_sequel::LANGUAGE.into(),
+        Language::Html => tree_sitter_html::LANGUAGE.into(),
+        Language::Css => tree_sitter_css::LANGUAGE.into(),
+        Language::Scss => tree_sitter_scss::language(),
+        Language::Less => tree_sitter_less::language(),
+        Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+        Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
+        Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
     }
 }
 
@@ -119,10 +133,12 @@ impl SyntaxTree {
         let mut parser = Parser::new();
         parser.set_language(&grammar(language)).ok()?;
         let tree = parser.parse(text, None)?;
+        let layers = layers::parse(language, &tree, text, Vec::new());
         Some(SyntaxTree {
             language,
             parser,
             tree,
+            layers,
         })
     }
 
@@ -131,6 +147,7 @@ impl SyntaxTree {
     pub fn reparse(&mut self, text: &str) {
         if let Some(tree) = self.parser.parse(text, None) {
             self.tree = tree;
+            self.layers = layers::parse(self.language, &self.tree, text, Vec::new());
         }
     }
 
@@ -147,10 +164,12 @@ impl SyntaxTree {
         let mut parser = Parser::new();
         parser.set_language(&grammar(language)).ok()?;
         let tree = parser.parse_with_options(&mut |byte, _| source.piece_at(byte), None, None)?;
+        let layers = layers::parse(language, &tree, source, Vec::new());
         Some(SyntaxTree {
             language,
             parser,
             tree,
+            layers,
         })
     }
 
@@ -164,6 +183,7 @@ impl SyntaxTree {
             language: self.language,
             parser,
             tree: self.tree.clone(),
+            layers: self.layers.iter().map(Layer::fork).collect(),
         })
     }
 
@@ -173,6 +193,11 @@ impl SyntaxTree {
     /// just before it.
     pub fn edit(&mut self, edit: &InputEdit) {
         self.tree.edit(edit);
+        for layer in &mut self.layers {
+            layer.edit(edit);
+        }
+        // A range the edit emptied is no layer until the next parse.
+        self.layers.retain(|l| !l.ranges.is_empty());
     }
 
     /// Parses `source` again after [`SyntaxTree::edit`]s, reusing every
@@ -185,11 +210,43 @@ impl SyntaxTree {
             None,
         ) {
             self.tree = tree;
+            let old = std::mem::take(&mut self.layers);
+            self.layers = layers::parse(self.language, &self.tree, source, old);
         }
     }
 
+    /// The file's own grammar; a place inside an embedded range has its
+    /// own ([`SyntaxTree::language_at`]).
     pub fn language(&self) -> Language {
         self.language
+    }
+
+    /// The embedded languages' trees, in document order, a layer's own
+    /// layers after it. Empty for a grammar without embedded languages.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    /// The innermost layer holding `byte`, its ends included.
+    pub fn layer_at(&self, byte: usize) -> Option<&Layer> {
+        self.layers.iter().rev().find(|l| l.holds(byte))
+    }
+
+    /// The innermost layer holding the whole of `range`.
+    fn layer_of(&self, range: &Range<usize>) -> Option<&Layer> {
+        self.layers.iter().rev().find(|l| l.holds_range(range))
+    }
+
+    /// The grammar `byte` is written in: an embedded range's (a
+    /// `<style>`'s CSS inside HTML), else the file's. What a comment
+    /// toggle at `byte` takes its marks from, so a fragment's layer (an
+    /// expression in Astro's markup) is passed over for the one around it.
+    pub fn language_at(&self, byte: usize) -> Language {
+        self.layers
+            .iter()
+            .rev()
+            .find(|l| !l.fragment && l.holds(byte))
+            .map_or(self.language, Layer::language)
     }
 
     /// The underlying tree, for callers that want to walk it themselves.
@@ -202,8 +259,8 @@ impl SyntaxTree {
     /// expression -> statement -> block -> ... -> whole file. None once
     /// `range` is the root's range. Anonymous nodes (punctuation) do not count,
     /// and a node with the same range as `range` is skipped.
-    pub fn expand(&self, range: Range<usize>) -> Option<Range<usize>> {
-        let root = self.tree.root_node();
+    fn expand_in(tree: &Tree, range: Range<usize>) -> Option<Range<usize>> {
+        let root = tree.root_node();
         let mut node = root.descendant_for_byte_range(range.start, range.end)?;
         loop {
             let r = byte_range(node);
@@ -219,8 +276,8 @@ impl SyntaxTree {
     /// largest named child of that node that contains `byte` (the caret) or,
     /// when none does, the first named child. None when `range` is not a
     /// node's range or the node has no named children.
-    pub fn shrink(&self, range: Range<usize>, byte: usize) -> Option<Range<usize>> {
-        let root = self.tree.root_node();
+    fn shrink_in(tree: &Tree, range: Range<usize>, byte: usize) -> Option<Range<usize>> {
+        let root = tree.root_node();
         let mut node = root.descendant_for_byte_range(range.start, range.end)?;
         // The deepest node with exactly this range; if it is anonymous (a
         // keyword standing alone), the named ancestor with the same range.
@@ -254,10 +311,9 @@ impl SyntaxTree {
     /// json objects and arrays; toml arrays and inline tables), or it is a
     /// language-specific region: rust `block_comment`, markdown `section`
     /// (one with a heading), toml `table` and `table_array_element`.
-    pub fn folds(&self, text: &str) -> Vec<Fold> {
+    fn folds_in(language: Language, tree: &Tree, text: &str) -> Vec<Fold> {
         let mut folds = Vec::new();
-        let language = self.language;
-        walk(self.tree.root_node(), |node| {
+        walk(tree.root_node(), |node| {
             if node.start_position().row == node.end_position().row {
                 // Nothing inside a single row can span rows either.
                 return false;
@@ -267,10 +323,7 @@ impl SyntaxTree {
             }
             true
         });
-        folds.sort_by_key(|f| (f.start_row, f.inner.start, Reverse(f.inner.end)));
-        folds.dedup_by(|a, b| {
-            (a.start_row, a.end_row, &a.inner) == (b.start_row, b.end_row, &b.inner)
-        });
+        sort_folds(&mut folds);
         if language == Language::Sql {
             // A statement whose rows are a bracket's (`CREATE TABLE t (`
             // to `);`) folds once, at the bracket: of two folds on the
@@ -292,8 +345,8 @@ impl SyntaxTree {
     /// and the closer, found as sibling tokens inside the same parent. None
     /// otherwise; brackets inside strings and comments are plain text to the
     /// grammar, so they never match.
-    pub fn matching_bracket(&self, byte: usize) -> Option<(usize, usize)> {
-        let root = self.tree.root_node();
+    fn matching_bracket_in(tree: &Tree, byte: usize) -> Option<(usize, usize)> {
+        let root = tree.root_node();
         let at = |b: usize| {
             root.descendant_for_byte_range(b, b)
                 .filter(|n| !n.is_named() && is_bracket_token(*n))
@@ -327,9 +380,9 @@ impl SyntaxTree {
     /// Syntax error ranges: `ERROR` nodes and the zero-width `MISSING` tokens
     /// the parser inserted to recover. None for a grammar whose errors are
     /// not problems ([`Language::reports_syntax_errors`]).
-    pub fn errors(&self) -> Vec<Range<usize>> {
-        let root = self.tree.root_node();
-        if !root.has_error() || !self.language.reports_syntax_errors() {
+    fn errors_in(language: Language, tree: &Tree) -> Vec<Range<usize>> {
+        let root = tree.root_node();
+        if !root.has_error() || !language.reports_syntax_errors() {
             return Vec::new();
         }
         let mut errors = Vec::new();
@@ -348,10 +401,10 @@ impl SyntaxTree {
     /// names a comment (SQL's `/* */` is `marginalia`), and a node that is
     /// the language's block comment whole where the grammar has no comment
     /// node for it (Markdown's `<!-- -->`, an `html_block`).
-    pub fn comments(&self, text: &str) -> Vec<Range<usize>> {
-        let block = self.language.block_comment();
+    fn comments_in(language: Language, tree: &Tree, text: &str) -> Vec<Range<usize>> {
+        let block = language.block_comment();
         let mut out = Vec::new();
-        walk(self.tree.root_node(), |node| {
+        walk(tree.root_node(), |node| {
             let kind = node.kind();
             let range = byte_range(node);
             let whole_block = || {
@@ -384,9 +437,9 @@ impl SyntaxTree {
     /// "Syntax error", a zero-width `MISSING` token names what the parser
     /// inserted. Byte ranges, in document order. None for a grammar whose
     /// errors are not problems ([`Language::reports_syntax_errors`]).
-    pub fn problems(&self) -> Vec<SyntaxProblem> {
-        let root = self.tree.root_node();
-        if !root.has_error() || !self.language.reports_syntax_errors() {
+    fn problems_in(language: Language, tree: &Tree) -> Vec<SyntaxProblem> {
+        let root = tree.root_node();
+        if !root.has_error() || !language.reports_syntax_errors() {
             return Vec::new();
         }
         let mut problems = Vec::new();
@@ -410,6 +463,97 @@ impl SyntaxTree {
         problems.sort_by_key(|p| (p.range.start, p.range.end));
         problems
     }
+}
+
+/// What a tree is asked, over its layers: each of the methods above is the
+/// same question of one tree (the file's own, or an embedded range's by
+/// its own grammar).
+impl SyntaxTree {
+    /// See `expand_in`. Inside an embedded range its own tree walks
+    /// outwards first, as far as its text goes; then the file's.
+    pub fn expand(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if let Some(layer) = self.layer_of(&range) {
+            let inner = Self::expand_in(&layer.tree, range.clone());
+            if let Some(inner) = inner.filter(|r| layer.holds_range(r)) {
+                return Some(inner);
+            }
+        }
+        Self::expand_in(&self.tree, range)
+    }
+
+    /// See `shrink_in`.
+    pub fn shrink(&self, range: Range<usize>, byte: usize) -> Option<Range<usize>> {
+        if let Some(layer) = self.layer_of(&range) {
+            if let Some(inner) = Self::shrink_in(&layer.tree, range.clone(), byte) {
+                return Some(inner);
+            }
+        }
+        Self::shrink_in(&self.tree, range, byte)
+    }
+
+    /// See `folds_in`. An embedded range folds by its own grammar's rules
+    /// (a `<style>`'s blocks, a `<script>`'s).
+    pub fn folds(&self, text: &str) -> Vec<Fold> {
+        let mut folds = Self::folds_in(self.language, &self.tree, text);
+        if !self.layers.is_empty() {
+            for layer in &self.layers {
+                folds.extend(Self::folds_in(layer.language, &layer.tree, text));
+            }
+            sort_folds(&mut folds);
+        }
+        folds
+    }
+
+    /// See `matching_bracket_in`.
+    pub fn matching_bracket(&self, byte: usize) -> Option<(usize, usize)> {
+        self.layer_at(byte)
+            .and_then(|layer| Self::matching_bracket_in(&layer.tree, byte))
+            .or_else(|| Self::matching_bracket_in(&self.tree, byte))
+    }
+
+    /// See `errors_in`. An embedded range's errors are its own grammar's,
+    /// unless its injection says they are no problems (`weep.fragment`).
+    pub fn errors(&self) -> Vec<Range<usize>> {
+        let mut errors = Self::errors_in(self.language, &self.tree);
+        if !self.layers.is_empty() {
+            // A fragment's pieces are no whole program: unsaid.
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
+                errors.extend(Self::errors_in(layer.language, &layer.tree));
+            }
+            errors.sort_by_key(|r| (r.start, r.end));
+        }
+        errors
+    }
+
+    /// See `comments_in`.
+    pub fn comments(&self, text: &str) -> Vec<Range<usize>> {
+        let mut out = Self::comments_in(self.language, &self.tree, text);
+        if !self.layers.is_empty() {
+            for layer in &self.layers {
+                out.extend(Self::comments_in(layer.language, &layer.tree, text));
+            }
+            out.sort_by_key(|r| (r.start, r.end));
+        }
+        out
+    }
+
+    /// See `problems_in`.
+    pub fn problems(&self) -> Vec<SyntaxProblem> {
+        let mut problems = Self::problems_in(self.language, &self.tree);
+        if !self.layers.is_empty() {
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
+                problems.extend(Self::problems_in(layer.language, &layer.tree));
+            }
+            problems.sort_by_key(|p| (p.range.start, p.range.end));
+        }
+        problems
+    }
+}
+
+/// Folds in the order the editor reads them, each once.
+fn sort_folds(folds: &mut Vec<Fold>) {
+    folds.sort_by_key(|f| (f.start_row, f.inner.start, Reverse(f.inner.end)));
+    folds.dedup_by(|a, b| (a.start_row, a.end_row, &a.inner) == (b.start_row, b.end_row, &b.inner));
 }
 
 /// One syntax error: where (bytes) and what.
@@ -447,9 +591,55 @@ fn bracket_fold(node: Node<'_>) -> Option<Fold> {
 fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
     match (language, node.kind()) {
         (Language::Rust, "block_comment")
-        | (Language::JavaScript | Language::TypeScript | Language::Tsx, "comment") => {
-            block_comment_fold(node, text)
+        | (
+            Language::JavaScript
+            | Language::TypeScript
+            | Language::Tsx
+            | Language::Css
+            | Language::Scss
+            | Language::Less,
+            "comment",
+        ) => block_comment_fold(node, text),
+        // An element over several rows: from the end of its start tag to
+        // its end tag. A `<!-- -->` comment between its marks.
+        (
+            Language::Html | Language::Vue | Language::Svelte | Language::Astro,
+            "element" | "script_element" | "style_element" | "template_element",
+        ) => {
+            let open = node.child(0).filter(|c| c.kind() == "start_tag")?;
+            let close = node
+                .child(node.child_count() - 1)
+                .filter(|c| c.kind() == "end_tag")?;
+            let start_row = open.end_position().row;
+            let end_row = close.start_position().row;
+            (end_row > start_row).then(|| Fold {
+                start_row,
+                end_row,
+                inner: open.end_byte()..close.start_byte(),
+                ends: open.end_byte() - 1..close.start_byte(),
+            })
         }
+        // Astro's frontmatter: from the end of its first fence to its
+        // second.
+        (Language::Astro, "frontmatter") => {
+            let open = node.child(0).filter(|c| c.kind() == "---")?;
+            let close = node
+                .child(node.child_count() - 1)
+                .filter(|c| c.kind() == "---" && c.id() != open.id())?;
+            let start_row = open.end_position().row;
+            let end_row = close.start_position().row;
+            (end_row > start_row).then(|| Fold {
+                start_row,
+                end_row,
+                inner: open.end_byte()..close.start_byte(),
+                ends: open.start_byte()..close.start_byte(),
+            })
+        }
+        (Language::Html | Language::Vue | Language::Svelte | Language::Astro, "comment") => {
+            delimited_fold(node, text, "<!--", "-->")
+        }
+        // Svelte's blocks and their branches (`{#if}`, `{:else}`).
+        (Language::Svelte, _) => crate::svelte::fold(node),
         (Language::Markdown, "section") => {
             let heading = node.named_child(0)?;
             if !matches!(heading.kind(), "atx_heading" | "setext_heading") {
@@ -486,9 +676,15 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
 
 /// A `/* */` comment over several rows, folded between its marks.
 fn block_comment_fold(node: Node<'_>, text: &str) -> Option<Fold> {
+    delimited_fold(node, text, "/*", "*/")
+}
+
+/// A node that is `open … close` over several rows, folded between the
+/// two marks.
+fn delimited_fold(node: Node<'_>, text: &str, open: &str, close: &str) -> Option<Fold> {
     let range = byte_range(node);
     let body = text.get(range.clone())?;
-    if !body.starts_with("/*") || !body.ends_with("*/") || body.len() < 4 {
+    if !body.starts_with(open) || !body.ends_with(close) || body.len() < open.len() + close.len() {
         return None;
     }
     let start_row = node.start_position().row;
@@ -496,7 +692,7 @@ fn block_comment_fold(node: Node<'_>, text: &str) -> Option<Fold> {
     (end_row > start_row).then(|| Fold {
         start_row,
         end_row,
-        inner: range.start + 2..range.end - 2,
+        inner: range.start + open.len()..range.end - close.len(),
         ends: range.clone(),
     })
 }

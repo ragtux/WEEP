@@ -550,7 +550,28 @@
     "tree.focusBorder": "#2A7DEB",
     "tree.compactFolder.selector.default": "#090909",
     "tree.compactFolder.selector.focused": "#090909",
-    "tree.compactFolder.separator": "#00000073"
+    "tree.compactFolder.separator": "#00000073",
+    "vim.recordingTag.background": "#FFE9EA",
+    "vim.recordingTag.border": "#FFD8DA",
+    "vim.recordingTag.text": "#742831",
+    "vim.mode.cmdLine.background": "#FCEDDC",
+    "vim.mode.cmdLine.border": "#F5DEC2",
+    "vim.mode.cmdLine.text": "#573D18",
+    "vim.mode.insert.background": "#E6F2EA",
+    "vim.mode.insert.border": "#D2E7DB",
+    "vim.mode.insert.text": "#234939",
+    "vim.mode.normal.background": "#00000010",
+    "vim.mode.normal.border": "#00000018",
+    "vim.mode.normal.text": "#090909",
+    "vim.mode.replace.background": "#FFE9EA",
+    "vim.mode.replace.border": "#FFD8DA",
+    "vim.mode.replace.text": "#742831",
+    "vim.mode.select.background": "#F6EAF9",
+    "vim.mode.select.border": "#EDDCF5",
+    "vim.mode.select.text": "#55346A",
+    "vim.mode.visual.background": "#E9EFFC",
+    "vim.mode.visual.border": "#D6E3F9",
+    "vim.mode.visual.text": "#224271"
   },
   "textAttributes": {
     "editor.text.scheme": {
@@ -863,6 +884,72 @@
       "fontStyle": "ITALIC"
     },
     "string.formatItem": {
+      "foregroundColor": "#664229"
+    },
+    "attributeName.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "entityReference.html": {
+      "foregroundColor": "#664229"
+    },
+    "hex.css": {
+      "foregroundColor": "#A31D8D"
+    },
+    "identifier.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "identifier.function.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "identifier.variable.css": {
+      "foregroundColor": "#1749BD"
+    },
+    "keyword.css": {
+      "foregroundColor": "#616605"
+    },
+    "keyword.important.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "mixin.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "number.css": {
+      "foregroundColor": "#A31D8D"
+    },
+    "number.unit.css": {
+      "foregroundColor": "#A31D8D"
+    },
+    "propertyName.css": {
+      "foregroundColor": "#14646E"
+    },
+    "propertyValue.css": {
+      "foregroundColor": "#090909"
+    },
+    "punctuation.css": {
+      "foregroundColor": "#090909"
+    },
+    "selector.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "selector.class.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "selector.id.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "selector.pseudo.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "selector.tag.css": {
+      "foregroundColor": "#5511BF"
+    },
+    "string.css": {
+      "foregroundColor": "#086E14"
+    },
+    "tag.html": {
+      "foregroundColor": "#00000046"
+    },
+    "tagName.custom.html": {
       "foregroundColor": "#664229"
     }
   }

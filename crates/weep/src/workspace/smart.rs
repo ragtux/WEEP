@@ -5,7 +5,7 @@
 //! (`weep_lang::Server::root`). A file may have several: every one is told
 //! its text, a request goes to the first that answers its method
 //! ([`Workspace::serving`]), and their diagnostics and code actions are
-//! laid together. The servers' answers arrive
+//! laid together, as are the usages they find (the web pack's step 7). The servers' answers arrive
 //! through a wake channel and [`Workspace::drain_servers`], as a run
 //! configuration's output does; each request carries a reply closure that
 //! runs with the answer.
@@ -55,11 +55,38 @@ use weep_lsp::stale::{is_stale, FileState, Moment, Sent, Source, Versions};
 use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
+mod format; // the web pack's step 2: a reformat's steps, before a save too
+mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
 mod inlay;
 mod install; // M11: a missing server, and its install on a click
+mod markup; // the web pack: schemas, colours, links
 mod rename;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
+
+/// The web pack's step 7: what [`Workspace::ask_in_turn`] hands the
+/// answer to, with where it was asked.
+type TurnReply =
+    Box<dyn FnOnce(&mut Workspace, Located, Result<Value, ResponseError>, &mut Context<Workspace>)>;
+
+/// The web pack's step 7: what [`Workspace::ask_in_turn`] asks each
+/// server, made from where it is asked.
+type TurnParams<R> = Rc<dyn Fn(&Located) -> <R as lsp::request::Request>::Params>;
+
+/// Whether a server's answer says nothing: `null`, an empty list, a hover
+/// without text.
+fn answer_is_empty(answer: &Value) -> bool {
+    match answer {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.trim().is_empty(),
+        Value::Object(o) => o.get("contents").is_some_and(|c| match c {
+            Value::Object(m) => m.get("value").is_none_or(answer_is_empty),
+            other => answer_is_empty(other),
+        }),
+        _ => false,
+    }
+}
 
 /// A request in flight.
 struct Pending {
@@ -71,8 +98,21 @@ struct Pending {
     /// When it was sent, for a command: its `workspace/applyEdit`s come
     /// before its answer.
     command: Option<Moment>,
+    /// Answered with an error when the server is gone
+    /// ([`replies_when_gone`]): something waits for it.
+    when_gone: bool,
     reply: Reply,
 }
+
+/// The requests something waits on, answered with an error when their
+/// server is gone: a save on its formatting, several servers' answers
+/// gathered on each of theirs (`Gather`, `Patient`).
+const ANSWERED_WHEN_GONE: [&str; 4] = [
+    <Formatting as lsp::request::Request>::METHOD,
+    <References as lsp::request::Request>::METHOD,
+    <CompletionRequest as lsp::request::Request>::METHOD,
+    <CodeActionRequest as lsp::request::Request>::METHOD,
+];
 
 impl Pending {
     fn new(method: &str, params: &Value, reply: Reply) -> Pending {
@@ -82,7 +122,17 @@ impl Pending {
             formatting: method == <Formatting as lsp::request::Request>::METHOD,
             moved: false,
             command: None,
+            when_gone: ANSWERED_WHEN_GONE.contains(&method),
             reply,
+        }
+    }
+
+    /// A request relayed for another server (`smart/frameworks.rs`), which
+    /// waits for its answer: answered (`null`) also when this one is gone.
+    fn relayed(method: &str, params: &Value, reply: Reply) -> Pending {
+        Pending {
+            when_gone: true,
+            ..Pending::new(method, params, reply)
         }
     }
 
@@ -97,11 +147,13 @@ impl Pending {
     }
 }
 
-/// The replies of a server that is gone to its formatting requests, in the
-/// order they were sent: a save may wait for one. The others are dropped.
-fn formatting_replies(pending: HashMap<RequestId, Pending>) -> Vec<(RequestId, Reply)> {
-    let formatting = pending.into_iter().filter(|(_, p)| p.formatting);
-    let mut replies: Vec<_> = formatting.map(|(id, p)| (id, p.reply)).collect();
+/// The replies of a server that is gone to the requests something waits
+/// on (`Pending::when_gone`), in the order they were sent: a save may wait
+/// for its formatting, a relaying server for its answer, gathered answers
+/// for each server's. The others are dropped.
+fn replies_when_gone(pending: HashMap<RequestId, Pending>) -> Vec<(RequestId, Reply)> {
+    let waited = pending.into_iter().filter(|(_, p)| p.when_gone);
+    let mut replies: Vec<_> = waited.map(|(id, p)| (id, p.reply)).collect();
     replies.sort_by_key(|(id, _)| *id);
     replies
 }
@@ -217,6 +269,14 @@ pub(super) struct Server {
     /// them, since a server publishes again only when its list changes.
     published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
     pending: HashMap<RequestId, Pending>,
+    /// The web pack's step 7: for a TypeScript server that loads plugins,
+    /// where in its settings they go and those it was given
+    /// (`smart/frameworks.rs`).
+    plugins: Option<(&'static str, Value)>,
+    /// The web pack's step 7: stopped because its reason went away
+    /// (`smart/frameworks.rs`): `exited` for everything else, still polled
+    /// until its process ends so `exit` follows `shutdown`'s answer.
+    stopping: bool,
     _pump: Task<()>,
 }
 
@@ -253,6 +313,12 @@ pub(super) struct SmartMode {
     failed: HashMap<(&'static str, PathBuf), String>,
     /// M11: the servers an install is running for (`smart/install.rs`).
     installing: std::collections::HashSet<&'static str>,
+    /// The web pack: optional servers (their row's id and root) that are
+    /// not on this machine. Not looked for again until the mode is toggled
+    /// or the servers restart, and no error (`smart/install.rs`).
+    absent: std::collections::HashSet<(&'static str, PathBuf)>,
+    /// The web pack: the colours asked for (`smart/markup.rs`).
+    colours: markup::ColourRequests,
     /// `back` and `forward`: positions jumped from, and where in them we are
     /// (`history.len()` is the present).
     history: Vec<(PathBuf, usize)>,
@@ -290,8 +356,15 @@ pub(super) struct SmartMode {
     /// handle (made on first use) so Escape closes it.
     pub card_open: bool,
     card_focus: Option<FocusHandle>,
+    /// The card's stops for Tab (`focus_cycle.rs`): its button, then each
+    /// error's "Try again"; made as they are needed.
+    card_stops: Vec<FocusHandle>,
     /// What tells the servers of each document's changes, by document.
     synced: HashMap<EntityId, gpui::Subscription>,
+    /// The web pack's step 2: the reformats under way (`smart/format.rs`).
+    format: format::FormatState,
+    /// The web pack's step 7 (`smart/frameworks.rs`).
+    frameworks: frameworks::FrameworkState,
 }
 
 impl SmartMode {
@@ -302,6 +375,8 @@ impl SmartMode {
             versions: Versions::default(),
             failed: HashMap::new(),
             installing: Default::default(),
+            absent: Default::default(),
+            colours: Default::default(),
             history: Vec::new(),
             history_ix: 0,
             tokens_epoch: HashMap::new(),
@@ -319,7 +394,10 @@ impl SmartMode {
             usages: None,
             card_open: false,
             card_focus: None,
+            card_stops: Vec::new(),
             synced: HashMap::new(),
+            format: Default::default(),
+            frameworks: Default::default(),
         }
     }
 }
@@ -535,7 +613,44 @@ impl Workspace {
                 .card_focus
                 .get_or_insert_with(|| cx.focus_handle())
                 .clone();
+            self.smart_card_stops(cx);
             self.focus_later(handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// The open card's stops in Tab's order: the button, then each
+    /// error's "Try again".
+    fn smart_card_stops(&mut self, cx: &mut Context<Self>) -> Vec<FocusHandle> {
+        let n = 1 + self
+            .smart_card_errors()
+            .iter()
+            .filter(|e| e.retry.is_some())
+            .count();
+        while self.smart.card_stops.len() < n {
+            self.smart.card_stops.push(cx.focus_handle());
+        }
+        self.smart.card_stops[..n].to_vec()
+    }
+
+    /// Tab and Shift+Tab in the card.
+    fn smart_card_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.smart_card_stops(cx);
+        crate::focus_cycle::step(&stops, forward, window, cx);
+        cx.notify();
+    }
+
+    /// Stop `ix` of the card with whether it holds the focus.
+    fn card_stop(&self, ix: usize, window: &Window) -> Option<(FocusHandle, bool)> {
+        let h = self.smart.card_stops.get(ix)?;
+        Some((h.clone(), h.is_focused(window)))
+    }
+
+    /// The card's button pressed: Smart Mode on or off.
+    fn smart_card_pressed(&mut self, cx: &mut Context<Self>) {
+        self.toggle_smart_mode(cx);
+        if !self.smart.enabled {
+            self.close_smart_card(cx);
         }
         cx.notify();
     }
@@ -560,6 +675,7 @@ impl Workspace {
         theme: &Theme,
         m: &Metrics,
         ws: Entity<Workspace>,
+        window: &Window,
     ) -> Option<AnyElement> {
         if !self.smart.card_open {
             return None;
@@ -579,6 +695,16 @@ impl Workspace {
         let escape = ws.clone();
         let retry = ws.clone();
         let focus = self.smart.card_focus.clone()?;
+        // The stops: the button first, then each "Try again" in turn.
+        let mut retry_stops = Vec::new();
+        let mut k = 1;
+        for e in &errors {
+            retry_stops.push(e.retry.as_ref().and_then(|_| {
+                k += 1;
+                self.card_stop(k - 1, window)
+            }));
+        }
+        let button_stop = self.card_stop(0, window);
         let tui = TuiCard {
             title,
             text,
@@ -586,24 +712,31 @@ impl Workspace {
             label: label.clone(),
             ws: ws.clone(),
             focus: focus.clone(),
+            button_stop: button_stop.clone(),
+            retry_stops: retry_stops.clone(),
         };
+        let (tab, back_tab) = (ws.clone(), ws.clone());
         let button = crate::dialog::button(
             "smart-card-button",
             label,
             crate::dialog::ButtonKind::Secondary,
-            false,
+            button_stop.as_ref().is_some_and(|s| s.1),
             theme,
             m,
         )
-        .on_click(move |_, _, cx| {
-            ws.update(cx, |this, cx| {
-                this.toggle_smart_mode(cx);
-                if !this.smart.enabled {
-                    this.close_smart_card(cx);
-                }
-                cx.notify();
-            })
+        .on_click({
+            let ws = ws.clone();
+            move |_, _, cx| ws.update(cx, |this, cx| this.smart_card_pressed(cx))
         });
+        let button = match &button_stop {
+            Some((handle, _)) => {
+                let ws = ws.clone();
+                crate::focus_cycle::stop(button, handle, move |_, cx| {
+                    ws.update(cx, |this, cx| this.smart_card_pressed(cx))
+                })
+            }
+            None => button,
+        };
         let fleet = Some(
             deferred(
                 div()
@@ -634,6 +767,12 @@ impl Workspace {
                         escape.update(cx, |this, cx| {
                             this.close_smart_card(cx);
                         })
+                    })
+                    .on_action(move |_: &crate::actions::PopupTab, window, cx| {
+                        tab.update(cx, |this, cx| this.smart_card_tab(true, window, cx))
+                    })
+                    .on_action(move |_: &crate::actions::PopupBackTab, window, cx| {
+                        back_tab.update(cx, |this, cx| this.smart_card_tab(false, window, cx))
                     })
                     .on_mouse_down_out(move |_, _, cx| {
                         close.update(cx, |this, cx| {
@@ -730,7 +869,9 @@ impl Workspace {
                                         })
                                         .children(e.retry.clone().map(|(id, root)| {
                                             let ws = retry.clone();
-                                            div()
+                                            let press = ws.clone();
+                                            let again = root.clone();
+                                            let el = div()
                                                 .id(ElementId::Name(
                                                     format!("smart-card-retry-{ix}").into(),
                                                 ))
@@ -743,7 +884,30 @@ impl Workspace {
                                                     ws.update(cx, |this, cx| {
                                                         this.retry_server(id, &root, cx)
                                                     })
-                                                })
+                                                });
+                                            match retry_stops.get(ix).cloned().flatten() {
+                                                Some((handle, focused)) => {
+                                                    crate::focus_cycle::ring(
+                                                        crate::focus_cycle::stop(
+                                                            el,
+                                                            &handle,
+                                                            move |_, cx| {
+                                                                press.update(cx, |this, cx| {
+                                                                    this.retry_server(
+                                                                        id, &again, cx,
+                                                                    )
+                                                                })
+                                                            },
+                                                        ),
+                                                        focused,
+                                                        m.button_radius,
+                                                        theme,
+                                                        m,
+                                                    )
+                                                    .into_any_element()
+                                                }
+                                                None => el.into_any_element(),
+                                            }
                                         }))
                                 })),
                         )
@@ -772,6 +936,11 @@ impl Workspace {
         self.save_layout();
         if self.smart.enabled {
             self.smart.failed.clear();
+            // Turned on by hand: an optional server that is missing is
+            // said again.
+            self.smart.absent.clear();
+            self.smart.frameworks.forget_waiting();
+            install::forget_said();
             let docs = self.documents.clone();
             for doc in docs {
                 self.smart_document_opened(&doc, cx);
@@ -791,6 +960,8 @@ impl Workspace {
         }
         self.stop_servers(cx);
         self.smart.failed.clear();
+        self.smart.absent.clear();
+        self.smart.frameworks.forget_waiting();
         let docs = self.documents.clone();
         for doc in docs {
             self.smart_document_opened(&doc, cx);
@@ -823,12 +994,14 @@ impl Workspace {
 
     /// No answer comes any more to a server's `pending` requests: its
     /// formatting failed, so a save that waits for it writes the text as it
-    /// is (if it may: see [`FormatReply`]; a closed window's never is).
+    /// is (if it may: see [`FormatReply`]; a closed window's never is); a
+    /// request relayed for another server is answered `null` to it; the
+    /// gathered answers count it as answered.
     fn server_gone(&mut self, pending: HashMap<RequestId, Pending>, cx: &mut Context<Self>) {
         if self.window_closed {
             return;
         }
-        for (_, reply) in formatting_replies(pending) {
+        for (_, reply) in replies_when_gone(pending) {
             let stopped = ResponseError::new(0, "the server has stopped");
             reply(self, Err(stopped), cx);
         }
@@ -850,7 +1023,7 @@ impl Workspace {
 
     /// The running servers of `path`'s language, in the order the language
     /// table asks them.
-    fn servers_of(&self, path: &Path) -> Vec<usize> {
+    pub(in crate::workspace) fn servers_of(&self, path: &Path) -> Vec<usize> {
         let Some(language) = weep_lang::of_path(path) else {
             return Vec::new();
         };
@@ -890,13 +1063,23 @@ impl Workspace {
         let mut servers = Vec::new();
         for row in language.servers() {
             // A linter only where the project set it up.
-            if !row.wanted_on_disk(&self.root, path) {
+            if !self.marker_holds(row, path) {
+                continue;
+            }
+            // A server the language does without (a JSON file's) only for
+            // the project's own files: WEEP's settings.json opened from
+            // Settings, or the workspace's `.fleet/run.json` from Edit Run
+            // Configurations, starts nothing and asks for no install (quiet).
+            if row.optional && editors_own(&self.root, path) {
                 continue;
             }
             let root = row.root_on_disk(&self.root, path);
             if let Some(ix) = self.server_at(row, &root) {
                 servers.push(ix);
-            } else if !self.smart.failed.contains_key(&(row.id, root.clone())) {
+            } else if !self.smart.failed.contains_key(&(row.id, root.clone()))
+                && !self.smart.absent.contains(&(row.id, root.clone()))
+                && !self.smart.frameworks.waits(row.id, &root)
+            {
                 servers.extend(self.start_server(row, root, cx));
             }
         }
@@ -915,7 +1098,11 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
-        let command = match weep_lsp::servers::find(row, &root, own.as_deref()) {
+        // Step 7, decision 6: a program the user's own settings name.
+        let configured = weep_lsp::servers::configured(row, Self::settings(cx).values());
+        let found =
+            configured.map_or_else(|| weep_lsp::servers::find(row, &root, own.as_deref()), Ok);
+        let mut command = match found {
             Ok(command) => command,
             Err(missing) => {
                 self.server_missing(missing, root, cx);
@@ -923,10 +1110,25 @@ impl Workspace {
             }
         };
         // The workspace's own `.fleet/settings.json` over the user's (M10:
-        // the Cargo tool's feature keys are the workspace's).
+        // the Cargo tool's feature keys are the workspace's), but what
+        // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
-        let config = weep_lsp::servers::config(row, settings.values());
-        let sections = weep_lsp::servers::sections(row, settings.values());
+        let (mut config, sections) =
+            weep_lsp::servers::trusted(row, settings.values(), Self::settings(cx).values());
+        // The web pack's step 7: the tsdk, the plugins, the relay's host.
+        let plugins = match self.prepare_start(row, &root, &mut command, &mut config, cx) {
+            Ok(plugins) => plugins,
+            Err(why) => {
+                self.start_refused(row, root, why, cx);
+                return None;
+            }
+        };
+        // Step 7: the settings at the start too, for a row that takes them
+        // there (Svelte's `initializationOptions.configuration`).
+        command.set_init_settings(&config, &sections);
+        // Decision 3: the `http` section's proxy also in the environment,
+        // read before the section is asked for.
+        command.set_proxy_env(&sections);
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -960,10 +1162,15 @@ impl Workspace {
             open: HashMap::new(),
             published: HashMap::new(),
             pending: HashMap::new(),
+            plugins,
+            stopping: false,
             _pump: pump,
         });
+        let ix = self.smart.servers.len() - 1;
+        // Step 7: a server that waited for this one to relay to may start.
+        self.host_started(ix, cx);
         cx.notify();
-        Some(self.smart.servers.len() - 1)
+        Some(ix)
     }
 
     /// Polls every server and acts on what arrived.
@@ -971,7 +1178,18 @@ impl Workspace {
         // By index: an event may start a server, and none leaves its place.
         let mut ix = 0;
         while ix < self.smart.servers.len() {
-            if !self.smart.servers[ix].exited {
+            let server = &mut self.smart.servers[ix];
+            if server.stopping {
+                // Stopped on purpose (`smart/frameworks.rs`): only its end matters.
+                if server
+                    .client
+                    .poll()
+                    .iter()
+                    .any(|e| matches!(e, Event::Exited(_)))
+                {
+                    server.stopping = false;
+                }
+            } else if !server.exited {
                 for event in self.smart.servers[ix].client.poll() {
                     if self.server_event(ix, event, cx) {
                         break;
@@ -994,6 +1212,7 @@ impl Workspace {
                     self.request_code_vision(&path, cx);
                     self.request_gutter_marks(&path, cx);
                     self.request_inlay_hints(&path, cx);
+                    self.request_colours(&path, cx);
                     self.request_pulled_diagnostics(&path, cx);
                 }
                 self.smart_refresh_editors(cx);
@@ -1037,6 +1256,10 @@ impl Workspace {
                 cx.notify();
             }
             Event::Message { level, text } => {
+                // A message the row says otherwise (`frameworks.rs`).
+                let Some(text) = self.server_message(ix, text) else {
+                    return false;
+                };
                 let name = self.smart.servers[ix].client.name().to_string();
                 let level = match level {
                     weep_lsp::MessageLevel::Error => Level::Error,
@@ -1093,6 +1316,10 @@ impl Workspace {
                     self.request_inlay_hints(&path, cx);
                 }
             }
+            Event::Content { id, uri } => self.content_requested(ix, id, uri, cx),
+            Event::Notification { method, params } => {
+                self.server_notification(ix, &method, params, cx)
+            }
             Event::Exited(code) => {
                 let server = &mut self.smart.servers[ix];
                 server.exited = true;
@@ -1120,25 +1347,37 @@ impl Workspace {
                     };
                     self.notify_error("Smart Mode", detail, cx);
                 }
-                // What it gave its files goes; another server's on a file stays.
-                for path in open.keys() {
-                    let Some(doc) = self.document_at(path, cx) else {
-                        continue;
-                    };
-                    let shared = !self.servers_on(path).is_empty();
-                    doc.update(cx, |d, cx| {
-                        if !shared || !d.drop_diagnostics_from(row.id, cx) {
-                            d.clear_server_state(cx);
-                        }
-                    });
-                }
-                self.smart_refresh_editors(cx);
+                let open: Vec<PathBuf> = open.into_keys().collect();
+                self.files_left_by(row, &open, cx);
                 self.server_gone(pending, cx);
                 cx.notify();
                 return true;
             }
         }
         false
+    }
+
+    /// A server of `row` no longer has `paths` (it exited, was stopped or
+    /// closed them): what it gave them goes; another server's on a file
+    /// stays.
+    fn files_left_by(
+        &mut self,
+        row: &'static weep_lang::Server,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            let Some(doc) = self.document_at(path, cx) else {
+                continue;
+            };
+            let shared = !self.servers_on(path).is_empty();
+            doc.update(cx, |d, cx| {
+                if !shared || !d.drop_diagnostics_from(row.id, cx) {
+                    d.clear_server_state(cx);
+                }
+            });
+        }
+        self.smart_refresh_editors(cx);
     }
 
     fn request<R: lsp::request::Request>(
@@ -1187,11 +1426,14 @@ impl Workspace {
     /// A document opened (or Smart Mode turned on): its server starts if
     /// needed and gets `didOpen`; the document's edits and saves follow.
     pub(super) fn smart_document_opened(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let (path, text, buffer_version) = {
+        let (path, buffer_version) = {
             let d = doc.read(cx);
             let Some(path) = d.path.clone() else { return };
-            (path, d.buffer.text(), d.buffer.version())
+            (path, d.buffer.version())
         };
+        // Read only for a server that opens it: a document offered again
+        // to servers that all have it copies nothing.
+        let mut text: Option<String> = None;
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
@@ -1200,6 +1442,9 @@ impl Workspace {
             if self.smart.servers[ix].open.contains_key(&path) {
                 continue;
             }
+            let text = text
+                .get_or_insert_with(|| doc.read(cx).buffer.text())
+                .clone();
             let version = self.smart.versions.advance();
             let server = &mut self.smart.servers[ix];
             server
@@ -1253,6 +1498,7 @@ impl Workspace {
             self.request_code_vision(&path, cx);
             self.request_gutter_marks(&path, cx);
             self.request_inlay_hints(&path, cx);
+            self.request_colours(&path, cx);
             self.request_pulled_diagnostics(&path, cx);
         }
     }
@@ -1260,17 +1506,21 @@ impl Workspace {
     /// Sends the document's text unless the server has it. Events come late
     /// (after the update that edits): what must not wait for them calls it.
     fn smart_document_changed(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let (path, text, buffer_version) = {
+        let (path, buffer_version) = {
             let d = doc.read(cx);
             let Some(path) = d.path.clone() else { return };
-            (path, d.buffer.text(), d.buffer.version())
+            (path, d.buffer.version())
         };
+        // Step 7: a script file's unsaved text to the servers told of it
+        // (Svelte's), whether or not a server runs on the file itself.
+        self.frameworks_changed(&path, buffer_version, cx);
         let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
         if on.is_empty() || self.rename_holds(&path) {
             return;
         }
+        let text = doc.read(cx).buffer.text();
         // Every server on the file has its own count of what it was sent.
         let mut told = false;
         for ix in on {
@@ -1304,6 +1554,7 @@ impl Workspace {
         self.request_code_vision(&path, cx);
         self.request_gutter_marks(&path, cx);
         self.request_inlay_hints(&path, cx);
+        self.request_colours(&path, cx);
         self.request_pulled_diagnostics(&path, cx);
     }
 
@@ -1322,6 +1573,9 @@ impl Workspace {
                 },
             );
         }
+        // The web pack's step 7: the servers told of the file, and those
+        // that watch files.
+        self.frameworks_saved(&path, cx);
         // A linter that runs on save has its answer now.
         self.request_pulled_diagnostics(&path, cx);
     }
@@ -1340,6 +1594,7 @@ impl Workspace {
                 }
             }
         }
+        self.frameworks_closed(path);
         // M12: what was asked of a server for the file is not taken back by it.
         self.problems_file_closed(path);
         self.run_icons.requests.forget(path);
@@ -1350,6 +1605,7 @@ impl Workspace {
         self.smart.lens_order.remove(path);
         self.smart.inlay.forget(path);
         self.smart.marks.forget(path);
+        self.smart.colours.forget(path);
     }
 
     /// A file or folder moved: the servers hear `didClose` for the open
@@ -1526,10 +1782,7 @@ impl Workspace {
     /// file's diagnostics (`weep_lsp::pull`: ESLint's), 250 ms after the
     /// last change, as the tokens are asked for.
     fn request_pulled_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let pulls = |ix: &usize| {
-            let capabilities = self.smart.servers[*ix].client.capabilities();
-            capabilities.is_some_and(weep_lsp::pull::provided)
-        };
+        let pulls = |ix: &usize| weep_lsp::pull::pulls(&self.smart.servers[*ix].client);
         if !self.servers_on(path).iter().any(pulls) {
             return;
         }
@@ -1556,10 +1809,7 @@ impl Workspace {
         };
         for ix in self.servers_on(path) {
             let server = &self.smart.servers[ix];
-            let pulls = server
-                .client
-                .capabilities()
-                .is_some_and(weep_lsp::pull::provided);
+            let pulls = weep_lsp::pull::pulls(&server.client);
             let Some(synced) = server.open.get(path).filter(|_| server.ready && pulls) else {
                 continue;
             };
@@ -1935,12 +2185,24 @@ impl Workspace {
         enc: Encoding,
         cx: &mut Context<Self>,
     ) -> Vec<crate::usages::UsageFile> {
+        let locations = locations.into_iter().map(|l| (l, enc)).collect();
+        self.usage_files_of(locations, cx)
+    }
+
+    /// [`Workspace::usage_files`] of locations each in its own server's
+    /// encoding (several servers' answers laid together); one place two
+    /// servers both name is listed once.
+    fn usage_files_of(
+        &self,
+        locations: Vec<(lsp::Location, Encoding)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::usages::UsageFile> {
         let active = self.active_editor().and_then(|e| e.read(cx).path(cx));
-        let mut found: Vec<(PathBuf, lsp::Range)> = locations
+        let mut found: Vec<(PathBuf, lsp::Range, Encoding)> = locations
             .into_iter()
-            .filter_map(|l| weep_lsp::path(&l.uri).map(|p| (p, l.range)))
+            .filter_map(|(l, enc)| weep_lsp::path(&l.uri).map(|p| (p, l.range, enc)))
             .collect();
-        found.sort_by_key(|(path, range)| {
+        found.sort_by_key(|(path, range, _)| {
             (
                 active.as_deref() != Some(path.as_path()),
                 path.clone(),
@@ -1948,29 +2210,48 @@ impl Workspace {
             )
         });
         let mut files: Vec<crate::usages::UsageFile> = Vec::new();
-        for (path, range) in found {
-            let (chars, _) = self.target_range(&path, range, enc, cx);
-            let line = self.line_text(&path, range.start.line as usize, cx);
-            let indent = line.chars().take_while(|c| c.is_whitespace()).count();
-            let text: String = line.chars().skip(indent).collect();
-            let start_col = weep_lsp::position::column_from_lsp(&line, range.start.character, enc)
-                .saturating_sub(indent);
-            let usage = crate::usages::Usage {
-                hit: start_col..start_col + chars.len(),
-                range: chars,
-                open_row: self
-                    .document_at(&path, cx)
-                    .map(|_| range.start.line as usize),
-                text,
+        // Each file's text read and its lines found once (the open
+        // document's, else the disk's), not once a usage.
+        let mut i = 0;
+        while i < found.len() {
+            let path = found[i].0.clone();
+            let end = i + found[i..].iter().take_while(|(p, _, _)| *p == path).count();
+            let open = self.document_at(&path, cx).is_some();
+            let text = match self.document_at(&path, cx) {
+                Some(doc) => doc.read(cx).buffer.text(),
+                None => weep_text::normalise_endings(
+                    &std::fs::read_to_string(&path).unwrap_or_default(),
+                )
+                .into_owned(),
             };
-            match files.last_mut() {
-                Some(f) if f.path == path => f.usages.push(usage),
-                _ => files.push(crate::usages::UsageFile {
-                    dir: crate::usages::dir_of(&self.root, &path),
-                    path,
-                    usages: vec![usage],
-                }),
+            let index = LineIndex::new(&text);
+            // One place two servers name, each in its own encoding, is
+            // listed once: by its char range.
+            let mut seen: std::collections::HashSet<Range<usize>> = Default::default();
+            let mut usages = Vec::new();
+            for (_, range, enc) in &found[i..end] {
+                let chars = index.range(*range, *enc);
+                if !seen.insert(chars.clone()) {
+                    continue;
+                }
+                let line = index.line(range.start.line as usize).unwrap_or("");
+                let indent = line.chars().take_while(|c| c.is_whitespace()).count();
+                let start_col =
+                    weep_lsp::position::column_from_lsp(line, range.start.character, *enc)
+                        .saturating_sub(indent);
+                usages.push(crate::usages::Usage {
+                    hit: start_col..start_col + chars.len(),
+                    range: chars,
+                    open_row: open.then_some(range.start.line as usize),
+                    text: line.chars().skip(indent).collect(),
+                });
             }
+            files.push(crate::usages::UsageFile {
+                dir: crate::usages::dir_of(&self.root, &path),
+                path,
+                usages,
+            });
+            i = end;
         }
         files
     }
@@ -2050,13 +2331,15 @@ impl Workspace {
             // Typed or asked for (`completion`), the same lanes in the same
             // order ([`completion_lane`]).
             EditorEvent::Completion { explicit } => self.complete(editor, *explicit, cx),
-            // M9: a manifest's view has no server; its accepted and
-            // resolved completions and its problems' fixes are answered by
-            // the crates lane's own subscription (`manifest_editor_event`),
-            // so none of them is asked of a server here.
-            EditorEvent::Accepted { .. }
-            | EditorEvent::ResolveCompletion(_)
-            | EditorEvent::ProblemFixes(_)
+            // M9: a manifest's accepted and resolved completions and its
+            // problems' fixes are answered by the manifest help's own
+            // subscription (`manifest_editor_event`), so none of them is
+            // asked of a server here; but a completion the file's server
+            // gave where the help had nothing to say (the web pack's
+            // `package.json` beside the JSON server) is the server's.
+            EditorEvent::Accepted { .. } | EditorEvent::ResolveCompletion(_)
+                if self.manifest_owns(editor) && !self.manifest_served(editor) => {}
+            EditorEvent::ProblemFixes(_)
             | EditorEvent::ApplyProblemFix { .. }
             | EditorEvent::QuickFixPreview { .. }
                 if self.manifest_owns(editor) => {}
@@ -2141,7 +2424,21 @@ impl Workspace {
     fn complete(&mut self, editor: &Entity<EditorView>, explicit: bool, cx: &mut Context<Self>) {
         let lane = completion_lane(self.manifest_owns(editor), self.sql_owns(editor, cx));
         match lane {
-            CompletionLane::Manifest => self.manifest_complete(editor, explicit, cx),
+            CompletionLane::Manifest => {
+                // Where the help has nothing to say (outside a `package.json`'s
+                // dependencies), a server of the file's language answers, if
+                // one runs on it (the JSON server's keys and values).
+                let helped = self.manifest_complete(editor, explicit, cx);
+                let served = !helped
+                    && editor
+                        .read(cx)
+                        .path(cx)
+                        .is_some_and(|p| !self.servers_of(&p).is_empty());
+                self.set_manifest_served(editor, served);
+                if served {
+                    self.request_completion(editor, explicit, cx);
+                }
+            }
             CompletionLane::Sql => self.sql_completion(editor, explicit, cx),
             CompletionLane::Server => self.request_completion(editor, explicit, cx),
         }
@@ -2155,11 +2452,73 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, None, method::<CompletionRequest>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
+            return;
+        };
+        // The web pack's step 7: every server on the file that completes
+        // is asked, and their items are shown together in the row's
+        // order (a component's TypeScript, its framework's, Tailwind's).
+        let located: Vec<Located> = self
+            .answering_all(&path, method::<CompletionRequest>())
+            .into_iter()
+            .filter_map(|server| self.locate_at(server, editor, None, cx))
+            .collect();
+        if located.is_empty() {
             // M10: no server: the file's snippets alone (`editor/snippet.rs`).
             editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));
             return;
+        }
+        let version = located[0].version;
+        let target = editor.clone();
+        let show = move |this: &mut Workspace,
+                         answers: Vec<(Vec<Candidate>, bool)>,
+                         cx: &mut Context<Workspace>| {
+            // A manifest's view whose newest completion went to its help
+            // since: this late answer would be shown in the help's lane
+            // and its items accepted by the help.
+            if this.manifest_owns(&target) && !this.manifest_served(&target) {
+                return;
+            }
+            let is_incomplete = answers.iter().any(|(_, incomplete)| *incomplete);
+            let candidates: Vec<Candidate> =
+                answers.into_iter().flat_map(|(items, _)| items).collect();
+            target.update(cx, |e, cx| {
+                e.show_completions(candidates, version, is_incomplete, explicit, cx)
+            });
         };
+        let empty: fn(&(Vec<Candidate>, bool)) -> bool = |(items, _)| items.is_empty();
+        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show, empty)));
+        // Of several, one that does not answer in time is left out (and its
+        // late answer dropped) when another found something, as for the
+        // code actions; an empty early answer waits for the rest.
+        if located.len() > 1 {
+            self.gather_waits(
+                gather.clone(),
+                |this, (all, show), cx| show(this, all, cx),
+                cx,
+            );
+        }
+        for (place, located) in located.into_iter().enumerate() {
+            let gather = gather.clone();
+            self.request_completion_of(editor, located, explicit, cx, move |this, answer, cx| {
+                let all = gather.borrow_mut().answer(place, answer);
+                if let Some((all, show)) = all {
+                    show(this, all, cx);
+                }
+            });
+        }
+    }
+
+    /// One server's completion at `located`: its items as candidates and
+    /// whether the list is incomplete.
+    fn request_completion_of(
+        &mut self,
+        editor: &Entity<EditorView>,
+        located: Located,
+        explicit: bool,
+        cx: &mut Context<Self>,
+        reply: impl FnOnce(&mut Workspace, (Vec<Candidate>, bool), &mut Context<Workspace>) + 'static,
+    ) {
         let enc = self.encoding_of(located.server);
         // The char before the caret, when it is one of the server's triggers.
         let trigger = {
@@ -2186,10 +2545,8 @@ impl Workspace {
                 trigger_character: None,
             },
         });
-        let editor = editor.clone();
         let server = located.server;
         let path = located.path.clone();
-        let version = located.version;
         self.request::<CompletionRequest>(
             server,
             lsp::CompletionParams {
@@ -2202,55 +2559,50 @@ impl Workspace {
                 context,
             },
             move |this, result, cx| {
-                let Ok(value) = result else { return };
-                let Ok(answer) = serde_json::from_value::<Option<lsp::CompletionResponse>>(value)
-                else {
-                    return;
-                };
+                let answer = result
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Option<lsp::CompletionResponse>>(v).ok())
+                    .flatten();
                 let (items, is_incomplete) = match answer {
                     Some(lsp::CompletionResponse::Array(items)) => (items, false),
                     Some(lsp::CompletionResponse::List(list)) => (list.items, list.is_incomplete),
                     None => (Vec::new(), false),
                 };
-                let Some(s) = this.smart.servers.get(server) else {
-                    return;
-                };
-                let enc = s.client.encoding();
-                let Some(synced) = s.open.get(&path) else {
-                    return;
-                };
-                if synced.buffer_version != version {
-                    // Typed on since: the view asks again on its own.
-                }
-                let index = LineIndex::new(&synced.text);
-                let candidates: Vec<Candidate> = items
-                    .iter()
-                    .map(|item| {
-                        let replace = match &item.text_edit {
-                            Some(lsp::CompletionTextEdit::Edit(e)) => {
-                                Some(index.range(e.range, enc))
-                            }
-                            Some(lsp::CompletionTextEdit::InsertAndReplace(e)) => {
-                                Some(index.range(e.replace, enc))
-                            }
-                            None => None,
-                        };
-                        let additional = item
-                            .additional_text_edits
-                            .as_ref()
-                            .map(|edits| weep_lsp::changes(&synced.text, edits, enc))
-                            .unwrap_or_default();
-                        Candidate {
-                            item: item.clone(),
-                            server: Some(server),
-                            replace,
-                            additional,
-                        }
+                let candidates = this
+                    .smart
+                    .servers
+                    .get(server)
+                    .and_then(|s| Some((s.client.encoding(), s.open.get(&path)?)))
+                    .map(|(enc, synced)| {
+                        let index = LineIndex::new(&synced.text);
+                        items
+                            .iter()
+                            .map(|item| {
+                                let replace = match &item.text_edit {
+                                    Some(lsp::CompletionTextEdit::Edit(e)) => {
+                                        Some(index.range(e.range, enc))
+                                    }
+                                    Some(lsp::CompletionTextEdit::InsertAndReplace(e)) => {
+                                        Some(index.range(e.replace, enc))
+                                    }
+                                    None => None,
+                                };
+                                let additional = item
+                                    .additional_text_edits
+                                    .as_ref()
+                                    .map(|edits| weep_lsp::changes(&synced.text, edits, enc))
+                                    .unwrap_or_default();
+                                Candidate {
+                                    item: item.clone(),
+                                    server: Some(server),
+                                    replace,
+                                    additional,
+                                }
+                            })
+                            .collect()
                     })
-                    .collect();
-                editor.update(cx, |e, cx| {
-                    e.show_completions(candidates, version, is_incomplete, explicit, cx)
-                });
+                    .unwrap_or_default();
+                reply(this, (candidates, is_incomplete), cx);
             },
         );
     }
@@ -2334,22 +2686,31 @@ impl Workspace {
         mouse: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, offset, method::<HoverRequest>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
+        // The web pack's step 7: of several servers, the first in the
+        // row's order that has something to say (vtsls in a component's
+        // script, Vue's server in its template).
+        let servers = self.answering_all(&path, method::<HoverRequest>());
         let anchor = offset.unwrap_or_else(|| editor.update(cx, |e, cx| e.caret(cx)));
-        let editor = editor.clone();
-        let server = located.server;
-        self.request::<HoverRequest>(
-            server,
-            lsp::HoverParams {
+        let target = editor.clone();
+        self.ask_in_turn::<HoverRequest>(
+            editor,
+            offset,
+            servers.into(),
+            Rc::new(|located: &Located| lsp::HoverParams {
                 text_document_position_params: lsp::TextDocumentPositionParams {
-                    text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: located.uri.clone(),
+                    },
                     position: located.position,
                 },
                 work_done_progress_params: no_progress(),
-            },
-            move |this, result, cx| {
+            }),
+            Box::new(move |this, located, result, cx| {
+                let editor = target;
+                let server = located.server;
                 let hover = result
                     .ok()
                     .and_then(|v| serde_json::from_value::<Option<lsp::Hover>>(v).ok())
@@ -2367,7 +2728,8 @@ impl Workspace {
                     None => (Vec::new(), None),
                 };
                 editor.update(cx, |e, cx| e.show_hover(lines, anchor, range, mouse, cx));
-            },
+            }),
+            cx,
         );
     }
 
@@ -2444,30 +2806,38 @@ impl Workspace {
         } else {
             method::<GotoDefinition>()
         };
-        let Some(located) = self.locate(editor, offset, asked, cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
-        // Asked from the caret on the declaration itself, Fleet lists the
-        // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
-        let asked =
-            (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
-        let params = lsp::GotoDefinitionParams {
+        // The web pack's step 7: of several servers, the first in the
+        // row's order that knows a declaration.
+        let servers = self.answering_all(&path, asked);
+        let params = Rc::new(|located: &Located| lsp::GotoDefinitionParams {
             text_document_position_params: lsp::TextDocumentPositionParams {
-                text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                text_document: lsp::TextDocumentIdentifier {
+                    uri: located.uri.clone(),
+                },
                 position: located.position,
             },
             work_done_progress_params: no_progress(),
             partial_result_params: Default::default(),
-        };
-        let server = located.server;
+        });
         let title = if type_def {
             "Type Declaration"
         } else {
             "Declaration"
         };
         let reply = move |this: &mut Workspace,
+                          located: Located,
                           result: Result<Value, ResponseError>,
                           cx: &mut Context<Workspace>| {
+            // Asked from the caret on the declaration itself, Fleet lists the
+            // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
+            let asked =
+                (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
+            // The web pack: where there is no declaration, a link is followed.
+            let link = (!type_def).then(|| (located.path.clone(), located.position));
+            let server = located.server;
             let answer = result
                 .ok()
                 .and_then(|v| serde_json::from_value::<Option<lsp::GotoDefinitionResponse>>(v).ok())
@@ -2489,25 +2859,96 @@ impl Workspace {
                     return;
                 }
             }
+            if let (Some((path, position)), true) = (link, targets.is_empty()) {
+                this.follow_link(path, position, cx);
+                return;
+            }
             let enc = this.encoding_of(server);
             this.open_targets(title, targets, enc, cx);
         };
+        let (servers, reply) = (servers.into(), Box::new(reply));
         if type_def {
-            self.request::<GotoTypeDefinition>(server, params, reply);
+            self.ask_in_turn::<GotoTypeDefinition>(editor, offset, servers, params, reply, cx);
         } else {
-            self.request::<GotoDefinition>(server, params, reply);
+            self.ask_in_turn::<GotoDefinition>(editor, offset, servers, params, reply, cx);
         }
     }
 
-    /// The server's row `row` of `path` as it stands (an open document's, else the file's).
-    fn line_text(&self, path: &Path, row: usize, cx: &App) -> String {
-        if let Some(doc) = self.document_at(path, cx) {
-            let text = doc.read(cx).buffer.text();
-            return LineIndex::new(&text).line(row).unwrap_or("").to_string();
+    /// The web pack's step 7: the servers on `path` that answer `method`,
+    /// ready or not, in the row's order; a file's one server is asked
+    /// whatever it says it answers, as [`Workspace::serving`] does.
+    fn answering_all(&self, path: &Path, method: &str) -> Vec<usize> {
+        let on = self.servers_on(path);
+        if on.len() <= 1 {
+            return on;
         }
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        let text = weep_text::normalise_endings(&text);
-        LineIndex::new(&text).line(row).unwrap_or("").to_string()
+        let provides = |ix: &usize| self.smart.servers[*ix].client.provides(method);
+        let answering: Vec<usize> = on.iter().copied().filter(provides).collect();
+        if answering.is_empty() {
+            on[..1].to_vec()
+        } else {
+            answering
+        }
+    }
+
+    /// The waits of a question asked of several servers ([`Gather`]): at
+    /// [`CODE_ACTIONS_WAIT`] what was found is handed to `hand`, else at
+    /// [`ASKED_WAIT`] whatever arrived; an answer in between that finds
+    /// something, or the last, is the gathering's own.
+    fn gather_waits<T: 'static, W: 'static>(
+        &mut self,
+        gather: Rc<RefCell<Gather<T, W>>>,
+        hand: impl FnOnce(&mut Workspace, (Vec<T>, W), &mut Context<Workspace>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+            let arrived = gather.borrow_mut().overdue();
+            if let Some(arrived) = arrived {
+                let _ = this.update(cx, |this, cx| hand(this, arrived, cx));
+                return;
+            }
+            cx.background_executor()
+                .timer(ASKED_WAIT.saturating_sub(CODE_ACTIONS_WAIT))
+                .await;
+            let arrived = gather.borrow_mut().given_up();
+            if let Some(arrived) = arrived {
+                let _ = this.update(cx, |this, cx| hand(this, arrived, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The web pack's step 7: asks the first of `servers` that is ready;
+    /// an empty answer (`null`, `[]`, a hover with no text) goes on to the
+    /// next, and the last answer, empty or not, is `reply`'s.
+    fn ask_in_turn<R: lsp::request::Request>(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: Option<usize>,
+        mut servers: VecDeque<usize>,
+        params: TurnParams<R>,
+        reply: TurnReply,
+        cx: &mut Context<Self>,
+    ) where
+        R::Params: serde::Serialize,
+    {
+        while let Some(server) = servers.pop_front() {
+            let Some(located) = self.locate_at(server, editor, offset, cx) else {
+                continue;
+            };
+            let asked = params(&located);
+            let editor = editor.clone();
+            self.request::<R>(server, asked, move |this, result, cx| {
+                let empty = result.as_ref().map_or(true, answer_is_empty);
+                if empty && !servers.is_empty() {
+                    this.ask_in_turn::<R>(&editor, offset, servers, params, reply, cx);
+                } else {
+                    reply(this, located, result, cx);
+                }
+            });
+            return;
+        }
     }
 
     /// A target's range as char offsets, and its line: through the open
@@ -2663,12 +3104,13 @@ impl Workspace {
         theme: &Theme,
         m: &Metrics,
         ws: Entity<Workspace>,
+        window: &Window,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if let Some(list) = &self.smart.list {
             out.push(list.clone().into_any_element());
         }
-        out.extend(self.render_smart_card(theme, m, ws));
+        out.extend(self.render_smart_card(theme, m, ws, window));
         out
     }
 
@@ -2860,21 +3302,17 @@ impl Workspace {
             return;
         }
         let asked = self.smart.versions.moment();
-        let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply)));
+        let empty: fn(&Vec<Fix>) -> bool = Vec::is_empty;
+        let gather = Rc::new(RefCell::new(Gather::new(servers.len(), reply, empty)));
         // Of several, one that does not answer in time is left out (and its
-        // late answer dropped); one server alone is waited for as before.
+        // late answer dropped) when another offered something; one server
+        // alone is waited for as before.
         if servers.len() > 1 {
-            let gather = gather.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
-                let _ = this.update(cx, |this, cx| {
-                    let arrived = gather.borrow_mut().overdue();
-                    if let Some((all, reply)) = arrived {
-                        reply(this, fixes_together(all), cx);
-                    }
-                });
-            })
-            .detach();
+            self.gather_waits(
+                gather.clone(),
+                |this, (all, reply), cx| reply(this, fixes_together(all), cx),
+                cx,
+            );
         }
         for (place, server) in servers.into_iter().enumerate() {
             let enc = self.encoding_of(server);
@@ -3048,7 +3486,7 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        let Some(located) = self.locate(&editor, None, method::<References>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
         let (word, caret_row) = editor.update(cx, |e, cx| {
@@ -3060,42 +3498,117 @@ impl Workspace {
                 doc.buffer.offset_to_point(caret).row,
             )
         });
-        let server = located.server;
-        self.request::<References>(
-            server,
-            lsp::ReferenceParams {
-                text_document_position: lsp::TextDocumentPositionParams {
-                    text_document: lsp::TextDocumentIdentifier { uri: located.uri },
-                    position: located.position,
-                },
-                work_done_progress_params: no_progress(),
-                partial_result_params: Default::default(),
-                // Fleet lists the usages without the declaration ("6 in 1
-                // file" for a struct used six times, fifteenth pass).
-                context: lsp::ReferenceContext {
-                    include_declaration: false,
-                },
-            },
-            move |this, result, cx| {
-                let locations = result
-                    .ok()
-                    .and_then(|v| serde_json::from_value::<Option<Vec<lsp::Location>>>(v).ok())
-                    .flatten()
-                    .unwrap_or_default();
-                let enc = this.encoding_of(server);
+        // The web pack's step 7: of several servers, every one that finds
+        // usages is asked and their answers laid together (a component's
+        // script and template are one server's, its style another's).
+        let located: Vec<Located> = self
+            .answering_all(&path, method::<References>())
+            .into_iter()
+            .filter_map(|server| self.locate_at(server, &editor, None, cx))
+            .collect();
+        if located.is_empty() {
+            return;
+        }
+        type Found = Vec<(lsp::Location, Encoding)>;
+        let names: Vec<String> = located
+            .iter()
+            .map(|l| self.smart.servers[l.server].client.name().to_string())
+            .collect();
+        // The panel this question opened, which later answers grow.
+        let panel: Rc<RefCell<Option<Entity<crate::usages::UsagesPanel>>>> = Rc::default();
+        let land = Rc::new(
+            move |this: &mut Workspace, landed: Landed<Found>, cx: &mut Context<Workspace>| {
                 let title = if word.is_empty() {
                     "Usages".to_string()
                 } else {
                     format!("Usages of {word}")
                 };
-                if locations.is_empty() {
-                    this.notify(Level::Info, title, Some("No usages found".into()), cx);
-                    return;
+                match landed {
+                    Landed::Wait => {}
+                    Landed::Show { answers, .. } => {
+                        let locations: Found = answers.into_iter().flatten().collect();
+                        if locations.is_empty() {
+                            // Every server answered.
+                            this.notify(Level::Info, title, Some("No usages found".into()), cx);
+                            return;
+                        }
+                        let files = this.usage_files_of(locations, cx);
+                        this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
+                        *panel.borrow_mut() = this.smart.usages.as_ref().map(|(_, p)| p.clone());
+                    }
+                    Landed::Grow { answers, .. } => {
+                        // Only into the list still open, as it was opened.
+                        let open = this.smart.usages.as_ref().map(|(_, p)| p.clone());
+                        let Some(shown) = open.filter(|p| Some(p) == panel.borrow().as_ref())
+                        else {
+                            return;
+                        };
+                        let locations: Found = answers.into_iter().flatten().collect();
+                        let files = this.usage_files_of(locations, cx);
+                        shown.update(cx, |p, cx| p.set_files(files, cx));
+                    }
+                    Landed::Unanswered(out) => {
+                        // Never "none found" while a server has not answered.
+                        let out: Vec<&str> = out.iter().map(|&i| names[i].as_str()).collect();
+                        let words = format!("{} did not answer", out.join(", "));
+                        this.notify(Level::Info, title, Some(words), cx);
+                    }
                 }
-                let files = this.usage_files(locations, enc, cx);
-                this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
             },
         );
+        let empty: fn(&Found) -> bool = Vec::is_empty;
+        let patient = Rc::new(RefCell::new(Patient::new(located.len(), empty)));
+        // Of several, what was found is shown once the first wait is over
+        // and grows with each later answer; every server is waited for up
+        // to `ASKED_WAIT` (step 7's review: vtsls answering after the Vue
+        // server's empty list).
+        if located.len() > 1 {
+            let (patient, land) = (patient.clone(), land.clone());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+                let landed = patient.borrow_mut().early();
+                let _ = this.update(cx, |this, cx| land(this, landed, cx));
+                cx.background_executor()
+                    .timer(ASKED_WAIT.saturating_sub(CODE_ACTIONS_WAIT))
+                    .await;
+                let landed = patient.borrow_mut().given_up();
+                let _ = this.update(cx, |this, cx| land(this, landed, cx));
+            })
+            .detach();
+        }
+        for (place, located) in located.into_iter().enumerate() {
+            let server = located.server;
+            let (patient, land) = (patient.clone(), land.clone());
+            self.request::<References>(
+                server,
+                lsp::ReferenceParams {
+                    text_document_position: lsp::TextDocumentPositionParams {
+                        text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                        position: located.position,
+                    },
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: Default::default(),
+                    // Fleet lists the usages without the declaration ("6 in 1
+                    // file" for a struct used six times, fifteenth pass).
+                    context: lsp::ReferenceContext {
+                        include_declaration: false,
+                    },
+                },
+                move |this, result, cx| {
+                    let enc = this.encoding_of(server);
+                    let locations: Vec<(lsp::Location, Encoding)> = result
+                        .ok()
+                        .and_then(|v| serde_json::from_value::<Option<Vec<lsp::Location>>>(v).ok())
+                        .flatten()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|l| (l, enc))
+                        .collect();
+                    let landed = patient.borrow_mut().answer(place, locations);
+                    land(this, landed, cx);
+                },
+            );
+        }
     }
 
     /// `quick-fixes` (Alt+Enter): the actions at the caret in Fleet's popup
@@ -3370,7 +3883,8 @@ impl Workspace {
     }
 
     /// `reformat-code`: the server's formatting of the whole file, in one
-    /// undo step.
+    /// undo step; with the web pack's tools, their steps
+    /// (`smart/format.rs`), on the selection where a tool takes a range.
     pub(super) fn reformat_code(
         &mut self,
         _: &ReformatCode,
@@ -3380,7 +3894,8 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        self.format_editor(&editor, |_, _| true, |_, _| {}, cx);
+        let range = editor.update(cx, |e, cx| e.selection_range(cx));
+        self.reformat(&editor, format::Purpose::Reformat(Some(range)), cx);
     }
 
     /// Asks the server to format the editor's file. When it answers (also
@@ -3440,27 +3955,17 @@ impl Workspace {
         true
     }
 
-    /// `save-file` through Smart Mode: `editor.formatOnSave` formats first
-    /// when the file has a server, then the document writes itself.
+    /// `save-file` through Smart Mode: `editor.formatOnSave` reformats
+    /// first (the server's formatting and the web pack's tools, each step
+    /// dropped once its tabs are closed or while a dialog asks whether to
+    /// save it, `workspace/closing.rs`), then the document writes itself.
     pub(super) fn save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
         self.end_rename_for_save(editor, cx);
         let document = editor.read(cx).document.entity_id();
         self.unwritten.save_asked(document);
         if crate::settings::for_root(cx, &self.root).editor_format_on_save() {
-            let e = editor.clone();
-            let started = self.format_editor(
-                editor,
-                // Not once its tabs are closed, nor while a dialog asks
-                // whether to save it (`workspace/closing.rs`).
-                move |this, cx| this.format_arrived(document, cx) == FormatReply::Save,
-                move |this, cx| {
-                    this.write_editor(&e, cx);
-                },
-                cx,
-            );
-            if started {
-                return;
-            }
+            self.reformat(editor, format::Purpose::Save, cx);
+            return;
         }
         self.write_editor(editor, cx);
     }
@@ -3498,6 +4003,9 @@ struct TuiCard {
     label: SharedString,
     ws: Entity<Workspace>,
     focus: FocusHandle,
+    /// The button's and each error's "Try again" stop (`focus_cycle.rs`).
+    button_stop: Option<(FocusHandle, bool)>,
+    retry_stops: Vec<Option<(FocusHandle, bool)>>,
 }
 
 impl TuiCard {
@@ -3513,10 +4021,10 @@ impl TuiCard {
         // then "Try again" on a line of its own where it can be.
         enum Row {
             Text(bool, String, usize),
-            Retry(&'static str, PathBuf),
+            Retry(&'static str, PathBuf, Option<(FocusHandle, bool)>),
         }
         let mut errors = Vec::new();
-        for e in &self.errors {
+        for (k, e) in self.errors.iter().enumerate() {
             let (line, lead) = e.line();
             let mut bold = line[..lead].chars().count();
             let lines = skin::wrap(&line, inner.saturating_sub(2));
@@ -3527,7 +4035,8 @@ impl TuiCard {
                 bold = bold.saturating_sub(n + 1);
             }
             if let Some((id, root)) = e.retry.clone() {
-                errors.push(Row::Retry(id, root));
+                let stop = self.retry_stops.get(k).cloned().flatten();
+                errors.push(Row::Retry(id, root, stop));
             }
         }
         let rule = 1 + text.len() + 2;
@@ -3560,18 +4069,24 @@ impl TuiCard {
                     .flex()
                     .justify_end()
                     .pr(cell.cols(1))
-                    .child(
-                        skin::button("smart-card-button", &self.label, false, theme, cell)
-                            .on_click(move |_, _, cx| {
-                                ws.update(cx, |this, cx| {
-                                    this.toggle_smart_mode(cx);
-                                    if !this.smart.enabled {
-                                        this.close_smart_card(cx);
-                                    }
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    .child({
+                        let click = ws.clone();
+                        let button =
+                            skin::button("smart-card-button", &self.label, false, theme, cell)
+                                .on_click(move |_, _, cx| {
+                                    click.update(cx, |this, cx| this.smart_card_pressed(cx))
+                                });
+                        match self.button_stop.clone() {
+                            Some((handle, focused)) => crate::focus_cycle::tui_fill(
+                                crate::focus_cycle::stop(button, &handle, move |_, cx| {
+                                    ws.update(cx, |this, cx| this.smart_card_pressed(cx))
+                                }),
+                                focused,
+                                theme,
+                            ),
+                            None => button,
+                        }
+                    }),
             )
             .when(!errors.is_empty(), |d| {
                 d.child(div().h(px(cell.h)).flex_shrink_0()).children(
@@ -3599,20 +4114,31 @@ impl TuiCard {
                                 )
                                 .child(SharedString::from(rest.to_string()))
                             }
-                            Row::Retry(id, root) => {
+                            Row::Retry(id, root, stop) => {
                                 let ws = self.ws.clone();
-                                line.child("  ").child(
-                                    div()
-                                        .id("smart-card-retry")
-                                        .text_color(theme.link)
-                                        .cursor_pointer()
-                                        .child("Try again")
-                                        .on_click(move |_, _, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.retry_server(id, &root, cx)
+                                let press = ws.clone();
+                                let again = root.clone();
+                                let el = div()
+                                    .id("smart-card-retry")
+                                    .text_color(theme.link)
+                                    .cursor_pointer()
+                                    .child("Try again")
+                                    .on_click(move |_, _, cx| {
+                                        ws.update(cx, |this, cx| this.retry_server(id, &root, cx))
+                                    });
+                                let el = match stop {
+                                    Some((handle, focused)) => crate::focus_cycle::tui_fill(
+                                        crate::focus_cycle::stop(el, &handle, move |_, cx| {
+                                            press.update(cx, |this, cx| {
+                                                this.retry_server(id, &again, cx)
                                             })
                                         }),
-                                )
+                                        focused,
+                                        theme,
+                                    ),
+                                    None => el,
+                                };
+                                line.child("  ").child(el)
                             }
                         }
                     }),
@@ -3621,6 +4147,7 @@ impl TuiCard {
             .into_any_element();
         let close = self.ws.clone();
         let escape = self.ws.clone();
+        let (tab, back_tab) = (self.ws.clone(), self.ws.clone());
         let top = ((m.toolbar_height + m.notifications_top_gap) / cell.h).ceil() as usize;
         deferred(
             div()
@@ -3630,6 +4157,12 @@ impl TuiCard {
                 .top(cell.rows(top))
                 .track_focus(&self.focus)
                 .key_context("Popup")
+                .on_action(move |_: &crate::actions::PopupTab, window, cx| {
+                    tab.update(cx, |this, cx| this.smart_card_tab(true, window, cx))
+                })
+                .on_action(move |_: &crate::actions::PopupBackTab, window, cx| {
+                    back_tab.update(cx, |this, cx| this.smart_card_tab(false, window, cx))
+                })
                 .on_action(move |_: &PopupCancel, _, cx| {
                     escape.update(cx, |this, cx| {
                         this.close_smart_card(cx);
@@ -3686,6 +4219,37 @@ fn completion_lane(manifest: bool, sql: bool) -> CompletionLane {
         CompletionLane::Sql
     } else {
         CompletionLane::Server
+    }
+}
+
+/// Whether `path` is the editor's own file rather than the project's: one
+/// outside the workspace's `root` (WEEP's settings.json) or in its `.fleet`
+/// folder (Fleet's `run.json` and `settings.json`, which WEEP reads
+/// itself). A language's optional server is not asked for them: a Rust
+/// workspace's run.json brings no JSON server (the closing pass of the web
+/// pack, `docs/web/closing.md`).
+fn editors_own(root: &Path, path: &Path) -> bool {
+    !path.starts_with(root) || path.starts_with(root.join(".fleet"))
+}
+
+#[cfg(test)]
+mod editors_own_tests {
+    use super::*;
+
+    #[test]
+    fn the_editors_own_files_are_outside_the_root_or_in_its_fleet_folder() {
+        let root = Path::new("/w");
+        for (path, own) in [
+            ("/home/u/.config/weep/settings.json", true),
+            ("/w/.fleet/run.json", true),
+            ("/w/.fleet/settings.json", true),
+            ("/w/data/config.json", false),
+            ("/w/package.json", false),
+            ("/w/.fleetish/a.json", false),
+            ("/w/sub/.fleet/run.json", false),
+        ] {
+            assert_eq!(editors_own(root, Path::new(path)), own, "{path}");
+        }
     }
 }
 
@@ -4010,43 +4574,138 @@ mod request_tests {
         assert_eq!(alone[0].1, "Inline variable");
     }
 
+    /// An answer that found nothing, for the gatherings' tests.
+    fn blank(answer: &&str) -> bool {
+        answer.is_empty()
+    }
+
     #[test]
     fn several_servers_answers_come_together_in_the_servers_order() {
         // What waits is handed over once, with the last answer: an earlier
         // answer must not take it (the quick fixes popup never opened on a
         // file with two servers).
-        let mut gather = Gather::new(3, "reply");
+        let mut gather = Gather::new(3, "reply", blank);
         assert_eq!(gather.answer(2, "c"), None);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b", "c"], "reply")));
         assert_eq!(gather.answer(1, "again"), None);
-        // One server alone is answered at once.
-        assert_eq!(Gather::new(1, ()).answer(0, 7), Some((vec![7], ())));
+        // One server alone is answered at once, empty or not.
+        let none = |_: &i32| false;
+        assert_eq!(Gather::new(1, (), none).answer(0, 7), Some((vec![7], ())));
+        let mut alone = Gather::new(1, (), blank);
+        assert_eq!(alone.answer(0, ""), Some((vec![""], ())));
         // An answer for no place is dropped.
-        assert_eq!(Gather::new(1, ()).answer(4, 7), None);
+        assert_eq!(Gather::new(1, (), none).answer(4, 7), None);
     }
 
     #[test]
     fn a_server_that_does_not_answer_in_time_holds_the_others_back_no_longer() {
         // The wait ends with two of three answers in: those two, in the
         // servers' order, and the third's late answer is dropped.
-        let mut gather = Gather::new(3, "reply");
+        let mut gather = Gather::new(3, "reply", blank);
         assert_eq!(gather.answer(2, "c"), None);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.overdue(), Some((vec!["a", "c"], "reply")));
         assert_eq!(gather.answer(1, "b"), None);
         assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.given_up(), None);
         // With no answer in when the wait ends, the first to come is
         // handed over at once, alone; the others' are dropped.
-        let mut gather = Gather::new(2, "reply");
+        let mut gather = Gather::new(2, "reply", blank);
         assert_eq!(gather.overdue(), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["b"], "reply")));
         assert_eq!(gather.answer(0, "a"), None);
         // All in before the wait ends: the wait ending changes nothing.
-        let mut gather = Gather::new(2, "reply");
+        let mut gather = Gather::new(2, "reply", blank);
         assert_eq!(gather.answer(0, "a"), None);
         assert_eq!(gather.answer(1, "b"), Some((vec!["a", "b"], "reply")));
         assert_eq!(gather.overdue(), None);
+    }
+
+    /// Step 7's review: an empty answer that came first (Vue's server's)
+    /// never wins over a server still out (vtsls loading its project).
+    #[test]
+    fn an_empty_early_answer_waits_for_the_others() {
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.answer(0, ""), None);
+        // The wait is over with only the empty answer in: still waiting.
+        assert_eq!(gather.overdue(), None);
+        // Another empty answer that is not the last: still waiting.
+        let mut three = Gather::new(3, "reply", blank);
+        assert_eq!(three.answer(0, ""), None);
+        assert_eq!(three.overdue(), None);
+        assert_eq!(three.answer(2, ""), None);
+        // The one that finds something is handed over with the rest.
+        assert_eq!(three.answer(1, "b"), Some((vec!["", "b", ""], "reply")));
+        // Found late, after the wait: at once, without waiting for others.
+        assert_eq!(gather.answer(1, "b"), Some((vec!["", "b"], "reply")));
+        // All empty and all in: handed over (nothing found, truly).
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.answer(1, ""), None);
+        assert_eq!(gather.answer(0, ""), Some((vec!["", ""], "reply")));
+        // Given up with a server still out: what arrived, once.
+        let mut gather = Gather::new(2, "reply", blank);
+        assert_eq!(gather.answer(0, ""), None);
+        assert_eq!(gather.overdue(), None);
+        assert_eq!(gather.given_up(), Some((vec![""], "reply")));
+        assert_eq!(gather.answer(1, "late"), None);
+    }
+
+    /// Find usages of several servers: never "none found" while a server
+    /// is out; what was found shown once the first wait is over, and grown
+    /// by later answers that find something.
+    #[test]
+    fn usages_wait_for_every_server_and_grow() {
+        let empty: fn(&&str) -> bool = |s| s.is_empty();
+        let show = |answers: &[&'static str], complete| Landed::Show {
+            answers: answers.to_vec(),
+            complete,
+        };
+        let grow = |answers: &[&'static str], complete| Landed::Grow {
+            answers: answers.to_vec(),
+            complete,
+        };
+        // The trace of the review: Vue's server answers `[]` at once, vtsls
+        // seconds later with the usages.
+        let mut p = Patient::new(2, empty);
+        assert_eq!(p.answer(1, ""), Landed::Wait);
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.answer(0, "usages"), show(&["usages", ""], true));
+        assert_eq!(p.given_up(), Landed::Wait);
+        // Something found early: shown, then grown, then complete.
+        let mut p = Patient::new(3, empty);
+        assert_eq!(p.answer(2, "c"), Landed::Wait);
+        assert_eq!(p.early(), show(&["c"], false));
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.answer(0, "a"), grow(&["a", "c"], false));
+        assert_eq!(p.answer(1, ""), grow(&["a", "", "c"], true));
+        assert_eq!(p.answer(1, "again"), Landed::Wait);
+        // Shown, a late empty answer that is not the last changes nothing.
+        let mut p = Patient::new(3, empty);
+        p.answer(0, "a");
+        p.early();
+        assert_eq!(p.answer(1, ""), Landed::Wait);
+        // Every server answered empty: shown empty (none found, truly).
+        let mut p = Patient::new(2, empty);
+        assert_eq!(p.answer(0, ""), Landed::Wait);
+        assert_eq!(p.answer(1, ""), show(&["", ""], true));
+        // Given up with nothing found: the servers out, never "none found";
+        // a later answer is dropped.
+        let mut p = Patient::new(3, empty);
+        p.answer(1, "");
+        assert_eq!(p.early(), Landed::Wait);
+        assert_eq!(p.given_up(), Landed::Unanswered(vec![0, 2]));
+        assert_eq!(p.answer(0, "late"), Landed::Wait);
+        // Given up after a list was shown: it stays, later answers dropped.
+        let mut p = Patient::new(2, empty);
+        p.answer(0, "a");
+        p.early();
+        assert_eq!(p.given_up(), Landed::Wait);
+        assert_eq!(p.answer(1, "b"), Landed::Wait);
+        // One server alone: its answer at once.
+        let mut p = Patient::new(1, empty);
+        assert_eq!(p.answer(0, ""), show(&[""], true));
     }
 
     fn pending(method: &str, params: Value) -> Pending {
@@ -4141,23 +4800,37 @@ mod request_tests {
     }
 
     #[test]
-    fn only_formatting_is_answered_for_a_server_that_is_gone() {
+    fn what_waits_is_answered_for_a_server_that_is_gone() {
         let about = || serde_json::json!({"textDocument": {"uri": A}});
         let mut all = HashMap::new();
-        for id in 0..20 {
-            let method = match id % 2 {
-                0 => "textDocument/formatting",
-                _ => "textDocument/rename",
+        for id in 0..24 {
+            let p = match id % 6 {
+                0 => pending("textDocument/formatting", about()),
+                1 => pending("textDocument/rename", about()),
+                // Step 7's review: a request relayed for Vue's server,
+                // which waits for its answer, is answered too.
+                2 => Pending::relayed(
+                    "workspace/executeCommand",
+                    &serde_json::json!({"command": "typescript.tsserverRequest"}),
+                    Box::new(|_, _, _| {}),
+                ),
+                3 => pending("workspace/executeCommand", Value::Null),
+                // Gathered answers: find usages, completion, code actions.
+                4 => pending("textDocument/references", about()),
+                _ => pending("textDocument/hover", about()),
             };
-            all.insert(RequestId(id), pending(method, about()));
+            all.insert(RequestId(id), p);
         }
         // Also for a file that moved meanwhile.
         for p in all.values_mut() {
             p.keep_after_move(A);
         }
-        let replies = formatting_replies(all).into_iter();
+        let replies = replies_when_gone(all).into_iter();
         let answered: Vec<i64> = replies.map(|(id, _)| id.0).collect();
-        assert_eq!(answered, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+        let want: Vec<i64> = (0..24).filter(|id| [0, 2, 4].contains(&(id % 6))).collect();
+        assert_eq!(answered, want);
+        assert!(pending("textDocument/completion", Value::Null).when_gone);
+        assert!(pending("textDocument/codeAction", Value::Null).when_gone);
     }
 
     #[test]
@@ -4284,49 +4957,181 @@ fn fixes_together(answers: Vec<Vec<Fix>>) -> Vec<Fix> {
 /// gone) then holds the others' back no longer.
 const CODE_ACTIONS_WAIT: Duration = Duration::from_millis(1500);
 
+/// How long a question asked of several servers waits for one that has
+/// not answered when nothing else found anything: after it the question
+/// is given up ([`Gather::given_up`], [`Patient::given_up`]). Step 7's
+/// review: vtsls loading a project answers find usages in a Vue component
+/// seconds after the Vue server's empty answer. WEEP's own estimate,
+/// `docs/fleet-probe.md`, "The web pack, step 7".
+const ASKED_WAIT: Duration = Duration::from_secs(20);
+
 /// The answers to one question asked of several servers, each landing in
 /// the place of its server, and what waits for them (`then`: the reply).
 /// The last answer to arrive gets them all, in the servers' order, with
 /// what waited; no answer before it takes that. Once the wait is over
-/// ([`Gather::overdue`]) what has arrived is handed over without the rest,
-/// and an answer after that is dropped.
+/// ([`Gather::overdue`]) what has arrived is handed over without the rest
+/// if any of it is not empty (`empty`), else the first answer that is not,
+/// or all once all are in; an answer after that is dropped. An empty
+/// answer that came first never wins over one still out: only when the
+/// question is given up ([`Gather::given_up`]) is nothing handed over.
 struct Gather<T, W> {
     answers: Vec<Option<T>>,
     then: Option<W>,
     overdue: bool,
+    empty: fn(&T) -> bool,
 }
 
 impl<T, W> Gather<T, W> {
-    fn new(asked: usize, then: W) -> Gather<T, W> {
+    fn new(asked: usize, then: W, empty: fn(&T) -> bool) -> Gather<T, W> {
         Gather {
             answers: (0..asked).map(|_| None).collect(),
             then: Some(then),
             overdue: false,
+            empty,
         }
     }
 
     fn answer(&mut self, place: usize, answer: T) -> Option<(Vec<T>, W)> {
+        let found = !(self.empty)(&answer);
         *self.answers.get_mut(place)? = Some(answer);
-        if !self.overdue && self.answers.iter().any(Option::is_none) {
+        let all_in = self.answers.iter().all(Option::is_some);
+        if all_in || (self.overdue && found) {
+            return self.hand_over();
+        }
+        None
+    }
+
+    /// The wait is over: the answers that arrived, in the servers' order,
+    /// with what waited, if any found something. Else the first that does
+    /// is handed over when it comes.
+    fn overdue(&mut self) -> Option<(Vec<T>, W)> {
+        self.overdue = true;
+        let empty = self.empty;
+        if !self.answers.iter().flatten().any(|a| !empty(a)) {
             return None;
         }
         self.hand_over()
     }
 
-    /// The wait is over: the answers that arrived, in the servers' order,
-    /// with what waited. With none yet, the first to arrive is handed over
-    /// alone at once.
-    fn overdue(&mut self) -> Option<(Vec<T>, W)> {
-        self.overdue = true;
-        if self.answers.iter().all(Option::is_none) {
-            return None;
-        }
+    /// The question is given up: what arrived, empty or not, if it was not
+    /// handed over yet.
+    fn given_up(&mut self) -> Option<(Vec<T>, W)> {
         self.hand_over()
     }
 
     fn hand_over(&mut self) -> Option<(Vec<T>, W)> {
         let then = self.then.take()?;
         Some((self.answers.drain(..).flatten().collect(), then))
+    }
+}
+
+/// The answers to a question the user asked of several servers whose list
+/// can grow (find usages): every server waited for, up to [`ASKED_WAIT`].
+/// Once [`CODE_ACTIONS_WAIT`] is over, what has been found is shown
+/// ([`Patient::early`]) and each later answer that finds something grows
+/// the list; "none found" is said only when every server has answered.
+struct Patient<T> {
+    answers: Vec<Option<T>>,
+    empty: fn(&T) -> bool,
+    shown: bool,
+    done: bool,
+}
+
+/// What to do with a [`Patient`]'s answers.
+#[derive(Debug, PartialEq)]
+enum Landed<T> {
+    Wait,
+    /// Show these answers, in the servers' order; `complete` when every
+    /// server answered (with all empty: none found).
+    Show {
+        answers: Vec<T>,
+        complete: bool,
+    },
+    /// Shown already: the list is now these answers.
+    Grow {
+        answers: Vec<T>,
+        complete: bool,
+    },
+    /// Given up with nothing found: the servers that did not answer, by
+    /// their place.
+    Unanswered(Vec<usize>),
+}
+
+impl<T: Clone> Patient<T> {
+    fn new(asked: usize, empty: fn(&T) -> bool) -> Patient<T> {
+        Patient {
+            answers: (0..asked).map(|_| None).collect(),
+            empty,
+            shown: false,
+            done: false,
+        }
+    }
+
+    fn arrived(&self) -> Vec<T> {
+        self.answers.iter().flatten().cloned().collect()
+    }
+
+    fn found(&self) -> bool {
+        let empty = self.empty;
+        self.answers.iter().flatten().any(|a| !empty(a))
+    }
+
+    fn answer(&mut self, place: usize, answer: T) -> Landed<T> {
+        if self.done {
+            return Landed::Wait;
+        }
+        let found = !(self.empty)(&answer);
+        let Some(slot) = self.answers.get_mut(place) else {
+            return Landed::Wait;
+        };
+        if slot.is_some() {
+            return Landed::Wait;
+        }
+        *slot = Some(answer);
+        let complete = self.answers.iter().all(Option::is_some);
+        self.done = complete;
+        let answers = self.arrived();
+        match (self.shown, complete) {
+            (false, true) => {
+                self.shown = true;
+                Landed::Show { answers, complete }
+            }
+            (true, _) if found || complete => Landed::Grow { answers, complete },
+            _ => Landed::Wait,
+        }
+    }
+
+    /// The first wait is over: what was found is shown, if anything was.
+    fn early(&mut self) -> Landed<T> {
+        if self.done || self.shown || !self.found() {
+            return Landed::Wait;
+        }
+        self.shown = true;
+        Landed::Show {
+            answers: self.arrived(),
+            complete: false,
+        }
+    }
+
+    /// The question is given up: later answers are dropped. Shown already,
+    /// the list stays; else what was found, or the servers still out.
+    fn given_up(&mut self) -> Landed<T> {
+        if self.done {
+            return Landed::Wait;
+        }
+        self.done = true;
+        if self.shown {
+            return Landed::Wait;
+        }
+        if self.found() {
+            self.shown = true;
+            return Landed::Show {
+                answers: self.arrived(),
+                complete: false,
+            };
+        }
+        let out = self.answers.iter().enumerate();
+        Landed::Unanswered(out.filter(|(_, a)| a.is_none()).map(|(i, _)| i).collect())
     }
 }
 

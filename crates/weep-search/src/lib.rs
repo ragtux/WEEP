@@ -18,6 +18,9 @@
 //!   terminal's links).
 //! - [`todo`] (M12): the TODO tool's scan on the same walk, its patterns
 //!   and the comment test, in the Search tool's result shape.
+//! - [`watch`]: the folders the index walked and the Files tool shows,
+//!   looked at on the disk poll, so files another program creates, deletes
+//!   or renames show in the tree and in Goto.
 
 pub mod everywhere;
 pub mod files;
@@ -26,6 +29,7 @@ pub mod grep;
 pub mod position;
 pub mod todo;
 pub mod tool;
+pub mod watch;
 
 pub use files::FileIndex;
 pub use fuzzy::{fuzzy_match, FuzzyMatch};

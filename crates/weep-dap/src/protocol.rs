@@ -91,11 +91,11 @@ pub fn to_protocol(n: usize) -> i64 {
     n as i64 + 1
 }
 
-pub(crate) fn initialize_arguments() -> Value {
+pub(crate) fn initialize_arguments(adapter: &str) -> Value {
     json!({
         "clientID": "weep",
         "clientName": "WEEP",
-        "adapterID": "lldb-dap",
+        "adapterID": adapter,
         "locale": "en-US",
         "linesStartAt1": true,
         "columnsStartAt1": true,
@@ -106,7 +106,9 @@ pub(crate) fn initialize_arguments() -> Value {
         "supportsMemoryReferences": true,
         "supportsProgressReporting": false,
         "supportsInvalidatedEvent": false,
-        "supportsStartDebuggingRequest": false,
+        // Child sessions (`tree.rs`); an adapter on its pipes that asks
+        // for one is told no.
+        "supportsStartDebuggingRequest": true,
     })
 }
 
@@ -1074,7 +1076,7 @@ mod tests {
         };
         assert_eq!(launch_arguments(&launch, &[]).get("runInTerminal"), None);
         assert_eq!(
-            initialize_arguments()["supportsRunInTerminalRequest"],
+            initialize_arguments("lldb-dap")["supportsRunInTerminalRequest"],
             json!(true)
         );
         let request = run_in_terminal_request(

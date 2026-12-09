@@ -60,6 +60,13 @@ impl Query {
         Ok(Query { re, options })
     }
 
+    /// The compiled pattern (multi-line, with the case toggle applied), for
+    /// a caller that walks matches itself: empty ones (`^`, `$`) included,
+    /// or with their groups for a replacement of its own syntax.
+    pub fn regex(&self) -> &regex::Regex {
+        &self.re
+    }
+
     /// Every match in `text` (the buffer's LF text), as char ranges; never
     /// an empty one. Each pass moves forward, so the search always ends.
     pub fn find_all(&self, text: &str) -> Vec<Range<usize>> {
@@ -182,6 +189,18 @@ mod tests {
 
     fn find(text: &str, pattern: &str, options: SearchOptions) -> Vec<Range<usize>> {
         Query::new(pattern, options).unwrap().find_all(text)
+    }
+
+    #[test]
+    fn the_regex_finds_empty_matches_per_line() {
+        let options = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
+        let q = Query::new("^", options).unwrap();
+        let starts: Vec<usize> = q.regex().find_iter("a\nb\n").map(|m| m.start()).collect();
+        assert_eq!(starts, vec![0, 2, 4]);
+        assert!(q.find_all("a\nb\n").is_empty());
     }
 
     #[test]

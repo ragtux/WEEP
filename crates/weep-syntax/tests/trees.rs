@@ -111,6 +111,158 @@ FROM users SELECT name;
 COPY users TO 'out.parquet' (FORMAT parquet);
 "#;
 
+const HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>T &amp; é</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    :root { --main: #3366cc; }
+    /* a card */
+    .card, #app > p:hover { color: var(--main); margin: 0 1.5em; }
+    @media (min-width: 40em) { .card { display: grid } }
+  </style>
+  <script>
+    // A counter.
+    const count = 1;
+    function add(a, b = 2) { return `${a + b}`; }
+    if (count < 2) { console.log(add(count), "</b>"); }
+  </script>
+</head>
+<body class="page">
+  <!-- a
+       comment -->
+  <div id="app" class="card wide" hidden>
+    <p>Hello <b>world</b><br/></p>
+    <img src="a.png" alt=''>
+  </div>
+  <style></style>
+  <script src="app.js"></script>
+</body>
+</html>
+"#;
+
+const CSS: &str = r#"@charset "utf-8";
+@import url("other.css") screen and (min-width: 40em);
+:root { --main: #3366cc; --pad: 4px; }
+/* A block
+   comment. */
+.card, #app > p:hover::before, a[href^="http"] {
+  color: var(--main);
+  margin: 0 1.5em -2px;
+  background: rgb(10 20 30 / 50%) url(a.png) no-repeat !important;
+  content: "é";
+}
+@media screen and (min-width: 40em) {
+  .card { display: grid; grid-template-columns: repeat(2, 1fr); }
+}
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@font-face { font-family: "X"; src: url(x.woff2); }
+"#;
+
+const SCSS: &str = r#"// Variables.
+@use "sass:math";
+$main: #3366cc;
+$pad: 4px !default;
+@mixin card($radius: 2px) { border-radius: $radius; }
+@function double($n) { @return $n * 2; }
+/* A block
+   comment. */
+.card {
+  color: $main;
+  padding: double($pad);
+  @include card(4px);
+  &:hover { color: darken($main, 10%); }
+  .title { font-weight: bold; }
+  @each $name in a, b { .#{$name} { margin: 0; } }
+  @if $pad > 2px { margin: math.div($pad, 2); } @else { margin: 0; }
+}
+@media (min-width: 40em) { .card { display: grid; } }
+"#;
+
+/// A Vue component (the Vue lane, `docs/web/vue.md`): no `lang`, so one
+/// pattern alone names each layer (the highlight reference's rule); the
+/// directive values are layers of their own.
+const VUE: &str = r#"<script setup>
+import MyButton from './MyButton.vue'
+const count = ref(1)
+</script>
+
+<template>
+  <div class="card" :class="{ active: count > 1 }">
+    <!-- a note -->
+    <MyButton :label="title" @click.stop="add(1)" />
+    <li v-for="(item, i) in items" :key="item.id">{{ item.name }}</li>
+    <input v-model.trim="title" v-bind:[attr]="value" #footer="{ close }" />
+  </div>
+</template>
+
+<style scoped>
+.card { padding: 4px; }
+</style>
+"#;
+
+const LESS: &str = r#"// Variables.
+@import "other";
+@main: #3366cc;
+@pad: 4px;
+.rounded(@radius: 2px) { border-radius: @radius; }
+/* A block
+   comment. */
+.card {
+  color: @main;
+  padding: (@pad * 2);
+  .rounded(4px);
+  &:hover { color: darken(@main, 10%); }
+  .title { font-weight: bold; }
+}
+@media (min-width: 40em) { .card { display: grid; } }
+"#;
+
+/// The Svelte lane's (step 7): blocks, tags, directives and the `{…}`
+/// expressions that are layers of their own. Its script has no `lang`, as
+/// HTML's has none: tree-sitter-highlight, the reference, opens a layer
+/// for each of two patterns naming one range.
+const SVELTE: &str = r#"<script>
+  let { items = [] } = $props();
+  let count = $state(0);
+</script>
+{#each items as item, i (item)}
+  <li class:on={i === count} on:click={() => count++} {...rest}>{item} {@html item}</li>
+{:else}
+  <p>none</p>
+{/each}
+{#await load() then v}{v}{:catch e}{e.message}{/await}
+{#if count > 1}<b title="a {count} b">x</b>{:else if count}y{:else}z{/if}
+{#key count}k{/key}
+{#snippet row(a)}<td>{a}</td>{/snippet}
+{@render row(1)}{@const x = count * 2}{@debug count}
+<style>li { color: red; }</style>
+"#;
+
+/// An Astro component (the web pack's step 7): the frontmatter, a
+/// component, directives, expressions in the markup and as values, with
+/// elements inside them, a template literal value, an inline script.
+const ASTRO: &str = r#"---
+import Card from '../components/Card.astro';
+const { items = [1, 2] } = Astro.props;
+---
+<Card {...props} client:load set:html={html} class:list={["a", { b: true }]} title=`x${y}` />
+<ul>
+  {items.map((i) => <li class="x">{i * 2}</li>)}
+  {cond && <p>yes é</p>}
+</ul>
+<!-- c -->
+<script is:inline>const a = 1;</script>
+<script>
+  const n: number = 2;
+</script>
+<style lang="scss">
+  .x { color: red; }
+</style>
+"#;
+
 const PIECES: &[&str] = &[
     "",
     "a",
@@ -158,11 +310,89 @@ const PIECES: &[&str] = &[
 /// as they were): dollar quotes, a cast, a statement's end, a line comment.
 const SQL_PIECES: &[&str] = &["$$", "$body$", "::", ";", "-- ", "BEGIN "];
 
+/// HTML's own: the tags that open and close an embedded range, so the
+/// layers come, go, split and join under the edits, with what is typed
+/// into a style sheet and a script.
+const HTML_PIECES: &[&str] = &[
+    "<style>",
+    "</style>",
+    "<script>",
+    "</script>",
+    "<div class=\"a\">",
+    "</div>",
+    "<!--",
+    "-->",
+    ".a { color: red }",
+    "let x = 1;",
+    "<",
+    ">",
+];
+
+/// Svelte's own: the braces and sigils that open and close a block, a tag
+/// or an expression, so the expressions' layers come, go, split and join.
+const SVELTE_PIECES: &[&str] = &[
+    "{",
+    "}",
+    "{#if a}",
+    "{/if}",
+    "{:else}",
+    "{#each xs as x}",
+    "{/each}",
+    "{@html h}",
+    "{a + 1}",
+    "on:click={f}",
+    "{...r}",
+    "<script>",
+    "</script>",
+    "<",
+    ">",
+];
+
+/// Astro's own: what opens and closes its fences, expressions and
+/// directives, so the fragments come, go, split and join.
+const ASTRO_PIECES: &[&str] = &[
+    "---",
+    "{",
+    "}",
+    "{x}",
+    "<li>{i}</li>",
+    " client:load",
+    "={a}",
+    "<script>",
+    "</script>",
+    "=>",
+    "`",
+];
+
+/// A Vue template's own: directives and their values, interpolations.
+const VUE_PIECES: &[&str] = &[
+    " :a=\"b\"",
+    " @click=\"f(1)\"",
+    " v-if=\"x > 1\"",
+    "\"",
+    "{{ n }}",
+    "{{",
+    "}}",
+    "<template>",
+    "</template>",
+    "<script>",
+    "</script>",
+];
+
+/// The style sheets' own.
+const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
+
 /// What is typed into a text of `language`.
 fn pieces(language: Language) -> Vec<&'static str> {
     let mut pieces = PIECES.to_vec();
-    if language == Language::Sql {
-        pieces.extend_from_slice(SQL_PIECES);
+    match language {
+        Language::Sql => pieces.extend_from_slice(SQL_PIECES),
+        Language::Html => pieces.extend_from_slice(HTML_PIECES),
+        Language::Svelte => pieces.extend_from_slice(SVELTE_PIECES),
+        Language::Astro => pieces.extend_from_slice(ASTRO_PIECES),
+        Language::Vue => pieces.extend_from_slice(VUE_PIECES),
+        Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
+        _ => {}
     }
     pieces
 }
@@ -203,10 +433,21 @@ fn edit(tree: &mut SyntaxTree, text: &mut String, start: usize, end: usize, new:
     tree.edit(&edit);
 }
 
-/// Every node in order with its kind, bytes, points and error state.
+/// Every node in order with its kind, bytes, points and error state, the
+/// file's own tree and then each embedded range's under its language and
+/// ranges.
 fn dump(tree: &SyntaxTree) -> Vec<String> {
+    let mut out = dump_tree(tree.tree());
+    for layer in tree.layers() {
+        out.push(format!("layer {:?} {:?}", layer.language(), layer.ranges()));
+        out.extend(dump_tree(layer.tree()));
+    }
+    out
+}
+
+fn dump_tree(tree: &weep_syntax::Tree) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cursor = tree.tree().walk();
+    let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
         out.push(format!(
@@ -262,8 +503,12 @@ fn check(language: Language, start: &str, seed: u64, rounds: usize) {
         // problems (`Language::reports_syntax_errors`), so such a tree
         // only colours a broken statement otherwise until the next
         // reparse; a text without errors must still come out the same.
+        // The web pack: the same of the two style sheet dialects' grammars
+        // (seen of SCSS's; Less's is its sibling and is let off with it),
+        // whose errors are no problems either. CSS's own, HTML's and the layers
+        // inside HTML come out the same every round.
         if a != b
-            && language == Language::Sql
+            && matches!(language, Language::Sql | Language::Scss | Language::Less)
             && fresh.tree().root_node().has_error()
             && tree.tree().root_node().has_error()
         {
@@ -300,6 +545,13 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
+        (Language::Html, HTML),
+        (Language::Astro, ASTRO),
+        (Language::Css, CSS),
+        (Language::Scss, SCSS),
+        (Language::Less, LESS),
+        (Language::Svelte, SVELTE),
+        (Language::Vue, VUE),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -332,7 +584,7 @@ fn reference(
     text: &str,
     range: Range<usize>,
 ) -> Vec<Span> {
-    h.highlight(language, text.as_bytes())
+    h.highlight_reference(language, text.as_bytes())
         .into_iter()
         .filter_map(|s| {
             let r = s.range.start.max(range.start)..s.range.end.min(range.end);
@@ -346,6 +598,11 @@ fn reference(
 
 /// The tree's spans over the whole text and over random ranges equal
 /// tree-sitter-highlight's, for texts edited at random (broken ones too).
+/// Not Vue's: where a host capture starts on the first byte of a layer (a
+/// directive's value is HTML's `attribute_value` and a layer of its own),
+/// tree-sitter-highlight paints the layer's first token in the host's
+/// colour and the gaps after it in the token's; the tree's spans lay the
+/// layer over the host there too (`tests/vue.rs` holds those colours).
 #[test]
 fn spans_from_the_tree_equal_tree_sitter_highlights() {
     let mut h = Highlighter::new();
@@ -358,6 +615,12 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
+        (Language::Html, HTML),
+        (Language::Astro, ASTRO),
+        (Language::Css, CSS),
+        (Language::Scss, SCSS),
+        (Language::Less, LESS),
+        (Language::Svelte, SVELTE),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

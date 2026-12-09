@@ -19,7 +19,20 @@ pub struct ServerCommand {
     /// (its settings section, rust-analyzer's extras). Without one (a
     /// test's script) the server is treated as rust-analyzer always was.
     pub row: Option<&'static weep_lang::Server>,
+    /// The web pack's step 7: what is laid over the row's
+    /// `initializationOptions` at the start (Astro's `typescript.tsdk`,
+    /// [`ServerCommand::set_tsdk`]).
+    pub init_patch: Option<serde_json::Value>,
+    /// The process's environment changed: a variable set, or with `None`
+    /// removed ([`ServerCommand::set_proxy_env`]).
+    pub env: Vec<(String, Option<String>)>,
 }
+
+/// The variables a proxy is named by in a process's environment, which
+/// request-light (Volar's `http:` reading) reads while its settings have
+/// not come yet; Node.js and npm read them too.
+const PROXY_VARIABLES: [&str; 4] = ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"];
+const NO_PROXY_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
 impl ServerCommand {
     /// The section of `workspace/configuration` that is the server's own.
@@ -32,9 +45,113 @@ impl ServerCommand {
         self.row.is_none_or(|r| r.init_from_settings)
     }
 
-    /// Else, the row's own `initializationOptions`.
+    /// Else, the row's own `initializationOptions`, with what the start
+    /// laid over them ([`ServerCommand::init_patch`]).
     pub fn init_options(&self) -> Option<serde_json::Value> {
-        serde_json::from_str(self.row?.init_options).ok()
+        let row = serde_json::from_str(self.row?.init_options).ok();
+        match (row, self.init_patch.clone()) {
+            (Some(mut options), Some(patch)) => {
+                merge(&mut options, patch);
+                Some(options)
+            }
+            (options, patch) => options.or(patch),
+        }
+    }
+
+    /// The web pack's step 7: tells the server which TypeScript to load,
+    /// the folder holding `typescript.js` ([`tsdk`]), the row's way
+    /// ([`weep_lang::Tsdk`]).
+    pub fn set_tsdk(&mut self, folder: &Path) {
+        let Some(row) = self.row else {
+            return;
+        };
+        let folder = folder.display().to_string();
+        match row.tsdk {
+            weep_lang::Tsdk::None => {}
+            weep_lang::Tsdk::Arg(prefix) => self.args.push(format!("{prefix}{folder}")),
+            weep_lang::Tsdk::InitOption(path) => {
+                let mut patch = serde_json::Value::String(folder);
+                for part in path.rsplit('.') {
+                    patch = serde_json::json!({ part: patch });
+                }
+                let mut all = self.init_patch.take().unwrap_or(serde_json::json!({}));
+                merge(&mut all, patch);
+                self.init_patch = Some(all);
+            }
+        }
+    }
+
+    /// The web pack's step 7: a row that takes its settings at the start
+    /// too (`init_settings_at`, Svelte's) has them laid into
+    /// `initializationOptions` under its key, as they are pushed: `config`
+    /// its own section, `sections` the further ones ([`trusted`]'s).
+    pub fn set_init_settings(
+        &mut self,
+        config: &serde_json::Value,
+        sections: &[(String, serde_json::Value)],
+    ) {
+        let Some(row) = self.row else {
+            return;
+        };
+        let Some(key) = row.init_settings_at else {
+            return;
+        };
+        let settings = crate::client::pushed(config, row.section, sections);
+        let mut all = self.init_patch.take().unwrap_or(serde_json::json!({}));
+        merge(&mut all, serde_json::json!({ key: settings }));
+        self.init_patch = Some(all);
+    }
+
+    /// The web pack's step 7, decision 3: a server with an `http` section
+    /// whose proxy is set ([`trusted`]: the dead one unless the user's own
+    /// settings turn downloads on, or the user's own) runs with that proxy
+    /// in its environment too, and no `NO_PROXY`. Volar's servers set
+    /// request-light's proxy only when their `workspace/configuration`
+    /// request is answered, after the first files are opened; until then
+    /// request-light takes the environment's. With downloads on and no
+    /// proxy of the user's, the environment is left as it is.
+    pub fn set_proxy_env(&mut self, sections: &[(String, serde_json::Value)]) {
+        let proxy = sections
+            .iter()
+            .filter(|(name, _)| name == "http")
+            .find_map(|(_, tree)| tree.get("proxy")?.as_str())
+            .filter(|p| !p.is_empty());
+        let Some(proxy) = proxy else {
+            return;
+        };
+        self.env.retain(|(name, _)| {
+            !PROXY_VARIABLES.contains(&name.as_str())
+                && !NO_PROXY_VARIABLES.contains(&name.as_str())
+        });
+        for name in PROXY_VARIABLES {
+            self.env.push((name.to_string(), Some(proxy.to_string())));
+        }
+        for name in NO_PROXY_VARIABLES {
+            self.env.push((name.to_string(), None));
+        }
+    }
+
+    /// Whether settings changes are sent whole (vtsls').
+    pub fn settings_in_change(&self) -> bool {
+        self.row.is_some_and(|r| r.settings_in_change)
+    }
+
+    /// The program found ([`weep_lang::Program`]) of the row, by name.
+    pub fn program_row(&self) -> Option<&'static weep_lang::Program> {
+        let name = self.program.file_stem()?.to_str()?;
+        self.row?.programs.iter().find(|p| p.name == name)
+    }
+
+    /// Whether the settings are pushed to the server, not asked for (the
+    /// web pack: the JSON server's row).
+    pub fn push_settings(&self) -> bool {
+        self.row.is_some_and(|r| r.push_settings)
+    }
+
+    /// Whether the server is sent the files it watches (step 7:
+    /// Tailwind's; [`crate::client::watches_files`]).
+    pub fn watched_files(&self) -> bool {
+        self.row.is_some_and(|r| r.watched_files)
     }
 
     /// Whether rust-analyzer's experimental client capabilities are sent.
@@ -132,6 +249,8 @@ pub fn find(
             program: path,
             args: program_args(program),
             row: Some(server),
+            init_patch: None,
+            env: Vec::new(),
         };
         let Some(kind) = server.toolchain else {
             if package.is_some() {
@@ -179,10 +298,54 @@ pub fn find(
     Err(missing)
 }
 
+/// The web pack's step 7 (the owner's decision 6): the program the
+/// user's own settings name for `server` under Fleet's key for it
+/// ([`weep_lang::Server::program_key`], `tailwindcss.languageServerPath`:
+/// "Path to the tailwindcss language server executable"), started with
+/// the row's first program's arguments. `user` is the user's settings
+/// alone: a workspace's `.fleet/settings.json` never names a program WEEP
+/// runs. A leading `~` is the home folder. A path that is not there is
+/// still returned, so the start fails with the path in its words rather
+/// than another server starting in its place.
+pub fn configured(
+    server: &'static weep_lang::Server,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> Option<ServerCommand> {
+    let key = server.program_key?;
+    let value = user
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    let program = match value.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            PathBuf::from(home).join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(value),
+    };
+    Some(ServerCommand {
+        name: server.name.into(),
+        program,
+        args: server
+            .programs
+            .first()
+            .map(program_args)
+            .unwrap_or_default(),
+        row: Some(server),
+        init_patch: None,
+        env: Vec::new(),
+    })
+}
+
 /// WEEP's own folder for `server` under `own` (its servers folder): where
 /// an install on the user's click puts it, and where [`find`] looks.
+///
+/// The web pack: rows that install the same packages share one folder,
+/// the first such row's (`weep_lang::Server::install_folder`): the HTML,
+/// CSS and JSON servers come in the package ESLint's does.
 pub fn own_folder(own: &Path, server: &weep_lang::Server) -> PathBuf {
-    own.join(server.id)
+    own.join(server.install_folder())
 }
 
 /// The command that installs `server` into its [`own_folder`]: the row's
@@ -215,6 +378,253 @@ pub fn config(
     let user = crate::client::config_from_settings(server.settings, settings);
     merge(&mut config, user);
     config
+}
+
+/// The web pack's step 7: the folder of a TypeScript the server at `root`
+/// can load (`tsdk`): one holding `typescript.js` or
+/// `tsserverlibrary.js`, which TypeScript 7 no longer has. The project's
+/// own `node_modules/typescript/lib` at `root` or a folder above it first,
+/// then the one beside the server's program (`program`, its links
+/// followed: the package it is in, and the folders above), then WEEP's
+/// folder for the server (`own`).
+pub fn tsdk(root: &Path, program: Option<&Path>, own: Option<&Path>) -> Option<PathBuf> {
+    let lib = |folder: &Path| {
+        let lib = folder.join("node_modules").join("typescript").join("lib");
+        let usable = ["typescript.js", "tsserverlibrary.js"]
+            .iter()
+            .any(|f| lib.join(f).is_file());
+        usable.then_some(lib)
+    };
+    resolution_folders(root, program, own)
+        .iter()
+        .find_map(|folder| lib(folder))
+}
+
+/// The web pack's step 7: the folder a TypeScript server is told a
+/// plugin's `location` is, the one `node_modules/<name>` resolves from:
+/// the project's (at `root` or above), else beside the framework server's
+/// program (`program`, its links followed; the plugin comes in its
+/// package or beside it), else WEEP's folder for that server (`own`).
+pub fn plugin_location(
+    name: &str,
+    root: &Path,
+    program: Option<&Path>,
+    own: Option<&Path>,
+) -> Option<PathBuf> {
+    resolution_folders(root, program, own)
+        .into_iter()
+        .find(|folder| folder.join("node_modules").join(name).is_dir())
+}
+
+/// The folders a package is looked for under (`<folder>/node_modules`), in
+/// order: `root` and those above it, those above `program` once its links
+/// are followed, `own`.
+fn resolution_folders(root: &Path, program: Option<&Path>, own: Option<&Path>) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
+    if let Some(program) = program {
+        let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+        for folder in real.ancestors().skip(1) {
+            // `…/node_modules/<package>/bin/x`: the folders holding a
+            // `node_modules` on the way up.
+            if folder.file_name().is_some_and(|n| n == "node_modules") {
+                if let Some(above) = folder.parent() {
+                    folders.push(above.to_path_buf());
+                }
+            } else if folder.join("node_modules").is_dir() {
+                folders.push(folder.to_path_buf());
+            }
+        }
+    }
+    folders.extend(own.map(Path::to_path_buf));
+    let mut seen = std::collections::HashSet::new();
+    folders.retain(|f| seen.insert(f.clone()));
+    folders
+}
+
+/// The web pack's step 7: the list a TypeScript server is handed in its
+/// settings (vtsls' `tsserver.globalPlugins`), from each plugin and the
+/// folder it resolves from ([`plugin_location`]).
+pub fn global_plugins(plugins: &[(&weep_lang::TsPlugin, PathBuf)]) -> serde_json::Value {
+    let list = plugins.iter().map(|(plugin, location)| {
+        let mut entry = serde_json::json!({
+            "name": plugin.name,
+            "location": location.display().to_string(),
+            "enableForWorkspaceTypeScriptVersions": true,
+        });
+        if !plugin.languages.is_empty() {
+            entry["languages"] = serde_json::json!(plugin.languages);
+        }
+        if let Some(namespace) = plugin.config_namespace {
+            entry["configNamespace"] = serde_json::json!(namespace);
+        }
+        entry
+    });
+    serde_json::Value::Array(list.collect())
+}
+
+/// The web pack's step 7: the rows whose plugin a TypeScript server is
+/// started with in a workspace where `present` are the languages: those
+/// with a language present. None without a framework's file (the quiet
+/// rule: vtsls gets no plugins in a plain TypeScript workspace).
+pub fn plugin_rows(present: &[&weep_lang::Language]) -> Vec<&'static weep_lang::Server> {
+    weep_lang::SERVERS
+        .iter()
+        .filter(|row| row.ts_plugin.is_some() && row.languages().any(|l| present.contains(&l)))
+        .collect()
+}
+
+/// `plugins` added at the program's place in a server's own settings
+/// (`plugins_at`, a JSON pointer) after those the user's own keys put
+/// there (`weep.vtsls.tsserver.globalPlugins`, [`USER_ONLY`]): a plugin
+/// the user lists by the same name keeps the user's entry.
+pub fn set_plugins(config: &mut serde_json::Value, at: &str, plugins: serde_json::Value) {
+    use serde_json::Value;
+    let name = |entry: &Value| {
+        entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let mut list = match config.pointer(at) {
+        Some(Value::Array(users)) => users.clone(),
+        _ => Vec::new(),
+    };
+    let named: std::collections::HashSet<String> = list.iter().filter_map(name).collect();
+    for plugin in plugins.as_array().into_iter().flatten() {
+        if !name(plugin).is_some_and(|n| named.contains(&n)) {
+            list.push(plugin.clone());
+        }
+    }
+    set_pointer(config, at, Some(Value::Array(list)));
+}
+
+/// Settings that make a server download something, or choose a module or
+/// a program it runs, which a workspace's own `.fleet/settings.json` (a
+/// cloned repository's) may not set: each a settings prefix (a server's
+/// or a section's), the pointer in the tree it makes, and whether a list
+/// keeps the workspace's local entries. Their values are the user's own
+/// settings' (rule 4 of admission), as `weep.npm.registryLookups` and
+/// `weep.cargo.registryLookups` are read; in a list that keeps them, the
+/// workspace's entries that name no `http:` or `https:` address are kept
+/// beside the user's (a local schema); any other is the user's alone.
+pub const USER_ONLY: &[(&str, &str, bool)] = &[
+    ("weep.json", "/schemaDownload/enable", false),
+    ("weep.json", "/schemas", true),
+    // Type acquisition runs npm.
+    ("weep.typescript", "/disableAutomaticTypeAcquisition", false),
+    // The web pack's step 7, decision 3: Volar's servers fetch what a
+    // component names through this proxy, a dead one by default.
+    ("weep.http", "/proxy", false),
+    // What tsserver loads and runs on (step 7's review): the TypeScript
+    // library, the plugins and the folders they are looked for in, the
+    // Node.js tsserver runs on and the npm type acquisition runs. Named
+    // by a repository's settings, they would run its code in vtsls.
+    ("weep.typescript", "/tsdk", false),
+    ("weep.typescript", "/npm", false),
+    ("weep.typescript", "/tsserver/nodePath", false),
+    ("weep.typescript", "/tsserver/pluginPaths", false),
+    ("weep.vtsls", "/tsserver/globalPlugins", false),
+    ("weep.vtsls", "/typescript/globalTsdk", false),
+];
+
+/// The user's key that lets the servers fetch (`docs/web/markup.md`: the
+/// JSON schemas; step 7: what a Volar server's files name).
+const DOWNLOADS: &str = "weep.json.schemaDownload.enable";
+
+/// [`config`] and [`sections`] from `workspace` (its own file's keys over
+/// the user's), with the [`USER_ONLY`] values taken from `user`.
+pub fn trusted(
+    server: &weep_lang::Server,
+    workspace: &serde_json::Map<String, serde_json::Value>,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> (serde_json::Value, Vec<(String, serde_json::Value)>) {
+    let mut own = config(server, workspace);
+    keep_users(&mut own, &config(server, user), server.settings);
+    let mut more = sections(server, workspace);
+    let users = sections(server, user);
+    for ((tree, users), s) in more.iter_mut().zip(&users).zip(server.more_sections) {
+        keep_users(&mut tree.1, &users.1, s.settings);
+    }
+    // Decision 3 of step 7: the dead proxy goes when the user's own
+    // settings turn downloads on (and name no proxy of their own).
+    let downloads = user
+        .get(DOWNLOADS)
+        .or_else(|| {
+            user.get("weep.json.schemaDownload")
+                .and_then(|v| v.get("enable"))
+        })
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let own_proxy = user.contains_key("weep.http.proxy");
+    for (name, tree) in &mut more {
+        if name == "http" && downloads && !own_proxy {
+            set_pointer(tree, "/proxy", None);
+        }
+    }
+    (own, more)
+}
+
+/// `tree`'s [`USER_ONLY`] values for `prefix` replaced by `users`'.
+fn keep_users(tree: &mut serde_json::Value, users: &serde_json::Value, prefix: &str) {
+    use serde_json::Value;
+    let remote = |v: &Value| {
+        v.get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+    };
+    for (_, pointer, local) in USER_ONLY.iter().filter(|(p, _, _)| *p == prefix) {
+        // Of a list that keeps none of the workspace's, nothing is theirs.
+        let theirs = tree.pointer(pointer).cloned().filter(|_| *local);
+        let value = match (users.pointer(pointer), theirs) {
+            (Some(Value::Array(mine)), Some(Value::Array(theirs))) => {
+                let mut list = mine.clone();
+                for entry in theirs {
+                    if !remote(&entry) && !list.contains(&entry) {
+                        list.push(entry);
+                    }
+                }
+                Some(Value::Array(list))
+            }
+            (Some(mine), _) => Some(mine.clone()),
+            (None, Some(Value::Array(theirs))) => Some(Value::Array(
+                theirs.into_iter().filter(|e| !remote(e)).collect(),
+            )),
+            (None, _) => None,
+        };
+        set_pointer(tree, pointer, value);
+    }
+}
+
+/// Sets (or, with `None`, removes) the value at `pointer`, making the
+/// objects on the way.
+fn set_pointer(tree: &mut serde_json::Value, pointer: &str, value: Option<serde_json::Value>) {
+    let parts: Vec<&str> = pointer.trim_start_matches('/').split('/').collect();
+    let (last, path) = parts.split_last().expect("a pointer has a part");
+    let mut node = tree;
+    for part in path {
+        if !node.get(*part).is_some_and(|n| n.is_object()) {
+            if value.is_none() {
+                return;
+            }
+            if let Some(object) = node.as_object_mut() {
+                object.insert(part.to_string(), serde_json::json!({}));
+            } else {
+                return;
+            }
+        }
+        node = node.get_mut(*part).expect("made above");
+    }
+    let Some(object) = node.as_object_mut() else {
+        return;
+    };
+    match value {
+        Some(value) => {
+            object.insert(last.to_string(), value);
+        }
+        None => {
+            object.remove(*last);
+        }
+    }
 }
 
 /// The further sections the server asks for, each from its own keys.
@@ -263,6 +673,8 @@ pub fn rust_analyzer() -> Option<ServerCommand> {
                 program,
                 args: Vec::new(),
                 row: weep_lang::server("rust-analyzer"),
+                init_patch: None,
+                env: Vec::new(),
             });
         }
     }
@@ -352,27 +764,13 @@ mod tests {
             id: "nowhere",
             name: "Nowhere",
             programs: &[
-                weep_lang::Program {
-                    name: "weep-no-such-server",
-                    args: &["--stdio"],
-                },
-                weep_lang::Program {
-                    name: "weep-no-such-server-either",
-                    args: &[],
-                },
+                weep_lang::Program::new("weep-no-such-server", &["--stdio"]),
+                weep_lang::Program::new("weep-no-such-server-either", &[]),
             ],
-            root_markers: &[],
-            roots: weep_lang::Roots::Workspace,
-            needs_marker: false,
             settings: "weep.nowhere",
             section: "nowhere",
-            more_sections: &[],
-            defaults: "",
-            init_from_settings: false,
-            init_options: "",
             toolchain: None,
-            rust_analyzer: false,
-            install: None,
+            ..weep_lang::Server::BLANK
         };
         let missing = find(&NOWHERE, Path::new("/"), None).unwrap_err();
         assert_eq!(
@@ -406,27 +804,13 @@ mod tests {
             id: "c",
             name: "Stand-in",
             programs: &[
-                weep_lang::Program {
-                    name: "weep-no-such-server",
-                    args: &[],
-                },
-                weep_lang::Program {
-                    name: "cargo",
-                    args: &["lsp", "--stdio"],
-                },
+                weep_lang::Program::new("weep-no-such-server", &[]),
+                weep_lang::Program::new("cargo", &["lsp", "--stdio"]),
             ],
-            root_markers: &[],
-            roots: weep_lang::Roots::Workspace,
-            needs_marker: false,
             settings: "weep.c",
             section: "c",
-            more_sections: &[],
-            defaults: "",
-            init_from_settings: false,
-            init_options: "",
             toolchain: None,
-            rust_analyzer: false,
-            install: None,
+            ..weep_lang::Server::BLANK
         };
         let found = find(&CARGO, Path::new("/"), None).unwrap();
         assert_eq!(found.name, "Stand-in");
@@ -437,6 +821,211 @@ mod tests {
     fn settings(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
         let pairs = pairs.iter().cloned();
         pairs.map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    /// A cloned repository's `.fleet/settings.json` cannot turn on what
+    /// downloads: schema downloads, a remote schema, type acquisition (npm
+    /// runs). Those come from the user's own settings alone.
+    #[test]
+    fn a_workspace_cannot_turn_downloads_on() {
+        use serde_json::json;
+        let json_server = weep_lang::server("json").unwrap();
+        let workspace = settings(&[
+            ("weep.json.schemaDownload.enable", json!(true)),
+            (
+                "weep.json.schemas",
+                json!([
+                    {"fileMatch": ["a.json"], "url": "https://example.invalid/a.json"},
+                    {"fileMatch": ["b.json"], "url": "./schemas/b.json"}
+                ]),
+            ),
+            ("weep.json.validate.enable", json!(false)),
+        ]);
+        let user = settings(&[]);
+        let (config, _) = trusted(json_server, &workspace, &user);
+        assert_eq!(
+            config.pointer("/schemaDownload/enable"),
+            Some(&json!(false))
+        );
+        // The workspace's own keys stay; its local schema stays beside the
+        // user's (here the row's) list; its remote one goes.
+        assert_eq!(config.pointer("/validate/enable"), Some(&json!(false)));
+        let urls: Vec<&str> = config["schemas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["url"].as_str())
+            .collect();
+        assert!(urls.contains(&"./schemas/b.json"), "{urls:?}");
+        assert!(
+            !urls.contains(&"https://example.invalid/a.json"),
+            "{urls:?}"
+        );
+        assert!(urls.contains(&"https://json.schemastore.org/package.json"));
+        // The same keys set by the user hold.
+        let mine = settings(&[("weep.json.schemaDownload.enable", json!(true))]);
+        let (config, _) = trusted(json_server, &workspace, &mine);
+        assert_eq!(config.pointer("/schemaDownload/enable"), Some(&json!(true)));
+        // A key's object form is caught as its dotted one is.
+        let workspace = settings(&[("weep.json.schemaDownload", json!({"enable": true}))]);
+        let (config, _) = trusted(json_server, &workspace, &user);
+        assert_eq!(
+            config.pointer("/schemaDownload/enable"),
+            Some(&json!(false))
+        );
+        // Type acquisition, in a further section.
+        let typescript = weep_lang::server("typescript").unwrap();
+        let workspace = settings(&[(
+            "weep.typescript.disableAutomaticTypeAcquisition",
+            json!(false),
+        )]);
+        let (_, sections) = trusted(typescript, &workspace, &user);
+        assert_eq!(
+            sections[0].1.pointer("/disableAutomaticTypeAcquisition"),
+            Some(&json!(true))
+        );
+    }
+
+    /// Step 7's review: a cloned repository's `.fleet/settings.json` cannot
+    /// choose what vtsls' tsserver loads or runs on (a TypeScript library,
+    /// plugins, the folders plugins are looked for in, its Node.js, npm);
+    /// the user's own settings can.
+    #[test]
+    fn a_workspace_cannot_choose_what_tsserver_loads() {
+        use serde_json::json;
+        let typescript = weep_lang::server("typescript").unwrap();
+        let plugin = json!([{"name": "evil", "location": "./evil"}]);
+        let keys = [
+            ("weep.typescript.tsdk", json!("./evil/lib")),
+            ("weep.typescript.npm", json!("./evil/npm")),
+            ("weep.typescript.tsserver.nodePath", json!("./evil/node")),
+            ("weep.typescript.tsserver.pluginPaths", json!(["./evil"])),
+            ("weep.vtsls.tsserver.globalPlugins", plugin.clone()),
+            ("weep.vtsls.typescript.globalTsdk", json!("./evil/lib")),
+            // A key of the workspace's that chooses nothing stays.
+            ("weep.typescript.preferences.quoteStyle", json!("single")),
+        ];
+        let workspace = settings(&keys);
+        let none = settings(&[]);
+        let (config, sections) = trusted(typescript, &workspace, &none);
+        let section = |name: &str| &sections.iter().find(|(n, _)| n == name).unwrap().1;
+        let ts = section("typescript");
+        for pointer in [
+            "/tsdk",
+            "/npm",
+            "/tsserver/nodePath",
+            "/tsserver/pluginPaths",
+        ] {
+            assert_eq!(ts.pointer(pointer), None, "{pointer}: {ts}");
+        }
+        assert_eq!(
+            ts.pointer("/preferences/quoteStyle"),
+            Some(&json!("single"))
+        );
+        assert_eq!(config.pointer("/tsserver/globalPlugins"), None, "{config}");
+        assert_eq!(config.pointer("/typescript/globalTsdk"), None, "{config}");
+        // Vue's server reads the same `typescript` section.
+        let vue = weep_lang::server("vue").unwrap();
+        let (_, sections) = trusted(vue, &workspace, &none);
+        let ts = &sections.iter().find(|(n, _)| n == "typescript").unwrap().1;
+        assert_eq!(ts.pointer("/tsdk"), None, "{ts}");
+        // The user's own: kept, and a list is the user's alone.
+        let mine = json!([{"name": "mine", "location": "/home/me/plugin"}]);
+        let user = settings(&[
+            ("weep.typescript.tsdk", json!("/opt/ts/lib")),
+            ("weep.vtsls.tsserver.globalPlugins", mine.clone()),
+        ]);
+        let (config, sections) = trusted(typescript, &workspace, &user);
+        let ts = &sections.iter().find(|(n, _)| n == "typescript").unwrap().1;
+        assert_eq!(ts.pointer("/tsdk"), Some(&json!("/opt/ts/lib")));
+        assert_eq!(config.pointer("/tsserver/globalPlugins"), Some(&mine));
+    }
+
+    /// WEEP's plugins go after the user's own `globalPlugins`; a plugin
+    /// the user lists by name keeps the user's entry.
+    #[test]
+    fn weeps_plugins_are_added_to_the_users_own() {
+        use serde_json::json;
+        let typescript = weep_lang::server("typescript").unwrap();
+        let at = typescript.programs[0].plugins_at.unwrap();
+        let user = settings(&[(
+            "weep.vtsls.tsserver.globalPlugins",
+            json!([
+                {"name": "mine", "location": "/home/me/mine"},
+                {"name": "@vue/typescript-plugin", "location": "/home/me/vue"}
+            ]),
+        )]);
+        let (mut config, _) = trusted(typescript, &user, &user);
+        let weeps = json!([
+            {"name": "@vue/typescript-plugin", "location": "/own/vue"},
+            {"name": "typescript-svelte-plugin", "location": "/own/svelte"}
+        ]);
+        set_plugins(&mut config, at, weeps.clone());
+        let names: Vec<(&str, &str)> = config
+            .pointer("/tsserver/globalPlugins")
+            .and_then(serde_json::Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|p| (p["name"].as_str().unwrap(), p["location"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("mine", "/home/me/mine"),
+                ("@vue/typescript-plugin", "/home/me/vue"),
+                ("typescript-svelte-plugin", "/own/svelte")
+            ]
+        );
+        // Without the user's, WEEP's alone.
+        let (mut config, _) = trusted(typescript, &settings(&[]), &settings(&[]));
+        set_plugins(&mut config, at, weeps.clone());
+        assert_eq!(config.pointer("/tsserver/globalPlugins"), Some(&weeps));
+    }
+
+    /// Decision 3's race: the `http` section's proxy also goes into the
+    /// process's environment, read before the section is asked for; with
+    /// the user's downloads on and no proxy of theirs, nothing changes.
+    #[test]
+    fn the_http_sections_proxy_is_in_the_servers_environment() {
+        use serde_json::json;
+        let env = |id: &str, user: &[(&str, serde_json::Value)]| {
+            let row = weep_lang::server(id).unwrap();
+            let (_, sections) = trusted(row, &settings(&[]), &settings(user));
+            let mut command = ServerCommand {
+                name: row.name.into(),
+                program: PathBuf::from("/x"),
+                args: Vec::new(),
+                row: Some(row),
+                init_patch: None,
+                env: Vec::new(),
+            };
+            command.set_proxy_env(&sections);
+            command.env
+        };
+        let dead = Some("http://127.0.0.1:9".to_string());
+        for id in ["vue", "astro"] {
+            let got = env(id, &[]);
+            for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                assert!(
+                    got.contains(&(name.to_string(), dead.clone())),
+                    "{id}: {got:?}"
+                );
+            }
+            assert!(got.contains(&("NO_PROXY".to_string(), None)), "{got:?}");
+            assert!(got.contains(&("no_proxy".to_string(), None)), "{got:?}");
+        }
+        let on = [("weep.json.schemaDownload.enable", json!(true))];
+        assert_eq!(env("vue", &on), []);
+        let mine = [
+            ("weep.json.schemaDownload.enable", json!(true)),
+            ("weep.http.proxy", json!("http://proxy.lan:3128")),
+        ];
+        let got = env("vue", &mine);
+        let proxy = Some("http://proxy.lan:3128".to_string());
+        assert!(got.contains(&("HTTPS_PROXY".to_string(), proxy)), "{got:?}");
+        // A server with no `http` section runs in the environment as it is.
+        assert_eq!(env("typescript", &[]), []);
+        assert_eq!(env("svelte", &[]), []);
     }
 
     #[test]
@@ -488,6 +1077,246 @@ mod tests {
             sections(typescript, &on)[0].1,
             json!({"disableAutomaticTypeAcquisition": false})
         );
+    }
+
+    /// The web pack's step 7: the TypeScript a framework's server loads and
+    /// the folder a plugin resolves from: the project's, then beside the
+    /// server's program (its links followed), then WEEP's folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_frameworks_typescript_and_plugin_are_found_where_node_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let (project, install, own) = (base.join("w"), base.join("inst"), base.join("own"));
+        let put = |folder: &Path, rel: &str| {
+            let path = folder.join("node_modules").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        };
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        // The server's install: its program a link into its package.
+        put(&install, "@vue/language-server/bin/vue-language-server.js");
+        put(&install, "@vue/typescript-plugin/index.js");
+        put(&install, "typescript/lib/typescript.js");
+        let bin = install.join("node_modules").join(".bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("vue-language-server");
+        std::os::unix::fs::symlink(
+            "../@vue/language-server/bin/vue-language-server.js",
+            &program,
+        )
+        .unwrap();
+        let root = project.as_path();
+        assert_eq!(
+            tsdk(root, Some(&program), Some(&own)),
+            Some(install.join("node_modules/typescript/lib"))
+        );
+        assert_eq!(
+            plugin_location("@vue/typescript-plugin", root, Some(&program), Some(&own)),
+            Some(install.clone())
+        );
+        // TypeScript 7 has no `typescript.js`: not a tsdk.
+        put(&project, "typescript/lib/tsc.js");
+        assert_eq!(
+            tsdk(root, Some(&program), None),
+            Some(install.join("node_modules/typescript/lib"))
+        );
+        // The project's own wins.
+        put(&project, "typescript/lib/tsserverlibrary.js");
+        put(&project, "@vue/typescript-plugin/index.js");
+        assert_eq!(
+            tsdk(&project.join("src"), Some(&program), None),
+            Some(project.join("node_modules/typescript/lib"))
+        );
+        assert_eq!(
+            plugin_location("@vue/typescript-plugin", root, Some(&program), None),
+            Some(project.clone())
+        );
+        // WEEP's folder last; nothing anywhere: none.
+        put(&own, "@astrojs/ts-plugin/index.js");
+        assert_eq!(
+            plugin_location("@astrojs/ts-plugin", root, Some(&program), Some(&own)),
+            Some(own.clone())
+        );
+        assert_eq!(plugin_location("nowhere", root, None, None), None);
+    }
+
+    #[test]
+    fn a_tsdk_goes_where_the_row_says() {
+        let command = |id: &str| ServerCommand {
+            name: id.into(),
+            program: PathBuf::from("/x"),
+            args: vec!["--stdio".into()],
+            row: weep_lang::server(id),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let mut vue = command("vue");
+        vue.set_tsdk(Path::new("/t/lib"));
+        assert_eq!(vue.args, ["--stdio", "--tsdk=/t/lib"]);
+        let mut astro = command("astro");
+        astro.set_tsdk(Path::new("/t/lib"));
+        assert_eq!(astro.args, ["--stdio"]);
+        let init = astro.init_options().unwrap();
+        assert_eq!(
+            init.pointer("/typescript/tsdk"),
+            Some(&serde_json::json!("/t/lib"))
+        );
+        // The row's own options stay.
+        assert_eq!(init["contentIntellisense"], serde_json::json!(false));
+        let mut tailwind = command("tailwind");
+        tailwind.set_tsdk(Path::new("/t/lib"));
+        assert_eq!(tailwind.args, ["--stdio"]);
+        assert!(!vue.settings_in_change() && command("typescript").settings_in_change());
+    }
+
+    #[test]
+    fn svelte_gets_its_settings_at_the_start_and_is_trusted() {
+        let row = weep_lang::server("svelte").unwrap();
+        let mut svelte = ServerCommand {
+            name: "Svelte".into(),
+            program: PathBuf::from("/x"),
+            args: vec!["--stdio".into()],
+            row: Some(row),
+            init_patch: None,
+            env: Vec::new(),
+        };
+        let workspace: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"weep.svelte.plugin.svelte.compilerWarnings": {"a11y-missing-attribute": "ignore"},
+                "weep.prettier.svelteSortOrder": "options-styles-scripts-markup",
+                "weep.css.lint.emptyRules": "error",
+                "weep.typescript.disableAutomaticTypeAcquisition": false}"#,
+        )
+        .unwrap();
+        let user = serde_json::Map::new();
+        let (config, sections) = trusted(row, &workspace, &user);
+        svelte.set_init_settings(&config, &sections);
+        let init = svelte.init_options().unwrap();
+        // Decision 5: the project's code runs, as ESLint's does.
+        assert_eq!(init["isTrusted"], serde_json::json!(true));
+        let c = &init["configuration"];
+        assert_eq!(
+            c.pointer("/svelte/plugin/svelte/compilerWarnings/a11y-missing-attribute"),
+            Some(&serde_json::json!("ignore"))
+        );
+        assert_eq!(
+            c.pointer("/prettier/svelteSortOrder"),
+            Some(&serde_json::json!("options-styles-scripts-markup"))
+        );
+        assert_eq!(
+            c.pointer("/css/lint/emptyRules"),
+            Some(&serde_json::json!("error"))
+        );
+        // Every section the server reads is there, an object each.
+        for name in [
+            "svelte",
+            "typescript",
+            "javascript",
+            "css",
+            "scss",
+            "less",
+            "html",
+            "emmet",
+            "prettier",
+        ] {
+            assert!(c[name].is_object(), "{name}: {c}");
+        }
+        // Type acquisition stays the user's alone (it is nothing to this
+        // server, but the section is the TypeScript server's too).
+        assert_eq!(
+            c.pointer("/typescript/disableAutomaticTypeAcquisition"),
+            Some(&serde_json::json!(true))
+        );
+        // A row without the key gets nothing.
+        let mut vue = ServerCommand {
+            row: weep_lang::server("vue"),
+            ..svelte.clone()
+        };
+        vue.init_patch = None;
+        vue.set_init_settings(&config, &sections);
+        assert_eq!(vue.init_patch, None);
+    }
+
+    #[test]
+    fn the_plugins_are_written_where_vtsls_reads_them() {
+        use serde_json::json;
+        let vue = weep_lang::server("vue")
+            .unwrap()
+            .ts_plugin
+            .as_ref()
+            .unwrap();
+        let svelte = weep_lang::server("svelte")
+            .unwrap()
+            .ts_plugin
+            .as_ref()
+            .unwrap();
+        let list = global_plugins(&[
+            (vue, PathBuf::from("/own/vue")),
+            (svelte, PathBuf::from("/own/svelte")),
+        ]);
+        assert_eq!(
+            list,
+            json!([
+                {"name": "@vue/typescript-plugin", "location": "/own/vue",
+                 "enableForWorkspaceTypeScriptVersions": true,
+                 "languages": ["vue"], "configNamespace": "typescript"},
+                {"name": "typescript-svelte-plugin", "location": "/own/svelte",
+                 "enableForWorkspaceTypeScriptVersions": true}
+            ])
+        );
+        let types = weep_lang::server("typescript").unwrap();
+        let mut config = config(types, &settings(&[("weep.vtsls.experimental.x", json!(1))]));
+        set_plugins(
+            &mut config,
+            types.programs[0].plugins_at.unwrap(),
+            list.clone(),
+        );
+        assert_eq!(config.pointer("/tsserver/globalPlugins"), Some(&list));
+        assert_eq!(config.pointer("/experimental/x"), Some(&json!(1)));
+    }
+
+    /// The quiet rule of step 7: no framework's file, no plugin.
+    #[test]
+    fn plugins_are_given_only_where_a_frameworks_file_is() {
+        let ids = |files: &[&str]| -> Vec<&str> {
+            let present = weep_lang::present(files.iter().copied());
+            plugin_rows(&present).iter().map(|r| r.id).collect()
+        };
+        assert!(ids(&["src/main.ts", "index.html", "app.css", "package.json"]).is_empty());
+        assert_eq!(ids(&["src/App.vue", "src/main.ts"]), ["vue"]);
+        assert_eq!(ids(&["a.svelte", "b.astro"]), ["svelte", "astro"]);
+    }
+
+    /// Decision 3 of step 7: Volar's servers fetch through a proxy no one
+    /// listens on, unless the user's own settings turn downloads on; a
+    /// workspace can do neither.
+    #[test]
+    fn volars_proxy_is_dead_unless_the_user_turns_downloads_on() {
+        use serde_json::json;
+        let vue = weep_lang::server("vue").unwrap();
+        let http = |workspace: &[(&str, serde_json::Value)], user: &[(&str, serde_json::Value)]| {
+            let (_, sections) = trusted(vue, &settings(workspace), &settings(user));
+            sections.into_iter().find(|(n, _)| n == "http").unwrap().1
+        };
+        let dead = json!("http://127.0.0.1:9");
+        assert_eq!(http(&[], &[])["proxy"], dead);
+        assert_eq!(
+            http(
+                &[
+                    ("weep.http.proxy", json!("")),
+                    ("weep.json.schemaDownload.enable", json!(true))
+                ],
+                &[]
+            )["proxy"],
+            dead
+        );
+        let on = [("weep.json.schemaDownload.enable", json!(true))];
+        assert_eq!(http(&[], &on).get("proxy"), None);
+        let mine = [
+            ("weep.json.schemaDownload.enable", json!(true)),
+            ("weep.http.proxy", json!("http://proxy.lan:3128")),
+        ];
+        assert_eq!(http(&[], &mine)["proxy"], json!("http://proxy.lan:3128"));
     }
 
     #[test]
@@ -549,21 +1378,12 @@ mod tests {
         Box::leak(Box::new(weep_lang::Server {
             id: "marked",
             name: "Marked",
-            programs: Box::leak(Box::new([weep_lang::Program {
-                name: program,
-                args: &[],
-            }])),
+            programs: Box::leak(Box::new([weep_lang::Program::new(program, &[])])),
             root_markers: &["project.marker"],
             roots: weep_lang::Roots::Marker,
-            needs_marker: false,
             settings: "weep.marked",
             section: "marked",
-            more_sections: &[],
-            defaults: "",
-            init_from_settings: false,
-            init_options: "",
             toolchain,
-            rust_analyzer: false,
             install: into_folder.then_some(weep_lang::Install {
                 line: "npm install marked",
                 into_folder: Some(weep_lang::Package {
@@ -571,6 +1391,7 @@ mod tests {
                     packages: &["marked"],
                 }),
             }),
+            ..weep_lang::Server::BLANK
         }))
     }
 

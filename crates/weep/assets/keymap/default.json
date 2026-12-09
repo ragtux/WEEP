@@ -361,6 +361,16 @@
       "action": "go-to-prev-history-item"
     },
     {
+      "mac": "ctrl-shift-down",
+      "key": "ctrl-down",
+      "action": "editor/move-caret-to-next-symbol"
+    },
+    {
+      "mac": "ctrl-shift-up",
+      "key": "ctrl-up",
+      "action": "editor/move-caret-to-previous-symbol"
+    },
+    {
       "key": "alt-down",
       "action": "move-line-down"
     },
@@ -473,6 +483,10 @@
       "win": "ctrl-shift-z",
       "linux": "ctrl-shift-z",
       "action": "redo"
+    },
+    {
+      "key": "shift-tab",
+      "action": "remove-tab"
     },
     {
       "mac": "ctrl-r",
@@ -764,6 +778,14 @@
       "win": "shift-f3",
       "linux": "shift-f3",
       "action": "prev-occurrence"
+    },
+    {
+      "key": "alt-left",
+      "action": "files/previous-compact-folder"
+    },
+    {
+      "key": "alt-right",
+      "action": "files/next-compact-folder"
     },
     {
       "mac": "ctrl-r",
@@ -1116,6 +1138,59 @@
       "mac": "cmd-shift-u",
       "key": "ctrl-shift-u",
       "action": "markdown/create-link"
+    },
+    {
+      "key": "shift-return",
+      "action": "alternative-confirm"
+    },
+    {
+      "key": "shift-numpadenter",
+      "action": "alternative-confirm"
+    },
+    {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "confirm-dialog"
+    },
+    {
+      "mac": "cmd-numpadenter",
+      "key": "ctrl-numpadenter",
+      "action": "confirm-dialog"
+    },
+    {
+      "key": "tab",
+      "action": "focus-next"
+    },
+    {
+      "key": "shift-tab",
+      "action": "focus-prev"
+    },
+    {
+      "mac": "cmd-down",
+      "key": "ctrl-down",
+      "action": "navigate/edit"
+    },
+    {
+      "key": "f4",
+      "action": "navigate/edit"
+    },
+    {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "open-in-tab"
+    },
+    {
+      "mac": "cmd-numpadenter",
+      "key": "ctrl-numpadenter",
+      "action": "open-in-tab"
+    },
+    {
+      "key": "space",
+      "action": "select"
+    },
+    {
+      "key": "space",
+      "action": "toggle"
     }
   ]
 }

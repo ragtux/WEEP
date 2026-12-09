@@ -235,6 +235,9 @@ pub struct Document {
     inlay_generation: u64,
     /// The server's runnables (M7).
     run_icons: Option<RunIcons>,
+    /// The run icons of the tests the syntax tree shows, where no server
+    /// names them (`workspace/test_icons.rs`); the server's win.
+    source_icons: Option<RunIcons>,
     /// M9: what other lanes hand the editor to draw (`annotations.rs`): the
     /// labels on related spans and the gutter marks.
     annotations: Annotations,
@@ -331,6 +334,7 @@ impl Document {
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
+            source_icons: None,
             indent_source: None,
             disk_modified: None,
             conflict: false,
@@ -1125,20 +1129,6 @@ impl Document {
         }
     }
 
-    /// The server published for this file: `problems` are in char offsets
-    /// of buffer `version` (the version the text was sent at).
-    pub fn set_diagnostics(
-        &mut self,
-        version: u64,
-        mut problems: Vec<Problem>,
-        cx: &mut Context<Self>,
-    ) {
-        problems.sort_by_key(|p| (p.range.start, p.range.end));
-        self.diagnostic_sources.clear();
-        self.diagnostics = Some((version, problems));
-        cx.notify();
-    }
-
     /// M11: the server `source` published for this file, one of several
     /// that may: its problems replace its last ones and the others' stay.
     pub fn set_diagnostics_from(
@@ -1552,6 +1542,26 @@ impl Document {
         self.annotations.marks.current(&self.buffer)
     }
 
+    /// The web pack: the colours a server found in the text, for buffer
+    /// `version`.
+    pub fn set_colour_swatches(
+        &mut self,
+        version: u64,
+        swatches: Vec<crate::annotations::ColourSwatch>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.colours.set(version, swatches) {
+            cx.notify();
+        }
+    }
+
+    /// The colours in the current text: those an edit emptied are gone.
+    pub fn colour_swatches(&self) -> Vec<crate::annotations::ColourSwatch> {
+        let mut swatches = self.annotations.colours.current(&self.buffer);
+        swatches.retain(|s| !s.range.is_empty());
+        swatches
+    }
+
     // ---- M9: coverage (`annotations::CoverageStore`) -------------------------------
 
     /// The coverage run this document has looked at, by the store's
@@ -1595,18 +1605,38 @@ impl Document {
         }
     }
 
-    /// The rows of the current text with a run icon of the server's, each
-    /// with the index [`Document::run_icon`] takes.
+    /// The tests the syntax tree shows, as this file's run icons; `None`
+    /// when it shows none a runner takes.
+    pub fn set_source_icons(&mut self, icons: Option<RunIcons>, cx: &mut Context<Self>) {
+        if self.source_icons != icons {
+            self.source_icons = icons;
+            cx.notify();
+        }
+    }
+
+    /// The file's run icons: the server's, else the syntax tree's.
+    fn shown_run_icons(&self) -> Option<&RunIcons> {
+        self.run_icons.as_ref().or(self.source_icons.as_ref())
+    }
+
+    /// Whether run icons were set and not cleared since (a manifest's own
+    /// are put back after Smart Mode's end cleared them with the
+    /// server's).
+    pub fn has_run_icons(&self) -> bool {
+        self.run_icons.is_some()
+    }
+
+    /// The rows of the current text with a run icon of a source file,
+    /// each with the index [`Document::run_icon`] takes.
     pub fn run_icon_rows(&self) -> Vec<(usize, usize)> {
-        self.run_icons
-            .as_ref()
+        self.shown_run_icons()
             .map(|icons| icons.rows(self.path.as_deref(), &self.buffer))
             .unwrap_or_default()
     }
 
     /// What run icon `ix` starts.
     pub fn run_icon(&self, ix: usize) -> Option<&Generated> {
-        self.run_icons.as_ref()?.get(ix)
+        self.shown_run_icons()?.get(ix)
     }
 
     /// Moves the diagnostics' ranges through the edits since their version.

@@ -75,6 +75,16 @@ impl AppSettings {
             .clone()
             .unwrap_or_else(|| ThemeSource::parse(self.settings.theme()))
     }
+
+    /// A key set from the Settings tool wins over its command-line override.
+    fn drop_override(&mut self, key: &str) {
+        match key {
+            "zoomLevel" => self.overrides.zoom = None,
+            "theme" => self.overrides.theme = None,
+            "weep.skin" => self.overrides.skin = None,
+            _ => {}
+        }
+    }
 }
 
 /// Loads the files, sets the `AppSettings`, `Metrics` and `Theme` globals.
@@ -301,19 +311,48 @@ fn save(cx: &mut App) {
 pub fn set_value(key: &str, value: serde_json::Value, cx: &mut App) {
     {
         let app = cx.global_mut::<AppSettings>();
-        if key == "zoomLevel" {
-            app.overrides.zoom = None;
-        }
-        if key == "theme" {
-            app.overrides.theme = None;
-        }
-        if key == "weep.skin" {
-            app.overrides.skin = None;
-        }
+        app.drop_override(key);
         app.settings.set(key, value);
     }
     save(cx);
     apply(cx);
+}
+
+/// The Settings tool's "Reset to default" in the global scope
+/// (`weep_settings::reset::apply_global`): the default written into WEEP's
+/// file, or the key taken out of it where WEEP has none to write.
+pub fn reset_value(key: &str, default: &serde_json::Value, cx: &mut App) {
+    {
+        let app = cx.global_mut::<AppSettings>();
+        app.drop_override(key);
+        weep_settings::reset::apply_global(&mut app.settings, key, default);
+    }
+    save(cx);
+    apply(cx);
+}
+
+/// The same in a workspace's scope (`weep_settings::reset::apply_workspace`).
+pub fn reset_workspace_value(root: &Path, key: &str, default: &serde_json::Value, cx: &mut App) {
+    if let Err(e) = weep_settings::reset::apply_workspace(root, key, default) {
+        let error = format!("{e:#}");
+        eprintln!("weep: cannot save settings: {error}");
+        crate::workspace::notify_settings_error(error, cx);
+    }
+    let app = cx.global_mut::<AppSettings>();
+    let layer = WorkspaceLayer::read(root, &app.settings);
+    app.workspaces.insert(root.to_path_buf(), layer);
+    apply(cx);
+}
+
+/// A workspace's own `.fleet/settings.json` keys, as last read.
+pub fn workspace_keys<'a>(
+    cx: &'a App,
+    root: &Path,
+) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
+    cx.global::<AppSettings>()
+        .workspaces
+        .get(root)
+        .map(|l| &l.keys)
 }
 
 /// `zoom-in`, `zoom-out`, `reset-zoom`: one step of `zoomLevel`, written to

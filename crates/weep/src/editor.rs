@@ -28,6 +28,7 @@ mod selection_shape; // a selection's outline over its rows, as Fleet's
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
+mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
 use crate::actions::*;
@@ -162,6 +163,10 @@ pub enum EditorEvent {
     ProblemsSortMenu {
         at: Point<Pixels>,
     },
+    /// Vim mode: what the engine asked that only the workspace can do
+    /// (write, close, split, focus, open, go to the declaration;
+    /// `workspace/vim.rs`).
+    Vim(Vec<weep_vim::Effect>),
 }
 
 /// The editor's sizes at the current zoom and settings: `editor.fontSize`,
@@ -1221,6 +1226,8 @@ pub struct EditorView {
     /// M10: git's marker blocks of an unmerged file, per buffer version
     /// (`editor/markers.rs`).
     markers: Option<(u64, Vec<weep_git::MarkerBlock>)>,
+    /// Vim mode's state in this view, while the mode is on (`editor/vim.rs`).
+    vim: Option<vim::VimState>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -1366,6 +1373,7 @@ impl EditorView {
             embed: None,
             embed_reveal: std::cell::Cell::new(None),
             markers: None,
+            vim: None,
         };
         view.watch_debugger(cx);
         view.watch_coverage(cx);
@@ -2736,6 +2744,51 @@ impl EditorView {
         self.edit(cx, |c, b| c.delete_word_forward(b));
         self.after_edit(cx);
     }
+    fn delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |c, b| c.delete_to_line_start(b));
+        self.after_edit(cx);
+    }
+    fn delete_to_line_end(&mut self, _: &DeleteToLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.edit(cx, |c, b| c.delete_to_line_end(b));
+        self.after_edit(cx);
+    }
+    fn next_symbol(&mut self, _: &NextSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_symbol(true, cx);
+    }
+    fn previous_symbol(&mut self, _: &PreviousSymbol, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_symbol(false, cx);
+    }
+
+    /// `editor/move-caret-to-next-symbol` and its previous: the caret to
+    /// the next item of the file's structure (`weep_syntax::symbols::
+    /// caret_stops`), a single caret with no selection; past the last or
+    /// the first, and in a file with no structure, it stays.
+    fn step_symbol(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let head = self.caret(cx);
+        let to = self.document.update(cx, |doc, _| {
+            let stops = {
+                let outline = doc.outline_symbols().to_vec();
+                let rope = doc.buffer.rope();
+                weep_syntax::symbols::caret_stops(&outline, |b| {
+                    (b < rope.len_bytes()).then(|| rope.byte(b))
+                })
+            };
+            let byte = doc.buffer.char_to_byte(head.min(doc.buffer.len_chars()));
+            let end = doc.buffer.rope().len_bytes();
+            weep_syntax::symbols::step_stop(&stops, byte, forward)
+                .map(|b| doc.buffer.byte_to_char(b.min(end)))
+        });
+        let Some(to) = to else {
+            return;
+        };
+        self.go(cx, |c, b| c.set_cursor(b, to));
+        self.after_move(cx);
+    }
     fn delete_line(&mut self, _: &DeleteLine, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, |c, b| c.delete_line(b));
         self.after_edit(cx);
@@ -2835,15 +2888,54 @@ impl EditorView {
         self.go(cx, |c, b| c.select_all(b));
         cx.notify();
     }
+    /// The language a comment toggle takes its marks from (the web pack),
+    /// as its row of the language table: the one the first selection's
+    /// text starts in, which inside a file with embedded languages is the
+    /// embedded range's own (a `<style>`'s CSS, a `<script>`'s JavaScript
+    /// inside HTML: `weep_syntax::SyntaxTree::language_at`), else the
+    /// file's own row (two languages may share a grammar: JSON, and JSON
+    /// with comments). A bare caret goes by its line's first char that is
+    /// not white space.
+    fn comment_language(&mut self, cx: &mut Context<Self>) -> Option<&'static weep_lang::Language> {
+        let document = self.document.clone();
+        let cursor = &mut self.cursor;
+        document.update(cx, |doc, _| {
+            let language = doc.language?;
+            cursor.sync(&doc.buffer);
+            let first = cursor.selections().into_iter().map(|s| s.range()).next()?;
+            let from = if first.is_empty() {
+                doc.buffer
+                    .line_to_char(doc.buffer.offset_to_point(first.start).row)
+            } else {
+                first.start
+            };
+            let blank = doc.buffer.slice(from..doc.buffer.len_chars());
+            let blank = blank.chars().take_while(|c| *c == ' ' || *c == '\t');
+            let byte = doc.buffer.char_to_byte(from + blank.count());
+            let at = doc.syntax().map_or(language, |t| t.language_at(byte));
+            if at != language {
+                return Some(at.row());
+            }
+            let own = doc.path.as_deref().and_then(weep_lang::of_path);
+            Some(own.unwrap_or(language.row()))
+        })
+    }
     fn comment_line(&mut self, _: &CommentLine, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(prefix) = self.language(cx).and_then(Language::line_comment) else {
+        let language = self.comment_language(cx);
+        if let Some(prefix) = language.and_then(|l| l.line_comment) {
+            self.edit(cx, |c, b| c.toggle_line_comment(b, prefix));
+        } else if let Some((open, close)) = language.and_then(|l| l.block_comment) {
+            // A language with block comments alone (CSS, HTML): the line
+            // is set between its marks.
+            self.edit(cx, |c, b| c.toggle_block_comment(b, open, close));
+        } else {
             return;
-        };
-        self.edit(cx, |c, b| c.toggle_line_comment(b, prefix));
+        }
         self.after_edit(cx);
     }
     fn comment_block(&mut self, _: &CommentBlock, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((open, close)) = self.language(cx).and_then(Language::block_comment) else {
+        let language = self.comment_language(cx);
+        let Some((open, close)) = language.and_then(|l| l.block_comment) else {
             return;
         };
         self.edit(cx, |c, b| c.toggle_block_comment(b, open, close));
@@ -3906,6 +3998,8 @@ impl EditorView {
         self.bar.drag = None;
         self.hbar.drag = None;
         self.dragging = false;
+        // Vim mode: a drag's selection is visual mode, a click normal mode.
+        self.vim_observe(cx);
         cx.notify();
     }
 
@@ -4876,6 +4970,10 @@ impl EntityInputHandler for EditorView {
                 }
             });
         }
+        // Vim mode: typing goes through the engine (`editor/vim.rs`).
+        if self.vim_typed(text, cx) {
+            return;
+        }
         self.marked = None;
         let pairs = self.language(cx).is_some_and(Language::auto_pairs);
         let indenter = self.options.indenter;
@@ -5301,6 +5399,7 @@ fn execution_wash(theme: &Theme, top: bool) -> Hsla {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.watch_smart_blur(window, cx);
         // M10: a file too big to read shows Fleet's empty state instead.
         if let Some(state) = self.render_big_file(window, cx) {
             return div().relative().size_full().child(state);
@@ -5379,6 +5478,10 @@ impl EditorView {
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_backward))
             .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(Self::delete_to_line_end))
+            .on_action(cx.listener(Self::next_symbol))
+            .on_action(cx.listener(Self::previous_symbol))
             .on_action(cx.listener(Self::delete_line))
             .on_action(cx.listener(Self::duplicate_line))
             .on_action(cx.listener(Self::move_line_up))
@@ -5779,6 +5882,16 @@ enum BoxKind {
     /// M10: the name being renamed, framed over the rows
     /// (`rename::paint_rename`).
     Rename,
+    /// The web pack: a colour written in the text
+    /// (`annotations::ColourSwatch`), underlined in itself: red, green,
+    /// blue and alpha.
+    Colour([u8; 4]),
+}
+
+/// A swatch's bytes as the colour it is painted in.
+fn swatch_color(rgba: [u8; 4]) -> Hsla {
+    let [r, g, b, a] = rgba.map(|part| f32::from(part) / 255.);
+    Hsla::from(gpui::Rgba { r, g, b, a })
 }
 
 /// The folded mark on a head row: the display byte it sits after, and the
@@ -6044,6 +6157,11 @@ impl Element for EditorElement {
             // the focus (merge-03 against merge-08).
             options.active_line = false;
         }
+        // Vim mode: the mode's caret (`editor/vim.rs`).
+        if let Some((shape, blink)) = self.editor.read(cx).vim_caret(options.caret_blink, cx) {
+            options.caret_shape = shape;
+            options.caret_blink = blink;
+        }
         let line_wash = self.editor.read(cx).line_wash;
         let (
             document,
@@ -6083,6 +6201,7 @@ impl Element for EditorElement {
                 };
             }
             editor.space_px = space_width;
+            editor.vim_frame(cx);
             if editor.options != options {
                 let blink_changed = editor.options.caret_blink != options.caret_blink;
                 editor.options = options.clone();
@@ -6131,6 +6250,18 @@ impl Element for EditorElement {
                         .collect::<Vec<_>>(),
                 )
             });
+            // Vim's visual mode: the block carets on the chars they cover.
+            let selections = match editor.vim_caret_offsets(cx) {
+                Some(carets) if !carets.is_empty() => {
+                    let b = &editor.document.read(cx).buffer;
+                    selections
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (s, _))| (s, b.offset_to_point(carets[i.min(carets.len() - 1)])))
+                        .collect()
+                }
+                _ => selections,
+            };
             // A rename shows the server's occurrences, not the text's.
             let occurrences = match editor.rename_entries(cx) {
                 Some(entries) => (entries, BoxKind::RenameEntry),
@@ -6153,6 +6284,8 @@ impl Element for EditorElement {
             )
         });
         let run_rows: Vec<(usize, usize)> = self.editor.update(cx, |e, cx| e.run_rows(cx));
+        // Vim mode's search highlight (`hlsearch`, incsearch, `:s///c`).
+        let vim_boxes = self.editor.update(cx, |e, cx| e.vim_boxes(cx));
         // M10: a snippet session's tabstops.
         let snippet_boxes = self.editor.update(cx, |e, cx| e.snippet_boxes(cx));
         // M10: the marker lines' chips stand where a line-end note would.
@@ -6321,7 +6454,16 @@ impl Element for EditorElement {
                     boxes.push((m.clone(), BoxKind::SearchMatch));
                 }
             }
+            boxes.extend(vim_boxes.iter().map(|m| (m.clone(), BoxKind::SearchMatch)));
             mark_rows.extend(search_marks.iter().copied());
+            // The web pack: the colours a server found in the text, each
+            // underlined in itself (before the problems, whose underline
+            // lies over a colour's on the same text).
+            for swatch in doc.colour_swatches() {
+                if swatch.range.start <= shown_chars.end && shown_chars.start <= swatch.range.end {
+                    boxes.push((swatch.range, BoxKind::Colour(swatch.rgba)));
+                }
+            }
             // The problems (M6, M7): a 2 px underline under each, one cell
             // wide when the parser's missing token has no width, and a mark
             // on the scrollbar; the server's diagnostics once it published,
@@ -7139,6 +7281,17 @@ impl Element for EditorElement {
                     for (range, kind) in &laid.boxes {
                         let x0 = laid.shaped.x_for_index(range.start);
                         let x1 = laid.shaped.x_for_index(range.end);
+                        // The web pack: a colour's underline, a problem's
+                        // thickness and place.
+                        if let BoxKind::Colour(rgba) = kind {
+                            let thickness = px(tm.problem_underline);
+                            let top = y + lh - thickness - px(tm.problem_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                swatch_color(*rgba),
+                            ));
+                            continue;
+                        }
                         let underline = match kind {
                             BoxKind::Problem(severity) => Some((severity, false)),
                             BoxKind::Related(severity) => Some((severity, true)),
@@ -7237,7 +7390,8 @@ impl Element for EditorElement {
                             BoxKind::Problem(_)
                             | BoxKind::Related(_)
                             | BoxKind::Snippet(_)
-                            | BoxKind::Rename => unreachable!(),
+                            | BoxKind::Rename
+                            | BoxKind::Colour(_) => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -8065,7 +8219,8 @@ fn paint_tui(
                     BoxKind::Problem(_)
                     | BoxKind::Related(_)
                     | BoxKind::Snippet(_)
-                    | BoxKind::Rename => continue,
+                    | BoxKind::Rename
+                    | BoxKind::Colour(_) => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -8338,6 +8493,26 @@ fn paint_tui(
                     None,
                     window,
                     cx,
+                );
+            }
+            // The web pack: a colour's stroke along the bottom of its cells,
+            // in the colour itself, under a problem's on the same cells.
+            for (range, kind) in &laid.boxes {
+                let BoxKind::Colour(rgba) = kind else {
+                    continue;
+                };
+                let x0 = laid.shaped.x_for_index(range.start);
+                let x1 = laid.shaped.x_for_index(range.end);
+                let line_y = sn(window, y + lh) - t;
+                paint_underline(
+                    window,
+                    row_text_x + x0,
+                    row_text_x + x1,
+                    line_y,
+                    cell,
+                    t,
+                    Severity::Error,
+                    swatch_color(*rgba),
                 );
             }
             // Problems: a stroke along the bottom of their cells; a related

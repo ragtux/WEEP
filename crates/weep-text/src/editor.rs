@@ -1543,6 +1543,83 @@ impl Cursor {
         self.run_delete(buffer, |buffer, at| at..word_right_from(buffer, at));
     }
 
+    /// Fleet's `editor/delete-backward-until-start-of-line`: from each caret
+    /// back to column 1, the indentation included; at column 1 the line
+    /// break before it, joining the line to the one above. A selection is
+    /// not deleted: the cut starts at its caret (Fleet 1.48, keyboard probe).
+    pub fn delete_to_line_start(&mut self, buffer: &mut Buffer) {
+        self.run_delete_from_carets(buffer, |buffer, at| {
+            let row = buffer.offset_to_point(at).row;
+            let start = buffer.line_to_char(row);
+            if at > start {
+                start..at
+            } else {
+                at.saturating_sub(1)..at
+            }
+        });
+    }
+
+    /// Fleet's `editor/delete-forward-until-end-of-line`: from each caret to
+    /// the end of its line; at the end the line break, the next line's
+    /// indentation kept. A selection is not deleted, as for
+    /// [`Cursor::delete_to_line_start`].
+    pub fn delete_to_line_end(&mut self, buffer: &mut Buffer) {
+        self.run_delete_from_carets(buffer, |buffer, at| {
+            let row = buffer.offset_to_point(at).row;
+            let end = buffer.line_to_char(row) + buffer.line_len(row);
+            if at < end {
+                at..end
+            } else {
+                at..(at + 1).min(buffer.len_chars())
+            }
+        });
+    }
+
+    /// Deletes at each caret (a selection's head) the range `at_caret`
+    /// gives for it, as one undo step, leaving every selection's anchor
+    /// where the deletions move it: Fleet's line-edge deletes ignore a
+    /// selection. Overlapping ranges go once, as in [`Cursor::run_delete`].
+    fn run_delete_from_carets(
+        &mut self,
+        buffer: &mut Buffer,
+        at_caret: impl Fn(&Buffer, usize) -> Range<usize>,
+    ) {
+        let mut items = self.sorted_items();
+        let ranges: Vec<Range<usize>> = items
+            .iter()
+            .map(|item| at_caret(buffer, item.selection.head))
+            .collect();
+        let mut gone: Vec<Range<usize>> = Vec::new();
+        let mut sorted: Vec<_> = ranges.iter().filter(|r| !r.is_empty()).cloned().collect();
+        if sorted.is_empty() {
+            return;
+        }
+        sorted.sort_by_key(|r| r.start);
+        for range in sorted {
+            match gone.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => gone.push(range),
+            }
+        }
+        let lens: Vec<(Range<usize>, usize)> = gone.iter().map(|r| (r.clone(), 0)).collect();
+        let mut tx = Transaction {
+            before: self.pairs(),
+            ..Default::default()
+        };
+        for range in gone.iter().rev() {
+            buffer.replace_in(&mut tx, range.clone(), "");
+        }
+        for (item, range) in items.iter_mut().zip(&ranges) {
+            item.selection = Selection {
+                anchor: moved(item.selection.anchor, &lens),
+                head: moved(range.start, &lens),
+            };
+            item.goal = None;
+        }
+        self.restore(items);
+        self.finish(buffer, tx, false);
+    }
+
     /// A line break that keeps the current line's indentation.
     pub fn newline(&mut self, buffer: &mut Buffer) {
         self.newline_with(buffer, false);
@@ -2081,6 +2158,8 @@ impl TextEditor {
         delete();
         delete_word_backward();
         delete_word_forward();
+        delete_to_line_start();
+        delete_to_line_end();
         newline();
         newline_with(indenter: bool);
         type_char(c: char, pairs: bool, indenter: bool);
@@ -3068,5 +3147,93 @@ mod tests {
             e.toggle_line_comment("//");
             assert_eq!(e.text(), expected);
         }
+    }
+
+    /// Fleet 1.48's `editor/delete-backward-until-start-of-line` and
+    /// `editor/delete-forward-until-end-of-line` (keyboard probe, section 4).
+    #[test]
+    fn delete_to_line_start_takes_the_indentation_too() {
+        // From 1:13 of "    indented line one" to column 1.
+        let text = "    indented line one\n    line two";
+        let mut e = selected(text, &[(12, 12)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), " line one\n    line two");
+        assert_eq!(e.cursor(), 0);
+        // At the end of the indentation it goes.
+        let mut e = selected(text, &[(4, 4)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), "indented line one\n    line two");
+    }
+
+    #[test]
+    fn delete_to_line_start_at_column_one_joins_the_line_above() {
+        let text = "    indented line one\n    line two";
+        let mut e = selected(text, &[(22, 22)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), "    indented line one    line two");
+        // The caret at the join, the lower line's indentation kept.
+        assert_eq!(e.cursor_point(), Point::new(0, 21));
+        // At the file's start nothing happens, and nothing is undone.
+        let mut e = selected(text, &[(0, 0)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), text);
+        assert!(!e.buffer.can_undo());
+    }
+
+    #[test]
+    fn delete_to_line_end_and_at_the_end_the_break() {
+        let text = "one two\n    three";
+        let mut e = selected(text, &[(3, 3)]);
+        e.delete_to_line_end();
+        assert_eq!((e.text().as_str(), e.cursor()), ("one\n    three", 3));
+        e.delete_to_line_end();
+        assert_eq!((e.text().as_str(), e.cursor()), ("one    three", 3));
+        // At the end of the file nothing.
+        let mut e = selected(text, &[(17, 17)]);
+        e.delete_to_line_end();
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
+    fn line_edge_deletes_at_every_caret_undo_as_one() {
+        let text = "alpha beta\ngamma delta\nepsilon zeta";
+        let mut e = selected(text, &[(5, 5), (16, 16), (30, 30)]);
+        e.delete_to_line_end();
+        assert_eq!(e.text(), "alpha\ngamma\nepsilon");
+        let carets: Vec<usize> = e.selections().iter().map(|s| s.head).collect();
+        assert_eq!(carets, vec![5, 11, 19]);
+        e.undo();
+        assert_eq!(e.text(), text);
+        let mut e = selected(text, &[(5, 5), (16, 16), (30, 30)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), " beta\n delta\n zeta");
+        e.undo();
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
+    fn line_edge_deletes_cut_from_the_caret_not_the_selection() {
+        let text = "first line\nsecond line\nthird line";
+        // "line" on row 2 selected left to right, the caret after it.
+        let mut e = selected(text, &[(18, 22)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), "first line\n\nthird line");
+        assert_eq!(e.selection(), Selection::caret(11));
+        // Forward from a caret before "tail": "line" stays selected.
+        let mut e = selected("first line\nsecond line tail\nthird", &[(18, 22)]);
+        e.delete_to_line_end();
+        assert_eq!(e.text(), "first line\nsecond line\nthird");
+        assert_eq!(e.selected_text(), "line");
+        // A selection over two rows: only the caret's row is cut.
+        let mut e = selected(text, &[(17, 29)]);
+        e.delete_to_line_start();
+        assert_eq!(e.text(), "first line\nsecond line\nline");
+        assert_eq!(
+            e.selection(),
+            Selection {
+                anchor: 17,
+                head: 23
+            }
+        );
     }
 }

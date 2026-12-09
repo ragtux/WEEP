@@ -28,7 +28,7 @@
 //! background executor.
 //!
 //! Where it draws: the hints are the document's inlay hints and the
-//! findings its problems (`Document::set_inlay_hints`, `set_diagnostics`,
+//! findings its problems (`Document::set_inlay_hints`, `set_diagnostics_from`,
 //! with the parser's errors kept beside them), so both skins show them as
 //! they show a server's; completion is the editor's popup.
 //!
@@ -72,7 +72,16 @@ pub(super) struct ManifestState {
     /// is dropped.
     completion_epoch: Arc<AtomicU64>,
     settings_watch: Option<Subscription>,
+    /// The view whose last completion a language server of the file gave,
+    /// the help having nothing to say there: its accepted and resolved
+    /// items are the server's.
+    served: Option<WeakEntity<EditorView>>,
 }
+
+/// The name the manifest help's findings are kept under among a
+/// document's problems, beside a language server's of the same file
+/// (`package.json`'s JSON server).
+const FINDINGS_SOURCE: &str = "weep-manifest-help";
 
 /// A manifest's document and what was last shown on it.
 struct Watched {
@@ -85,6 +94,13 @@ struct Watched {
     findings: (u64, Vec<Finding>),
     /// How many hints were handed to the document.
     hints: usize,
+    /// Whether a server ran on the file when the findings were handed over
+    /// (else the parser's errors went with them, which a server that
+    /// starts later publishes too).
+    served: bool,
+    /// A survey asked for by the document's own change (below) has not
+    /// handed anything over yet.
+    restoring: bool,
 }
 
 /// Whether `path` names a manifest this lane helps in: one of a build
@@ -128,9 +144,14 @@ fn cache_dir(folder: &str, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> 
 
 /// The text of the lock file that covers a manifest (`Cargo.lock`, as its
 /// build tool's help names it): beside it, or in the nearest folder above
-/// (a workspace's).
+/// (a workspace's). None for a help that names no lock file: its helper
+/// finds its own (npm's kind: which file it is depends on the package
+/// manager).
 fn lock_for(manifest: &Path) -> Option<String> {
     let name = crate::pack::manifest_help(manifest)?.lock_file;
+    if name.is_empty() {
+        return None;
+    }
     manifest
         .ancestors()
         .skip(1)
@@ -252,15 +273,31 @@ impl Workspace {
                 this.manifest_survey(&doc, SURVEY_DELAY, cx);
             }
         });
-        // Smart Mode going off clears every document's server state, the
-        // hints and problems set here included: they are put back.
+        // Smart Mode going off or the file's server ending clears the
+        // document's server state, the hints and findings set here
+        // included: they are put back. A server that started on the file
+        // since publishes the parser's errors too: the findings are handed
+        // over again without them.
         let observe = cx.observe(doc, |this, doc, cx| {
-            let lost = this.manifest.docs.iter().any(|w| {
-                w.doc == doc.downgrade()
-                    && ((w.hints > 0 && doc.read(cx).inlay_hints().is_empty())
-                        || (!w.findings.1.is_empty() && doc.read(cx).cached_problems().is_empty()))
-            });
-            if lost {
+            let served = doc
+                .read(cx)
+                .path
+                .as_deref()
+                .is_some_and(|p| !this.servers_of(p).is_empty());
+            let d = doc.read(cx);
+            let Some(w) = this
+                .manifest
+                .docs
+                .iter_mut()
+                .find(|w| w.doc == doc.downgrade())
+            else {
+                return;
+            };
+            let lost = (w.hints > 0 && d.inlay_hints().is_empty())
+                || (!w.findings.1.is_empty() && !d.has_diagnostics_from(FINDINGS_SOURCE))
+                || (w.epoch > 0 && w.served != served);
+            if lost && !w.restoring {
+                w.restoring = true;
                 this.manifest_survey(&doc, Duration::ZERO, cx);
             }
         });
@@ -273,6 +310,8 @@ impl Workspace {
             task: None,
             findings: (0, Vec::new()),
             hints: 0,
+            served: false,
+            restoring: false,
         });
         self.manifest_survey(doc, Duration::ZERO, cx);
     }
@@ -295,6 +334,7 @@ impl Workspace {
         w.epoch += 1;
         let epoch = w.epoch;
         let doc = doc.clone();
+        let root = self.root.clone();
         w.task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
@@ -313,12 +353,20 @@ impl Workspace {
             };
             let lock = Arc::new(OnceLock::new());
             for &pass in passes {
-                let (text, path, helper, lock) =
-                    (text.clone(), path.clone(), helper.clone(), lock.clone());
+                let (text, path, helper, lock, root) = (
+                    text.clone(),
+                    path.clone(),
+                    helper.clone(),
+                    lock.clone(),
+                    root.clone(),
+                );
                 let survey = cx
                     .background_spawn(async move {
                         let lock: &Option<String> = lock.get_or_init(|| lock_for(&path));
-                        helper.survey(&text, lock.as_deref(), pass)
+                        // By its path: a helper may read what lies
+                        // beside the manifest (the web pack's reads what
+                        // is installed and its own lock file).
+                        helper.survey_at(&path, &root, &text, lock.as_deref(), pass)
                     })
                     .await;
                 let current = this
@@ -355,14 +403,39 @@ impl Workspace {
         }
         let markup = Self::settings(cx).editor_markup_without_smart_mode();
         let hints = hints(&survey);
+        // A server of the file's language runs on it (the web pack:
+        // `package.json` has the JSON server): the findings go beside its
+        // problems, which stay, as do its other answers.
+        let served = doc
+            .read(cx)
+            .path
+            .as_deref()
+            .is_some_and(|p| !self.servers_of(p).is_empty());
+        let Some(w) = self
+            .manifest
+            .docs
+            .iter_mut()
+            .find(|w| w.doc == doc.downgrade())
+        else {
+            return false;
+        };
         w.hints = hints.len();
         w.findings = (version, survey.findings.clone());
+        w.served = served;
+        w.restoring = false;
         doc.update(cx, |d, cx| {
-            // The parser's errors stay, beside the findings.
-            d.clear_server_state(cx);
-            let mut problems = d.problems(markup).to_vec();
-            problems.extend(survey.findings.iter().map(problem));
-            d.set_diagnostics(version, problems, cx);
+            let findings = survey.findings.iter().map(problem);
+            if served {
+                d.set_diagnostics_from(FINDINGS_SOURCE, version, findings.collect(), cx);
+            } else {
+                // The parser's errors stay, beside the findings. Kept as a
+                // source of their own, so a server that starts on the file
+                // later adds its problems to them.
+                d.clear_server_state(cx);
+                let mut problems = d.problems(markup).to_vec();
+                problems.extend(findings);
+                d.set_diagnostics_from(FINDINGS_SOURCE, version, problems, cx);
+            }
             d.set_inlay_hints(version, hints, cx);
         });
         true
@@ -399,6 +472,23 @@ impl Workspace {
         self.manifest.editors.iter().any(|(e, _)| *e == weak)
     }
 
+    /// Whether `editor`'s last completion was a server's (the help had
+    /// nothing to say at the caret).
+    pub(super) fn manifest_served(&self, editor: &Entity<EditorView>) -> bool {
+        self.manifest
+            .served
+            .as_ref()
+            .is_some_and(|e| *e == editor.downgrade())
+    }
+
+    pub(super) fn set_manifest_served(&mut self, editor: &Entity<EditorView>, served: bool) {
+        if served {
+            self.manifest.served = Some(editor.downgrade());
+        } else if self.manifest_served(editor) {
+            self.manifest.served = None;
+        }
+    }
+
     fn manifest_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -408,7 +498,9 @@ impl Workspace {
         match event {
             EditorEvent::Accepted {
                 command: Some(command),
-            } if command.command == VERSIONS_COMMAND => self.manifest_complete(editor, false, cx),
+            } if command.command == VERSIONS_COMMAND => {
+                self.manifest_complete(editor, false, cx);
+            }
             EditorEvent::ProblemFixes(ix) => {
                 let titles: Vec<String> = self
                     .manifest_fix(editor, *ix, cx)
@@ -500,15 +592,18 @@ impl Workspace {
 
     /// Completion at the caret of a manifest's view: the items for what the
     /// caret is in, with what they need looked up in the background.
+    /// `false` when the help has nothing to say at the caret.
     pub(super) fn manifest_complete(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,
         cx: &mut Context<Self>,
-    ) {
-        let path = editor.read(cx).document.read(cx).path.clone();
-        let Some((help, helper)) = path.and_then(|p| self.manifest_helper(&p)) else {
-            return;
+    ) -> bool {
+        let Some(path) = editor.read(cx).document.read(cx).path.clone() else {
+            return false;
+        };
+        let Some((help, helper)) = self.manifest_helper(&path) else {
+            return false;
         };
         let (text, caret, version) = editor.update(cx, |e, cx| {
             let caret = e.caret(cx);
@@ -521,13 +616,14 @@ impl Workspace {
             .fetch_add(1, Ordering::SeqCst)
             + 1;
         let Some(plan) = helper.plan(&text, caret) else {
-            return;
+            return false;
         };
         // Names come from lists cut short: typing on asks again.
         let incomplete = plan.incomplete;
         let net = network(help, Self::settings(cx));
         let latest = self.manifest.completion_epoch.clone();
         let editor = editor.clone();
+        let root = self.root.clone();
         cx.spawn(async move |this, cx| {
             let search = plan.searches && net == Network::On;
             if search {
@@ -538,7 +634,7 @@ impl Workspace {
             }
             let candidates = cx
                 .background_spawn(async move {
-                    let done = helper.complete(&text, caret, net, search);
+                    let done = helper.complete_at(&path, &root, &text, caret, net, search);
                     candidates(done.items, |label| helper.filter_text(label, &done.typed))
                 })
                 .await;
@@ -552,6 +648,7 @@ impl Workspace {
             });
         })
         .detach();
+        true
     }
 }
 

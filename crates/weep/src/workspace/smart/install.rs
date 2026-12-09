@@ -10,6 +10,16 @@
 //! the files already open.
 //!
 //! The words are WEEP's own, estimates all (`docs/fleet-probe.md`, "M11").
+//!
+//! The web pack (`docs/web/markup.md`): a row may be optional
+//! (`weep_lang::Server::optional`: the HTML, CSS and JSON servers, whose
+//! files sit in projects of every language and are read well without).
+//! Such a server that is missing is no error: the lightning stays as it
+//! is, the notification is information, and it is shown once on this
+//! machine for its package (a line in `servers/missing-said` in WEEP's
+//! config folder), again only after Smart Mode was turned on by hand. So a
+//! Rust user who opens one `.json` file is told once, ever, that a JSON
+//! server could be had, and never while no such file is opened.
 
 use super::*;
 use weep_lsp::servers::Missing;
@@ -42,6 +52,31 @@ pub(super) fn failure_text(program: &str, status: Option<i32>, output: &str) -> 
     }
 }
 
+/// The file that holds what was said of missing optional servers, a line
+/// per package folder.
+const SAID_FILE: &str = "missing-said";
+
+/// Whether a missing optional server of the package folder `key` was said
+/// before on this machine; it is written down as said now. `own` is WEEP's
+/// servers folder. A folder that cannot be written says it every session.
+pub(super) fn said_before(own: &Path, key: &str) -> bool {
+    let file = own.join(SAID_FILE);
+    let said = std::fs::read_to_string(&file).unwrap_or_default();
+    if said.lines().any(|line| line == key) {
+        return true;
+    }
+    let _ =
+        std::fs::create_dir_all(own).and_then(|()| std::fs::write(&file, format!("{said}{key}\n")));
+    false
+}
+
+/// Forgets what was said (Smart Mode turned on by hand).
+pub(super) fn forget_said() {
+    if let Some(own) = servers_dir() {
+        let _ = std::fs::remove_file(own.join(SAID_FILE));
+    }
+}
+
 impl Workspace {
     /// A server that is not on this machine: said once, and not looked for
     /// again until the mode is toggled or it is installed from the link.
@@ -54,14 +89,24 @@ impl Workspace {
         let row = missing.server;
         let text = missing_text(&missing);
         eprintln!("weep: Smart Mode: {text}");
-        self.smart
-            .failed
-            .insert((row.id, root), "not installed".into());
+        let level = if row.optional {
+            self.smart.absent.insert((row.id, root));
+            let said = servers_dir().is_none_or(|own| said_before(&own, row.install_folder()));
+            if said {
+                return;
+            }
+            Level::Info
+        } else {
+            self.smart
+                .failed
+                .insert((row.id, root), "not installed".into());
+            Level::Error
+        };
         let offer = servers_dir()
             .and_then(|own| weep_lsp::servers::install_command(row, &own))
             .is_some();
         if !offer {
-            self.notify(Level::Error, "Smart Mode", Some(text), cx);
+            self.notify(level, "Smart Mode", Some(text), cx);
             return;
         }
         let weak = cx.weak_entity();
@@ -70,7 +115,7 @@ impl Workspace {
         });
         self.notifications.update(cx, |n, cx| {
             let link = (INSTALL_LINK.into(), install);
-            n.push_linked(Level::Error, "Smart Mode", Some(text), link, cx)
+            n.push_linked(level, "Smart Mode", Some(text), link, cx)
         });
     }
 
@@ -103,8 +148,15 @@ impl Workspace {
                 match done {
                     Ok(output) if output.status.success() => {
                         this.notify(Level::Success, format!("Installed {name}"), None, cx);
-                        // Looked for again, and started for the open files.
-                        this.smart.failed.retain(|(id, _), _| *id != row.id);
+                        // Looked for again, and started for the open files:
+                        // every server the install brought (the web pack's
+                        // three come in ESLint's package).
+                        let brought = |id: &str| {
+                            weep_lang::server(id)
+                                .is_some_and(|other| other.install_folder() == row.install_folder())
+                        };
+                        this.smart.failed.retain(|(id, _), _| !brought(id));
+                        this.smart.absent.retain(|(id, _)| !brought(id));
                         if this.smart.enabled {
                             for doc in this.documents.clone() {
                                 this.smart_document_opened(&doc, cx);
@@ -151,6 +203,40 @@ mod tests {
              node_modules/.bin, in WEEP's servers folder or on PATH\n\
              Install it with: npm install -g vscode-langservers-extracted"
         );
+    }
+
+    #[test]
+    fn a_missing_optional_server_is_said_once_on_a_machine() {
+        let dir = std::env::temp_dir().join(format!("weep-missing-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = dir.join("servers");
+        // The three markup servers are one package: said once for all.
+        let key = weep_lang::server("json").unwrap().install_folder();
+        assert_eq!(key, weep_lang::server("html").unwrap().install_folder());
+        assert!(!said_before(&own, key));
+        assert!(said_before(&own, key));
+        assert!(said_before(
+            &own,
+            weep_lang::server("css").unwrap().install_folder()
+        ));
+        // Another package's is its own matter.
+        assert!(!said_before(&own, "other"));
+        assert!(said_before(&own, "other") && said_before(&own, key));
+        assert_eq!(
+            std::fs::read_to_string(own.join(SAID_FILE)).unwrap(),
+            format!("{key}\nother\n")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // The three are optional, and Tailwind's (it only joins other
+        // languages' files); the type server and the linter are not.
+        for (id, optional) in [
+            ("json", true),
+            ("css", true),
+            ("tailwind", true),
+            ("typescript", false),
+        ] {
+            assert_eq!(weep_lang::server(id).unwrap().optional, optional, "{id}");
+        }
     }
 
     #[test]

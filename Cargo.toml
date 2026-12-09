@@ -20,6 +20,9 @@ members = [
     "crates/weep-history",
     "crates/weep-markdown",
     "crates/weep-db",
+    "crates/weep-format",
+    "crates/weep-npm",
+    "crates/weep-vim",
     "crates/ztracing",
 ]
 
@@ -49,6 +52,9 @@ weep-toolchain = { path = "crates/weep-toolchain" }
 weep-history = { path = "crates/weep-history" }
 weep-markdown = { path = "crates/weep-markdown" }
 weep-db = { path = "crates/weep-db" }
+weep-format = { path = "crates/weep-format" }
+weep-npm = { path = "crates/weep-npm" }
+weep-vim = { path = "crates/weep-vim" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -67,10 +73,24 @@ tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 # SQL's grammar (MIT; DerekStride/tree-sitter-sql), for the database console and `.sql` files.
 tree-sitter-sequel = "0.3"
+# The web pack's markup grammars (MIT): HTML, CSS, SCSS and Less.
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-scss = "1.0"
+tree-sitter-less = "1.0"
+# The web pack's step 7 (`docs/web/frameworks.md`): the components' grammars. Each parser.c was
+# generated again from its pinned upstream grammar.js and came out byte for byte the same
+# (tree-sitter-grammars/tree-sitter-vue ce8011a, MIT; tree-sitter-grammars/tree-sitter-svelte
+# v1.0.2, MIT; virchau13/tree-sitter-astro 213f6e6, MIT).
+tree-sitter-vue-next = "=0.1.0"
+tree-sitter-svelte-ng = "=1.0.2"
+tree-sitter-astro-next = "=0.1.1"
 tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
 ignore = "0.4"
+# Fleet's globs of the files a formatter runs on (`prettier.applicableFilesGlob`); `ignore` brings it already.
+globset = "0.4"
 # Fleet's Delete sends a file to the system trash without a dialog (ninth pass).
 trash = "5"
 # The terminal's PTY, parser and grid (Apache-2.0; what Zed uses too). WEEP paints the grid itself.
@@ -93,6 +113,14 @@ semver = "1"
 # The crates.io sparse index over HTTPS for weep-crates (MIT/Apache-2.0; rustls with ring and
 # webpki-roots, CDLA-Permissive-2.0). Blocking, small, no async runtime.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+# npm's own cache read for weep-npm (both MIT/Apache-2.0, both in the tree already through
+# gpui): an entry's file is named by a SHA-256, its content by a base64 hash.
+sha2 = "0.10"
+base64 = "0.22"
+# A debug adapter's release archive, checked and unpacked on the user's click (weep-dap's
+# `install`, with sha2 above; all three MIT/Apache-2.0, and in the tree already through gpui).
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 # Cargo.lock pins libc to 0.2.189: gpui -> http_client -> async-tar -> xattr 0.2.3 reads `libc::ENOATTR`,
 # which libc 0.2.190 removed on Linux. Drop the pin once async-tar moves to xattr 1.x.

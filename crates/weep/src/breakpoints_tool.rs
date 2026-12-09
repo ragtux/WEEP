@@ -52,9 +52,7 @@
 //! fields sit outside that context (`BreakpointProperties`), so Space and
 //! Backspace type there.
 
-use crate::actions::{
-    DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint, PopupConfirm, PopupDown, PopupUp,
-};
+use crate::actions::{DebugRemoveBreakpoint, DebugToggleEnabledBreakpoint};
 use crate::assets::icon;
 use crate::breakpoints::{BreakpointStore, ExceptionBreakpoint, LineBreakpoint, Look, Properties};
 use crate::debug_tool::{relative_path, section_title, DebugViewEvent, Follow};
@@ -179,6 +177,16 @@ const DATA: &str = "Data Breakpoints";
 
 /// The tool's rows in order: every line breakpoint, then every exception
 /// breakpoint.
+/// The exception breakpoints a workspace lists: every adapter's filters
+/// as sessions reported them, and WEEP's own for a Rust panic only where
+/// native programs are debugged (`native`).
+pub fn shown_exceptions(all: &[ExceptionBreakpoint], native: bool) -> Vec<ExceptionBreakpoint> {
+    all.iter()
+        .filter(|e| native || e.filter != crate::breakpoints::RUST_PANIC)
+        .cloned()
+        .collect()
+}
+
 pub fn items(lines: Vec<BpRow>, exceptions: &[ExceptionBreakpoint]) -> Vec<Item> {
     lines
         .into_iter()
@@ -279,11 +287,17 @@ pub struct BreakpointsTool {
     selected: usize,
     /// Open documents' lines, set by the workspace.
     pub line_source: Option<LineSource>,
+    /// Web pack: whether the workspace debugs native programs
+    /// (`pack::Rung::NativeDebug`), set by the workspace: the Rust panic's
+    /// exception breakpoint is listed only then.
+    pub native: bool,
     /// Files read from disk for their lines, with the time they were read.
     disk: HashMap<PathBuf, (Option<SystemTime>, Vec<String>)>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     reveal: bool,
+    /// Where the selected row was laid out, for its menu by keys.
+    anchor: crate::list::Anchor,
     /// The selected line breakpoint's Condition, Log message and Hit count.
     fields: [Entity<TextInput>; 3],
     /// The breakpoint the fields were loaded from (and are applied to).
@@ -322,10 +336,12 @@ impl BreakpointsTool {
             root,
             selected: 0,
             line_source: None,
+            native: true,
             disk: HashMap::new(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             reveal: false,
+            anchor: Default::default(),
             fields,
             editing: None,
             focused_fields: 0,
@@ -377,7 +393,8 @@ impl BreakpointsTool {
             items(rows, &[])
         } else {
             let store = BreakpointStore::global(cx);
-            items(rows, store.read(cx).exception_breakpoints())
+            let exceptions = shown_exceptions(store.read(cx).exception_breakpoints(), self.native);
+            items(rows, &exceptions)
         };
         if let Some(session) = &self.follow.session {
             list.extend(
@@ -520,21 +537,6 @@ impl BreakpointsTool {
                 None => self.focus_handle.focus(window, cx),
             },
         }
-    }
-
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.reveal = true;
-        self.select(self.selected.saturating_sub(1), cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let n = self.items(cx).len();
-        self.reveal = true;
-        self.select((self.selected + 1).min(n.saturating_sub(1)), cx);
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, cx);
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -716,15 +718,41 @@ impl Render for BreakpointsTool {
     }
 }
 
+impl crate::list::ListKeys for BreakpointsTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.items(cx).len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = true;
+        self.select(ix, cx);
+    }
+    /// The properties' fields sit beside the rows: the list's keys only
+    /// while the rows have the focus.
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(self.selected, cx);
+    }
+    /// Space ticks the row's check box (the tool's since M8).
+    fn list_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_enabled(&DebugToggleEnabledBreakpoint, window, cx);
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.anchor.at(window.mouse_position());
+        self.row_menu(self.selected, at, window, cx);
+    }
+}
+
 impl BreakpointsTool {
     /// The list's key context and focus, around the rows only (not the
     /// properties' fields).
     fn list_keys(&self, d: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        d.key_context("BreakpointsTool")
+        crate::list::keys(d.key_context(crate::list::context("BreakpointsTool")), cx)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::toggle_enabled))
             .on_action(cx.listener(Self::remove))
     }
@@ -810,6 +838,7 @@ impl BreakpointsTool {
                    text: Vec<AnyElement>,
                    item: Item| {
             let selected = ix == selected_ix;
+            let anchor = self.anchor.clone();
             let click = entity.clone();
             let menu = entity.clone();
             let on = item.enabled();
@@ -826,6 +855,7 @@ impl BreakpointsTool {
                     let at = e.position;
                     menu.update(cx, |this, cx| this.row_menu(ix, at, window, cx));
                 })
+                .when(selected, |d| d.child(anchor.child()))
                 .child(
                     div()
                         .size_full()
@@ -1250,6 +1280,7 @@ impl BreakpointsTool {
             )
             .child(gap())
         });
+        let anchor = self.anchor.clone();
         let children: Vec<AnyElement> = shown
             .into_iter()
             .enumerate()
@@ -1312,6 +1343,7 @@ impl BreakpointsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.row_menu(ix, at, window, cx));
                     })
+                    .when(selected, |d| d.child(anchor.child()))
                     .child(gap())
                     .child(
                         div()
@@ -1522,6 +1554,22 @@ mod tests {
                 enabled: true,
             },
         ];
+        // Web pack: the Rust panic's entry is a native debugger's.
+        let native: Vec<&str> = shown_exceptions(&exceptions, true)
+            .iter()
+            .map(|e| e.filter.as_str())
+            .map(|f| {
+                if f == crate::breakpoints::RUST_PANIC {
+                    "panic"
+                } else {
+                    "other"
+                }
+            })
+            .collect();
+        assert_eq!(native.len(), exceptions.len());
+        assert!(shown_exceptions(&exceptions, false)
+            .iter()
+            .all(|e| e.filter != crate::breakpoints::RUST_PANIC));
         let list = items(rows, &exceptions);
         assert_eq!(list.len(), 3);
         assert!(matches!(&list[0], Item::Line(r) if r.name == "main.rs:2"));

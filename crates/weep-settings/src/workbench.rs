@@ -42,14 +42,13 @@ impl Settings {
     }
 
     /// `files.keyboardNavigation`: "select" (the arrows move the selection)
-    /// or "highlight" (the arrows move a cursor rectangle; Space selects).
-    /// Default select (estimate: the documentation calls it the basic mode).
+    /// or "Highlight" (the arrows move a cursor rectangle; Space selects).
+    /// Fleet 1.48 reads only "Highlight" with its capital H: the documented
+    /// "highlight" leaves the select mode on (the keyboard probe), and so
+    /// here. Default select.
     pub fn files_keyboard_navigation(&self) -> KeyboardNavigation {
-        let value = self
-            .str("files.keyboardNavigation")
-            .map(|s| s.to_ascii_lowercase());
-        match value.as_deref() {
-            Some("highlight") => KeyboardNavigation::Highlight,
+        match self.str("files.keyboardNavigation") {
+            Some("Highlight") => KeyboardNavigation::Highlight,
             _ => KeyboardNavigation::Select,
         }
     }
@@ -116,5 +115,11 @@ mod tests {
         assert_eq!(s.files_keyboard_navigation(), KeyboardNavigation::Highlight);
         assert_eq!(s.keymap(), "vscode");
         assert_eq!(s.input_sequence_timeout_ms(), 500);
+        // Fleet's spelling only.
+        for other in ["highlight", "HIGHLIGHT", "select"] {
+            let s =
+                Settings::parse(&format!(r#"{{"files.keyboardNavigation": "{other}"}}"#)).unwrap();
+            assert_eq!(s.files_keyboard_navigation(), KeyboardNavigation::Select);
+        }
     }
 }

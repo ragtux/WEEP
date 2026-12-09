@@ -19,8 +19,9 @@ use crate::skin::{self, Cell, Skin};
 use crate::theme::{metrics::TOAST_MS, Metrics, Theme};
 use gpui::{
     div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, ElementId, Entity,
-    EventEmitter, FontWeight, SharedString, Window,
+    EventEmitter, FocusHandle, FontWeight, SharedString, Window,
 };
+use std::collections::HashMap;
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -95,7 +96,24 @@ pub struct Notifications {
     muted: bool,
     /// The Fleet skin's list, in the tool and in the popup.
     scroll: gpui::ScrollHandle,
+    /// The cards' stops in the open popup (`focus_cycle.rs`): each card's
+    /// link and close cross, by the notification's id and `LINK`/`CLOSE`.
+    stops: HashMap<(u64, u8), FocusHandle>,
+    /// The popup's own focus: a pressed stop hands it the focus before its
+    /// card goes, so the popup stays open (it closes when the focus
+    /// leaves it).
+    pub home: Option<FocusHandle>,
+    /// The popup header's buttons as stops: mute, settings, clear.
+    header: Vec<FocusHandle>,
 }
+
+/// The popup header's buttons, by their place in [`Notifications::header`].
+pub const MUTE: usize = 0;
+pub const SETTINGS: usize = 1;
+pub const CLEAR: usize = 2;
+
+const LINK: u8 = 0;
+const CLOSE: u8 = 1;
 
 impl EventEmitter<NotificationsEvent> for Notifications {}
 
@@ -113,6 +131,9 @@ impl Notifications {
             next_id: 1,
             muted: false,
             scroll: gpui::ScrollHandle::new(),
+            stops: HashMap::new(),
+            home: None,
+            header: Vec::new(),
         }
     }
 
@@ -187,6 +208,70 @@ impl Notifications {
             });
         }
         id
+    }
+
+    /// The cards' stops in Tab's order, newest card first: its link, then
+    /// its close cross. Made on first asking; a gone card's are dropped.
+    pub fn card_stops(&mut self, cx: &mut Context<Self>) -> Vec<FocusHandle> {
+        let ids: Vec<(u64, bool)> = self
+            .items
+            .iter()
+            .map(|n| (n.id, n.link.is_some()))
+            .collect();
+        self.stops
+            .retain(|(id, _), _| ids.iter().any(|(i, _)| i == id));
+        let mut out = Vec::new();
+        for (id, link) in ids {
+            if link {
+                let h = self
+                    .stops
+                    .entry((id, LINK))
+                    .or_insert_with(|| cx.focus_handle());
+                out.push(h.clone());
+            }
+            let h = self
+                .stops
+                .entry((id, CLOSE))
+                .or_insert_with(|| cx.focus_handle());
+            out.push(h.clone());
+        }
+        out
+    }
+
+    /// The open popup's stops in Tab's order: the header's buttons (the
+    /// tui skin's box has no mute), then the cards'.
+    pub fn popup_stops(&mut self, tui: bool, cx: &mut Context<Self>) -> Vec<FocusHandle> {
+        self.header_stops(cx);
+        let skip = usize::from(tui);
+        let mut out: Vec<FocusHandle> = self.header[skip..].to_vec();
+        out.extend(self.card_stops(cx));
+        out
+    }
+
+    fn header_stops(&mut self, cx: &mut Context<Self>) {
+        while self.header.len() < 3 {
+            self.header.push(cx.focus_handle());
+        }
+    }
+
+    /// Header button `ix`'s stop with whether it holds the focus.
+    pub fn header_stop(&self, ix: usize, window: &Window) -> Option<(FocusHandle, bool)> {
+        let handle = self.header.get(ix)?;
+        Some((handle.clone(), handle.is_focused(window)))
+    }
+
+    /// Card `id`'s stop `kind` with whether it holds the focus.
+    fn stop(&self, id: u64, kind: u8, window: &Window) -> Option<(FocusHandle, bool)> {
+        let handle = self.stops.get(&(id, kind))?;
+        Some((handle.clone(), handle.is_focused(window)))
+    }
+
+    /// The toasts go: the open popup shows them as its cards.
+    pub fn dismiss_toasts(&mut self, cx: &mut Context<Self>) {
+        if !self.toasts.is_empty() {
+            self.toasts.clear();
+            cx.notify();
+        }
     }
 
     pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -266,6 +351,7 @@ impl Notifications {
     /// above the text and 4 under it, to the content's right edge, that the
     /// pointer washes (`notification.moreButton.background.hovered`). Lines
     /// are 18 apart.
+    #[allow(clippy::too_many_arguments)]
     fn content(
         n: &Notification,
         theme: &Theme,
@@ -274,13 +360,15 @@ impl Notifications {
         close: impl IntoElement,
         title_reserve: f32,
         entity: &Entity<Notifications>,
+        link_stop: Option<(FocusHandle, bool)>,
     ) -> gpui::Div {
         let hovered = theme.notification_bg_unread;
         // more-11: "Restore" in `link.text.default` at the title's left,
         // its line 10.5 under the title's.
         let link = n.link.clone().map(|link| {
             let id = n.id;
-            div()
+            let run = link.run.clone();
+            let el = div()
                 .id(ElementId::NamedInteger("notification-link".into(), id))
                 .mt(px(m.notification_link_gap))
                 .text_color(theme.link)
@@ -292,7 +380,30 @@ impl Notifications {
                         (link.run)(window, cx);
                         entity.update(cx, |n, cx| n.remove(id, cx));
                     }
-                })
+                });
+            match link_stop {
+                // Enter or Space on the focused link (an Install) runs it.
+                Some((handle, focused)) => {
+                    let entity = entity.clone();
+                    let el = crate::focus_cycle::stop(el, &handle, move |window, cx| {
+                        run(window, cx);
+                        Self::go_home(&entity, window, cx);
+                        entity.update(cx, |n, cx| n.remove(id, cx));
+                    });
+                    // Its own width, so the ring hugs the words.
+                    div()
+                        .flex()
+                        .child(crate::focus_cycle::ring(
+                            el,
+                            focused,
+                            m.button_radius,
+                            theme,
+                            m,
+                        ))
+                        .into_any_element()
+                }
+                None => el.into_any_element(),
+            }
         });
         div()
             .w_full()
@@ -346,9 +457,13 @@ impl Notifications {
         group: &'static str,
         theme: &Theme,
         m: &Metrics,
-        on: impl Fn(&mut App) + 'static,
+        on: impl Fn(&mut Window, &mut App) + 'static,
+        stop: Option<(FocusHandle, bool)>,
     ) -> impl IntoElement {
-        div()
+        let on = std::rc::Rc::new(on);
+        let click = on.clone();
+        let focused = stop.as_ref().is_some_and(|s| s.1);
+        let el = div()
             .id(id)
             .size(px(m.icon_size))
             .flex()
@@ -356,15 +471,30 @@ impl Notifications {
             .justify_center()
             .rounded(px(3. * m.zoom))
             .cursor_pointer()
-            .invisible()
+            // Shown under the pointer, and while it holds the focus.
+            .when(!focused, |d| d.invisible())
             .group_hover(group, |s| s.visible())
             .hover(|s| s.bg(theme.ghost_hovered))
-            .on_click(move |_, _, cx| on(cx))
+            .on_click(move |_, window, cx| click(window, cx))
             .child(icon(
                 "expui/general/close",
                 m.icon_size,
                 theme.popup_close_icon,
-            ))
+            ));
+        match stop {
+            Some((handle, focused)) => {
+                let el = crate::focus_cycle::stop(el, &handle, move |window, cx| on(window, cx));
+                crate::focus_cycle::ring(el, focused, 3. * m.zoom, theme, m).into_any_element()
+            }
+            None => el.into_any_element(),
+        }
+    }
+
+    /// Hands the focus to the popup before a pressed stop's card goes.
+    fn go_home(entity: &Entity<Notifications>, window: &mut Window, cx: &mut App) {
+        if let Some(home) = entity.read(cx).home.clone() {
+            home.focus(window, cx);
+        }
     }
 
     /// A card in the Notifications popup (M10 pass): inset 6 from the popup's
@@ -381,15 +511,22 @@ impl Notifications {
         theme: &Theme,
         m: &Metrics,
         entity: &Entity<Notifications>,
+        window: &Window,
     ) -> impl IntoElement {
         let id = n.id;
         let removing = entity.clone();
+        let close_stop = self.stop(id, CLOSE, window);
+        let close_focused = close_stop.as_ref().is_some_and(|s| s.1);
         let close = Self::close_button(
             ElementId::NamedInteger("notification-close".into(), id),
             "notification",
             theme,
             m,
-            move |cx| removing.update(cx, |this, cx| this.remove(id, cx)),
+            move |window, cx| {
+                Self::go_home(&removing, window, cx);
+                removing.update(cx, |this, cx| this.remove(id, cx))
+            },
+            close_stop,
         );
         let offset = weep_history::local_offset(n.time);
         // The time right-aligned, the dot at a column of its own (it stayed
@@ -402,6 +539,7 @@ impl Notifications {
                 .h(px(m.notification_line))
                 .flex()
                 .items_center()
+                .when(close_focused, |d| d.invisible())
                 .group_hover("notification", |s| s.invisible())
         };
         let time = meta(m.notification_meta_right).child(
@@ -441,6 +579,7 @@ impl Notifications {
                     close,
                     m.notification_meta_width,
                     entity,
+                    self.stop(id, LINK, window),
                 )
                 .relative(),
             )
@@ -479,7 +618,8 @@ impl Notifications {
                     "toast",
                     theme,
                     m,
-                    move |cx| dismissing.update(cx, |this, cx| this.dismiss_toast(id, cx)),
+                    move |_, cx| dismissing.update(cx, |this, cx| this.dismiss_toast(id, cx)),
+                    None,
                 );
                 div()
                     .id(ElementId::NamedInteger("toast".into(), id))
@@ -501,7 +641,8 @@ impl Notifications {
                         spread_radius: px(0.),
                     }])
                     .child(
-                        Self::content(n, theme, m, "toast", close, m.icon_size, entity).relative(),
+                        Self::content(n, theme, m, "toast", close, m.icon_size, entity, None)
+                            .relative(),
                     )
             })
             .collect();
@@ -663,6 +804,7 @@ impl Notifications {
     /// edge with the settings and clear marks at the edge's right end, then a
     /// group of rows per notification (`● title`, the message wrapped)
     /// separated by rules joining the frame, as many as `max_rows` hold.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_popup_tui(
         &self,
         cell: Cell,
@@ -671,6 +813,7 @@ impl Notifications {
         entity: &Entity<Notifications>,
         theme: &Theme,
         m: &Metrics,
+        window: &Window,
     ) -> gpui::Div {
         let text_cols = cols.saturating_sub(2 + 2 + 3);
         let mut groups: Vec<AnyElement> = Vec::new();
@@ -682,7 +825,7 @@ impl Notifications {
                 .as_ref()
                 .map(|t| skin::wrap(t, text_cols))
                 .unwrap_or_default();
-            let height = 1 + lines.len();
+            let height = 1 + lines.len() + usize::from(n.link.is_some());
             let rule = usize::from(!groups.is_empty());
             if row + rule + height + 1 > max_rows && !groups.is_empty() {
                 break;
@@ -694,7 +837,73 @@ impl Notifications {
             }
             row += height;
             let id = n.id;
+            let close_stop = self.stop(id, CLOSE, window);
+            let close_focused = close_stop.as_ref().is_some_and(|s| s.1);
+            // The link on a line of its own under the text, a stop as the
+            // Fleet skin's is.
+            let link = n.link.clone().map(|link| {
+                let stop = self.stop(id, LINK, window);
+                let focused = stop.as_ref().is_some_and(|s| s.1);
+                let run = link.run.clone();
+                let click = entity.clone();
+                let el = div()
+                    .id(ElementId::NamedInteger("notification-link".into(), id))
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .child(link.label.clone())
+                    .on_click(move |_, window, cx| {
+                        (link.run)(window, cx);
+                        click.update(cx, |n, cx| n.remove(id, cx));
+                    });
+                let el = match stop {
+                    Some((handle, _)) => {
+                        let entity = entity.clone();
+                        crate::focus_cycle::stop(el, &handle, move |window, cx| {
+                            run(window, cx);
+                            Self::go_home(&entity, window, cx);
+                            entity.update(cx, |n, cx| n.remove(id, cx));
+                        })
+                    }
+                    None => el,
+                };
+                div()
+                    .h(px(cell.h))
+                    .pl(cell.cols(2))
+                    .flex()
+                    .whitespace_nowrap()
+                    .child(crate::focus_cycle::tui_fill(el, focused, theme))
+            });
             let entity = entity.clone();
+            let close = div()
+                .id(ElementId::NamedInteger("notification-close".into(), id))
+                .w(px(cell.w))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .text_color(theme.icon_secondary)
+                .when(!close_focused, |d| d.invisible())
+                .group_hover("notification", |s| s.visible())
+                .hover(|s| s.bg(theme.list_bg_focused))
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.remove(id, cx));
+                    }
+                })
+                .child("×");
+            let close = match close_stop {
+                Some((handle, focused)) => {
+                    let entity = entity.clone();
+                    crate::focus_cycle::tui_fill(
+                        crate::focus_cycle::stop(close, &handle, move |window, cx| {
+                            Self::go_home(&entity, window, cx);
+                            entity.update(cx, |this, cx| this.remove(id, cx));
+                        }),
+                        focused,
+                        theme,
+                    )
+                }
+                None => close,
+            };
             groups.push(
                 div()
                     .id(ElementId::NamedInteger("notification".into(), id))
@@ -725,21 +934,7 @@ impl Notifications {
                                     .text_color(theme.notification_text)
                                     .child(n.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .id(ElementId::NamedInteger("notification-close".into(), id))
-                                    .w(px(cell.w))
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .text_color(theme.icon_secondary)
-                                    .invisible()
-                                    .group_hover("notification", |s| s.visible())
-                                    .hover(|s| s.bg(theme.list_bg_focused))
-                                    .on_click(move |_, _, cx| {
-                                        entity.update(cx, |this, cx| this.remove(id, cx));
-                                    })
-                                    .child("×"),
-                            ),
+                            .child(close),
                     )
                     .children(lines.into_iter().map(|l| {
                         div()
@@ -749,6 +944,7 @@ impl Notifications {
                             .text_color(theme.notification_text_secondary)
                             .child(SharedString::from(l))
                     }))
+                    .children(link)
                     .into_any_element(),
             );
         }
@@ -772,8 +968,8 @@ impl Notifications {
                 .children(groups)
                 .into_any_element()
         };
-        let mark = |id: &'static str, glyph: &'static str, tip: &'static str| {
-            div()
+        let mark = |id: &'static str, glyph: &'static str, tip: &'static str, ix: usize| {
+            let el = div()
                 .id(id)
                 .w(cell.cols(3))
                 .h(px(cell.h))
@@ -783,7 +979,22 @@ impl Notifications {
                 .text_color(theme.icon_primary)
                 .hover(|s| s.bg(theme.list_bg_hovered))
                 .tooltip(crate::tooltip::Tooltip::text(tip))
-                .child(glyph)
+                .child(glyph);
+            match self.header_stop(ix, window) {
+                Some((handle, focused)) => crate::focus_cycle::tui_fill(
+                    crate::focus_cycle::stop(el, &handle, move |window, cx| {
+                        let action: Box<dyn gpui::Action> = if ix == CLEAR {
+                            Box::new(crate::actions::ClearNotifications)
+                        } else {
+                            Box::new(crate::actions::OpenSettings)
+                        };
+                        window.dispatch_action(action, cx)
+                    }),
+                    focused,
+                    theme,
+                ),
+                None => el,
+            }
         };
         skin::boxed(
             cell,
@@ -806,14 +1017,18 @@ impl Notifications {
                 .flex()
                 .bg(theme.popup_bg)
                 .child(
-                    mark("notifications-settings", "≡", "Settings").on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::OpenSettings), cx)
-                    }),
+                    mark("notifications-settings", "≡", "Settings", SETTINGS).on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::OpenSettings), cx)
+                        },
+                    ),
                 )
                 .child(
-                    mark("notifications-clear", "×", "Clear All").on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::ClearNotifications), cx)
-                    }),
+                    mark("notifications-clear", "×", "Clear All", CLEAR).on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ClearNotifications), cx)
+                        },
+                    ),
                 ),
         )
     }
@@ -972,7 +1187,9 @@ fn full_rule(cell: Cell, color: gpui::Hsla, m: Metrics) -> impl IntoElement {
 
 /// The Notifications tool's body: the rows, newest first, or an empty state.
 impl Render for Notifications {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.header_stops(cx);
+        self.card_stops(cx);
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
@@ -992,7 +1209,7 @@ impl Render for Notifications {
         let rows: Vec<_> = self
             .items
             .iter()
-            .map(|n| self.render_row(n, &theme, &m, &entity))
+            .map(|n| self.render_row(n, &theme, &m, &entity, window))
             .collect();
         // As tall as its rows up to its host's height (the tool's island, the
         // popup's cap), scrolling from there with the bar at its edge.
@@ -1002,6 +1219,7 @@ impl Render for Notifications {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(crate::focus_cycle::scrolls(&self.scroll))
             .child(
                 div()
                     .id("notifications-list")
@@ -1013,6 +1231,7 @@ impl Render for Notifications {
                     .flex_col()
                     .children(rows),
             )
+            .child(crate::focus_cycle::scrolls_end())
             .child(crate::scrollbar::scrollbar(
                 "notifications-scrollbar",
                 &self.scroll,

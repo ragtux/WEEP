@@ -30,6 +30,14 @@
 //! An adapter's `runInTerminal` opens a Terminal tool tab running the
 //! command it gives (`workspace/terminals.rs`), answered with its pid.
 //!
+//! Web pack (`docs/web/debug.md`): a row whose adapter takes a
+//! configuration of its own (`pack::debug_start`: Fleet's `node`,
+//! `nodeAttach` and `browser` rows, for vscode-js-debug) is not resolved
+//! to a command; its adapter's module makes the start. An adapter that
+//! is missing and comes as a pinned release (`weep_dap::install`) is
+//! offered in the notification: a link downloads it into WEEP's own
+//! `adapters` folder, on that click only.
+//!
 //! Ended sessions stay listed (the Debug tool shows the last one's console
 //! and state) until a new session of the same configuration starts or the
 //! last Debug tool tab closes (estimate: Fleet's rule is unprobed).
@@ -53,6 +61,17 @@ pub(super) struct DebugState {
     next_tab: usize,
     /// Sessions whose first stop has focused the Debug tool.
     stopped_once: HashSet<EntityId>,
+    /// Adapters being installed from their notification's link.
+    installing: HashSet<&'static str>,
+}
+
+/// The link's words, when WEEP can fetch a missing adapter (the same as a
+/// language server's).
+const ADAPTER_INSTALL_LINK: &str = "Install into WEEP's folder";
+
+/// What an install under way says.
+fn adapter_installing(release: &weep_dap::install::Release) -> String {
+    format!("Installing {} {}...", release.adapter, release.version)
 }
 
 impl Workspace {
@@ -60,6 +79,12 @@ impl Workspace {
     /// first in a run tab, as a run's do (`runs.rs`); the session starts as
     /// they end (Fleet's own debugger could not be run here: estimate).
     pub(super) fn debug_config(&mut self, config: &RunConfig, cx: &mut Context<Self>) {
+        // A missing adapter WEEP can fetch: said with the link, before
+        // anything of the row runs.
+        if let Some(release) = crate::pack::adapter_to_install(&config.kind) {
+            self.offer_adapter(release, cx);
+            return;
+        }
         let started = if config.depends_on.is_empty() {
             self.launch_debug(config, cx)
         } else {
@@ -78,7 +103,7 @@ impl Workspace {
         // The adapter is the one the language of the row's type names
         // (`pack.rs`): missing words are an estimate, Fleet ships its own
         // debugger and never shows any.
-        crate::pack::adapter(&config.kind, &config.name)
+        crate::pack::adapter(&config.kind, &config.name, &self.present)
             .err()
             .map(|refusal| refusal.words().1)
     }
@@ -87,7 +112,7 @@ impl Workspace {
     /// `command` row's program directly. Whether a session was made; a
     /// notification says why not.
     pub(super) fn launch_debug(&mut self, config: &RunConfig, cx: &mut Context<Self>) -> bool {
-        let adapter = match crate::pack::adapter(&config.kind, &config.name) {
+        let adapter = match crate::pack::adapter(&config.kind, &config.name, &self.present) {
             Ok(adapter) => adapter,
             Err(refusal) => {
                 let (title, text) = refusal.words();
@@ -95,6 +120,37 @@ impl Workspace {
                 return false;
             }
         };
+        // A row its adapter's module reads (web pack): no command, the
+        // adapter's own configuration.
+        if let Some(start_of) = crate::pack::debug_start(&config.kind) {
+            let env_file = Self::settings(cx)
+                .run_environment_file()
+                .map(|f| self.root.join(f));
+            let config_dir = weep_settings::weep_config_dir();
+            let context = crate::js_debug::Context {
+                root: &self.root,
+                env_file: env_file.as_deref(),
+                config_dir: config_dir.as_deref(),
+                skip_dependencies: Self::settings(cx).weep_debugger_skip_dependencies_in_stepping(),
+            };
+            let start = match start_of(config, &context) {
+                Ok(start) => start,
+                Err(e) => {
+                    self.notify_error("Cannot debug", e, cx);
+                    return false;
+                }
+            };
+            let session = self.new_debug_session(config.name.clone(), cx);
+            self.start_debug_run_tab(
+                session.clone(),
+                config.name.clone(),
+                config.kind.clone(),
+                cx,
+            );
+            session.update(cx, |s, cx| s.start(&adapter, start, cx));
+            self.reveal_debug_tool(cx);
+            return true;
+        }
         let command = match self.config_command(config, cx) {
             Ok(c) => c,
             Err(e) => {
@@ -148,15 +204,75 @@ impl Workspace {
         true
     }
 
+    /// A debug adapter that is not on this machine and comes as a pinned
+    /// release: what is missing, with a link that fetches it (rule 4 of
+    /// admission: on the click only). The words are estimates.
+    fn offer_adapter(
+        &mut self,
+        release: &'static weep_dap::install::Release,
+        cx: &mut Context<Self>,
+    ) {
+        let text = weep_dap::missing_adapter(release.adapter);
+        if self.debug.installing.contains(release.adapter) {
+            self.notify(Level::Info, adapter_installing(release), None, cx);
+            return;
+        }
+        let weak = cx.weak_entity();
+        let install: crate::notifications::LinkFn = std::rc::Rc::new(move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.install_adapter(release, cx));
+        });
+        self.notifications.update(cx, |n, cx| {
+            let link = (ADAPTER_INSTALL_LINK.into(), install);
+            n.push_linked(Level::Error, "No debug adapter found", Some(text), link, cx)
+        });
+    }
+
+    /// The link's click: the release downloaded, checked and unpacked into
+    /// WEEP's own folder, off the main thread. The user then debugs again.
+    fn install_adapter(
+        &mut self,
+        release: &'static weep_dap::install::Release,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(own) = crate::pack::adapters_dir() else {
+            return;
+        };
+        if !self.debug.installing.insert(release.adapter) {
+            return;
+        }
+        self.notify(Level::Info, adapter_installing(release), None, cx);
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { weep_dap::install::install(release, &own) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.debug.installing.remove(release.adapter);
+                let name = format!("{} {}", release.adapter, release.version);
+                match done {
+                    Ok(_) => this.notify(Level::Success, format!("Installed {name}"), None, cx),
+                    Err(e) => this.notify_error(&format!("{name} was not installed"), e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// `debugger/attach-to-process`'s answer: a session on a running process.
     fn debug_attach(&mut self, pid: u32, name: String, cx: &mut Context<Self>) {
-        let adapter = match crate::pack::attach_adapter() {
-            Ok(adapter) => adapter,
-            Err(refusal) => {
-                let (title, text) = refusal.words();
-                self.notify_error(title, text, cx);
-                return;
-            }
+        // Web pack: a process of a language present whose adapter attaches
+        // to its own (Node under js-debug); else the native adapter.
+        let own = crate::pack::attach_start(&self.present, &name, pid, &self.root);
+        let (adapter, start) = match own {
+            Some(found) => found,
+            None => match crate::pack::attach_adapter() {
+                Ok(adapter) => (adapter, Start::Attach { pid }),
+                Err(refusal) => {
+                    let (title, text) = refusal.words();
+                    self.notify_error(title, text, cx);
+                    return;
+                }
+            },
         };
         let label = if name.is_empty() {
             format!("pid {pid}")
@@ -165,7 +281,7 @@ impl Workspace {
         };
         let session = self.new_debug_session(label.clone(), cx);
         self.start_debug_run_tab(session.clone(), label, "attach".into(), cx);
-        session.update(cx, |s, cx| s.start(&adapter, Start::Attach { pid }, cx));
+        session.update(cx, |s, cx| s.start(&adapter, start, cx));
         self.reveal_debug_tool(cx);
     }
 

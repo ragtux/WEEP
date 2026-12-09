@@ -11,7 +11,8 @@ The tag has no NOTICE file. WEEP is not affiliated with or endorsed by Google.
   emoji_u1f972.svg  the file as Google publishes it, unmodified
   logo-small.svg    modified by WEEP for 16-24 px: larger eyes and tear, a heavier
                     mouth, no rim shading or eye highlights
-  logo.svg          modified by WEEP: redrawn as a one-colour outline for the toolbar
+  logo-toolbar.svg  logo-small.svg with its view framed to the face, drawn in colour
+                    at 16 px in the toolbar
 
 `../weep/weep.ico`, `weep.icns` and `weep.png`, the application icons, are rendered
 from the first two by tools/icons/make_icons.py and are under the same license.

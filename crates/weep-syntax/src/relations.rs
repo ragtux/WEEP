@@ -51,7 +51,17 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
     match language {
         Language::Rust => Some(SuperVia::Declaration),
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some(SuperVia::Supertypes),
-        Language::Json | Language::Toml | Language::Markdown | Language::Sql => None,
+        Language::Json
+        | Language::Toml
+        | Language::Markdown
+        | Language::Html
+        | Language::Css
+        | Language::Scss
+        | Language::Less
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Sql => None,
     }
 }
 
@@ -84,7 +94,17 @@ impl SyntaxTree {
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 walk_script(root, text, &mut out)
             }
-            Language::Json | Language::Toml | Language::Markdown | Language::Sql => {}
+            Language::Json
+            | Language::Toml
+            | Language::Markdown
+            | Language::Html
+            | Language::Css
+            | Language::Scss
+            | Language::Less
+            | Language::Vue
+            | Language::Svelte
+            | Language::Astro
+            | Language::Sql => {}
         }
         out.sort_by_key(|d| (d.name_range.start, d.role as u8));
         out

@@ -41,8 +41,7 @@
 use crate::actions::{
     DebugAddWatch, DebugDeleteWatch, DebugDropFrame, DebugEditWatch, DebugPause,
     DebugRemoveBreakpoint, DebugRestart, DebugResume, DebugStepInto, DebugStepOut, DebugStepOver,
-    DebugStop, DebugToggleEnabledBreakpoint, PopupConfirm, PopupDown, PopupLeft, PopupRight,
-    PopupTab, PopupUp, RunAndDebug,
+    DebugStop, PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupTab, PopupUp, RunAndDebug,
 };
 use crate::assets::icon;
 use crate::breakpoints_tool::BreakpointsTool;
@@ -114,8 +113,9 @@ impl DebugViews {
     }
 }
 
-/// The tools' own keys: the lists' arrows and Enter, Delete on a watch or a
-/// breakpoint, Space on a breakpoint's check box. The chords Fleet gives
+/// The tools' own keys: Tab between the Debug tool's parts, Delete on a
+/// watch or a breakpoint. The lists' arrows, Enter and Space are Fleet's
+/// list ids (`list.rs`). The chords Fleet gives
 /// the watch actions (`debug/add-watch`, `debug/edit-watch`) come from the
 /// keymap, in the `DebugTool` context.
 pub fn bind_keys(cx: &mut App) {
@@ -123,18 +123,9 @@ pub fn bind_keys(cx: &mut App) {
     let breakpoints = Some("BreakpointsTool");
     let console = Some("DebuggerConsole");
     cx.bind_keys([
-        KeyBinding::new("up", PopupUp, debug),
-        KeyBinding::new("down", PopupDown, debug),
-        KeyBinding::new("left", PopupLeft, debug),
-        KeyBinding::new("right", PopupRight, debug),
-        KeyBinding::new("enter", PopupConfirm, debug),
         KeyBinding::new("tab", PopupTab, debug),
         KeyBinding::new("delete", DebugDeleteWatch, debug),
         KeyBinding::new("backspace", DebugDeleteWatch, debug),
-        KeyBinding::new("up", PopupUp, breakpoints),
-        KeyBinding::new("down", PopupDown, breakpoints),
-        KeyBinding::new("enter", PopupConfirm, breakpoints),
-        KeyBinding::new("space", DebugToggleEnabledBreakpoint, breakpoints),
         KeyBinding::new("delete", DebugRemoveBreakpoint, breakpoints),
         KeyBinding::new("backspace", DebugRemoveBreakpoint, breakpoints),
         KeyBinding::new("up", PopupUp, console),
@@ -393,18 +384,27 @@ fn session_icon(session: &DebugSession) -> &'static str {
 /// A thread node's label as Fleet prints it: `1: tid=3212558 "main"`, the
 /// 1-based position, the adapter's id (lldb-dap's is the system tid) and
 /// the name in quotes; lldb-dap's name for an unnamed thread (`Thread 2`)
-/// is left out.
-pub fn thread_label(index: usize, thread: &Thread) -> String {
+/// is left out. `ids`: the adapter's ids are worth showing (lldb-dap's);
+/// js-debug's are 0 or 1 in every process, its names `main.js [4242]`
+/// carry the process id, so its rows are `1: "main.js [4242]"` (WEEP's
+/// form; Fleet's JavaScript debugging was not probed).
+pub fn thread_label(index: usize, thread: &Thread, ids: bool) -> String {
     let name = thread.name.trim();
     let unnamed = name.is_empty()
         || name.strip_prefix("Thread ").is_some_and(|n| {
             let n = n.trim_start_matches('#');
             !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
         });
-    if unnamed {
-        format!("{}: tid={}", index + 1, thread.id)
+    if !ids && !name.is_empty() {
+        format!("{}: \"{name}\"", index + 1)
+    } else if unnamed {
+        format!("{}: tid={}", index + 1, weep_dap::own_id(thread.id))
     } else {
-        format!("{}: tid={} \"{name}\"", index + 1, thread.id)
+        format!(
+            "{}: tid={} \"{name}\"",
+            index + 1,
+            weep_dap::own_id(thread.id)
+        )
     }
 }
 
@@ -429,6 +429,7 @@ pub enum FrameRow {
 /// whose frames the session holds) expanded unless collapsed by hand.
 pub fn frame_rows(
     threads: &[Thread],
+    ids: bool,
     current: Option<i64>,
     frames: &[StackFrame],
     collapsed: &HashSet<i64>,
@@ -445,7 +446,7 @@ pub fn frame_rows(
         let expanded = is_current && !collapsed.contains(&t.id);
         rows.push(FrameRow::Thread {
             id: t.id,
-            label: thread_label(ix, t),
+            label: thread_label(ix, t, ids),
             expanded,
         });
         if is_current {
@@ -971,7 +972,13 @@ impl DebugTool {
             return (Vec::new(), None);
         };
         let s = session.read(cx);
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &self.collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &self.collapsed,
+        );
         let selected =
             frames_selected(&rows, self.thread_cursor, s.current_thread, s.current_frame);
         (rows, selected)
@@ -979,59 +986,43 @@ impl DebugTool {
 
     // ---- keys ----
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(false, cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(true, cx);
-    }
-
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
-            return;
-        }
-        let next = |ix: usize, n: usize| {
-            if forward {
-                (ix + 1).min(n.saturating_sub(1))
-            } else {
-                ix.saturating_sub(1)
-            }
-        };
+    /// The focused part's rows and its selected one (`list.rs`).
+    fn part_rows(&self, cx: &App) -> (usize, Option<usize>) {
         match self.part {
             Part::Processes => {
-                let debugger = Debugger::global(cx);
-                let d = debugger.read(cx);
-                let n = d.sessions().len();
+                let d = Debugger::global(cx).read(cx);
                 let active = self
                     .session()
                     .and_then(|a| d.sessions().iter().position(|s| *s == a));
-                if let Some(ix) = active {
-                    let to = next(ix, n);
-                    if to != ix {
-                        debugger.update(cx, |d, cx| d.set_active(to, cx));
-                    }
-                }
+                (d.sessions().len(), active)
             }
             Part::Threads => {
                 let (rows, selected) = self.frame_rows(cx);
-                if rows.is_empty() {
-                    return;
+                (rows.len(), selected)
+            }
+            Part::Variables => (self.rows(cx).len(), Some(self.selected)),
+        }
+    }
+
+    /// Puts the focused part's selection on row `to`.
+    fn select_part_row(&mut self, to: usize, cx: &mut Context<Self>) {
+        match self.part {
+            Part::Processes => {
+                let debugger = Debugger::global(cx);
+                if self.part_rows(cx).1 != Some(to) {
+                    debugger.update(cx, |d, cx| d.set_active(to, cx));
                 }
-                let to = match selected {
-                    Some(ix) => next(ix, rows.len()),
-                    None => 0,
-                };
-                self.select_frame_row(&rows[to], cx);
+            }
+            Part::Threads => {
+                let (rows, _) = self.frame_rows(cx);
+                if let Some(row) = rows.get(to) {
+                    self.select_frame_row(row, cx);
+                }
                 self.reveal = true;
                 cx.notify();
             }
             Part::Variables => {
-                let n = self.rows(cx).len();
-                if n == 0 {
-                    return;
-                }
-                self.selected = next(self.selected, n);
+                self.selected = to;
                 self.reveal = true;
                 cx.notify();
             }
@@ -1554,6 +1545,33 @@ fn fleet_chevron(expanded: Option<bool>, theme: &Theme, m: &Metrics) -> Div {
     }
 }
 
+impl crate::list::ListKeys for DebugTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.part_rows(cx).0
+    }
+    fn list_cursor(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        self.part_rows(cx).1
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() {
+            self.select_part_row(ix, cx);
+        }
+    }
+    /// The watch field sits in the tool: its keys are its own.
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    fn list_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.left(&PopupLeft, window, cx);
+    }
+    fn list_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.right(&PopupRight, window, cx);
+    }
+    fn list_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(&PopupConfirm, window, cx);
+    }
+}
+
 impl Render for DebugTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A restarted session (the same entity, back to Starting with its
@@ -1571,14 +1589,9 @@ impl Render for DebugTool {
         }
         let root = div()
             .id("debug-tool")
-            .key_context("DebugTool")
+            .key_context(crate::list::context("DebugTool"))
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::tab))
-            .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::add_watch))
             .on_action(cx.listener(Self::edit_watch))
             .on_action(cx.listener(Self::delete_watch))
@@ -1586,6 +1599,7 @@ impl Render for DebugTool {
             .size_full()
             .relative()
             .overflow_hidden();
+        let root = crate::list::keys(root, cx);
         if Skin::current(cx) == Skin::Tui {
             let body = self.render_tui(rows, window, cx);
             return root.child(body);
@@ -2705,25 +2719,44 @@ mod tests {
     #[test]
     fn threads_print_as_fleet() {
         let s = fake_session();
-        assert_eq!(thread_label(0, &s.threads[0]), "1: tid=3212558 \"main\"");
-        assert_eq!(thread_label(1, &s.threads[1]), "2: tid=3212600");
+        assert_eq!(
+            thread_label(0, &s.threads[0], true),
+            "1: tid=3212558 \"main\""
+        );
+        assert_eq!(thread_label(1, &s.threads[1], true), "2: tid=3212600");
         let unnamed = Thread {
             id: 7,
             name: String::new(),
         };
-        assert_eq!(thread_label(2, &unnamed), "3: tid=7");
+        assert_eq!(thread_label(2, &unnamed, true), "3: tid=7");
+        // Web pack: a child session's thread by the adapter's own number.
+        let child = Thread {
+            id: (2 << 40) | 1,
+            name: "main.js [4242]".into(),
+        };
+        assert_eq!(thread_label(0, &child, true), "1: tid=1 \"main.js [4242]\"");
+        // js-debug's: the name alone, its process id in it (`tid=0` said
+        // nothing); a thread without a name still shows its number.
+        assert_eq!(thread_label(0, &child, false), "1: \"main.js [4242]\"");
+        assert_eq!(thread_label(2, &unnamed, false), "3: tid=7");
         let odd = Thread {
             id: 8,
             name: "Thread pool".into(),
         };
-        assert_eq!(thread_label(3, &odd), "4: tid=8 \"Thread pool\"");
+        assert_eq!(thread_label(3, &odd, true), "4: tid=8 \"Thread pool\"");
     }
 
     #[test]
     fn the_current_thread_holds_its_frames() {
         let s = fake_session();
         let mut collapsed = HashSet::new();
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &collapsed,
+        );
         assert_eq!(
             rows,
             vec![
@@ -2758,11 +2791,17 @@ mod tests {
         );
         // Folded by hand: the node alone, and it takes the highlight.
         collapsed.insert(3212558);
-        let rows = frame_rows(&s.threads, s.current_thread, &s.frames, &collapsed);
+        let rows = frame_rows(
+            &s.threads,
+            s.thread_ids,
+            s.current_thread,
+            &s.frames,
+            &collapsed,
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(frames_selected(&rows, None, s.current_thread, 0), Some(0));
         // No threads listed: the frames alone, at the left.
-        let rows = frame_rows(&[], None, &s.frames, &HashSet::new());
+        let rows = frame_rows(&[], true, None, &s.frames, &HashSet::new());
         assert!(matches!(rows[0], FrameRow::Frame { depth: 0, .. }));
         assert_eq!(rows.len(), 2);
     }

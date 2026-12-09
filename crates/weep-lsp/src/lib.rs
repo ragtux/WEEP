@@ -37,9 +37,19 @@
 //! - `pull`: diagnostics a server gives only when asked (M11: ESLint's).
 //! - `preview`: what a quick fix's edit changes, as Fleet's quick fixes
 //!   preview lays it out (M10).
+//! - `color`: the colours a server finds in a file (`textDocument/
+//!   documentColor`), the editor's swatches (the web pack).
+//! - `links`: a file's links (`textDocument/documentLink`) and where each
+//!   leads.
+//! - `relay`: Vue's server's requests to the TypeScript server, passed on
+//!   by the client (the web pack's step 7).
+//! - `schemas`: a JSON schema the JSON server asks the client for:
+//!   answered from WEEP's cache, fetched when a `weep.` key allows it, or
+//!   refused.
 
 pub mod checker;
 pub mod client;
+pub mod color;
 pub mod editing;
 pub mod edits;
 pub mod expand;
@@ -48,12 +58,15 @@ pub mod hierarchy;
 pub mod impls;
 pub mod inlay;
 pub mod lens;
+pub mod links;
 pub mod markup;
 pub mod position;
 pub mod preview;
 pub mod pull;
 pub mod related;
+pub mod relay;
 pub mod runnables;
+pub mod schemas;
 pub mod semantic;
 pub mod servers;
 pub mod snippet;
@@ -111,6 +124,13 @@ mod live;
 
 #[cfg(test)]
 mod web;
+
+#[cfg(test)]
+mod web_markup;
+
+// The web pack's step 7: the frameworks' servers, a module each.
+#[cfg(test)]
+mod frameworks;
 
 #[cfg(test)]
 mod tests {

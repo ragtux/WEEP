@@ -33,6 +33,71 @@ const QUICK_FIXES: Option<&str> = Some("QuickFixes");
 const START_PAGE: Option<&str> = Some("StartPage");
 /// The databases pack, step 6: a focused data grid (`data_grid.rs`).
 const DATA_GRID: Option<&str> = Some("DataGrid");
+/// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
+/// a compact folder's names there, and are `back` and `forward` elsewhere.
+const FILE_TREE: Option<&str> = Some("FileTree");
+/// A list's element (`list.rs`): every tool's rows.
+const LIST: Option<&str> = Some(crate::list::CONTEXT);
+/// A button, chip or check box that takes the focus (`focus_cycle.rs`).
+const STOP: Option<&str> = Some(crate::focus_cycle::STOP);
+/// Fleet's confirm dialog (`dialog.rs`).
+const DIALOG: Option<&str> = Some(crate::dialog::CONTEXT);
+
+/// The Fleet ids whose chord the focused component reads its own way (the
+/// keyboard probe: Fleet's keymap has no context conditions, so Space is
+/// `select` in a list and `toggle` on a check box, Ctrl+Enter
+/// `confirm-dialog` in a dialog and `open-in-tab` in a list): bound in the
+/// components' contexts beside [`bindings`], so a user's keymap that moves
+/// one of these ids moves it everywhere. None of them is a command the
+/// Goto panel offers.
+fn component_bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
+    use crate::focus_cycle as focus;
+    use crate::list;
+    match action {
+        "arrow-up" => vec![KeyBinding::new(keystroke, list::Up, LIST)],
+        "arrow-down" => vec![KeyBinding::new(keystroke, list::Down, LIST)],
+        "arrow-left" => vec![KeyBinding::new(keystroke, list::Left, LIST)],
+        "arrow-right" => vec![KeyBinding::new(keystroke, list::Right, LIST)],
+        "home" => vec![KeyBinding::new(keystroke, list::Home, LIST)],
+        "end" => vec![KeyBinding::new(keystroke, list::End, LIST)],
+        "page-up" => vec![KeyBinding::new(keystroke, list::PageUp, LIST)],
+        "page-down" => vec![KeyBinding::new(keystroke, list::PageDown, LIST)],
+        "confirm" => vec![
+            KeyBinding::new(keystroke, list::Confirm, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "select" => vec![
+            KeyBinding::new(keystroke, list::Select, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "toggle" => vec![
+            KeyBinding::new(keystroke, list::Toggle, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "alternative-confirm" => vec![KeyBinding::new(keystroke, list::AlternativeConfirm, LIST)],
+        "open-in-tab" => vec![KeyBinding::new(keystroke, list::OpenInTab, LIST)],
+        "navigate/edit" => vec![KeyBinding::new(keystroke, list::NavigateEdit, LIST)],
+        // A list's own menu, under its row; a list without one passes it on
+        // to the workspace's (`show_context_menu`).
+        "show-context-menu" => vec![KeyBinding::new(keystroke, list::ContextMenu, LIST)],
+        // Within the focused component only (`focus_cycle.rs`); the
+        // editor's, a popup's and a field's own Tab bind deeper and go first.
+        "focus-next" => vec![
+            KeyBinding::new(keystroke, focus::FocusNext, WORKSPACE),
+            KeyBinding::new(keystroke, focus::FocusNext, START_PAGE),
+        ],
+        "focus-prev" => vec![
+            KeyBinding::new(keystroke, focus::FocusPrev, WORKSPACE),
+            KeyBinding::new(keystroke, focus::FocusPrev, START_PAGE),
+        ],
+        "confirm-dialog" => vec![KeyBinding::new(
+            keystroke,
+            crate::dialog::ConfirmDialogAction,
+            DIALOG,
+        )],
+        _ => Vec::new(),
+    }
+}
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -71,6 +136,15 @@ macro_rules! action_table {
 
         /// Every Fleet action id WEEP answers to, one spelling per action.
         pub const ACTION_IDS: &[&str] = &[ $( $first, )* ];
+
+        /// The other spellings of an id of [`ACTION_IDS`] (Fleet's
+        /// synonyms, WEEP's old ids), empty for the rest.
+        pub fn aliases_of(action: &str) -> &'static [&'static str] {
+            match action {
+                $( $first => &[ $( $alias ),* ], )*
+                _ => &[],
+            }
+        }
     };
 }
 
@@ -170,6 +244,8 @@ action_table! {
     "markdown/create-code" => MarkdownCreateCode, EDITOR;
     "markdown/create-link" => MarkdownCreateLink, EDITOR;
     "files/rename" => RenameFile, WORKSPACE;
+    "files/next-compact-folder" => NextCompactFolder, FILE_TREE;
+    "files/previous-compact-folder" => PreviousCompactFolder, FILE_TREE;
     "files/delete" => DeleteFile, WORKSPACE;
     "files/new-folder" => NewFolder, WORKSPACE;
     "toggle-hidden-files" => ToggleHiddenFiles, WORKSPACE;
@@ -184,6 +260,11 @@ action_table! {
     "open" | "empty-workspace/initiate-opening-file-or-folder" => OpenPath, WORKSPACE + START_PAGE;
     "notifications/toggle" => ToggleNotifications, WORKSPACE;
     "notifications/clear-all" => ClearNotifications, WORKSPACE;
+    "weep/show-smart-mode" => ShowSmartMode, WORKSPACE;
+    "weep/show-workspace-menu" => ShowWorkspaceMenu, WORKSPACE;
+    "weep/next-tool-tab" => NextToolTab, WORKSPACE;
+    "weep/prev-tool-tab" => PrevToolTab, WORKSPACE;
+    "weep/close-tool-tab" => CloseToolTab, WORKSPACE;
     "run-and-debug" => RunAndDebug, WORKSPACE;
     "run/run-in-context" => RunInContext, WORKSPACE;
     "run/rerun" => Rerun, WORKSPACE;
@@ -278,8 +359,10 @@ action_table! {
     "weep/debug/parallel-stacks/jump-to-tool" => DebugParallelStacksJumpToTool, WORKSPACE;
     "weep/debug/add-data-breakpoint" => DebugAddDataBreakpoint, WORKSPACE;
     "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
-    "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
-    "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
+    // The build tool's tool, any build tool's; `weep/cargo/*` until
+    // 2026-12-09, kept as aliases so a user's keymap naming them binds.
+    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    "weep/build/refresh" | "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
     "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
     "weep/coverage/run" => CoverageRun, WORKSPACE;
     "weep/coverage/clear" => CoverageClear, WORKSPACE;
@@ -405,6 +488,13 @@ action_table! {
     "delete-forward" => Delete, EDITOR;
     "delete-word-backward" => DeleteWordBackward, EDITOR;
     "delete-word-forward" => DeleteWordForward, EDITOR;
+    // Fleet binds these two on macOS alone (Cmd+Backspace; Cmd+Delete and
+    // Ctrl+K); elsewhere they run from Go to Action.
+    "editor/delete-backward-until-start-of-line" => DeleteToLineStart, EDITOR;
+    "editor/delete-forward-until-end-of-line" => DeleteToLineEnd, EDITOR;
+    // Ctrl+Down and Ctrl+Up (Ctrl+Shift on macOS): the structure's items.
+    "editor/move-caret-to-next-symbol" => NextSymbol, EDITOR;
+    "editor/move-caret-to-previous-symbol" => PreviousSymbol, EDITOR;
     "editor/delete-line" => DeleteLine, EDITOR;
     "editor/duplicate-line" => DuplicateLine, EDITOR;
     "move-line-up" => MoveLineUp, EDITOR;
@@ -426,6 +516,8 @@ action_table! {
     "editor/insert-new-line-below" => NewlineBelow, EDITOR;
     "editor/insert-new-line-above" => NewlineAbove, EDITOR;
     "tab" => Tab, EDITOR;
+    // Fleet's Shift+Tab in the editor: the outdent `editor.rs` also binds.
+    "remove-tab" => Outdent, EDITOR;
     "undo" => Undo, EDITOR;
     "redo" => Redo, EDITOR;
     "copy" => Copy, EDITOR;
@@ -460,6 +552,7 @@ pub fn is_plain_key(id: &str) -> bool {
             | "shift-page-up"
             | "shift-page-down"
             | "tab"
+            | "remove-tab"
             | "confirm"
             | "cancel"
             | "delete-backward"
@@ -509,6 +602,11 @@ pub fn action_title(id: &str) -> String {
         }
         "notifications/toggle" => Some("Notifications"),
         "notifications/clear-all" => Some("Clear All Notifications"),
+        "weep/show-smart-mode" => Some("Smart Mode"),
+        "weep/show-workspace-menu" => Some("Workspace Menu"),
+        "weep/next-tool-tab" => Some("Next Tool Tab"),
+        "weep/prev-tool-tab" => Some("Previous Tool Tab"),
+        "weep/close-tool-tab" => Some("Close Tool Tab"),
         "git/commit/jump-to-tool" => Some("Commit"),
         "git/commit/new-tool" => Some("New Commit Tool"),
         "git/history/jump-to-tool" => Some("History"),
@@ -619,8 +717,8 @@ pub fn action_title(id: &str) -> String {
         "weep/debug/parallel-stacks/jump-to-tool" => Some("Jump to Parallel Stacks Tool"),
         "weep/debug/add-data-breakpoint" => Some("Add Data Breakpoint"),
         "weep/debug/show-in-memory" => Some("Show in Memory"),
-        "weep/cargo/jump-to-tool" => Some("Jump to Cargo Tool"),
-        "weep/cargo/refresh" => Some("Refresh Cargo Projects"),
+        "weep/build/jump-to-tool" => Some("Jump to Cargo Tool"),
+        "weep/build/refresh" => Some("Refresh Cargo Projects"),
         "weep/coverage/jump-to-tool" => Some("Jump to Coverage Tool"),
         "weep/coverage/run" => Some("Run with Coverage"),
         "weep/coverage/clear" => Some("Clear Coverage"),
@@ -926,6 +1024,15 @@ impl Hints {
         // M10: Fleet's Go to Action shows `insert-snippet`'s shortcut as Tab
         // (the forms probe, `snippets-action-row-js.png`), not its Ctrl+N.
         map.insert("insert-snippet".to_string(), presentable("tab"));
+        // An id the keymap binds only by another spelling (a user's file
+        // naming `weep/cargo/refresh`) shows that chord under its own.
+        for id in ACTION_IDS {
+            if !map.contains_key(*id) {
+                if let Some(chord) = aliases_of(id).iter().find_map(|a| map.get(*a)).cloned() {
+                    map.insert(id.to_string(), chord);
+                }
+            }
+        }
         Hints(map)
     }
 
@@ -944,7 +1051,11 @@ pub fn bind(keymap: &Keymap, cx: &mut App) {
     let mut bindings = Vec::new();
     for r in keymap.resolved(Platform::current()) {
         // gpui's parser refuses a few spellings; a bad chord must not take the app down.
-        let parsed = std::panic::catch_unwind(|| self::bindings(&r.keystroke, &r.action));
+        let parsed = std::panic::catch_unwind(|| {
+            let mut b = self::bindings(&r.keystroke, &r.action);
+            b.extend(component_bindings(&r.keystroke, &r.action));
+            b
+        });
         match parsed {
             Ok(b) => bindings.extend(b),
             Err(_) => eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action),
@@ -1010,8 +1121,9 @@ mod tests {
         // M12: the Symbols tool's 2 switches (`weep/symbols-tree/`),
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
-        // bookmarks' 4; the frame rate counter's toggle.
-        assert_eq!(own.len(), 72);
+        // bookmarks' 4; the frame rate counter's toggle; the keyboard's 5
+        // (the lightning, the workspace menu, a panel's tool tabs).
+        assert_eq!(own.len(), 77);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");
@@ -1028,7 +1140,7 @@ mod tests {
         assert!(is_editor_action("go-to-sub"));
         assert!(is_editor_action("go-to-super"));
         assert!(is_editor_action("weep/type-hierarchy"));
-        assert!(!is_editor_action("weep/cargo/jump-to-tool"));
+        assert!(!is_editor_action("weep/build/jump-to-tool"));
         assert!(is_editor_action("weep/toggle-bookmark"));
     }
 
@@ -1208,6 +1320,99 @@ mod tests {
         assert_eq!(bindings("ctrl-f", "find").len(), 1);
     }
 
+    /// The keyboard navigation lane's ids, with Fleet's chords per platform
+    /// (`fleet.json`): the line-edge deletes on macOS alone, the symbol moves
+    /// with Shift on macOS, the compact folders' Alt+arrows everywhere.
+    #[test]
+    fn keyboard_lane_chords_are_fleets() {
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |platform, id: &str| -> Vec<String> {
+            keymap
+                .resolved(platform)
+                .into_iter()
+                .filter(|r| r.action == id)
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        let back = "editor/delete-backward-until-start-of-line";
+        let forward = "editor/delete-forward-until-end-of-line";
+        assert!(chords(Platform::Linux, back).is_empty());
+        assert!(chords(Platform::Windows, forward).is_empty());
+        assert_eq!(chords(Platform::Mac, back), vec!["cmd-backspace"]);
+        assert_eq!(chords(Platform::Mac, forward), vec!["cmd-delete", "ctrl-k"]);
+        let next = "editor/move-caret-to-next-symbol";
+        let previous = "editor/move-caret-to-previous-symbol";
+        assert_eq!(chords(Platform::Linux, next), vec!["ctrl-down"]);
+        assert_eq!(chords(Platform::Windows, previous), vec!["ctrl-up"]);
+        assert_eq!(chords(Platform::Mac, next), vec!["ctrl-shift-down"]);
+        for platform in [Platform::Linux, Platform::Windows, Platform::Mac] {
+            assert_eq!(
+                chords(platform, "files/next-compact-folder"),
+                vec!["alt-right"]
+            );
+            assert_eq!(
+                chords(platform, "files/previous-compact-folder"),
+                vec!["alt-left"]
+            );
+            assert_eq!(chords(platform, "remove-tab"), vec!["shift-tab"]);
+        }
+        for id in [back, forward, next, previous, "remove-tab"] {
+            assert!(action_for(id).is_some(), "{id}");
+            assert!(is_editor_action(id), "{id}");
+        }
+        // The tree's own context, which gpui tries before the workspace's
+        // `back` and `forward` on the same chords.
+        assert_eq!(
+            bindings("alt-left", "files/previous-compact-folder").len(),
+            1
+        );
+        assert!(!is_editor_action("files/next-compact-folder"));
+    }
+
+    /// The keyboard probe: Fleet's Space is `select` and `toggle`, Enter
+    /// `confirm`, Ctrl+Enter `confirm-dialog` and `open-in-tab`, F4 and
+    /// Ctrl+Down `navigate/edit`, Tab `focus-next`; the bundled keymap
+    /// carries them with Fleet's chords, and each binds in the components
+    /// that read it (a list, a focused stop, a dialog, the workspace).
+    #[test]
+    fn components_read_fleets_shared_chords() {
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |action: &str| -> Vec<String> {
+            keymap
+                .resolved(Platform::Linux)
+                .into_iter()
+                .filter(|r| r.action == action)
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        assert_eq!(chords("select"), ["space"]);
+        assert_eq!(chords("toggle"), ["space"]);
+        assert!(chords("navigate/edit").contains(&"f4".to_string()));
+        assert!(chords("navigate/edit").contains(&"ctrl-down".to_string()));
+        assert!(chords("confirm-dialog").contains(&"ctrl-enter".to_string()));
+        assert!(chords("open-in-tab").contains(&"ctrl-enter".to_string()));
+        assert!(chords("alternative-confirm").contains(&"shift-enter".to_string()));
+        assert_eq!(chords("focus-next"), ["tab"]);
+        assert_eq!(chords("focus-prev"), ["shift-tab"]);
+        // A list and a focused stop both read Space and Enter.
+        assert_eq!(component_bindings("space", "select").len(), 2);
+        assert_eq!(component_bindings("space", "toggle").len(), 2);
+        assert_eq!(component_bindings("enter", "confirm").len(), 2);
+        assert_eq!(component_bindings("f4", "navigate/edit").len(), 1);
+        assert_eq!(component_bindings("ctrl-enter", "confirm-dialog").len(), 1);
+        assert!(component_bindings("ctrl-enter", "save-file").is_empty());
+        // None of them is a command the Goto panel offers.
+        for id in [
+            "select",
+            "toggle",
+            "focus-next",
+            "navigate/edit",
+            "confirm-dialog",
+        ] {
+            assert!(!ACTION_IDS.contains(&id), "{id}");
+        }
+    }
+
     #[test]
     fn table_is_consistent() {
         for id in ACTION_IDS {
@@ -1219,6 +1424,46 @@ mod tests {
         assert_eq!(bindings("f9", "debug/toggle-enabled-breakpoint").len(), 2);
         assert!(is_editor_action("debug/toggle-breakpoint"));
         assert!(bindings("f9", "ai/terminal-fix-command").is_empty());
+    }
+
+    /// 2026-12-09: the build tool's tool's ids are `weep/build/*`, Goto
+    /// lists them alone; a user's keymap naming the old `weep/cargo/*`
+    /// still binds the same action, its chord shown beside the new id.
+    #[test]
+    fn the_old_build_tool_ids_are_aliases() {
+        for (new, old) in [
+            ("weep/build/jump-to-tool", "weep/cargo/jump-to-tool"),
+            ("weep/build/refresh", "weep/cargo/refresh"),
+        ] {
+            assert!(ACTION_IDS.contains(&new), "{new}");
+            assert!(!ACTION_IDS.contains(&old), "{old}");
+            assert_eq!(aliases_of(new), [old]);
+            let (a, b) = (action_for(new).unwrap(), action_for(old).unwrap());
+            assert!(a.partial_eq(&*b), "{old}");
+            let bound = bindings("ctrl-alt-shift-9", old);
+            assert_eq!(bound.len(), 1);
+            assert!(bound[0].action().partial_eq(&*a), "{old}");
+            assert!(!is_editor_action(old));
+        }
+        assert_eq!(
+            action_title("weep/build/jump-to-tool"),
+            "Jump to Cargo Tool"
+        );
+        assert_eq!(action_title("weep/build/refresh"), "Refresh Cargo Projects");
+        let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        keymap.merge(
+            Keymap::parse(
+                r#"{"keymap": [{"key": "ctrl-alt-shift-9", "action": "weep/cargo/refresh"}]}"#,
+            )
+            .unwrap(),
+        );
+        let hints = Hints::from_keymap(&keymap);
+        assert_eq!(
+            hints.get("weep/build/refresh"),
+            hints.get("weep/cargo/refresh")
+        );
+        assert!(hints.get("weep/build/refresh").is_some());
+        assert!(hints.get("weep/build/jump-to-tool").is_none());
     }
 
     #[test]

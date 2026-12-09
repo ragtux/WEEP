@@ -125,6 +125,13 @@ actions!(
         OpenPath,
         ToggleNotifications,
         ClearNotifications,
+        // WEEP's own (`docs/weep-ids.md`): the toolbar's lightning and the
+        // workspace's name by keys, a panel's tool tabs.
+        ShowSmartMode,
+        ShowWorkspaceMenu,
+        NextToolTab,
+        PrevToolTab,
+        CloseToolTab,
         MakeSnapshot,
         CloseAllTabs,
         CopyRelativePath,
@@ -208,6 +215,10 @@ actions!(
         Delete,
         DeleteWordBackward,
         DeleteWordForward,
+        DeleteToLineStart,
+        DeleteToLineEnd,
+        NextSymbol,
+        PreviousSymbol,
         DeleteLine,
         DuplicateLine,
         MoveLineUp,
@@ -255,7 +266,14 @@ actions!(
         TreeOpen,
         TreeSelect,
         TreeExtendUp,
-        TreeExtendDown
+        TreeExtendDown,
+        TreeHome,
+        TreeEnd,
+        TreePageUp,
+        TreePageDown,
+        TreeEscape,
+        NextCompactFolder,
+        PreviousCompactFolder
     ]
 );
 

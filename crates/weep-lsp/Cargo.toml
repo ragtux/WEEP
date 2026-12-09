@@ -16,6 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 lsp-types.workspace = true
 weep-text.workspace = true
+# The web pack: a JSON schema fetched for the JSON server, only when
+# `weep.json.schemaDownload.enable` is on (`schemas`).
+ureq.workspace = true
 
 [dev-dependencies]
 # The gutter marks' candidates in the tests against the real servers.

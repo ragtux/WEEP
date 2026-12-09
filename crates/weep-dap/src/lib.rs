@@ -4,6 +4,13 @@
 //! session; answers and events arrive through [`Client::poll`] as
 //! [`Event`]s, woken the way `weep-lsp`'s client wakes its owner.
 //!
+//! One [`Client`] is one debug session as its owner sees it, whatever
+//! the adapter makes of it: `tree` keeps the sessions an adapter asks for
+//! with `startDebugging` (a child process, a worker, a browser's targets)
+//! behind the one client; `server` starts an adapter that listens on a
+//! socket instead of speaking on its pipes; `js` holds vscode-js-debug's
+//! configurations for Node and the browsers (`docs/web/debug.md`).
+//!
 //! Modules: `transport` (the `Content-Length` framing on worker threads),
 //! `protocol` (the JSON both ways, 0-based lines to 1-based and back),
 //! `client` (the session: handshake, requests, events), `adapters` (where
@@ -19,10 +26,15 @@
 mod adapters;
 mod client;
 mod eval;
+pub mod install;
+pub mod js;
 pub mod memory;
 pub mod protocol;
+mod server;
 pub mod transport;
+mod tree;
 
+pub use adapters::{attach_to, find_in as find_adapter_in, JS_DEBUG};
 pub use adapters::{
     find as find_adapter, known as known_adapter, missing as missing_adapter,
     NATIVE as NATIVE_ADAPTER,
@@ -30,9 +42,9 @@ pub use adapters::{
 pub use adapters::{
     find_on_path, rust_init_commands, rust_init_commands_for, rust_init_commands_in, LLDB_DAP,
 };
-pub use client::Client;
 pub use eval::{clean_error, rust_path};
 pub use protocol::exception_filters;
+pub use tree::{own_id, session_of, Client, Prepared};
 
 use std::path::PathBuf;
 
@@ -47,6 +59,26 @@ pub struct AdapterCommand {
     pub name: String,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// The adapter is a server (`server.rs`): started with the address to
+    /// listen on after `args`, it takes a connection per session, so it
+    /// can have child sessions.
+    pub server: bool,
+}
+
+/// An adapter's own `launch` or `attach` arguments, made by the module
+/// that knows the adapter ([`js`]), and the configuration a
+/// `startDebugging` request carries for a child session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Configuration {
+    /// `attach` rather than `launch`.
+    pub attach: bool,
+    pub arguments: serde_json::Value,
+    /// The folder the adapter starts in (empty: the client's own).
+    pub cwd: PathBuf,
+    /// A command run to its end before the adapter starts (program, then
+    /// arguments): what the session needs done first. js-debug's attach to
+    /// a process id needs the process's inspector turned on.
+    pub before: Vec<String>,
 }
 
 /// What to start under the debugger (`launch`).
@@ -84,6 +116,29 @@ pub enum Start {
         host: String,
         port: u16,
     },
+    /// What the adapter's own module made ([`js`]).
+    Configured(Configuration),
+}
+
+impl Start {
+    /// Whether the session attaches to something running (a stop then
+    /// detaches) rather than launching it.
+    pub fn is_attach(&self) -> bool {
+        match self {
+            Start::Launch(_) => false,
+            Start::Configured(c) => c.attach,
+            _ => true,
+        }
+    }
+
+    /// The folder the adapter starts in, when the start names one.
+    pub fn cwd(&self) -> Option<&std::path::Path> {
+        match self {
+            Start::Launch(l) => Some(&l.cwd),
+            Start::Configured(c) if !c.cwd.as_os_str().is_empty() => Some(&c.cwd),
+            _ => None,
+        }
+    }
 }
 
 /// A line breakpoint as sent with `setBreakpoints`.

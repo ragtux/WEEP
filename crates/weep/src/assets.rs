@@ -6,7 +6,8 @@
 //! set (`assets/icons/expui`, each file with its own copyright header),
 //! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
 //! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
-//! the current text colour, so every icon is monochrome. The fonts are Inter
+//! the current text colour, so every icon is monochrome; only the toolbar's
+//! logo is drawn as an image, in its own colours (`toolbar::logo`). The fonts are Inter
 //! and JetBrains Mono, both SIL OFL, the two faces Fleet's UI and editor use.
 
 use anyhow::Result;
@@ -24,7 +25,11 @@ macro_rules! bundle {
 }
 
 bundle!(
-    "icons/noto/logo.svg",
+    // The toolbar's logo, in colour (`toolbar::logo`, through `img`).
+    "icons/noto/logo-toolbar.svg",
+    // The toolbar's main menu and search, fitted to Fleet's ink (2026-12-09).
+    "icons/weep/menu.svg",
+    "icons/weep/search.svg",
     "icons/weep/lightning-filled.svg",
     "icons/weep/panel-left.svg",
     "icons/weep/folder.svg", // M10: the startup page's outlined folder
@@ -49,6 +54,7 @@ bundle!(
     "icons/weep/console.svg",
     "icons/weep/diff.svg",
     "icons/weep/revert-change.svg",
+    "icons/weep/reset.svg",
     "icons/weep/snapshot.svg",
     "icons/weep/preview.svg",
     "icons/weep/check.svg",
@@ -75,6 +81,8 @@ bundle!(
     "icons/weep/tests.svg",
     "icons/weep/hierarchy.svg",
     "icons/weep/cargo.svg",
+    // The web pack: npm's kind of project in the build tool's tool.
+    "icons/weep/npm.svg",
     "icons/weep/coverage.svg",
     "icons/weep/memory.svg",
     "icons/weep/disassembly.svg",
@@ -108,6 +116,14 @@ bundle!(
     "icons/weep/file-javascript.svg",
     "icons/weep/file-typescript.svg",
     "icons/weep/file-react.svg",
+    // The web pack's markup: angle brackets for HTML, a hash for the
+    // style sheets (CSS, SCSS and Less).
+    "icons/weep/file-html.svg",
+    "icons/weep/file-css.svg",
+    // The web pack's step 7: the components, a letter each in outline.
+    "icons/weep/file-vue.svg",
+    "icons/weep/file-svelte.svg",
+    "icons/weep/file-astro.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -309,6 +325,11 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("typescript") => "weep/file-typescript",
         // Fleet shows the React atom for both.
         Some("javascriptreact" | "typescriptreact") => "weep/file-react",
+        Some("html") => "weep/file-html",
+        Some("css" | "scss" | "less") => "weep/file-css",
+        Some("vue") => "weep/file-vue",
+        Some("svelte") => "weep/file-svelte",
+        Some("astro") => "weep/file-astro",
         _ if extension(name) == "json5" => "weep/file-json",
         _ => "weep/file-text",
     }
@@ -347,6 +368,15 @@ mod tests {
             ("shape.d.ts", "weep/file-typescript"),
             ("view.jsx", "weep/file-react"),
             ("view.TSX", "weep/file-react"),
+            ("index.html", "weep/file-html"),
+            ("a.HTM", "weep/file-html"),
+            ("style.css", "weep/file-css"),
+            ("style.scss", "weep/file-css"),
+            ("style.less", "weep/file-css"),
+            ("tsconfig.json", "weep/file-json"),
+            ("App.vue", "weep/file-vue"),
+            ("+page.svelte", "weep/file-svelte"),
+            ("index.astro", "weep/file-astro"),
             ("notes.txt", "weep/file-text"),
             ("Makefile", "weep/file-text"),
         ] {
@@ -357,6 +387,11 @@ mod tests {
             "weep/file-javascript",
             "weep/file-typescript",
             "weep/file-react",
+            "weep/file-html",
+            "weep/file-css",
+            "weep/file-vue",
+            "weep/file-svelte",
+            "weep/file-astro",
         ] {
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");

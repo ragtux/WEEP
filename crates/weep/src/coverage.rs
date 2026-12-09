@@ -17,7 +17,7 @@
 //! are the Breakpoints tool's measured ones, the words and colours are
 //! estimates (`docs/fleet-probe.md`, M9 cargo).
 
-use crate::actions::{CoverageClear, CoverageRun, PopupConfirm, PopupDown, PopupUp};
+use crate::actions::{CoverageClear, CoverageRun};
 use crate::annotations::{CoverageStore, Covered, FileCoverage};
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
@@ -120,17 +120,30 @@ pub fn table<'a>(
     (rows, (ran_all, total_all))
 }
 
-fn nothing(error: Option<&'static str>) -> EmptyState {
+/// What the empty tool says after a run that measured no file of the
+/// workspace (the tests it ran reach none of them; WEEP's own words,
+/// estimate). Before, such a run left the tool as it was before any run.
+const NO_FILE: &str = "The last run measured no file of this workspace. Put the caret in a test to cover what it runs";
+
+/// The empty tool's title and words for `status`.
+fn empty_words(status: &CoverageStatus) -> (&'static str, &'static str) {
+    match status {
+        CoverageStatus::Failed(e) => ("Coverage cannot run", e),
+        CoverageStatus::Done { .. } => ("Coverage", NO_FILE),
+        CoverageStatus::Idle | CoverageStatus::Running(_) => (
+            "Coverage",
+            "Run with Coverage to see how much of each file the tests reach",
+        ),
+    }
+}
+
+fn nothing(status: &CoverageStatus) -> EmptyState {
+    let (title, description) = empty_words(status);
     EmptyState {
         icon: "weep/coverage",
         glyph: "▌",
-        title: if error.is_some() {
-            "Coverage cannot run"
-        } else {
-            "Coverage"
-        },
-        description: error
-            .unwrap_or("Run with Coverage to see how much of each file the tests reach"),
+        title,
+        description,
         button: Some(EmptyButton {
             id: "coverage-run-empty",
             label: "Run with Coverage",
@@ -162,7 +175,6 @@ impl Focusable for CoverageTool {
 
 impl CoverageTool {
     pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::cargo_tool::bind_keys_once(cx);
         let store = CoverageStore::try_global(cx).map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
         CoverageTool {
             shell: ToolShell::new(cx),
@@ -191,23 +203,6 @@ impl CoverageTool {
             Some(store) => table(store.read(cx).files(), &self.root),
             None => (Vec::new(), (0, 0)),
         }
-    }
-
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.selected.saturating_sub(1);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.table(cx).0.len().saturating_sub(1);
-        self.selected = (self.selected + 1).min(last);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, cx);
     }
 
     /// Opens row `ix`'s file at the first line the run missed.
@@ -264,21 +259,29 @@ impl CoverageTool {
     }
 }
 
+impl crate::list::ListKeys for CoverageTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.table(cx).0.len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.reveal = true;
+        cx.notify();
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(self.selected, cx);
+    }
+}
+
 impl Render for CoverageTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("CoverageTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("CoverageTool", cx), cx);
         let (rows, totals) = self.table(cx);
         if rows.is_empty() && !matches!(self.status, CoverageStatus::Running(_)) {
-            let error = match &self.status {
-                CoverageStatus::Failed(e) => Some(*e),
-                _ => None,
-            };
-            let empty = self.shell.empty(nothing(error), cx);
+            let empty = self.shell.empty(nothing(&self.status), cx);
             return root.child(empty);
         }
         if self.selected >= rows.len() {
@@ -617,6 +620,21 @@ impl CoverageTool {
 mod tests {
     use super::*;
     use crate::annotations::LineCoverage;
+
+    #[test]
+    fn a_run_that_measured_no_file_says_so() {
+        let done = CoverageStatus::Done {
+            what: "'util', through vitest --coverage".into(),
+            tests_failed: None,
+        };
+        assert_eq!(empty_words(&done), ("Coverage", NO_FILE));
+        let idle = empty_words(&CoverageStatus::Idle);
+        assert_ne!(idle.1, NO_FILE);
+        assert_eq!(
+            empty_words(&CoverageStatus::Failed("no")),
+            ("Coverage cannot run", "no")
+        );
+    }
     use std::collections::BTreeMap;
 
     fn file(lines: &[(usize, Covered)]) -> FileCoverage {

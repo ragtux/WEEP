@@ -29,6 +29,24 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 |---|---|---|
 | `weep.skin` | setting, `"fleet"` or `"tui"`, default `"fleet"` | How WEEP draws itself: Fleet's look, or a terminal's on a grid of character cells (`docs/tui-skin.md`). Fleet has one look |
 | `workspaceName` in `layout.json` | key | The name "Rename Workspace..." (`rename-workspace`, Fleet's id) gave the workspace, shown in the toolbar and the workspace menu's recent rows; absent for the folder's name. Fleet keeps it in its own recent-workspaces store, whose format is not WEEP's |
+| `weep/show-smart-mode` | action | What a click on the toolbar's lightning does, by keys: Smart Mode on when it was off, and its card opened with the focus, Tab walking its button and its "Try again" links. Fleet's lightning has no action id |
+| `weep/show-workspace-menu` | action | The workspace menu under the toolbar's workspace name, by keys (its rows are Fleet's ids). Fleet's name button has no action id |
+| `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
+| `weep/prev-tool-tab` | action | The tool tab before, likewise |
+| `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |
+
+## Vim mode
+
+Fleet's `vimEmulationEnabled` turns the mode on (its Settings row, "Enable Vim emulation",
+General). Fleet's plugin reaches only the editor; these take it further, and are read only
+while `vimEmulationEnabled` is on (`crates/weep-settings/src/vim.rs`). Fleet has no action ids
+for vim, and WEEP adds none: the keys go to the engine (`weep-vim`) before the keymap.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.vim.lists` | setting, bool, default `true` | j and k, gg and G, Ctrl+D and Ctrl+U (half a page) and `/` (the type-to-search, where a list has one) in every list (`list.rs`) and the Files tree, where Fleet's j and k open the tree's speed search; Ctrl+W then h/j/k/l/w in a panel moves to the editor or the panel on that side. Fleet's plugin leaves lists alone |
+| `weep.vim.fields` | setting, bool, default `true` | Escape in a single-line field (the find bar, Goto, the prompts) goes to vim's normal mode, a second Escape does what one did before; normal mode takes h l w b e 0 $ x, i a A I, dw cw dd cc D C and u (`crate::vim::FieldVim`). Fleet's plugin has no fields |
+| `weep.vim.ctrlKeys` | setting, string, default absent | The Ctrl chords vim mode takes from the keymap, as their keys (`"dufbeyorawx["`); absent, the ones Fleet's plugin takes (Ctrl+D U F B E Y O R A X W and Ctrl+[, `weep_vim::FLEET_CTRL_CHORDS`). Adding `v` gives Ctrl+V to visual block mode instead of Fleet's paste. Fleet's plugin has no such choice |
 
 ## Rust (M9), and what M10 added
 
@@ -49,19 +67,20 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `weep/debug/parallel-stacks/jump-to-tool` | action | Shows the Parallel Stacks tool |
 | `weep/debug/add-data-breakpoint` | action | A data breakpoint on the variable selected in the Debug tool |
 | `weep/debug/show-in-memory` | action | The Memory tool at the selected variable's address |
-| `weep/cargo/jump-to-tool` | action | Shows the Cargo tool. Fleet has none |
-| `weep/cargo/refresh` | action | Reads the workspace's packages again (`cargo metadata`) |
+| `weep/build/jump-to-tool` | action | Shows the build tool's tool (M9's Cargo tool). Fleet has none. Titled in Goto by the build tools present ("Jump to Cargo Tool", "Jump to npm Tool"). `weep/cargo/jump-to-tool` until 2026-12-09, now its alias |
+| `weep/build/refresh` | action | Reads the workspace's packages again (`cargo metadata`, a `package.json`), titled as the one above ("Refresh npm Projects"). `weep/cargo/refresh` until 2026-12-09, now its alias |
+| `weep/cargo/jump-to-tool`, `weep/cargo/refresh` | actions, aliases (2026-12-09) | The old ids of the two above: a keymap naming them binds the same action, its chord shown beside the new id; Goto, menus and WEEP's own keymaps name only the new ids |
 | `weep/coverage/jump-to-tool` | action | Shows the Coverage tool. Fleet has no coverage |
 | `weep/coverage/run` | action | Runs the tests under coverage |
 | `weep/coverage/clear` | action | Forgets the last coverage run, the gutter's stripes with it |
 | `weep/run/apply-fix` | action | Applies the compiler's suggested fix for the message selected in a run tool's output |
-| `weep.cargo.registryLookups` | setting, bool, default `false` | Lets WEEP ask crates.io for crate names and versions (decision 4) |
+| `weep.cargo.registryLookups` | setting, bool, default `false` | Lets WEEP ask crates.io for crate names and versions (decision 4). Read from the user's own settings. Its Settings row shows only where cargo's build tool is present (the web pack's review, A13) |
 | `weep.editor.showInlineProblems` | setting, bool, default `true` | A problem's message at its line's end and the labels on its related spans |
 | `weep.editor.showGutterMarks` | setting, bool, default `true` | The gutter's marks on implemented, implementing and recursive items |
 | `weep.coverage.showInGutter` | setting, bool, default `true` | The last coverage run's stripes in the gutter |
 | `weep.tests.runner` | setting, a string, default `"cargo"` | What runs a test configuration for the Tests tool. M12: each test runner names the values it takes and passes over the others'; libtest's are `"cargo"` and `"nextest"` |
 | `weep.debugger.skipStdlibInStepping` | setting, bool, default `false` | A step into std, core or alloc carries on out of it. Fleet has no step filter |
-| `weep.debugger.skipDependenciesInStepping` | setting, bool, default `false` | The same for the crates `Cargo.lock` takes from a registry or git |
+| `weep.debugger.skipDependenciesInStepping` | setting, bool, default `false` | The same for the crates `Cargo.lock` takes from a registry or git. The web pack: also `**/node_modules/**` in js-debug's `skipFiles` |
 | `weep/insert-live-template` | action, no chord (M10) | A list of the file's snippets in the Goto frame, filtered as you type; Enter inserts one at every caret with a session. The IDEs' Insert Live Template; Fleet has no snippet list (its `insert-snippet` expands the prefix at the caret) |
 | `weep/goto/git` | action, no chord (M12) | Goto's titled list "Branches and Commits": the local and remote branches, then the newest commits of HEAD (5000 read), a branch by name, a commit by a hash prefix; Enter shows the branch's log or the commit in the History tool (never a checkout). Only in a git repository. Fleet's Goto has no Git rows; the IDEs' Search Everywhere does |
 | `snippets/` in WEEP's config folder | file location (M10) | The user's snippets in Fleet's `snippets.json` format: `<language>.json`, and `*.code-snippets` files with a `scope`. Fleet has no user snippet file at all (the forms probe, `docs/fleet-probe.md` "Snippets") |
@@ -76,15 +95,21 @@ M9's `weep/go-to-implementations` is gone (M12): Fleet has the id, `go-to-sub`
 direction (in six of its preset keymaps, with no chord in its own), and WEEP now binds both.
 
 M12 made the build tool's tool, Coverage, manifest help and the checker's status item common
-and added no id. Ids that now name cargo or a Rust command for something common, kept as they
-are until the owner decides: `weep/cargo/jump-to-tool` and `weep/cargo/refresh` (the build
-tool's tool, any build tool's), `weep.cargo.registryLookups` (cargo's registry alone; each
-manifest help names its own key, `weep_crates::Help::lookups_key`), `weep/linter/use-check` and
+and added no id. The ids that named cargo for something common were renamed on 2026-12-09 (the
+owner's decision: neutral ids, the old ones kept as aliases): `weep/cargo/jump-to-tool` and
+`weep/cargo/refresh` are `weep/build/jump-to-tool` and `weep/build/refresh` (the old ids an
+alias in `keymap.rs`'s action table, as Fleet's own synonyms are), and `layout.json`'s
+`cargoFeatures` is `buildChoices` (the build tool's choices; an entry with the old name is read
+and written back under the new). Kept, as Cargo's own: `weep.cargo.registryLookups`, which lets
+WEEP ask crates.io and nothing else, beside npm's `weep.npm.registryLookups` (each manifest help
+names its own key, `weep_crates::Help::lookups_key`, so a neutral key would have to mean every
+registry at once and the user would lose the choice per registry); `weep.tests.runner`'s value
+`"cargo"` (libtest's own); the icon `weep/cargo` (Cargo's). Still naming a Rust command for
+something common, and not containing `cargo`: `weep/linter/use-check` and
 `weep/linter/use-clippy` (the commands of rust-analyzer's check; a checker lists the actions
-that choose its commands), and `layout.json`'s `cargoFeatures` (a build tool's choices).
-`weep/cargo/*` and `weep/coverage/*` answer, in Goto and from the keymap, only where a language
-present has a build tool (for coverage, one that measures it), `weep/linter/*` only where one
-has a checker.
+that choose its commands). `weep/build/*` and `weep/coverage/*` answer, in Goto and from the
+keymap, only where a language present has a build tool (for coverage, one that measures it),
+`weep/linter/*` only where one has a checker; an alias answers where its new id does.
 
 The seven tool names (Tests, Hierarchy, which was Call Hierarchy until M12, Cargo, Coverage, Memory, Disassembly, Parallel
 Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
@@ -98,12 +123,74 @@ prefix are the server's, passed through as they are.
 
 | Id | Kind | Does |
 |---|---|---|
-| `weep.vtsls.*` | settings, a prefix | The TypeScript server's own section (`vtsls`), when the server is vtsls: `weep.vtsls.autoUseWorkspaceTsdk` reaches it as `vtsls.autoUseWorkspaceTsdk` |
-| `weep.typescript.*` | settings, a prefix | The `typescript` section a TypeScript server asks for (VS Code's keys: `weep.typescript.inlayHints.parameterNames.enabled`) |
-| `weep.typescript.disableAutomaticTypeAcquisition` | setting, bool, default `true` | Under that prefix, and the one key WEEP sets itself: a TypeScript server left alone fetches `@types` packages through npm for what a file imports. WEEP downloads nothing unasked, so it is off; `false` lets the server do it (VS Code's key and default are the other way round) |
+| `weep.vtsls.*` | settings, a prefix | The TypeScript server's own section (`vtsls`), when the server is vtsls: `weep.vtsls.autoUseWorkspaceTsdk` reaches it as `vtsls.autoUseWorkspaceTsdk`. Since step 7's review `weep.vtsls.tsserver.globalPlugins` and `weep.vtsls.typescript.globalTsdk` are read from the user's own settings only (`USER_ONLY`): a workspace's `.fleet/settings.json` cannot choose the modules tsserver loads. The plugins WEEP gives vtsls for a framework go after the user's own `globalPlugins`; a plugin the user lists by name keeps the user's entry |
+| `weep.typescript.*` | settings, a prefix | The `typescript` section a TypeScript server asks for (VS Code's keys: `weep.typescript.inlayHints.parameterNames.enabled`). Since step 7's review `weep.typescript.tsdk`, `weep.typescript.npm`, `weep.typescript.tsserver.nodePath` and `weep.typescript.tsserver.pluginPaths` are read from the user's own settings only (`USER_ONLY`): each chooses a module or a program tsserver loads or runs |
+| `weep.typescript.disableAutomaticTypeAcquisition` | setting, bool, default `true` | Under that prefix, and the one key WEEP sets itself: a TypeScript server left alone fetches `@types` packages through npm for what a file imports. WEEP downloads nothing unasked, so it is off; `false` lets the server do it (VS Code's key and default are the other way round). Since the web pack's review (A10) read from the user's own settings only: a workspace's `.fleet/settings.json` cannot turn type acquisition on (`weep_lsp::servers::USER_ONLY`) |
 | `weep.javascript.*` | settings, a prefix | The same server's `javascript` section |
 | `weep.eslint.*` | settings, a prefix | ESLint's server's settings over WEEP's defaults for them (the VS Code extension's keys without their `eslint.`: `weep.eslint.run`, `weep.eslint.nodePath`, `weep.eslint.workingDirectory`) |
-| `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP |
+| `servers/` in WEEP's config folder | file location | Where a language server is installed on the user's click (rule 4 of admission), a folder per server: `servers/eslint/node_modules/...`. Read for a server before `PATH`, after the project's own `node_modules/.bin`; nothing there is updated by WEEP. The web pack: rows that install the same packages share the first such row's folder (`Server::install_folder`), so ESLint, HTML, CSS and JSON all live in `servers/eslint/` (`vscode-langservers-extracted`) |
+
+## The web pack (`docs/web.md`)
+
+Fleet has the run.json types and their fields (`npm`, `node`, `nodeAttach`, `browser`,
+`vitest`, `jest`, `mocha`, in its `documentation.yaml`), the "On reformat" keys
+(`editor.formatOnSave`, `prettier.mode`, `prettier.applicableFilesGlob`,
+`prettier.specificBinary`, `nodejs.editor.formatOnSave.eslint.mode` and `.glob`,
+`nodejs.editor.formatOnSave.stylelint.mode` and `.glob`), `nodejs.interpreters` and
+`toolchains`, so those are Fleet's and WEEP reads them verbatim; the values of the three
+`mode` keys (`"Auto"`, `"Disabled"`, `"Enabled"`) are an estimate (`docs/fleet-probe.md`, "The
+web pack"). Fleet has no key for the HTML, CSS or JSON servers' settings, schemas, the npm
+registry, a debug server or the test reporters: those below are WEEP's own. No action id was
+added: Fleet's `reformat-code`, `comment-line`, `comment-block`, `go-to-declaration`,
+`run/test/show-comparison-failure` and `debug/*` carry the pack, and `weep/build/*` (then `weep/cargo/*`),
+`weep/tests/*` and `weep/coverage/*` (M9) now answer where a web language or a `package.json`
+is present.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.html.*` | settings, a prefix | The HTML server's `html` section (VS Code's keys: `weep.html.format.wrapLineLength`). The HTML server also asks for `css` and `javascript`, answered from `weep.css.*` and M11's `weep.javascript.*` |
+| `weep.css.*`, `weep.scss.*`, `weep.less.*` | settings, prefixes | The CSS server's three sections, one a dialect (`weep.css.lint.unknownProperties`) |
+| `weep.json.*` | settings, a prefix | The JSON server's `json` section over WEEP's defaults (`validate.enable` and `format.enable` true, `schemaDownload.enable` false, the three schema associations below), pushed to the server at its start and at every change |
+| `weep.json.schemas` | setting, a list of `{"fileMatch": [...], "url": ...}` | VS Code's `json.schemas`. Replaces WEEP's default associations (`package.json`, `tsconfig.json` and `tsconfig.*.json`, `jsconfig.json` and `jsconfig.*.json` with SchemaStore's addresses, answered with the empty schema while downloads are off). An entry with an `http:` or `https:` address is taken from the user's own settings only; a workspace's other entries are kept beside them (`weep_lsp::servers::USER_ONLY`) |
+| `weep.json.schemaDownload.enable` | setting, bool, default `false` | Whether WEEP fetches a schema's `http:` or `https:` address the JSON server asks for (one GET, kept in `schemas/`). VS Code's key name under WEEP's prefix. Read from the user's own settings only: a workspace cannot turn it on |
+| `weep.npm.registryLookups` | setting, bool, default `false` | Lets WEEP ask the public npm registry for package documents and name searches in `package.json` (the owner's decision 6, as `weep.cargo.registryLookups`). Read from the user's own settings. Its Settings row ("Look up packages on the npm registry", beside cargo's) shows only where npm's build tool is present |
+| `weep.port`, `weep.host` | run.json fields of `nodeAttach` and `browser` rows | Attach to an inspector port (`node --inspect`), or to a browser started with `--remote-debugging-port`, instead of a process id or a launch; host `127.0.0.1` unless said. Fleet's `nodeAttach` has `pid` and `kind` alone |
+| `weep.webRoot` | run.json field of `browser` rows | The folder the page's files are served from, for source maps; the row's folder unless said |
+| `browserKind: "edge"` | a value of Fleet's field | Edge through js-debug's `pwa-msedge`. Fleet's documentation says only `chrome` is supported |
+| `packageManagerKind: "bun"` | a value of Fleet's field | Bun as an `npm` row's package manager. Fleet documents `npm`, `yarn` and `pnpm` |
+| `adapters/` in WEEP's config folder | file location | Debug adapters installed on the user's click: `adapters/js-debug/1.117.0/` (the pinned release, unpacked whole). Never updated |
+| `schemas/` in WEEP's config folder | file location | JSON schemas fetched with `weep.json.schemaDownload.enable`, a file per address (`<address made a name>-<hash>.json`); they answer later requests also with the key off again |
+| `browser-profiles/<kind>` in WEEP's config folder | file location | The browser profile a debugged page runs in (`chrome`, `edge`), kept between sessions; never the user's own profile |
+| `servers/missing-said` in WEEP's config folder | file | The package folders whose missing optional server (HTML, CSS, JSON) was said once on this machine |
+| `test-reporters/` in WEEP's cache folder | file location | The four test reporters (`weep-vitest-reporter.mjs`, `weep-jest-reporter.cjs`, `weep-mocha-reporter.cjs`, `weep-node-reporter.mjs`), written from the binary at a runner's first run; the runners' own report files of a fallback run, removed after it |
+| `npm-registry/` in WEEP's cache folder | file location | Earlier registry answers, `npm-registry/packages/<name>.json`, keeping only tags, versions and deprecations (crates.io's is M9's `crates-io/`) |
+| `##weep-test:` | a line's mark on a test run's standard output | Then a JSON object: a record of WEEP's test protocol (`crates/weep-run/src/testing/web/protocol.rs`). A line without it is the console's |
+| `weep-manifest-help` | a problems source | The manifest help's findings in `package.json` and `Cargo.toml`, kept apart from a server's problems on the same file (the Problems tool names who reports a problem) |
+| `WEEP_DAP_TCP` | environment variable | Makes a server adapter (js-debug) listen on a TCP port on 127.0.0.1 instead of a Unix socket: a way out, not a setting |
+| `WEEP_TEST_NODE_MODULES` | environment variable, for tests | A `node_modules` holding `vitest`, `jest`, `mocha`, `@vitest/coverage-v8` and `c8`, linked into the fixtures of `weep-run`'s, `weep-npm`'s and `weep-dap`'s tests against the real runners; without it (or the next) they skip with a message |
+| `WEEP_TEST_NPM_INSTALL` | environment variable, for tests | `1`: those tests `npm install` the runners into a temporary folder themselves. The only way a test fetches the runners (the review's A16), so `cargo test --workspace` and CI download nothing |
+| `WEEP_NPM_ONLINE` | environment variable, for tests | Set: `weep-npm`'s tests against the real registry and each package manager's real lock file run |
+
+### Step 7: the frameworks (`docs/web/frameworks.md`)
+
+Fleet has `tailwindcss.languageServerPath` (its bundled Tailwind server's path), read verbatim
+(from the user's own settings only, decision 6; the Tailwind lane's). Fleet has no key for Vue's,
+Svelte's or Astro's servers, nor for Tailwind's settings: those below are WEEP's own. No action
+id was added.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.vue.*` | settings, a prefix | Vue's server's `vue` section. The server also asks for `html`, `css`, `typescript`, `javascript` and `emmet`, answered from `weep.html.*`, `weep.css.*`, `weep.typescript.*` (type acquisition off), `weep.javascript.*` and `weep.emmet.*` |
+| `weep.emmet.*` | settings, a prefix | The `emmet` section Vue's server asks for |
+| `weep.svelte.*` | settings, a prefix | Svelte's server's `svelte` section (VS Code's keys: `weep.svelte.plugin.svelte.compilerWarnings`). The server never asks: its own section and `typescript`, `javascript`, `css`, `scss`, `less`, `html`, `emmet` and `prettier` (from `weep.typescript.*`, type acquisition off, `weep.javascript.*`, `weep.css.*`, `weep.scss.*`, `weep.less.*`, `weep.html.*`, `weep.emmet.*`, `weep.prettier.*`) are sent at its start as `initializationOptions.configuration` and pushed whole at every change. The server lays what it is sent over what it had, so a key removed takes effect at its next start (but `compilerWarnings`, taken whole) |
+| `weep.prettier.*` | settings, a prefix | The `prettier` section Svelte's server formats with where the project has no Prettier configuration (VS Code's Prettier keys: `weep.prettier.svelteSortOrder`, `weep.prettier.singleQuote`). Not Fleet's `prettier.mode`, `prettier.applicableFilesGlob` or `prettier.specificBinary`, which say when WEEP runs Prettier itself |
+| `WEEP_TEST_SVELTE4` | environment variable, for tests | A `node_modules` holding `svelte@4`, linked into the Svelte 4 project of `weep-lsp`'s `frameworks::svelte` tests; without it that test skips |
+| `weep.astro.*` | settings, a prefix | Astro's server's `astro` section |
+| `weep.tailwindCSS.*` | settings, a prefix | Tailwind's server's `tailwindCSS` section (VS Code's keys: `weep.tailwindCSS.classAttributes`, `weep.tailwindCSS.lint.cssConflict`; the server's own defaults under them). Its `editor` section is Fleet's own `editor.*` keys (`editor.tabSize`), no key of WEEP's |
+| `weep.http.*` | settings, a prefix | The `http` section Vue's and Astro's servers read a component's `http:`/`https:` files through: `weep.http.proxy` defaults to a proxy no one listens on (`http://127.0.0.1:9`), dropped when the user's own `weep.json.schemaDownload.enable` is on. `weep.http.proxy` is taken from the user's own settings only (`USER_ONLY`). The same proxy is set as the server process's `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and `https_proxy` (and `NO_PROXY` removed), which request-light reads until the section is asked for (step 7's review); with downloads on and no proxy of the user's the environment is left as it is |
+| `WEEP_TEST_NODE_MODULES` | environment variable, for tests (the web pack's) | Also: a `node_modules` holding a framework's server (`@vue/language-server`, `svelte-language-server`, `@astrojs/language-server`, `@tailwindcss/language-server`, each with `typescript@6`) for `weep-lsp`'s `frameworks::*` tests; without it they look on `PATH`, else skip |
+| `WEEP_TEST_VUE2_NODE_MODULES` | environment variable, for tests | A `node_modules` holding `vue@2.7`, for `weep-lsp`'s `frameworks::vue` Vue 2 test (the v3 servers on an Options API component); without it that test skips |
+| `weep.fragment` | a tree-sitter injection property, `(#set! weep.fragment)` | WEEP's own, in `weep-syntax`'s injection queries (`layers.rs`): the layer is a piece of an expression in the host's markup (Vue's directive values, Svelte's and Astro's `{…}`), its syntax errors no problems and its comment marks the host's. Not a setting or an action; listed as a `weep.` name of WEEP's own |
 
 ## Databases (the pack so far)
 

@@ -17,6 +17,7 @@
 use crate::actions::GitRevert;
 use crate::assets::{file_icon, icon};
 use crate::editor::{styled_line, TextMetrics};
+use crate::focus_cycle::{self, FocusNext, FocusPrev};
 use crate::git_tool::{checkbox, status_text_color, tui_list, CheckState};
 use crate::keymap::hint_for;
 use crate::skin::{self, Cell, RowScroll, Skin};
@@ -325,6 +326,76 @@ pub struct DiffView {
     /// The mono font's advance at the diff's size, as last rendered: where
     /// the changed words' rects stand.
     advance: f32,
+    /// The card the keys are on (Up and Down walk the cards, `list.rs`).
+    cursor: Option<usize>,
+    /// The tab's stops besides the cards (`focus_cycle.rs`); the cursor's
+    /// card's buttons are stops, the other cards' are not.
+    stops: DiffStops,
+    /// Which of them held the focus when the tab was last rendered, and
+    /// whether the cards did.
+    ring: Option<DiffStop>,
+    list_focused: bool,
+}
+
+/// A stop of the Changed Files tab besides the list of cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffStop {
+    CheckAll,
+    /// The cursor card's pencil.
+    Edit,
+    /// Its Revert, or "Mark Resolved" on a conflict.
+    Revert,
+    /// A conflicted card's Accept buttons: ours (0), theirs (1).
+    Accept(usize),
+    /// "Merge Simple Changes".
+    Simple,
+}
+
+pub(crate) struct DiffStops {
+    check_all: FocusHandle,
+    edit: FocusHandle,
+    revert: FocusHandle,
+    accept: [FocusHandle; 2],
+    simple: FocusHandle,
+    /// Where the cursor card's Accept buttons were last laid out, for
+    /// their menus when a key presses them.
+    pub(crate) accept_at: Rc<std::cell::Cell<[gpui::Bounds<Pixels>; 2]>>,
+}
+
+impl DiffStops {
+    fn new(cx: &mut App) -> DiffStops {
+        DiffStops {
+            check_all: cx.focus_handle(),
+            edit: cx.focus_handle(),
+            revert: cx.focus_handle(),
+            accept: [cx.focus_handle(), cx.focus_handle()],
+            simple: cx.focus_handle(),
+            accept_at: Rc::default(),
+        }
+    }
+
+    pub(crate) fn handle(&self, stop: DiffStop) -> &FocusHandle {
+        match stop {
+            DiffStop::CheckAll => &self.check_all,
+            DiffStop::Edit => &self.edit,
+            DiffStop::Revert => &self.revert,
+            DiffStop::Accept(k) => &self.accept[k.min(1)],
+            DiffStop::Simple => &self.simple,
+        }
+    }
+
+    fn focused(&self, window: &Window) -> Option<DiffStop> {
+        [
+            DiffStop::CheckAll,
+            DiffStop::Edit,
+            DiffStop::Revert,
+            DiffStop::Accept(0),
+            DiffStop::Accept(1),
+            DiffStop::Simple,
+        ]
+        .into_iter()
+        .find(|s| self.handle(*s).is_focused(window))
+    }
 }
 
 /// The tab follows the open documents, as Fleet's does: a card shows a
@@ -382,6 +453,10 @@ impl DiffView {
             tui_reveal: None,
             docs: DocTexts::default(),
             advance: 0.,
+            cursor: None,
+            stops: DiffStops::new(cx),
+            ring: None,
+            list_focused: false,
         };
         view.refresh(cx);
         view
@@ -414,6 +489,10 @@ impl DiffView {
             tui_reveal: None,
             docs: DocTexts::default(),
             advance: 0.,
+            cursor: None,
+            stops: DiffStops::new(cx),
+            ring: None,
+            list_focused: false,
         };
         view.rebuild(cx);
         view
@@ -582,6 +661,8 @@ impl DiffView {
         match self.key_of(&path) {
             Some(key) => {
                 self.tui_reveal = Some(key.clone());
+                // The keys start on the card opened.
+                self.cursor = self.sources.iter().position(|s| s.key == key);
                 self.expanded = vec![key];
                 self.load_expanded(cx);
             }
@@ -1140,8 +1221,173 @@ fn build_rows(
     rows
 }
 
+impl DiffView {
+    /// Whether `stop` is the cursor card `ix`'s and holds the focus.
+    pub(crate) fn rings(&self, ix: usize, stop: DiffStop) -> bool {
+        self.cursor == Some(ix) && self.ring == Some(stop)
+    }
+
+    /// `element` as the stop `stop` when card `ix` is the cursor's, else
+    /// as it is (only the cursor card's buttons take the focus).
+    pub(crate) fn card_stop<E: InteractiveElement + ParentElement>(
+        &self,
+        ix: usize,
+        stop: DiffStop,
+        element: E,
+        press: impl Fn(&mut DiffView, &mut Context<DiffView>) + 'static,
+        cx: &Context<Self>,
+    ) -> E {
+        if self.cursor != Some(ix) {
+            return element;
+        }
+        let entity = cx.entity();
+        focus_cycle::stop(element, self.stops.handle(stop), move |_, cx| {
+            entity.update(cx, |this, cx| press(this, cx))
+        })
+    }
+
+    /// Tab's stops: the cards, the header's check box, then the cursor
+    /// card's pencil and Revert (Mark Resolved), and on an open conflict
+    /// its Accept buttons, "Merge Simple Changes" and the result.
+    fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let st = &self.stops;
+        let mut out = vec![self.focus_handle.clone()];
+        let has_entries = self.sources.iter().any(|s| s.entry.is_some());
+        if self.is_changed_files() && !self.merging() && has_entries {
+            out.push(st.check_all.clone());
+        }
+        let Some(ix) = self.cursor.filter(|ix| *ix < self.sources.len()) else {
+            return out;
+        };
+        let source = &self.sources[ix];
+        if source.path.is_some() {
+            out.push(st.edit.clone());
+        }
+        if Self::is_conflict(source) || source.entry.is_some() {
+            out.push(st.revert.clone());
+        }
+        let open = self.expanded.contains(&source.key);
+        if let Some(card) = self.merges.get(&source.key).filter(|_| open) {
+            out.push(st.accept[0].clone());
+            let merge = &card.conflict.merge;
+            if !merge.whole && merge.simple_left(None) > 0 {
+                out.push(st.simple.clone());
+            }
+            out.push(st.accept[1].clone());
+            if let Some(me) = self.merge_editors.get(&source.key) {
+                out.push(me.editor.read(cx).focus_handle(cx));
+            }
+        }
+        out
+    }
+
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.focus_stops(cx);
+        focus_cycle::step(&stops, true, window, cx);
+        cx.notify();
+    }
+
+    fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
+        let stops = self.focus_stops(cx);
+        focus_cycle::step(&stops, false, window, cx);
+        cx.notify();
+    }
+
+    /// An Accept button pressed by a key: its menu under it.
+    pub(crate) fn press_accept(&mut self, card: usize, k: usize, cx: &mut Context<Self>) {
+        let position = self.stops.accept_at.get()[k.min(1)].bottom_left();
+        let side = if k == 0 {
+            weep_git::Side::Ours
+        } else {
+            weep_git::Side::Theirs
+        };
+        cx.emit(DiffViewEvent::MergeMenu {
+            position,
+            card,
+            side,
+        });
+    }
+}
+
+/// The cards walk with the keys (the keyboard probe: F4 on a card opens the
+/// file); the cards' own editors keep their keys.
+impl crate::list::ListKeys for DiffView {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.sources.len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        self.cursor
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.cursor = Some(ix);
+        if Skin::current(cx) == Skin::Tui {
+            self.tui_reveal = self.sources.get(ix).map(|s| s.key.clone());
+        } else {
+            self.scroll.scroll_to_item(ix);
+        }
+        cx.notify();
+    }
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.focus_handle.clone())
+    }
+    /// Left closes the card, Right opens it.
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.cursor_key().filter(|k| self.expanded.contains(k)) {
+            self.toggle_expanded(key, cx);
+        }
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.cursor_key().filter(|k| !self.expanded.contains(k)) {
+            self.toggle_expanded(key, cx);
+        }
+    }
+    /// Enter opens or closes the card, as a click on its header.
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.cursor_key() {
+            self.toggle_expanded(key, cx);
+        }
+    }
+    /// Space stages the card's file or unstages it, as its check box.
+    fn list_toggle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.merging() {
+            return;
+        }
+        let entry = self
+            .cursor
+            .and_then(|ix| self.sources.get(ix))
+            .filter(|s| !Self::is_conflict(s))
+            .and_then(|s| s.entry.clone());
+        if let Some(entry) = entry {
+            self.stage_toggle(entry, cx);
+        }
+    }
+    /// F4 opens the file itself (the keyboard probe), as the pencil.
+    fn list_navigate_edit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .cursor
+            .and_then(|ix| self.sources.get(ix))
+            .and_then(|s| s.path.clone());
+        if let Some(path) = path {
+            cx.emit(DiffViewEvent::Open(path));
+        }
+    }
+}
+
+impl DiffView {
+    fn cursor_key(&self) -> Option<String> {
+        self.cursor
+            .and_then(|ix| self.sources.get(ix))
+            .map(|s| s.key.clone())
+    }
+}
+
 impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.cursor.is_some_and(|ix| ix >= self.sources.len()) {
+            self.cursor = self.sources.len().checked_sub(1);
+        }
+        self.ring = self.stops.focused(window);
+        self.list_focused = self.focus_handle.is_focused(window);
         if Skin::current(cx) == Skin::Tui {
             return self.render_tui(cx);
         }
@@ -1183,13 +1429,25 @@ impl Render for DiffView {
             .items_center()
             .gap(px(m.git_count_gap))
             .when(self.is_changed_files() && !self.merging(), |d| {
-                d.child(
-                    checkbox("diff-check-all", all, &theme, &m)
-                        .size(px(m.diff_checkbox))
-                        .on_click(move |_, _, cx| {
-                            all_entity.update(cx, |this, cx| this.stage_toggle_all(cx))
-                        }),
-                )
+                d.child(focus_cycle::check_ring(
+                    focus_cycle::stop(
+                        checkbox("diff-check-all", all, &theme, &m)
+                            .size(px(m.diff_checkbox))
+                            .on_click(move |_, _, cx| {
+                                all_entity.update(cx, |this, cx| this.stage_toggle_all(cx))
+                            }),
+                        &self.stops.check_all,
+                        {
+                            let entity = entity.clone();
+                            move |_, cx| entity.update(cx, |this, cx| this.stage_toggle_all(cx))
+                        },
+                    ),
+                    self.ring == Some(DiffStop::CheckAll),
+                    all != CheckState::Off,
+                    3. * m.zoom,
+                    &theme,
+                    &m,
+                ))
             })
             .child(div().text_color(theme.text_primary).child(count));
 
@@ -1204,13 +1462,15 @@ impl Render for DiffView {
             })
             .collect();
 
-        div()
-            .key_context("DiffView")
+        crate::list::keys(div(), cx)
+            .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
                 if !this.revert_current(cx) {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .track_focus(&self.focus_handle)
             .size_full()
             .flex()
@@ -1218,6 +1478,7 @@ impl Render for DiffView {
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .child(header)
+            .child(focus_cycle::scrolls(&self.scroll))
             .child(
                 div()
                     .id("diff-cards")
@@ -1233,6 +1494,7 @@ impl Render for DiffView {
                     .gap(px(m.diff_card_gap))
                     .children(cards),
             )
+            .child(focus_cycle::scrolls_end())
             .into_any_element()
     }
 }
@@ -1281,7 +1543,7 @@ impl DiffView {
         } else {
             (m.diff_collapsed_check_x, m.diff_collapsed_icon_x)
         };
-        let mut header = div()
+        let header = div()
             .id(ElementId::NamedInteger(
                 "diff-card-header".into(),
                 ix as u64,
@@ -1307,8 +1569,19 @@ impl DiffView {
             })
             .on_click(move |_, _, cx| {
                 let key = key.clone();
-                toggle.update(cx, |this, cx| this.toggle_expanded(key, cx));
+                toggle.update(cx, |this, cx| {
+                    this.cursor = Some(ix);
+                    this.toggle_expanded(key, cx)
+                });
             });
+        let header = focus_cycle::ring(
+            header,
+            self.cursor == Some(ix) && self.list_focused,
+            m.diff_card_radius,
+            theme,
+            m,
+        );
+        let mut header = header;
         // A conflicted file has no checkbox and its icon stands where the
         // box would; while a conflict is left no file has one (merge-03).
         let conflict = Self::is_conflict(source);
@@ -1368,7 +1641,10 @@ impl DiffView {
             );
         if let Some(path) = source.path.clone() {
             let open_entity = entity.clone();
-            header = header.child(
+            let press_path = path.clone();
+            let pencil = self.card_stop(
+                ix,
+                DiffStop::Edit,
                 div()
                     .id(ElementId::NamedInteger("diff-edit".into(), ix as u64))
                     .size(px(m.button_height))
@@ -1389,47 +1665,69 @@ impl DiffView {
                         m.icon_size,
                         theme.icon_secondary,
                     )),
+                move |_, cx| cx.emit(DiffViewEvent::Open(press_path.clone())),
+                cx,
             );
+            header = header.child(focus_cycle::ring(
+                pencil,
+                self.rings(ix, DiffStop::Edit),
+                m.button_radius,
+                theme,
+                m,
+            ));
         }
         if conflict {
             // "Mark Resolved" in Revert's place (merge-03).
             let resolve = entity.clone();
             header = header.child(
-                crate::dialog::button(
-                    ElementId::NamedInteger("diff-mark-resolved".into(), ix as u64),
-                    "Mark Resolved".into(),
-                    crate::dialog::ButtonKind::Secondary,
-                    false,
-                    theme,
-                    m,
-                )
-                .w(px(m.merge_mark_width))
-                .mr(px(m.diff_card_inset / 6.))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    resolve.update(cx, |this, cx| {
-                        this.merge_act(ix, MergeAct::MarkResolved, cx)
-                    });
-                }),
+                self.card_stop(
+                    ix,
+                    DiffStop::Revert,
+                    crate::dialog::button(
+                        ElementId::NamedInteger("diff-mark-resolved".into(), ix as u64),
+                        "Mark Resolved".into(),
+                        crate::dialog::ButtonKind::Secondary,
+                        self.rings(ix, DiffStop::Revert),
+                        theme,
+                        m,
+                    )
+                    .w(px(m.merge_mark_width))
+                    .mr(px(m.diff_card_inset / 6.))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        resolve.update(cx, |this, cx| {
+                            this.merge_act(ix, MergeAct::MarkResolved, cx)
+                        });
+                    }),
+                    move |this, cx| this.merge_act(ix, MergeAct::MarkResolved, cx),
+                    cx,
+                ),
             );
         } else if let Some(entry) = source.entry.clone() {
             let revert = entity.clone();
+            let press_entry = entry.clone();
             header = header.child(
-                crate::dialog::button(
-                    ElementId::NamedInteger("diff-revert".into(), ix as u64),
-                    "Revert".into(),
-                    crate::dialog::ButtonKind::Secondary,
-                    false,
-                    theme,
-                    m,
-                )
-                .w(px(m.diff_revert_width))
-                .mr(px(m.diff_card_inset / 6.))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    let entry = entry.clone();
-                    revert.update(cx, |_, cx| cx.emit(DiffViewEvent::Revert(entry)));
-                }),
+                self.card_stop(
+                    ix,
+                    DiffStop::Revert,
+                    crate::dialog::button(
+                        ElementId::NamedInteger("diff-revert".into(), ix as u64),
+                        "Revert".into(),
+                        crate::dialog::ButtonKind::Secondary,
+                        self.rings(ix, DiffStop::Revert),
+                        theme,
+                        m,
+                    )
+                    .w(px(m.diff_revert_width))
+                    .mr(px(m.diff_card_inset / 6.))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let entry = entry.clone();
+                        revert.update(cx, |_, cx| cx.emit(DiffViewEvent::Revert(entry)));
+                    }),
+                    move |_, cx| cx.emit(DiffViewEvent::Revert(press_entry.clone())),
+                    cx,
+                ),
             );
         } else {
             header = header.child(div().w(px(m.diff_card_inset)));
@@ -1848,13 +2146,15 @@ impl DiffView {
             boxes.push(self.tui_box(ix, source, open, rows, box_cols, cell, &theme, &m, cx));
         }
         let shift = top - first.unwrap_or(top).min(top);
-        div()
-            .key_context("DiffView")
+        crate::list::keys(div(), cx)
+            .key_context(crate::list::context("DiffView"))
             .on_action(cx.listener(|this, _: &GitRevert, _, cx| {
                 if !this.revert_current(cx) {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .track_focus(&self.focus_handle)
             .size_full()
             .relative()
@@ -1953,12 +2253,15 @@ impl DiffView {
         };
         let key = source.key.clone();
         let toggle = entity.clone();
+        // The keys' card (`list.rs`): its frame in the focus colour and
+        // its title filled as a focused row, the tui skin's ring.
+        let at_cursor = self.cursor == Some(ix) && self.list_focused;
         let title = div()
             .id(ElementId::NamedInteger("tui-diff-title".into(), ix as u64))
             .flex()
             .flex_shrink_0()
             .cursor_pointer()
-            .hover(|s| s.bg(theme.list_bg_hovered))
+            .when(!at_cursor, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
             .on_click(move |_, _, cx| {
                 let key = key.clone();
                 toggle.update(cx, |this, cx| this.toggle_expanded(key, cx));
@@ -1981,6 +2284,7 @@ impl DiffView {
                     .child(span(format!(" -{dels}"), theme.git_deleted_text))
             })
             .child(span(" ".into(), theme.text_primary));
+        let title = crate::focus_cycle::tui_fill(title, at_cursor, theme);
 
         // The buttons at the top edge's right end.
         let gap = || div().w(px(cell.w)).flex_shrink_0();
@@ -2112,7 +2416,11 @@ impl DiffView {
         };
         let box_rows = self.tui_len(source);
         debug_assert_eq!(box_rows, body_rows + 2);
-        let color = theme.border;
+        let color = if at_cursor {
+            theme.border_focused
+        } else {
+            theme.border
+        };
         let m = *m;
         skin::boxed(
             cell,

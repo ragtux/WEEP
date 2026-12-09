@@ -304,6 +304,8 @@ pub struct MemoryTool {
     field: Entity<TextInput>,
     scroll: UniformListScrollHandle,
     tui_scroll: RowScroll,
+    /// The tui skin's (total, visible) rows as last laid out, for the keys.
+    tui_extent: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
 }
 
 impl EventEmitter<ToolEvent> for MemoryTool {}
@@ -347,6 +349,7 @@ impl MemoryTool {
             field,
             scroll: UniformListScrollHandle::new(),
             tui_scroll: RowScroll::default(),
+            tui_extent: Default::default(),
         }
     }
 
@@ -377,6 +380,19 @@ impl MemoryTool {
         self.error = None;
         let (_, row) = window_of(address);
         self.scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
+        self.tui_scroll.top = row;
+        cx.notify();
+    }
+
+    /// The address's row to the top of the view, as [`Self::show`] puts it.
+    fn scroll_to_address(&mut self, cx: &mut Context<Self>) {
+        let Some(location) = &self.location else {
+            return;
+        };
+        let (_, row) = window_of(location.address);
+        // Strict: a row already in view but lower is still brought to the top.
+        self.scroll
+            .scroll_to_item_strict(row, gpui::ScrollStrategy::Top);
         self.tui_scroll.top = row;
         cx.notify();
     }
@@ -559,7 +575,33 @@ impl Render for MemoryTool {
         } else {
             self.render_fleet(window, cx)
         };
-        self.shell.root("MemoryTool", cx).child(body)
+        // The rows scroll by Fleet's list keys while the tool itself has
+        // the focus, not its address field (the sweep: nothing moved).
+        let m = *cx.global::<Metrics>();
+        let (_, line_height) = m.terminal_text(&cx.global::<AppSettings>().settings);
+        let scroller = crate::list::skin_scroller(
+            cx.entity(),
+            self.scroll.0.borrow().base_handle.clone(),
+            line_height,
+            self.tui_extent.clone(),
+            |t: &mut MemoryTool| &mut t.tui_scroll,
+        );
+        // Home goes to the address shown (the field's, or Show in Memory's)
+        // at the top, as the debuggers' memory views have it, not to the
+        // top of the rows loaded round it; End and the rest scroll.
+        let entity = cx.entity();
+        let keys = move |mv: crate::list::Move, window: &mut Window, cx: &mut App| {
+            if mv == crate::list::Move::Home {
+                entity.update(cx, |this, cx| this.scroll_to_address(cx));
+            } else {
+                scroller(mv, window, cx);
+            }
+        };
+        let focus = self.shell.focus_handle();
+        self.shell
+            .list_root("MemoryTool", cx)
+            .map(|d| crate::list::scroll_keys(d, Some(focus), keys))
+            .child(body)
     }
 }
 
@@ -694,6 +736,7 @@ impl MemoryTool {
         );
         if self.location.is_some() {
             let total = LIST_ROWS;
+            self.tui_extent.set((total, visible));
             self.tui_scroll.top = self.tui_scroll.top.min(total.saturating_sub(visible));
             let top = self.tui_scroll.top;
             self.load_rows(top..(top + visible).min(total), cx);

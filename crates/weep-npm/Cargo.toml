@@ -1,0 +1,28 @@
+[package]
+name = "weep-npm"
+description = "package.json for WEEP's common tools, free of gpui: scripts and workspaces as a build tool's project, version help over the npm registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The neutral shapes the build tool's tool reads (`build`) and the row a build tool is found by.
+weep-cargo.workspace = true
+# The manifest help's seam (`Helper`, `Survey`, the completion's `Item`).
+weep-crates.workspace = true
+# The package manager of a package and the `npm` row a script starts.
+weep-run.workspace = true
+# npm's version ranges (the Node.js kind matches `engines.node` with them).
+weep-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+# npm's own cache (`_cacache`), read only: an entry's file is named by the SHA-256 of its key,
+# its content by the hash in the entry.
+sha2.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -201,7 +201,7 @@ the resolved theme files. "Estimate" marks a value the shots do not pin down.
 | Gap between islands | 8 (368–376, 464–472, 906–914) | `ISLAND_MARGIN` 8 |
 | Splitter hit zone | the 8 px gap itself (a drag from x=364 or y=540 did nothing, from 372 and 468 it resized); no hover highlight within 800 ms | `SPLITTER_WIDTH` = gap |
 | Left panel minimum | 200 (reopened at 200 after a drag to 0) | `PANEL_MIN_WIDTH` 200 |
-| Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | |
+| Dragging past the minimum | collapses the panel (left to 0, bottom to the window bottom, right to the window edge all hid it) | measured since ("A panel's gap dragged past its minimum", 2026-12-09): the panel holds at its minimum through a 100 px hold zone first, `PANEL_COLLAPSE_SIZE`; the bottom panel's minimum is 200 too, `PANEL_MIN_HEIGHT` (was 100, an estimate) |
 | Bottom panel after a drag to y=250 | island 254–772 (518 tall) | the gap follows the pointer |
 | Narrow left panel (200) tab row | `Files Search Git ⁞ +`: tabs clip, an overflow glyph, `+` stays visible | estimate: overflow glyph is `expui/general/moreVertical`. Measured since ("A panel's tab row too narrow for its tabs", 2026-12-07): there is no glyph, the row scrolls and its cut end fades; what read as a glyph was the faded label |
 
@@ -4773,7 +4773,7 @@ scratch (`fl-1.png` to `fl-4.png` Fleet, `web-*.png` and `rs-*.png` WEEP).
 | The install's notifications | "Installing `<name>`...", "Installed `<name>`", "`<name>` was not installed" with the command's last four lines | |
 | The delay before a server that only answers is asked for diagnostics | 250 ms after the last change | The semantic tokens' delay (M7) |
 | The order of several servers' code actions | Quick fixes of all servers first, then the rest, each in the servers' order | The linter's fix for the problem at the caret came below the type server's refactorings otherwise. One server's order is left as it is |
-| The wait for several servers' code actions | 1500 ms after asking; then what arrived is shown, and with nothing in yet the first answer to come; a later answer is dropped | A server that never answers (busy, or gone) held the others' back. One server alone is waited for as before. Not measured against a slow server |
+| The wait for several servers' code actions | 1500 ms after asking; then what arrived is shown if any of it offers something, else the first answer that does (or all, once all are in); a later answer is dropped; given up at 20 s (step 7's review, "Step 7's review: requests and settings") | A server that never answers (busy, or gone) held the others' back. One server alone is waited for as before. Not measured against a slow server |
 | The settings prefixes `weep.vtsls`, `weep.typescript`, `weep.javascript`, `weep.eslint` | `docs/weep-ids.md` | Fleet's `nodejs.eslint` and `nodejs.typescript` are package paths, not the servers' settings |
 | ESLint's default settings | The VS Code extension's defaults, with `workingDirectory` `{"mode": "auto"}` | The server reads each of them without a fallback |
 | `complete-statement` in JavaScript, TypeScript and TSX (2026-12-05) | Rust's form ("Ported leftovers: smart-port" and "`complete-statement` over several lines") with the web languages' words: `;` after a statement (also an interface's member and a class field), `,` after an item of arguments, parameters, an array, an object, a pattern, imports, exports or an enum's body; a body for `if`, `else`, `for` (`for await`), `while` (not a do-while's `} while (x)`), `do`, `switch`, `try`, `catch`, `finally`, `function`, `class`, `interface`, `enum`, `namespace` and a method in a class body, but not after `if (a) b()` nor for what is `declare`d or `abstract`; `'` and `` ` `` strings and `/* */` comments closed and skipped as Rust's are; a line of JSX (an element from another line, or one the tree could not close) opens the line below | Not seen in Fleet: its action did nothing visible in any language tried ("Ported leftovers: smart-port"), and the web languages were not tried. The `;` is always added (IntelliJ's default style); a project without semicolons gets them |
@@ -6056,3 +6056,454 @@ was seen on display 93 (scale 2).
 | a closed panel's edge of the window | a drag from there opens the panel (the owner's report) | nothing to grab → a strip with the resize cursor and line on the window's left and right margin, and on the first `PANEL_EDGE_GRIP` (4, estimate) of the status bar under the islands (their last 4 with the status bar hidden; it lay over the islands at first, on the editor's bottom scroll bar), starts the same drag as the gap (`render_edge_grip`); the panel opens once the pointer is past its minimum. Fleet's strip is unmeasured; not built in the tui skin |
 | the editor's bottom scroll bar | a line longer than the text area gives the pane a bar along its bottom: in the owner's shot a thumb on its track from the text's left edge (not the gutter's) to short of the island's right edge, a few px above the island's bottom | none → the upright bar's thumb, track, fades, press and drag along the text area's width at the view's bottom edge, whenever a line is longer than the text area and soft wrap is off (`hbar_thumb` and `content_width` in `editor.rs`; `Buffer::longest_line`, tested). The width is the longest line's chars at one space each plus the caret's margin, so a tab or a wide char counts short (estimate); the bar's inset from the island's bottom and its ends are not measured: Fleet's sits a little higher. Not in the tui skin, nor in hosted views |
 | the gutter's breakpoint hint on a wrapped line | not looked at | the dim dot was drawn on every row of the hovered line → on its first row only, where the click takes |
+
+## The web pack (Linux, `xprobe.py`, scale 2, 2026-12-08 and 09)
+
+The pack's record is `docs/web.md`; each lane's own estimates are in its document under
+`docs/web/`, gathered here. Fleet 1.48 was looked at twice for the pack: its "On reformat"
+Settings page in the forms pass' shots of M10, found after the format lane was built, and the
+markup lane's own pass. Everything else is WEEP's own and an estimate; no WebStorm size,
+colour, word or picture was taken, and nothing was read from a class file of Fleet's (review
+A1: what the format lane first took from them was withdrawn).
+
+### Seen in Fleet
+
+- **The "On reformat" page** (`tools/fleet-probe/out/m10/fleet-shots/start-forms/
+  settings-workspace-scope-on-reformat.png` and `-end.png`; workspace scope). A group under
+  Tools: "Run Prettier" (a dropdown reading "Never"), "Run for files" (an empty field with
+  `{**/*,*}.{js,ts,jsx,tsx}` greyed in it), "Path to Prettier binary" (empty); under a sub-heading
+  for ESLint, "Run ESLint" reading "If detected (run if found in the project)" and its "Run for
+  files" `{**/*,*}.{js,ts,jsx,tsx}`; under one for StyleLint, "Run StyleLint" reading the same
+  and `{**/*,*}.{css, less, scss}` (with the spaces). Under each mode a line points to the
+  editor's reformat-on-save setting. WEEP's rows (`settings_schema.rs`) take these labels and
+  defaults but Prettier's (WEEP's is `Auto`, the owner's decision 5, a departure); they draw
+  neither the sub-headings nor the lines. The dropdown was never opened: its third choice's
+  label is WEEP's ("On every file it takes") and the values `settings.json` holds are not known
+  (to confirm: set the dropdown in Fleet under `xprobe.py` and read the file it writes).
+- **The markup** (the markup lane, Fleet offline in its sandbox, display 231, Smart Mode off,
+  the scene `tools/fleet-probe/scenes/web-markup.json`'s fixture; by eye, not by pixel).
+  The status bar names "HTML" and "CSS". The file marks: a green `<>` for HTML; braces for
+  JSON (orange), CSS (blue) and Less (violet); a pink swirl for SCSS. A `<style>`'s CSS and a
+  `<script>`'s JavaScript are coloured by their own languages without Smart Mode. HTML: tag
+  names blue, their brackets dim, attribute names violet, values pink, a comment grey,
+  `<!doctype` in the keyword green with `html` violet, `&amp;` in the text's colour. CSS: an
+  at-rule's word green, a string pink, the selectors violet, a property's name cyan, a custom
+  property cyan where declared and blue inside `var()`, a value's word pink, a hex colour and
+  a number with a unit yellow, a function's name violet, a bare number inside a function
+  violet, a media feature's name violet. `comment-line` inside a `<script>` writes `//`;
+  inside a `<style>` and in a `.css` file it sets the line between `/*` (at column 0) and `*/`
+  (straight after the text), on a tag's line between `<!--` and `-->` after the indent, and
+  the caret moves to the next line. The crumb: a tag's name inside an element, the selectors
+  inside a rule. Fleet marks problems in the page without Smart Mode (6 in its widget).
+- **Against WEEP**: the style sheet's colours agree but the bare number in a function (WEEP's
+  `number.css`, yellow); the page's agree but the doctype (WEEP's is all `tag.html`) and the
+  entity (WEEP's `entityReference.html`, Fleet's key, used where Fleet was not seen to);
+  `comment-line`'s columns differ and WEEP's caret stays (older than the pack, every
+  language). M11 had already seen Fleet's "Node.js 24.22.3" item, which the pack now draws.
+
+### Estimates (WEEP's own)
+
+| What | Value | Where, and why |
+|---|---|---|
+| A reformat step's timeout | `STEP_TIMEOUT` 5 s, every step | `workspace/smart/format.rs`; before, a server's formatting before a save had none |
+| The app's own wait past a CLI step's timeout | `CLI_GRACE` 1 s, then its process group killed | `workspace/smart/format.rs` (review A5) |
+| How often a CLI run looks whether its process ended | `TICK` 5 ms | `weep-format/src/run.rs` |
+| A tool's error in a notification | `MESSAGE_LINES` 6 | `weep-format/src/run.rs` |
+| The "On reformat" modes' JSON values | `"Auto"`, `"Disabled"`, `"Enabled"` | `weep-lang/src/formatters.rs`; no source WEEP may read names them |
+| The third mode's label | "On every file it takes" | WEEP's words; Fleet's dropdown was not opened |
+| Prettier's default mode | `Auto`, where Fleet's page shows "Never" | A departure, beside `showEmptyStateOnLastClosedWindow`'s (the owner's decision 5, WebStorm's default; confirmed by the owner 2026-12-09) |
+| The reformat's notifications ("… not found", "… could not format …", "… did not answer in time", "Node.js not found") | WEEP's words | `workspace/smart/format.rs` |
+| Which HTML and CSS node paints as which of Fleet's keys | `docs/web/markup.md`, "The four grammars" | The keys and their colours are Fleet's; the assignment was set against Fleet by eye ("Seen in Fleet") |
+| The Symbols rows of a page and a style sheet | a tag row `tag#id.class` nested as written; a rule by its selectors (the class badge), an at-rule by its head (the module badge; `@keyframes`, `@mixin`, `@function` the function badge), custom properties and dialect variables (the variable badge) | Fleet's rows unseen |
+| A colour's swatch | The colour's text underlined in the colour, at a problem's underline's thickness and place; in the tui skin a straight stroke along its cells' bottom | Fleet has no form |
+| The colours asked of a server | 250 ms after the last change | `workspace/smart/markup.rs`; the semantic tokens' delay |
+| `comment-line` in a language with block marks alone | The line set between the marks after the indent, a space inside each | Fleet's form seen; its columns differ |
+| A schema fetch | 10 s, 8 MB | `weep-lsp/src/schemas.rs`; none measured |
+| The schema refusal | "schema downloads are off (weep.json.schemaDownload.enable turns them on)" | WEEP's words, shown by the server as a warning on the file's first char |
+| A missing optional server | The M11 notification as information, once on a machine | WEEP's own (rule 4) |
+| HTML's and the style sheets' file icons | `weep/file-html` (`<>`, Fleet's shape) and `weep/file-css` (a hash for CSS, SCSS and Less), outline drawings on the 16 grid with 1 px strokes; in the tui skin `<` green, `#` blue, red, yellow | Fleet marks the style sheets with coloured braces and a swirl; gpui paints an icon in one colour, and braces are JSON's |
+| The layers' depth | 3 | `weep-syntax/src/layers.rs`, a bound |
+| The npm tool's words ("npm", "Packages", "More", "Open a folder with a package.json to see its scripts", "package.json was not read", "Reading package.json…", "Not changed"), a member's script "{package}: {script}", the note "Scripts run through pnpm (pnpm-lock.yaml)" | WEEP's words | `weep-npm/src/project.rs` |
+| The build tool's tool named by several build tools | "Cargo and npm", under the first's icon; "Jump to {name} Tool", "Refresh {name} Projects" in Goto | `pack.rs` |
+| A workspace's members read | 200 at most, a `**` looking 6 folders deep | `weep-npm/src/project.rs` |
+| The version help's forms | "1.1.3, latest: 1.3.0", "not installed"; an outdated dependency a warning (WebStorm's level is lower; the help has errors and warnings only); the bump keeping the operator and the number of parts, `^x` for another shape | `weep-npm/src/help.rs` |
+| The registry | revalidated after 30 min; 10 s a request; a search at most once a second, 20 hits; 60 names listed; 256 packages in memory; a document at most 64 MB | `weep-npm/src/registry.rs`, `help.rs` |
+| The completion's trigger chars in `package.json` | `" ^ ~ . - @ /` | `weep-npm/src/help.rs` |
+| A `nodejs.interpreters` entry | A path as a string, or an object with a `path`: the `node` program, its `bin`, or the folder holding `bin`; the selector's link adds the key as an unsaved edit | Fleet's data does not give the shape |
+| A missing Node.js's install line | "nvm install x (fnm install x, volta install node@x)" | `weep-toolchain/src/node/mod.rs` |
+| "No Node.js interpreter", "No Node.js interpreter there" | WEEP's words | `workspace/toolchains.rs` |
+| The Node.js probe's timeout | 5 s, then `node --version` is killed | `weep-toolchain/src/node/mod.rs` (review A11) |
+| The version managers' folder layouts | nvm, fnm, Volta, asdf, mise, n, nvm-windows as recalled | Not checked against an install; the build machine has none |
+| The npm icon | `weep/npm`: a six-sided box with a gate in it, 16 units, 1 px strokes; `◇` in the tui skin where cargo's is `◆` | WEEP's own drawing |
+| A test file's calls read again | 250 ms after the last edit | `workspace/test_icons.rs`; a server's runnables' delay |
+| A test and a group starting on one row | The test's icon | As Rust's test before its module |
+| The tests' words | the row `(file)` for a file that failed whole; "WEEP's test reporter said nothing; running again with the runner's own report."; "'<name>': <runner> is not installed in <folder> (no node_modules/<runner> there or above it)"; Mocha's coverage needing c8 or nyc; "No test runner is named in <folder>"; "the project's tests"; Node's TAP suite `tests` | `weep-run/src/testing/web.rs`, `weep-npm/src/cover.rs` |
+| A debug server's announcement | `ANNOUNCE_TIMEOUT` 20 s | `weep-dap/src/server.rs` |
+| The longest socket path asked for | `SOCKET_PATH_LIMIT` 100 bytes; past it a private folder under `/tmp` | `weep-dap/src/server.rs` |
+| A child session's ids | its number above bit 40 (`SHIFT`); an id that does not fit aliased from 2^39 (`ALIAS`); the tree's breakpoint ids from 2^20 (`BREAKPOINT_BASE`) | `weep-dap/src/tree.rs` |
+| The attach check | 5 s for an inspector and its answer, 2 s for `/json/list` | `weep-dap/src/js.rs` |
+| The adapter's install | at most 16 MiB (`SIZE_LIMIT`), 120 s; a partial folder older than 10 min removed (`STALE_PARTIAL`) | `weep-dap/src/install.rs` |
+| The run.json list fields' type (`nodeOptions`, `appOptions`, `commandLineOptions`, the runners' options) | A list of strings, or one string split as a shell splits it | Fleet's documentation gives each a sentence and no type |
+| The debugger's words: the missing adapter, the install link and its toasts, the refusals of a row, the attach check's, a missing node's ("js-debug runs on Node.js: install it, or choose a Node.js toolchain") | WEEP's words | `weep-dap/src/adapters.rs`, `js.rs`, `server.rs`, `crates/weep/src/js_debug.rs`, `workspace/debug.rs` |
+
+## The web pack, step 7: the frameworks (base lane, 2026-12-09)
+
+Nothing of Fleet was measured by the base lane; every value below is WEEP's own until a lane
+measures Fleet (`docs/web/frameworks.md`).
+
+| What | Value | Where, and why |
+|---|---|---|
+| The components' names | "Vue", "Svelte", "Astro" | `weep-lang/src/table.rs`; Fleet's status bar not looked at |
+| The components' colours | HTML's keys for the markup; Vue's `{{ }}` and Svelte's and Astro's braces `punctuation`, Svelte's block words `keyword`, Vue's directives `attributeName.html` | `weep-syntax/src/{vue,svelte,astro}.rs`; Fleet's not compared |
+| The components' icons | `weep/file-vue` (a V), `weep/file-svelte` (an S curve), `weep/file-astro` (an A), outline letters on the 16 grid with 1 px strokes; in the tui skin `V` green, `S` red, `A` yellow | WEEP's own drawings; Fleet's pictures are not usable |
+| How much of a style sheet Tailwind's marker reads | 64 KB (`Text::HEAD`) | The owner's decision 2 |
+| A marker's and the plugins' answers | the index part of a marker by row, read off the main thread once an index and again on a save of a style sheet it reads; the folder part (a manifest's dependencies) by row and folder until a manifest is saved or the index is built again; the plugins until the index is built again | `workspace/smart/frameworks.rs` (the review) |
+| A script file's unsaved text told to Svelte's server | 300 ms after the last edit (`TOLD_AFTER`) | `workspace/smart/frameworks.rs`; measured cost per keystroke in `docs/web/svelte.md` (a 5,000-line file: 337 KB, 0.7 ms of WEEP, about 3.5 ms of the server's CPU) |
+| A server stopped because its reason went away (its marker, the last file of its languages) | `shutdown`, `exit` on its answer, killed after 5 s (`STOP_GRACE`) | `workspace/smart/frameworks.rs`; Tailwind's exited by itself with code 0 under `xprobe.py` |
+| Tailwind's server missing | information, once on this machine (`optional`), not an error | `weep-lang/src/table.rs`; it only joins other languages' files (the review) |
+| Several servers' completion | gathered, a server that has not answered after 1.5 s left out (`CODE_ACTIONS_WAIT`) when another found something; since the review an empty early answer waits for the others, up to 20 s | `workspace/smart.rs`, as the code actions |
+| Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
+| A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
+| A colour item's swatch in the completion popup (the Tailwind lane) | a square of `completion_icon` in the disc's place, `popup_row_radius` corners, a 1 px `text_tertiary` border, filled with the colour the item's documentation names; in the tui skin `■` in that colour | `editor/smart.rs`, `colour_of`; Fleet's popup not compared (its Tailwind plugin not run) |
+| Colours asked again after a watched file's change (the Tailwind lane) | 1.5 s (`REBUILT_AFTER`) | `workspace/smart/frameworks.rs`; Tailwind's server rebuilt a version 4 project in about 0.5 s here and says nothing when done |
+| Tailwind's `editor` section | Fleet's `editor.*` keys, `tabSize` 4 (Fleet's default) where the server's own default is 2 | `weep-lang/src/table.rs` |
+
+### The Svelte lane (2026-12-09)
+
+Nothing of Fleet measured either (`docs/web/svelte.md`); each value is WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| A block's or a tag's word with its sigil (`{#if`, `{:else`, `{/each`, `{@html`), `as` | `keyword`; the braces `punctuation` | `weep-syntax/src/svelte.rs` |
+| A component (`<Button>`, a capital first) and Svelte's own elements (`<svelte:head>`) | `tagName.custom.html`, as HTML's custom elements | The same |
+| A snippet's name; the names a block binds (`as item, i`, `{:then v}`, `{:catch e}`, a snippet's parameters); a shorthand attribute (`{name}`, `{...rest}`) | `identifier.function.call` (the key a declaration paints as in WEEP's scripts too), `identifier.parameter`, `identifier.variable` | The same |
+| A directive (`on:click`, `bind:value`, `class:x`, `use:x`) | `attributeName.html`, whole: the grammar has one node for it | The same |
+| The `{…}` expressions' language | TypeScript in every component (TypeScript's grammar reads a script's JavaScript), each a quiet layer | Decision 9, measured (`docs/web/svelte.md`) |
+| `isTrusted` | `true` | Decision 5: the server runs only with Smart Mode on |
+| A script file's unsaved text to Svelte's server | the whole text, once a buffer version | `workspace/smart/frameworks.rs`; VS Code's extension sends the edits |
+
+### The Astro lane (2026-12-09)
+
+Fleet has nothing of Astro; each value is WEEP's own reading (`docs/web/astro.md`).
+
+| What | Value | Where, and why |
+|---|---|---|
+| A component's tag (`<Card>`, `<UI.Button>`: a capital or a dot) | `identifier.type` | `weep-syntax/src/astro.rs`; what a component of a TSX file paints as in WEEP |
+| A directive (`client:`, `server:`, `set:`, `is:`, `class:`, `define:`, `transition:`) | `metadata` | `astro.rs`; an instruction to the compiler, the key of attributes and decorators |
+| A template literal attribute value | `attributeValue.html`, its inside TSX's | `astro.rs` |
+| The `{…}` expressions | TSX layers, one per piece around the elements inside, their syntax errors unsaid | `astro.rs`, `layers.rs`' `weep.fragment`; measured in `docs/web/astro.md` |
+| Astro's server's two warnings | "Astro is in package.json but not installed: …", "Astro's formatter needs Prettier and its Astro plugin in the project: npm install --save-dev prettier prettier-plugin-astro", the server's level, once a session | WEEP's words, `weep-lang/src/table.rs`' `ASTRO_MESSAGES` |
+
+### The Vue lane: a component's colours measured (Linux, `xprobe.py` display 240, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview, its dark theme, a component with every kind of directive
+(`docs/web/vue.md`, "Colours against Fleet"); WEEP the same component with no server. Each
+token's most common glyph colour sampled in both shots (30 boxes) and read back to the
+theme's keys.
+
+| What | Fleet | WEEP | Where |
+|---|---|---|---|
+| A tag, a component's tag (`MyButton`) | `tagName.html` | the same | `markup.rs` (HTML's) |
+| A directive's name, argument, `@`, `#`, modifiers (`v-if`, `:label`'s `label`, `@click.stop`, `#footer`, `v-model.trim`, `[attr]`) | `attributeName.html` | the same | `weep-syntax/src/vue.rs` |
+| `:` of a directive | text (`punctuation`'s colour) | `punctuation` | `vue.rs` |
+| A directive's quotes | `attributeValue.html` | the same | `markup.rs` |
+| A directive's value | script colours (`identifier.function.call` for a call, `number`, `keyword` for `in`, identifiers as text) | the same, a TypeScript layer | `vue.rs`'s injection |
+| `{{ }}` and the text inside | text | `punctuation`, the text unpainted | `vue.rs` |
+| `v-bind` of `v-bind:[attr]` | `metadata` (green) | `attributeName.html` | not followed: one sample, its rule unknown |
+| `&amp;` in the template | `entityReference.html` | text | the grammar has no entity node in a template |
+
+### Step 7's review: requests and settings (2026-12-09)
+
+Nothing of Fleet measured (Fleet has no Vue server beside a TypeScript one to compare with);
+each value is WEEP's own.
+
+| What | Value | Where, and why |
+|---|---|---|
+| Find usages asked of several servers | every server waited for; once 1.5 s is over (`CODE_ACTIONS_WAIT`) what was found is shown and each later answer that finds something grows the list; given up at 20 s (`ASKED_WAIT`) | `workspace/smart.rs`' `Patient`. The review's trace: Vue's server answers `[]` at once, vtsls (loading its project) seconds later; the 1.5 s wait handed the empty answer over and said "No usages found" |
+| What find usages says when given up with nothing found | "&lt;server&gt; did not answer" (the servers still out, by their row's name: "TypeScript did not answer"), information; "No usages found" only when every server answered | WEEP's words, `find_usages_at_caret` |
+| Several servers' completion and code actions | at 1.5 s what arrived, if any found something; else the first answer that does, or all once all are in; at 20 s whatever arrived | `Gather`; an empty answer that came first no longer wins over one still out |
+| Answered when a server exits | formatting, references, completion, code actions and a relayed `tsserver/request` (as `null` to the relaying server) | `replies_when_gone`; the others are dropped as before |
+| The proxy in a Volar server's environment | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` set to the `http` section's proxy (the dead one unless the user's own downloads are on, or the user's own), `NO_PROXY` and `no_proxy` removed | `ServerCommand::set_proxy_env`; request-light 0.7.0 reads the first two pairs while Volar's `http` settings have not come, and no `NO_PROXY` |
+
+## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each
+chord driven by xdotool. The screenshots were kept outside the repository.
+
+**The rule that sorts everything.** Fleet's keymap has no context conditions: no row of
+`fleet.json` has a `when`. The focused component decides which of the ids sharing a chord it
+reads: Space is `select` in a list and `toggle` on a check box; Ctrl+Enter is `confirm-dialog` in
+a dialog, `open-in-tab` in Goto and `insert-new-line-below` in the editor; Ctrl+Down is
+`navigate/edit` in a list and `editor/move-caret-to-next-symbol` in the editor. WEEP binds such
+ids in each component's own key context (`keymap.rs`, `component_bindings`), so a user's keymap
+that moves an id moves it everywhere.
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| `focus-next` / `focus-prev` (Tab / Shift+Tab) | within the focused component only (a dialog, Goto, the find bar, one tool, Settings, the empty pane), always wrapping; never between the editor, panels, tab rows, toolbar or status bar; in the editor Tab indents | the same (`focus_cycle.rs`) |
+| Panels | Alt+1/2/3: unfocused open panel → focus; focused → hide; hidden → show and focus. Ctrl+T, then Enter, focuses a tool. The toolbar's toggle buttons are not the keys: an open panel hides at once, focused or not (see "The toolbar's toggles and icons") | the same (`panel_toggle`, its `by_button`) |
+| Escape | the innermost thing first (the tree's typed query, a menu, the find bar even with a button focused), then the editor; from Goto, back to where Goto was opened | |
+| Space | a dialog's check box toggles, a button presses; a Goto chip becomes the filter and the focus goes back to the field; the Git list stages or unstages; results tools preview and keep the focus | lists and stops (`list.rs`, `focus_cycle.rs`) |
+| Enter, Shift+Enter, Ctrl+Enter, F4 | Enter opens (tree: the preview tab made permanent, editor focused; Git list: Changed Files focused); Shift+Enter opens in the other or a new right split; Ctrl+Enter confirms a dialog whatever has the focus (Cancel included: it deleted a folder in the probe) and turns Goto's results into a panel tool; F4 and Ctrl+Down open the file itself (Git: the file, not its diff; Goto stays open) | |
+| `editor/move-caret-to-next-symbol` / `-previous-symbol` (Ctrl+Down/Up; Ctrl+Shift on macOS) | the Symbols tool's items: the caret on the name, at column 1 for an item without one (an `impl`, a heading); a JSON key, and its object or array value at the `{` or `[`, nothing inside an array; `use`, docs, attributes and locals skipped; no wrap; plain text never moves. Rust fixture from 1:1: 7:12, 8:9, 9:9, 10:9, 13:1, 14:12, 18:8, 24:4 | the same, tested on the fixture's text (`weep-syntax` `symbols::caret_stops`) |
+| `editor/delete-backward-until-start-of-line` / `-forward-until-end-of-line` | macOS chords only (Cmd+Backspace; Cmd+Delete and Ctrl+K). To column 1 with the indentation, or to the line's end; at a line's edge the line break, joining as Backspace or Delete would; each caret on its own line, one undo; a selection ignored, the cut from its caret | the same (`weep-text`) |
+| `files/next-compact-folder` / `-previous-compact-folder` (Alt+Right/Left in the tree) | an underline on one name of `outer / middle / inner`, starting on the innermost, no wrap, reset when the row is left; F2 renames that name alone; Enter, Left and Right act on the whole chain | the same |
+| The tree's keys | Home and End the first and last rows; Left collapses or goes to the parent, Right expands then goes to the first child; typing opens a small query field at the tree's top right, fuzzy matches in amber, the first jumped to, Up and Down only between matches | the same; PageUp/PageDown by a view's rows less one (not seen in Fleet: its tree fitted) |
+| `files.keyboardNavigation` | read only as `"Highlight"` with a capital H; the documented `"highlight"` is ignored. By default every arrow press previews the file; in Highlight mode a 1 px outline moves, Space selects and previews, Enter acts on the outlined row; Space does nothing by default | the same (WEEP read any casing before) |
+| `show-context-menu` (Shift+F10, Menu) | opens by the row, nothing highlighted, the first Down to the first item, Up wraps, Right a submenu with its first item highlighted, Left closes; no type-to-jump | the editor's at the caret; the focused view's own: in progress |
+| `showShortcuts` | the chord pill only for chords with a modifier, fading in over about 2.5 s | |
+| `goto_panel.showShortcuts` | no visible effect, on or off | |
+| `remove-tab` (Shift+Tab) | never seen acting: Shift+Tab was `focus-prev` wherever tried | the editor's outdent |
+
+Not settled: some Tab stops show no ring in Fleet (one each in the Delete dialog, the empty pane
+and the Git tool, two in Settings); Ctrl+Tab's "Switch Files" stayed open after a synthetic Ctrl
+release (perhaps xdotool's timing); PageUp/PageDown on a tree taller than its view.
+
+Tab orders seen (each wraps):
+
+- Trust dialog: Trust and Open, the check box, Preview.
+- Delete dialog: Delete, the close cross, a stop with no ring, Cancel.
+- Empty pane: nothing visible, then the Go To, Actions and New File tiles, a stop with no ring; the tree is not in the cycle.
+- Goto with a query: the field, the Files, Symbols and Symbols in File chips, the preview (a blue frame and a "Press Enter to focus Editor" badge; Enter there opened the item and closed Goto), the preview toggle, open in panel. The arrows still move the list from the preview.
+- Find bar: the field, Previous, Next, Aa, W, .*, Close, the expand chevron (the bar's own frame goes on that stop).
+- Git tool: the commit field (focused when the tool opens), the AI icon, options (a disabled Commit is skipped), the changed files, the header's check box, the chevron of the branch row, a stop with no ring.
+- Settings: the search field, Plugins, the page tree, two stops with no ring, then each control of the page in order.
+
+### Estimates (WEEP's own)
+
+| | WEEP | how |
+| --- | --- | --- |
+| The tree's query field | 56 × 24 logical with its 1 px border, 5.5 inside on the left and right, 12 in from the tree's right and 9 below the root row's top, the UI font | from Fleet's shots at 200 %; its offset from the island not measured, so the last two may be off by the panel's inset |
+| The tree's matched characters | `search.match.background` under `search.match.text` | Fleet's pixels (#5C4013 in dark) match that key over the panel; that Fleet reads it is a guess |
+| The compact folder's underline | 1 px, `tree.compactFolder.selector.default` and `.focused` | about two device rows in Fleet's shot |
+| A list's page | 10 rows (`list::PAGE`), the Tests tool's earlier value | Fleet's lists fitted their views |
+| Focus rings | 1 px `border.focused` inside and 2 px `focusOutline` outside; on a ticked check box `checkbox.on.focusBorder` and `checkbox.on.focusOutline`; radii from the element's own metric | Fleet's rings seen, not measured |
+
+## The vim plugin (M13; Linux, `xprobe.py` display 93, scale 2, 2026-12-09)
+
+Fleet 1.48 ships it as `fleet.plugins.vim`; its log names IdeaVim's engine (`vim.engine` 0.0.61).
+Its one key is `vimEmulationEnabled`, the Settings check box "Enable Vim emulation"
+("Experimental version with limited features"); no action has "vim" in its name. Keys were sent
+120 ms apart: at 25 ms a key after a mode change was read in the old mode (`waX` deleted a
+character), the plugin logged errors and once left its command line stuck until a restart.
+
+| | Fleet (dark theme) |
+| --- | --- |
+| The mode pill | the far right of the status bar, after the language item; nothing in the editor's corner. NORMAL, INSERT, VISUAL, V-LINE, SELECT. 69 × 20 logical whatever the word, the word centred, radius about 4; right edge 8 from the window's (flush with the editor island), 4 above the window's foot and 4 below the island; capitals 8.5 tall (about a 12 px font), heavier than the status bar's words. Normal `#333333`, insert and visual `#234939`, select `#55346A` |
+| Not seen | REPLACE (`R` does nothing); where `vim.mode.cmdLine.*` and `vim.mode.replace.*` paint: the command line takes the whole status bar, with no pill |
+| The recording tag | 32 × 20 logical, 2 left of the pill: `#742831`, a 12 record icon in `#EC5D6F`, the register in capitals (`qa` shows A) in `#FFD8DA`; padding 4, 4, 4 |
+| The caret | normal: a whole cell, 8 × 22, not blinking; insert: a bar about 2 wide, blinking; visual: the selection and a block; operator pending: a block; `r` pending: an underline about 2 tall; select: a bar |
+| Pending keys | just left of the caret position item (`d`, `"a`, `3`, `^W`) |
+| What works | nearly every motion, operator with counts and text object (`it`, `ip`, `is` too); `v`, `V`, `gv`, `o`, `gh`; Ctrl+A and Ctrl+X; registers `"a "A "0 "1 "- "_ "+`; `qa`, `qA`, `@a`; local and upper-case marks; `:s` with `g`, `c` and `&`, ranges, `:d :y :m :t :> :j :sort :%norm :&&`, `:'<,'>`; Ctrl+W `s`, `v`, `w`, `c`, `o` in the editor; every command at every caret, the first Escape leaving insert with the carets kept and the second removing them; a drag or double click entering VISUAL |
+| What does nothing or the wrong thing | `.`; `R`; counts on `i`, `a`, `o`, `@@`, `{n}@a`; `3J` joins four lines; no visual block (Ctrl+V is Fleet's paste); `g_ gm gj gJ gq g?? gi U & ".`, visual `J` and `r`, Return, Space and Backspace as motions, insert's Ctrl+U and Ctrl+O; Ctrl+D half a page, then a whole one; `:w :wq :q :e :sp :vs :g :reg :marks :set` and `gt` silently nothing (`:w` does not save); one Escape closes the completion popup and leaves insert at once |
+| Ctrl chords in normal mode | vim's: D U F B E Y O R A X W and `[`. Fleet's: V (paste), S, P, N, L, K, T, Shift+V, Shift+K, Comma, Alt+Down. Neither visibly: J, G |
+| Elsewhere | only editors are modal: `j` and `k` in the tree open its speed search |
+
+WEEP's `weep-vim` takes the plugin's forms (the words, the pending keys, the tag's capital, the
+carets' rule, the two Escapes, the Ctrl chords it takes) and Vim's behaviour wherever the plugin
+does nothing or the wrong thing. Not found out: the light theme's look beyond its values,
+`gd` and `==` with a server, the command line's history, whether a `.ideavimrc` is read, the
+terminal and the Markdown preview under vim.
+
+### Vim mode in WEEP: what was taken and what is estimated
+
+| | WEEP | status |
+| --- | --- | --- |
+| The pill and the tag | 69 × 20 and 32 × 20 logical, the tag 2 left of the pill, its icon 12, padding 4; colours from the 21 `vim.*` keys, resolved from Fleet's extracted themes into the bundled ones | Fleet's measurements above |
+| The pill's radius and words | radius 4; 12 px, medium weight | estimates (the weight lightened from bold after a side-by-side with Fleet's shot) |
+| The gap before the pill or the tag | 7 | estimate |
+| The command line | its text 6 from the left, the mono face at 12; `:reg` and `:marks` in a small box over the status bar until the next key; one-line messages in place of the breadcrumbs | WEEP's own form, estimate |
+| The record icon | a ring round a dot in `text.dangerous` | WEEP's own drawing: the expui set has no record icon |
+| Ctrl+D and Ctrl+U in a list | half of the list's 10-row page | estimate |
+| Completion and Escape | the first Escape closes the popup, the second leaves insert | WEEP's own: Fleet's plugin does both with one |
+
+## The keyboard milestone's closing pass (Linux, `xprobe.py`, 2026-12-09)
+
+The quiet test, vim off: `quiet.py` on 46 scenes (all but `web-markup`), 335 shots a build, 1eeb885
+against the milestone's tip, under strace. `compare.py` gave both builds the same verdict on
+every shot, and both started the same programs (`rustup` showing at random in one or the other,
+as before). Of 75 shots whose pixels differ, every one was accounted for: Alt+1/2/3 focusing an
+open panel before hiding it (`panels`, `splitters`, `tab-drag`; Fleet's own `panels-left-min`
+now agrees), Git and History focusing their fields, the Settings rows for vim, the new "Close
+Tool Tab" in Actions, the editor tab kept drawn as focused under the inline usages (as Fleet's
+shot shows), and the harness's noise (paths, timings, toasts, the caret's blink).
+
+Seen on screen in both skins: completion's two Escapes with rust-analyzer; Enter between braces
+the same with vim on and off; the symbol moves on Fleet's line; key scrolling in Run output, the
+Markdown preview and Memory; `j`, `k`, Ctrl+D and Ctrl+U in an 80-file tree and the TODO tool;
+Tab in the Search tool with vim on; vim keys in Goto's field and in Search's results; the Escape
+chain; Ctrl+W `h` into the Files tree and `l` back. Fixed on the way: the selected row left one
+below the view in the TODO and Search tools (older than the milestone), and the Search tool's
+Tab in the tui skin.
+
+Left: with vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no
+chord from the editor; Fleet's ringless Tab stops not copied.
+
+Found after the pass (2026-12-09): ~~the first Alt+P after opening a file
+through Goto or Ctrl+O is lost~~ (no bug of its own: the file, `longdoc.md`, was made while WEEP
+ran, so Goto found nothing, Enter left Goto open and Alt+P went to its field; through Ctrl+O the
+file opened with its preview shown, as Fleet's does, and Alt+P hid it, which read as nothing
+happening; seen again in both skins: Alt+P acts on the first press after either open, with vim on
+and off, 150 ms after Enter too, and Ctrl+F right after a Goto open);
+~~files created while WEEP runs did not show in the tree or Goto~~ (never built, not a regression:
+v0.4.2 and 1eeb885 read the folders only when WEEP itself created, renamed or deleted a file.
+Now the disk poll looks at the folders the index walked and the folders the tree has open,
+`weep_search::watch` and `workspace/folders.rs`: a `stat` each, a listing only where the time
+moved, and the names decide, so content writes and saves through a rename do nothing. A change
+in the index's folders is `files_changed`, one only in a tree folder the index skips, as a
+git-ignored `big/`, reloads the tree. Seen in both skins: a file, a new folder two deep, a hidden
+folder's file (in Goto too), a file in an opened git-ignored folder (in the tree, not Goto), a
+delete and a rename, each within the poll's second. WEEP's own estimates: a folder whose time is
+younger than 2 s (`watch::SETTLE`, FAT's tick) is listed on every look, and a look that took
+longer than 100 ms waits ten times as long before the next (`next_look`)). Its review's
+findings, fixed the same day: a build writing into an output folder the index walked (outside
+a repository `.gitignore` was not read, so `target/` was) made every look a `files_changed`,
+a full walk about once a second, and walks overlapped; two overlapping walks could end out of
+order, the older index winning while the newer stamps stayed, a created file then missing for
+good. Now one walk runs at a time and one asked for meanwhile runs after it (`folders.rs`,
+`Walks`, as `refresh_git` does); a walk's stamps replace the index's folders only with its own
+index, a look a walk started during is dropped (the walk's stamps stand and the next look finds
+what it missed), and no look starts while a walk runs, so WEEP's own create, rename or delete is
+not seen again as another program's; the walk's time and the tree's reload count in
+`next_look` too. A folder holding a `CACHEDIR.TAG` (`watch::CACHE_TAG`; cargo's `target/` has
+one) is not watched by the index or the tree, nor anything below it; it is still indexed and
+shown, read again on the next walk or reload. `.gitignore` is honoured outside a repository too
+(`require_git(false)`): nothing here records what Fleet does there, and the local history's
+walk already did so; a folder not yet a repository names its build output in it all the same.
+Measured on a scratch workspace of 20,026 folders (20,011 files, ext4 on NVMe, release build):
+a walk 530–630 ms; a look at the 20,022 folders stamped 44 ms (median of 15, max 48 ms, a
+`stat` each), so the poll stays at a second; a loop writing, renaming and deleting in
+`target/` ten times a second gave 0 reports in 15 looks with the tag, and 9 in 10 without it.
+WEEP itself under `xprobe.py` (display 260): 0.88 s of CPU in 20 s idle, 1.10 s in 25 s while
+the loop wrote into the tagged `target/` (no refreshes: the looks alone), and 5.0 s in 25 s with
+the tag removed, the walks then paced about 6 s apart instead of each second; a file created at
+the root from outside showed in the tree and in Goto within 3 s.
+
+Done after the pass (2026-12-09, seen in both skins under `xprobe.py`): the tui skin's Settings
+page walks by Tab in the Fleet skin's order (the search field, the page list, every check box,
+drop-down and field), the page scrolled by rows to the control reached, Shift+Tab from the
+field going round to the page's last control; a stop Tab reaches inside a scrolled region is
+brought into view once, in `focus_cycle.rs` for every view that marks its region (Settings,
+the Git tool's Pull & Push block, the Changed Files cards, the Notifications list), and the
+window is drawn once more after a Tab, so a component's frame lights for a stop that was out
+of view; the Git tool's list in the tui skin shows its cursor on the first file while nothing
+is selected; Memory's Home brings the address's row to the top in both skins (it went to the
+top of the rows loaded round the address);
+Parallel Stacks with nine threads (a fixture of eight workers parked at depths 0 to 7 under
+lldb-dap) scrolled by Up, Down, Home and End in both skins with no change needed (the page keys not tried:
+xprobe has no name for them).
+
+## The toolbar's toggles and icons (Linux, `xprobe.py` displays 210 and 211, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview on the fixture, 1280 x 800, after the owner's report that a
+toggle button's first click on an open panel focused it (its tab lit) instead of hiding it.
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| A click on the left toggle, the Files panel open and the editor focused | the panel hides at once; the editor keeps the focus | before: the panel took the focus and stayed (the keys' rule, Alt+1, shared by the buttons); now the same as Fleet's, in both skins |
+| A second click | the panel shows with its Files tab focused | the same |
+| A third click (the panel focused) | the panel hides, the editor takes the focus | the same |
+
+Ink of the toolbar's icons, logical px (x and y ranges at 2 device px each):
+
+| | Fleet | WEEP before | WEEP after |
+| --- | --- | --- | --- |
+| Logo | 9-25 x 10-26, 16 x 16, centre 17, 18 (Fleet's own picture) | Noto's face as a one-colour outline, 7.5-28.5 x 7.5-28.5 (21) | Noto's face in colour, 9-25 x 10.5-25.5 (`LOGO_SIZE` 16, `LOGO_INSET_RIGHT` 2: centre 17) |
+| Main menu | 43-57 x 12-24 (three lines 14 wide, 12 apart top to bottom) | 44-56 x 13-22 (expui `general/menu`) | 43-57 x 12-24 (WEEP's own `weep/menu`) |
+| Panel toggles | 75-89, 107-121, 139-153 x 11-25 | the same | the same |
+| Separator | 168-169 x 8-28 (20 tall) | 10-26 (16) | 8-28 (`TOOLBAR_SEPARATOR_HEIGHT` 20) |
+| Tools grid | three columns of dots 2.5-3 wide, 185-197 x 12-24 | dots 2 wide | dots 2.5 wide, 185-197 x 12-24 |
+| Collaborate | 216-231 x 12-24 | 216-230.5 x 12-24.5 | the same |
+| Search | 14 x 14, 1-15 in its 16 px box | 12 x 12 (expui `general/search`) | 14 x 14 (WEEP's own `weep/search`) |
+| Lightning, run, bell, settings | 12 x 15, 12 x 14, 13 x 14, 13 x 15, each centred at 18 | 13 x 16 (on: WEEP's filled one), 11.5 x 14, 13 x 15 centred at 18.5, 14 x 14 | unchanged: the bell (expui `toolwindows/notifications`) sits 0.5 low, one device px; the settings gear is a different picture from Fleet's |
+
+The logo is Noto Emoji's U+1F972 (`crates/weep/assets/icons/noto`): `logo-toolbar.svg` is
+`logo-small.svg` (the face simplified for 16-24 px, in colour) with its view framed to the
+face, so it fills the 16 px box as Fleet's logo does. gpui's `svg` paints one colour, so the
+logo goes through `img` (resvg at twice the file's 16 px). The upstream file was checked
+again against googlefonts/noto-emoji v2.034 (`svg/emoji_u1f972.svg` byte for byte, its
+`svg/LICENSE` Apache-2.0). The application icons were already that colour face (rendered by
+`tools/icons/make_icons.py` from `emoji_u1f972.svg` and `logo-small.svg`): not regenerated.
+The tui skin's bar has no logo (`docs/tui-skin.md`), unchanged. Estimates: none; the logo's
+own drawing differs from Fleet's, so only its box and centre are Fleet's.
+
+## A panel's gap dragged past its minimum (Linux, `xprobe.py` displays 221 and 222, scale 2, 2026-12-09)
+
+The owner's report: "When dragging the edge of a panel to collapse, in Fleet the panel will stop
+at the smallest position momentarily while the user's mouse continues to move." Fleet 1.48 at
+1280 x 800, no zoom, the fixture's workspace; the gap pressed and the pointer moved with
+`xdotool` on the probe's display (a script over `xprobe.py`'s own `Run`: `mousedown`, then
+`mousemove` in steps of 1 to 10 px with 0.05 to 0.6 s between them, `mouseup`), and after each
+step one row (or column) of the window read back with `import` and run-length coded, so the
+island's edge, the gap and the resize line's colour read to half a pixel. Sizes below are the
+size the pointer asks for: the pointer less half the gap and the window's margin (left), the
+window less its margin and the pointer plus half the gap (right), the islands' bottom less the
+pointer plus half the gap (bottom).
+
+| What | Fleet | WEEP |
+| --- | --- | --- |
+| left panel, dragged in 4 px steps every 0.45 s | the edge follows the pointer down to 200 (island 8-208, pointer 212), stays there while the pointer goes on for 100 px and 9.5 s (pointer 208 to 112), and collapses at 108 | `tiling::panel_drag`: the same |
+| the hold's line | the panel holds while the pointer asks for 100 (pointer 112), and collapses at 98 (110); at 99 (111) it flickers, collapsing and reopening while the pointer rests, frame after frame (the slide's own layout feeding back, as it seems) | holds at 100, collapses under it, no flicker (the pointer reads half a pixel in under gpui, so the right panel goes at 1168 where Fleet's held: within one device pixel) |
+| right panel | minimum 200 (island 1072-1272); held through pointer 1168 (100), collapsed at 1170 (98) | the same |
+| bottom panel | minimum **200** (island 572-772, pointer 568); held through 665 (103), collapsed by 670 (98) | the same; `PANEL_MIN_HEIGHT` was 100 (an estimate) → 200 |
+| a distance or a time | a distance: a pointer resting in the hold zone for 1 to 10 s changes nothing, and a single jump of the pointer to far past the line (212 to 60 in one motion) collapses at once | the same (`PANEL_COLLAPSE_SIZE` 100: half the minimum on every side, which of the two Fleet means is not told apart) |
+| dragged back out before the release | a collapsed panel reopens at its minimum (200) when the pointer asks for 100 again, the same line both ways (the edge read 8-10, 8-122, 8-180 on the way: the drawer slides open), then follows the pointer past 200 | the same, with the drawer's slide (`follow_drawers`) |
+| released in the hold zone | the panel stays at its minimum | the same |
+| the resize line | pressed (`#0870e4`) in the gap through the whole drag, held at the panel's edge while the pointer is away in the hold zone; once collapsed, at the window's edge (3.5-5.5, bottom 775.5-777.5); back in the reopened gap after; dimmed to hover (`#08284b`) on release | the line lost its press when the panel collapsed and reopened (a new element) → `ResizeLine::held` keeps the gap's line and the edge's line pressed for the whole drag of that side (`splitter_dragged`) |
+| editor splits | no hold and no collapse: the left split stopped at 75 wide (304-379) with the pointer on to 310 | unchanged: WEEP's splits stop at `SPLIT_MIN` 73 (an estimate; this reads 75, left for a pass of its own) |
+| a quirk, not followed | from the window's edge, a single jump of the pointer to 300 opened the panel, and the release then shut it again; with steps between, the release kept it open | not followed |
+
+The tui skin counts the hold zone in cells: the panel holds at its minimum's whole columns (rows)
+and collapses when the gap's column asks for fewer than `PANEL_COLLAPSE_SIZE`'s whole cells
+(`docs/tui-skin.md`, "Window and islands"). Shots: Fleet's left panel held with the pointer at
+130 and collapsed with the pointer held at 100; WEEP's the same in both skins (the lane's scratch
+folder).
+
+## Reset to default (Linux, `xprobe.py` display 231, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview, the Settings tab (Ctrl+Comma) on the fixture, dark theme. The
+user's `settings.json` set `autoSave` `"Off"` (drop-down), `editor.fontSize` 15 (number field),
+`editor.softWrapEnabled` and `vimEmulationEnabled` true (check boxes) and `editor.guides` `[100]`
+(a list: an "Edit in settings.json" row); the workspace's `.fleet/settings.json` set `autoSave`
+`"AfterDelay"`, `editor.showIndentGuides` false and `editor.lineSpacing` 2.0. The pointer was
+moved by xdotool, and a step read the files after each click. Logical px; the card's left edge
+is 690.
+
+| | Fleet |
+| --- | --- |
+| a changed row, not hovered | the modified bar alone (2 × 24 at the card's left edge, `settings.modified.indicator`); nothing else |
+| which rows are marked | those whose value **differs from Fleet's default**: `autoSave` written back as `"OnFocus"` stays in the file and is unmarked. In the workspace scope, the workspace file's own value against Fleet's default (the user's `"Off"` played no part) |
+| the control | a ghost button left of the card, outside it: a 16 × 16 box at 668–684 (its right edge 6 before the card's edge), centred on the row's control line (407–423 on a row whose control is 403–427); a check box row's on its check line, not the description. Its icon a circular arrow turning back with a corner for its head (ink 11.5 px, 2.5–14 × 1.5–13 in the box) in `#E0E1E4` (`icon.primary`, also `ghostButton.off.text.default`); under the pointer the box fills `#2C2D2F` on `#18191B`, `ghostButton.off.background.hovered` (`#FFFFFF16`), corners about 2 |
+| the hover zone | the row's label and control at the control's height (24) plus the button: shown at x 668–1140 and y 404–426 on a row at 415, not at 660 (in the gap), 1146 (right of the control, inside the card's padding), y 402 or 428 (the row's 40 px pitch outside the control), nor over an unmodified row |
+| the tooltip | "Reset to default: " and the default as the row shows it: "Reset to default: On focus change" (drop-down: the option's label), "Reset to default: false" (check box), "Reset to default: 13.0" (number), "Reset to default: []" (list row); 16 below the pointer and at its x, Fleet's usual tooltip. It needs pointer motion over the button (a jump onto it and no motion showed none) |
+| a click | writes **the default into the scope's own file, the key kept in its place**: `"autoSave": "OnFocus"`, `"editor.fontSize": 13.0`, `"editor.guides": []`; the rest of the file's text, a `//` comment and the keys' order included, unchanged. In the workspace scope it wrote Fleet's default (`"OnFocus"`) into `.fleet/settings.json`, not the user's `"Off"`; the row then shows "On focus change", unmarked. The bar goes at once; the button with it |
+| keyboard | not reachable: Tab walks Theme, Zoom, Keymap, the keymap's pencil, Auto save, Enable Vim emulation, … with no stop for the button, and the button does not show while the row's control has the focus |
+| a default that depends on the platform | not seen (no such row was changed) |
+
+WEEP (`weep_settings::reset`, tested plain functions; `settings_view.rs`):
+
+| | WEEP | status |
+| --- | --- | --- |
+| the mark | while the scope's value differs from the default (`reset::modified`, judged by `reset::marked`; numbers by value, so 13 is 13.0): the user's merged value (WEEP's file over Fleet's) in Global, the workspace file's own in the workspace scope. Before, it was "WEEP's file sets the key" | Fleet's rule |
+| the mark of a key WEEP cannot write a default for, Global | judged by **WEEP's own file alone** (`Settings::own_value`): a reset takes the key out of WEEP's file, and a value Fleet's own file gives it then applies again; WEEP never writes Fleet's file and has no default to cover it with, so judged by the merged value the row stayed marked and the button did nothing (the review's probe: `files.exclude` set in both files). A value from Fleet's file alone is unmarked. Where Fleet's file sets the key the tooltip says so: "Reset to the value in Fleet's settings.json" (`reset::TOOLTIP_TO_FLEETS`). A key with a default to write needs no such rule: the default written into WEEP's file wins over Fleet's, so a reset leaves it unmarked whatever Fleet's file says. Tested before and after a reload and a fresh load (`reset.rs`) | WEEP's own (Fleet has one file) |
+| the button | `SETTINGS_RESET_BOX` 16, `SETTINGS_RESET_GAP` 6, centred on the 40 px row (a check box row's first line); `ghostButton.off.background.hovered` / `.pressed`, the icon in `icon.primary` | measured; `SETTINGS_RESET_RADIUS` 2 an estimate (read off a corner's anti-aliasing) |
+| the icon | `weep/reset`: WEEP's own drawing of the same idea (a ring of radius 5.3 turning back, an L for its head); the expui set's `general/reset` is a hooked arrow, `run/restart` turns the other way | WEEP's own |
+| the hover zone | the label and the control at the control's height (a check box row: its check line), plus the button | Fleet's |
+| the tooltip | "Reset to default: " and the drop-down's option label, else the default's JSON (`13.0`, `false`, `[]`); "Reset to default" alone where none can be named | Fleet's words |
+| a click | the default written into the scope's file by the existing writers (`settings::set_value`, `set_workspace_value`): Global into WEEP's file, which wins over Fleet's, so the default applies whatever Fleet's file says; Fleet's file is never written. The writers re-serialise the file, so a comment in it is not kept (Fleet's is) | Fleet's behaviour, the comments aside |
+| a default WEEP cannot write | a row whose schema default is `null` (unknown: the links but `editor.guides`, `terminal.caretShape`'s "Same as in the editor") and `terminal.profile.default` (the first shell found; the page's `pwsh` is Windows') take the key **out** of the scope's file (`Reset::Remove`; `Settings::unset`, Fleet's file's value then applies again); the tooltip names no value for them but a drop-down's label | WEEP's own; Fleet's form not seen |
+| keyboard | the button is a Tab stop just before its row's control (only on a modified row), with the focus ring, in both skins (the tui's mark through `tui_stops`); Enter or Space resets and the focus goes to the stop after the button: the row's control, or on a link row (no stop of its own) the next row's stop; it shows while it or the row's control has the focus | WEEP's own (Fleet's has no stop) |
+| scope routing | `reset::apply_global` (WEEP's file: `set` or `unset`) and `reset::apply_workspace` (`.fleet/settings.json`: Fleet's default or the key out), tested plain functions the app calls | WEEP's |
+| `editor.guides`'s default | `[]` (the tooltip's), was `null` | measured |
+
+Seen in WEEP on display 232 (scratch config, the same keys): the button's box at 1336–1368 device
+px against Fleet's 1336–1368, centred on the row, its fill `#2C2D2F` and icon `#E0E1E4` as
+Fleet's; "Reset to default: On focus change" under the pointer; a click wrote `"autoSave":
+"OnFocus"` into WEEP's file (Global) and into `.fleet/settings.json` (workspace, the user's
+`"Off"` left alone), the mark and button gone; Tab from the list reached the button (ringed)
+and then the Font size field, Shift+Tab and Enter wrote `13.0` and left the focus in the field,
+which shows `13.0`. In the tui skin `↩` replaced `●` under the pointer, a click reset, Tab
+from the search field reached `Default profile`'s mark and Enter took `terminal.profile.default`
+out of WEEP's file. Left: in a pane too narrow for the page list (`list_shown` false) the
+button sits in the column's 6 px inset and is cut off by the pane; the button's pressed colour
+is `ghostButton.off.background.pressed`, not seen in Fleet.

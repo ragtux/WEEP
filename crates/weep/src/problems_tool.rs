@@ -30,7 +30,6 @@
 //! Breakpoints and Debug tools' tree rows, the tags and icons the problems
 //! widget's, the layout and words estimates (`docs/fleet-probe.md`, M12).
 
-use crate::actions::{PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::{file_icon, icon};
 use crate::document::Severity;
 use crate::editor::problems::{one_line, problem_sort, severity_glyph_text, severity_icon};
@@ -44,7 +43,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     canvas, div, point, prelude::*, px, uniform_list, AnyElement, App, Bounds, Context, ElementId,
-    EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, Pixels, Point, Render, SharedString,
+    EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, Render, SharedString,
     UniformListScrollHandle, Window,
 };
 use std::collections::HashSet;
@@ -105,23 +104,6 @@ fn nothing() -> EmptyState {
     }
 }
 
-/// The tool's keys (bound once, from the first tool made).
-fn bind_keys(cx: &mut App) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BOUND: AtomicBool = AtomicBool::new(false);
-    if BOUND.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let ctx = Some("ProblemsTool");
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("left", PopupLeft, ctx),
-        KeyBinding::new("right", PopupRight, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
-    ]);
-}
-
 /// A kind's tag in the problems widget's colours: fill, hovered fill, text.
 fn tag_colors(kind: Kind, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     match kind {
@@ -155,7 +137,6 @@ fn glyph_color(severity: Severity, theme: &Theme) -> Hsla {
 
 impl ProblemsTool {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        bind_keys(cx);
         ProblemsTool {
             shell: ToolShell::new(cx),
             root,
@@ -284,16 +265,7 @@ impl ProblemsTool {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(self.selected.saturating_sub(1), cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let n = self.rows(problem_sort(cx)).len();
-        self.select((self.selected + 1).min(n.saturating_sub(1)), cx);
-    }
-
-    fn right(&mut self, _: &PopupRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn right(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(problem_sort(cx));
         match rows.get(self.selected) {
             Some(Row::File {
@@ -306,7 +278,7 @@ impl ProblemsTool {
         }
     }
 
-    fn left(&mut self, _: &PopupLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows(problem_sort(cx));
         match rows.get(self.selected) {
             Some(Row::File {
@@ -324,12 +296,33 @@ impl ProblemsTool {
         }
     }
 
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         match self.rows(problem_sort(cx)).get(self.selected) {
             Some(Row::File { file, .. }) => self.toggle_file(*file, cx),
             Some(Row::Problem { file, entry }) => self.open(*file, *entry, cx),
             None => {}
         }
+    }
+}
+
+impl crate::list::ListKeys for ProblemsTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.rows(problem_sort(cx)).len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.left(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.right(cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
     }
 }
 
@@ -339,14 +332,7 @@ impl Render for ProblemsTool {
         if self.selected >= rows.len() {
             self.selected = rows.len().saturating_sub(1);
         }
-        let root = self
-            .shell
-            .root("ProblemsTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("ProblemsTool", cx), cx);
         if self.counts.total() == 0 {
             let empty = self.shell.empty(nothing(), cx);
             return root.child(empty);

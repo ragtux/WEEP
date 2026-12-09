@@ -21,7 +21,6 @@
 //! The tui skin: one row per snapshot, `● summary … time`, the selected one
 //! filled, `[ Restore ]` at its right end; the empty state as rows.
 
-use crate::actions::{PopupConfirm, PopupDown, PopupUp};
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
 use crate::rust_tools::ToolShell;
@@ -77,9 +76,6 @@ fn bind_keys(cx: &mut App) {
     }
     let ctx = Some("SnapshotsTool");
     cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
         KeyBinding::new("delete", DeleteSnapshot, ctx),
         KeyBinding::new("backspace", DeleteSnapshot, ctx),
     ]);
@@ -164,19 +160,7 @@ impl SnapshotsTool {
         self.snapshots.get(self.selected).map(|s| s.id.clone())
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.selected.saturating_sub(1);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = (self.selected + 1).min(self.snapshots.len().saturating_sub(1));
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.selected_id() {
             cx.emit(SnapshotsEvent::Open(id));
         }
@@ -211,17 +195,35 @@ impl SnapshotsTool {
     }
 }
 
+impl crate::list::ListKeys for SnapshotsTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.snapshots.len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.reveal = true;
+        cx.notify();
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+    fn list_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected < self.snapshots.len() {
+            let at = self.shell.anchor.at(window.mouse_position());
+            self.menu(self.selected, at, cx);
+        }
+    }
+}
+
 impl Render for SnapshotsTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.selected >= self.snapshots.len() {
             self.selected = self.snapshots.len().saturating_sub(1);
         }
-        let root = self
-            .shell
-            .root("SnapshotsTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
+        let root = crate::list::keys(self.shell.list_root("SnapshotsTool", cx), cx)
             .on_action(cx.listener(Self::delete));
         if !self.loaded {
             return root;
@@ -245,6 +247,7 @@ impl SnapshotsTool {
         let m = *cx.global::<Metrics>();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         if self.reveal {
             self.reveal = false;
             self.scroll.scroll_to_item(self.selected);
@@ -279,6 +282,7 @@ impl SnapshotsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.menu(ix, at, cx));
                     })
+                    .when(is_selected, |d| d.child(anchor.child()))
                     .child(
                         div()
                             .absolute()
@@ -356,6 +360,7 @@ impl SnapshotsTool {
         let (cols, rows) = self.shell.tui_grid();
         let focused = self.shell.focus_handle().is_focused(window);
         let entity = cx.entity();
+        let anchor = self.shell.anchor.clone();
         let total = self.snapshots.len();
         if self.reveal {
             self.reveal = false;
@@ -402,6 +407,7 @@ impl SnapshotsTool {
                         let at = e.position;
                         menu.update(cx, |this, cx| this.menu(ix, at, cx));
                     })
+                    .when(is_selected, |d| d.child(anchor.child()))
                     .child(
                         div()
                             .w(cell.cols(3))

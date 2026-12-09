@@ -13,6 +13,8 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter 
 
 pub mod complete;
 mod highlight;
+pub mod layers;
+mod markup;
 pub mod outline;
 pub mod relations;
 mod script;
@@ -20,13 +22,19 @@ pub mod source;
 mod sql;
 pub mod structure;
 pub mod symbols;
+pub mod testcalls;
+// The web pack's step 7: the components' queries, each its framework lane's file.
+mod astro;
+mod svelte;
+mod vue;
 pub use complete::{complete_statement, StatementEdit};
+pub use layers::Layer;
 pub use source::Source;
 pub use structure::{enclosing_heads, Fold, SyntaxProblem, SyntaxTree};
 pub use symbols::{
     crumb_at, symbol_chain, Badge, BadgeColor, BadgeShape, Crumb, Shows, Symbol, SymbolKind,
 };
-pub use tree_sitter::{InputEdit, Point};
+pub use tree_sitter::{InputEdit, Point, Tree};
 
 /// The languages WEEP ships grammars for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +50,21 @@ pub enum Language {
     Tsx,
     /// SQL, one grammar for PostgreSQL's, SQLite's and DuckDB's scripts.
     Sql,
+    /// The web pack's markup (`docs/web/markup.md`). HTML is the first
+    /// grammar with embedded languages ([`layers`]).
+    Html,
+    Css,
+    Scss,
+    Less,
+    /// The web pack's step 7 (`docs/web/frameworks.md`): the components,
+    /// hosts of HTML's nodes with script and style layers.
+    Vue,
+    Svelte,
+    Astro,
 }
+
+/// How many grammars there are ([`Language::all`]).
+pub(crate) const LANGUAGES: usize = 15;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -68,7 +90,22 @@ impl Language {
             Language::TypeScript => "typescript",
             Language::Tsx => "tsx",
             Language::Sql => "sql",
+            Language::Html => "html",
+            Language::Css => "css",
+            Language::Scss => "scss",
+            Language::Less => "less",
+            Language::Vue => "vue",
+            Language::Svelte => "svelte",
+            Language::Astro => "astro",
         }
+    }
+
+    /// Its place in [`Language::all`].
+    pub(crate) fn slot(self) -> usize {
+        Language::all()
+            .iter()
+            .position(|l| *l == self)
+            .expect("every grammar is in the list")
     }
 
     /// The row of the language this grammar is named after (`tsx` is the
@@ -113,11 +150,32 @@ impl Language {
     /// counts them), so an error underline there would more often be
     /// wrong than right: the database says what is wrong when the
     /// statement runs.
+    ///
+    /// The web pack's markup grammars report none either. A browser reads
+    /// any HTML, and the grammar marks what browsers take (a `<` in text,
+    /// an attribute without its quote closed); the style sheet grammars
+    /// lag the languages (the tests' corpus counts what each misreads).
+    /// Their servers say what is wrong, and a `<script>`'s JavaScript,
+    /// a layer of its own grammar, still reports its own.
+    ///
+    /// Nor do the components' (the web pack's step 7): their markup is
+    /// HTML's, read by grammars that lag their languages; their servers
+    /// say what is wrong, and a script's layer reports its own.
     pub fn reports_syntax_errors(self) -> bool {
-        self != Language::Sql
+        !matches!(
+            self,
+            Language::Sql
+                | Language::Html
+                | Language::Css
+                | Language::Scss
+                | Language::Less
+                | Language::Vue
+                | Language::Svelte
+                | Language::Astro
+        )
     }
 
-    pub fn all() -> [Language; 8] {
+    pub fn all() -> [Language; LANGUAGES] {
         [
             Language::Rust,
             Language::Json,
@@ -127,6 +185,13 @@ impl Language {
             Language::TypeScript,
             Language::Tsx,
             Language::Sql,
+            Language::Html,
+            Language::Css,
+            Language::Scss,
+            Language::Less,
+            Language::Vue,
+            Language::Svelte,
+            Language::Astro,
         ]
     }
 }
@@ -173,6 +238,32 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("text.uri", "link"),
     ("text.emphasis", "markup.italic"),
     ("text.strong", "markup.bold"),
+    // The web pack: Fleet's keys for HTML and for CSS, which its theme
+    // files name (`tools/fleet-probe/out/theme-text-attributes.txt`). The
+    // capture names are WEEP's own, written by `markup`'s queries.
+    ("attribute.html", "attributeName.html"),
+    ("string.html", "attributeValue.html"),
+    ("html.bracket", "tag.html"),
+    ("html.tag.custom", "tagName.custom.html"),
+    ("html.entity", "entityReference.html"),
+    ("css.selector", "selector.css"),
+    ("css.selector.tag", "selector.tag.css"),
+    ("css.selector.class", "selector.class.css"),
+    ("css.selector.id", "selector.id.css"),
+    ("css.selector.pseudo", "selector.pseudo.css"),
+    ("css.attribute", "attributeName.css"),
+    ("css.property", "propertyName.css"),
+    ("css.value", "propertyValue.css"),
+    ("css.keyword", "keyword.css"),
+    ("css.keyword.important", "keyword.important.css"),
+    ("css.number", "number.css"),
+    ("css.number.unit", "number.unit.css"),
+    ("css.hex", "hex.css"),
+    ("css.string", "string.css"),
+    ("css.function", "identifier.function.css"),
+    ("css.mixin", "mixin.css"),
+    ("css.variable", "identifier.variable.css"),
+    ("css.punctuation", "punctuation.css"),
 ];
 
 /// A highlighted byte range and the Fleet attribute key it paints as.
@@ -202,18 +293,10 @@ type Compiled = (HighlightConfiguration, highlight::TreeQuery);
 /// [`Highlighter::new`], so every document opened or previewed, once paid).
 /// None when the grammar's queries do not compile.
 fn compiled(language: Language) -> Option<&'static Compiled> {
-    static SLOTS: [OnceLock<Option<Compiled>>; 8] = [const { OnceLock::new() }; 8];
-    let slot = match language {
-        Language::Rust => 0,
-        Language::Json => 1,
-        Language::Toml => 2,
-        Language::Markdown => 3,
-        Language::JavaScript => 4,
-        Language::TypeScript => 5,
-        Language::Tsx => 6,
-        Language::Sql => 7,
-    };
-    SLOTS[slot].get_or_init(|| compile(language)).as_ref()
+    static SLOTS: [OnceLock<Option<Compiled>>; LANGUAGES] = [const { OnceLock::new() }; LANGUAGES];
+    SLOTS[language.slot()]
+        .get_or_init(|| compile(language))
+        .as_ref()
 }
 
 /// Compiles `language`'s highlighting now, if nothing has yet: for a thread
@@ -221,6 +304,9 @@ fn compiled(language: Language) -> Option<&'static Compiled> {
 /// rows painted do not wait for it.
 pub fn warm(language: Language) {
     compiled(language);
+    // A host's injection query with it; an embedded language's queries
+    // are compiled when a layer of it is first parsed (`layers::parse`).
+    layers::warm(language);
 }
 
 fn compile(language: Language) -> Option<Compiled> {
@@ -307,6 +393,57 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        Language::Html => HighlightConfiguration::new(
+            tree_sitter_html::LANGUAGE.into(),
+            "html",
+            markup::HTML_HIGHLIGHTS,
+            injections(language),
+            "",
+        ),
+        Language::Css => HighlightConfiguration::new(
+            tree_sitter_css::LANGUAGE.into(),
+            "css",
+            &markup::css_highlights(),
+            "",
+            "",
+        ),
+        Language::Scss => HighlightConfiguration::new(
+            tree_sitter_scss::language(),
+            "scss",
+            &markup::scss_highlights(),
+            "",
+            "",
+        ),
+        Language::Less => HighlightConfiguration::new(
+            tree_sitter_less::language(),
+            "less",
+            &markup::less_highlights(),
+            "",
+            "",
+        ),
+        // The web pack's step 7: each component's queries are its lane's
+        // file's.
+        Language::Vue => HighlightConfiguration::new(
+            tree_sitter_vue_next::LANGUAGE.into(),
+            "vue",
+            &vue::highlights(),
+            injections(language),
+            "",
+        ),
+        Language::Svelte => HighlightConfiguration::new(
+            tree_sitter_svelte_ng::LANGUAGE.into(),
+            "svelte",
+            &svelte::highlights(),
+            injections(language),
+            "",
+        ),
+        Language::Astro => HighlightConfiguration::new(
+            tree_sitter_astro_next::LANGUAGE.into(),
+            "astro",
+            &astro::highlights(),
+            injections(language),
+            "",
+        ),
     };
     match config {
         Ok(mut config) => {
@@ -336,11 +473,36 @@ impl Highlighter {
     }
 
     /// Highlights `source` in full. Nested captures resolve to the innermost.
+    /// A grammar with embedded languages ([`layers`]) is parsed into its
+    /// layers and painted from them, as an editor's document is.
     pub fn highlight(&mut self, language: Language, source: &[u8]) -> Vec<Span> {
+        if !layers::embeds(language).is_empty() {
+            let text = String::from_utf8_lossy(source);
+            return match SyntaxTree::parse(language, &text) {
+                Some(tree) => self.highlight_tree(&tree, &*text, 0..text.len()),
+                None => Vec::new(),
+            };
+        }
+        self.highlight_reference(language, source)
+    }
+
+    /// tree-sitter-highlight's own walk over `source`, with a parse of its
+    /// own: what [`Highlighter::highlight`] is for a grammar without
+    /// embedded languages, and the tests' reference for one with them
+    /// (tree-sitter-highlight follows the same injection query, and opens
+    /// a layer per pattern where WEEP lets the last pattern win: the same
+    /// spans wherever one pattern alone names a range's language).
+    #[doc(hidden)]
+    pub fn highlight_reference(&mut self, language: Language, source: &[u8]) -> Vec<Span> {
         let Some((config, _)) = compiled(language) else {
             return Vec::new();
         };
-        let Ok(events) = self.inner.highlight(config, source, None, |_| None) else {
+        let host = !layers::embeds(language).is_empty();
+        let injected = |name: &str| {
+            let embedded = Language::from_injection(name).filter(|_| host)?;
+            compiled(embedded).map(|(config, _)| config)
+        };
+        let Ok(events) = self.inner.highlight(config, source, None, injected) else {
             return Vec::new();
         };
         let mut spans = Vec::new();
@@ -372,12 +534,27 @@ impl Highlighter {
         source: &S,
         range: Range<usize>,
     ) -> Vec<Span> {
-        match compiled(tree.language()) {
+        let mut spans = match compiled(tree.language()) {
             Some((config, query)) => {
-                highlight::highlight_tree(config, query, tree.tree(), source, range)
+                highlight::highlight_tree(config, query, tree.tree(), source, range.clone())
             }
             None => Vec::new(),
+        };
+        // An embedded language's spans over the host's, a layer's layer
+        // over its own.
+        for layer in tree.layers() {
+            let Some((config, query)) = compiled(layer.language()) else {
+                continue;
+            };
+            for part in layer.ranges() {
+                let part = part.start.max(range.start)..part.end.min(range.end);
+                if part.start < part.end {
+                    let over = highlight::highlight_tree(config, query, layer.tree(), source, part);
+                    spans = highlight::overlay(spans, over);
+                }
+            }
         }
+        spans
     }
 }
 
@@ -390,7 +567,16 @@ fn injections(language: Language) -> &'static str {
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             tree_sitter_javascript::INJECTIONS_QUERY
         }
-        Language::Json | Language::Toml | Language::Sql => "",
+        // The injections WEEP follows into layers (`layers::embeds`).
+        Language::Html | Language::Vue | Language::Svelte | Language::Astro => {
+            layers::embeds(language)
+        }
+        Language::Json
+        | Language::Toml
+        | Language::Sql
+        | Language::Css
+        | Language::Scss
+        | Language::Less => "",
     }
 }
 
@@ -467,16 +653,7 @@ mod tests {
     /// and every highlighter is handed the same compiled queries.
     #[test]
     fn a_grammars_highlighting_is_compiled_once_for_every_highlighter() {
-        for language in [
-            Language::Rust,
-            Language::Json,
-            Language::Toml,
-            Language::Markdown,
-            Language::JavaScript,
-            Language::TypeScript,
-            Language::Tsx,
-            Language::Sql,
-        ] {
+        for language in Language::all() {
             let first = compiled(language).expect("the grammar's queries compile");
             assert!(std::ptr::eq(first, compiled(language).unwrap()));
             assert!(Highlighter::new().supports(language));

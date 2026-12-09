@@ -109,6 +109,14 @@ fn strip_inline(text: &str) -> String {
         let Some(close) = s[open..].find(')') else {
             break;
         };
+        // An image (`![alt](url)`, the HTML server's Baseline icon) is a
+        // picture the lines cannot show: it goes, with a space after it.
+        if s[..start].ends_with('!') {
+            let end = open + close + 1;
+            let end = end + usize::from(s[end..].starts_with(' '));
+            s.replace_range(start - 1..end, "");
+            continue;
+        }
         let label = s[start + 1..open].to_string();
         s.replace_range(start..open + close + 1, &label);
     }
@@ -172,6 +180,24 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_image_is_left_out() {
+        // The HTML server's hover of an element (vscode-langservers-extracted 1.116).
+        let md = "![Baseline icon](data:image/svg+xml;base64,PHN2Zz4=) _Widely available across \
+                  major browsers (Baseline since 2015)_\n\n[MDN Reference](https://x/div)";
+        let texts: Vec<String> = lines(md).into_iter().map(|l| l.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "Widely available across major browsers (Baseline since 2015)",
+                "",
+                "MDN Reference"
+            ]
+        );
+        // A `!` that ends a sentence before a link stays.
+        assert_eq!(strip_inline("Done! [more](u)"), "Done! more");
     }
 
     #[test]

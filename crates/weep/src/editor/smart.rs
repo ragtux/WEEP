@@ -113,9 +113,22 @@ pub struct SmartState {
     pointer_offset: Option<usize>,
     pointer_epoch: u64,
     pointer_task: Option<Task<()>>,
+    /// Closes the completion and parameter info when the focus leaves the
+    /// view (the sweep, live 19-24: the completion stayed drawn over the
+    /// editor after the focus went to the terminal and the file reloaded).
+    /// Made on the first frame, the first place a window is at hand.
+    blur: Option<gpui::Subscription>,
 }
 
 impl SmartState {
+    /// A popup up that Escape closes (vim mode lets it have the named keys).
+    pub(super) fn any_popup(&self) -> bool {
+        self.completion.is_some()
+            || self.signature.is_some()
+            || self.hover.is_some()
+            || self.quick_fixes.is_some()
+    }
+
     /// The fix titles fetched for problem `ix`, primary first.
     pub(super) fn fix_titles(&self, ix: usize) -> Option<&Vec<String>> {
         self.fixes.titles(ix)
@@ -291,6 +304,28 @@ fn kind_disc(kind: Option<CompletionItemKind>) -> Option<&'static str> {
         Some(CompletionItemKind::METHOD) => Some("m"),
         _ => None,
     }
+}
+
+/// The colour a colour item stands for, drawn as a swatch where the disc
+/// goes (the web pack's step 7: Tailwind's `bg-red-500`, the CSS server's
+/// `red`). Servers give it as the item's documentation, a `#rgb`,
+/// `#rrggbb` or `#rrggbbaa` (VS Code's convention); anything else
+/// (`transparent`, `currentColor`) has none.
+fn colour_of(item: &CompletionItem) -> Option<weep_theme::Color> {
+    use weep_lsp::lsp_types::Documentation;
+    if item.kind != Some(CompletionItemKind::COLOR) {
+        return None;
+    }
+    let text = match item.documentation.as_ref()? {
+        Documentation::String(s) => s.as_str(),
+        Documentation::MarkupContent(m) => m.value.as_str(),
+    };
+    let hex = text.trim().strip_prefix('#')?;
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let long: String = hex.chars().flat_map(|c| [c, c]).collect();
+        return weep_theme::Color::parse_hex(&long).ok();
+    }
+    weep_theme::Color::parse_hex(hex).ok()
 }
 
 impl EditorView {
@@ -598,6 +633,22 @@ impl EditorView {
         }
         cx.notify();
         true
+    }
+
+    /// Watches the view's focus once (see [`SmartState::blur`]).
+    pub(super) fn watch_smart_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.smart.blur.is_some() {
+            return;
+        }
+        let handle = self.focus_handle.clone();
+        self.smart.blur = Some(cx.on_focus_out(&handle, window, |this, _, _, cx| {
+            if this.smart.completion.is_some() || this.smart.signature.is_some() {
+                this.smart.completion = None;
+                this.smart.signature = None;
+                this.smart.auto_epoch += 1;
+                cx.notify();
+            }
+        }));
     }
 
     pub fn close_smart_popups(&mut self, cx: &mut Context<Self>) {
@@ -942,26 +993,32 @@ impl EditorView {
         let Some(popup) = self.smart.completion.as_mut() else {
             return;
         };
-        let start = {
-            let version = popup.version;
-            let s = popup.start;
-            let buffer = &self.document.read(cx).buffer;
-            let mut s2 = s;
-            if let Some(edits) = buffer.edits_since(version) {
-                for e in edits {
-                    s2 = e.adjust(s2);
-                }
-            }
-            s2
-        };
-        let prefix: String = self.document.read(cx).buffer.slice(start.min(caret)..caret);
+        let buffer = &self.document.read(cx).buffer;
+        // A place at the request's version, moved through the edits since.
+        let edits = buffer.edits_since(popup.version);
+        let adjust = |s: usize| edits.iter().flatten().fold(s, |s, e| e.adjust(s));
+        let start = adjust(popup.start);
+        let prefix: String = buffer.slice(start.min(caret)..caret);
         let mut filtered: Vec<Filtered> = popup
             .candidates
             .iter()
             .enumerate()
             .filter_map(|(ix, c)| {
                 let text = c.item.filter_text.as_deref().unwrap_or(&c.item.label);
-                let m = fuzzy_match(&prefix, text)?;
+                // Each item is matched against the text its own edit
+                // replaces: servers answering together may start them at
+                // different places (Astro's: Emmet's `{title.}` from the
+                // brace, TypeScript's `charAt` after the dot).
+                let own = c.replace.as_ref().map(|r| adjust(r.start));
+                let own_prefix;
+                let prefix = match own {
+                    Some(own) if own != start && own <= caret => {
+                        own_prefix = buffer.slice(own..caret);
+                        &own_prefix
+                    }
+                    _ => &prefix,
+                };
+                let m = fuzzy_match(prefix, text)?;
                 let positions = if text == c.item.label {
                     m.positions
                 } else {
@@ -1372,6 +1429,7 @@ impl EditorView {
                         t.contains(&weep_lsp::lsp_types::CompletionItemTag::DEPRECATED)
                     });
                 let disc = kind_disc(item.kind);
+                let swatch = colour_of(item).map(crate::theme::to_hsla);
                 div()
                     .id(ElementId::NamedInteger(
                         "completion-row".into(),
@@ -1416,6 +1474,14 @@ impl EditorView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_bright)
                                     .child(letter)
+                            }))
+                            .children(swatch.map(|colour| {
+                                div()
+                                    .size(px(m.completion_icon))
+                                    .rounded(px(m.popup_row_radius))
+                                    .border_1()
+                                    .border_color(theme.text_tertiary)
+                                    .bg(colour)
                             })),
                     )
                     .child(
@@ -1919,7 +1985,10 @@ impl EditorView {
                     })
                     .collect();
                 let mut row = TuiRow::text(title);
-                row.glyph = Some(kind_glyph(item.kind, theme));
+                row.glyph = Some(match colour_of(item) {
+                    Some(colour) => ("■", crate::theme::to_hsla(colour)),
+                    None => kind_glyph(item.kind, theme),
+                });
                 row.highlights = highlights;
                 row.right = description.map(|d| d.lines().next().unwrap_or("").to_string().into());
                 (row, row_ix)
@@ -2455,6 +2524,47 @@ mod nav_chain_tests {
     fn two_symbols_on_a_row_show_the_first() {
         assert_eq!(chain("struct A; struct B;\n", "B"), "A");
         assert_eq!(chain("struct A;\rstruct B;\rstruct C;", "C"), "C");
+    }
+}
+
+#[cfg(test)]
+mod colour_item_tests {
+    use super::colour_of;
+    use weep_lsp::lsp_types::{CompletionItem, CompletionItemKind, Documentation};
+    use weep_theme::Color;
+
+    fn item(kind: CompletionItemKind, documentation: &str) -> CompletionItem {
+        CompletionItem {
+            label: "bg-red-500".into(),
+            kind: Some(kind),
+            documentation: Some(Documentation::String(documentation.into())),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_colour_item_shows_the_colour_its_documentation_names() {
+        // Tailwind's server, version 4 and version 3.
+        let c = CompletionItemKind::COLOR;
+        assert_eq!(
+            colour_of(&item(c, "#fb2c36")),
+            Some(Color::rgb(0xfb, 0x2c, 0x36))
+        );
+        assert_eq!(
+            colour_of(&item(c, "#ef4444")),
+            Some(Color::rgb(0xef, 0x44, 0x44))
+        );
+        assert_eq!(colour_of(&item(c, "#f00")), Some(Color::rgb(0xff, 0, 0)));
+        assert_eq!(colour_of(&item(c, "#00000080")).map(|c| c.a), Some(0x80));
+        // `transparent`, `currentColor`, a word: no swatch.
+        for none in ["transparent", "currentColor", "", "#12345", "red"] {
+            assert_eq!(colour_of(&item(c, none)), None, "{none}");
+        }
+        // Only a colour item.
+        assert_eq!(
+            colour_of(&item(CompletionItemKind::CONSTANT, "#fb2c36")),
+            None
+        );
     }
 }
 

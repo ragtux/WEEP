@@ -6,8 +6,9 @@
 //! (M12: a runner hangs on a run.json type, of which a language may have
 //! several), and that runner says whether the command runs tests, what is
 //! started for it and how its lines are read. Nothing here or in the tool
-//! is a runner's by name; Rust's (`cargo` rows: libtest and nextest) is
-//! the one the table has.
+//! is a runner's by name; the table has Rust's (`cargo` rows: libtest and
+//! nextest) and the web pack's four (`vitest`, `jest`, `mocha` rows and
+//! `node` rows that pass `--test`).
 //!
 //! - [`actions`], from `Workspace::render`: `weep/tests/jump-to-tool`,
 //!   `weep/tests/rerun-failed` and Fleet's
@@ -369,7 +370,11 @@ mod unit {
             Present::of(&entries).offers(Tool::Tests)
         };
         assert!(present(&["src/lib.rs"]) && present(&["Cargo.toml"]));
-        assert!(!present(&[]) && !present(&["web/app.ts", "package.json", "notes.md"]));
+        assert!(!present(&[]) && !present(&["data.sql", "notes.md"]));
+        // A `package.json` alone makes JavaScript present, with its runners.
+        assert!(present(&["data.sql", "package.json", "notes.md"]));
+        // The web pack: a JavaScript or TypeScript file brings its runners.
+        assert!(present(&["web/app.ts"]) && present(&["web/app.jsx"]));
     }
 
     #[test]

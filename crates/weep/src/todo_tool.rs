@@ -23,7 +23,6 @@
 //! The tui skin: a rule with the counter set in and `[Refresh]` at its right end,
 //! the rows as the Search tool's tui rows, the empty state as rows.
 
-use crate::actions::{PopupConfirm, PopupDown, PopupUp};
 use crate::assets::icon;
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::rust_tools::ToolShell;
@@ -33,7 +32,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     canvas, div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, ScrollHandle, SharedString, Task, Window,
+    ScrollHandle, SharedString, Task, Window,
 };
 use std::cell::Cell as Shared;
 use std::collections::{HashMap, HashSet};
@@ -128,19 +127,6 @@ impl Focusable for TodoTool {
     }
 }
 
-fn bind_keys(cx: &mut App) {
-    static BOUND: AtomicBool = AtomicBool::new(false);
-    if BOUND.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let ctx = Some("TodoTool");
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
-    ]);
-}
-
 /// Nothing found (WEEP's words: Fleet has no such tool).
 fn nothing(cx: &mut Context<TodoTool>) -> EmptyState {
     let this = cx.weak_entity();
@@ -163,7 +149,6 @@ fn nothing(cx: &mut Context<TodoTool>) -> EmptyState {
 
 impl TodoTool {
     pub fn new(root: PathBuf, overrides: Overrides, cx: &mut Context<Self>) -> Self {
-        bind_keys(cx);
         // A change of `weep.todo.patterns` scans again (once scanned).
         cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
             let setting = crate::settings::for_root(cx, &this.root).weep_todo_patterns();
@@ -314,34 +299,15 @@ impl TodoTool {
         self.files.iter().map(FileMatches::count).sum()
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         let rows = self.rows();
-        if rows.is_empty() {
+        let Some(row) = rows.get(ix) else {
             return;
-        }
-        let pos = self
-            .selected
-            .as_ref()
-            .and_then(|s| rows.iter().position(|r| r == s))
-            .map(|p| p as isize)
-            .unwrap_or(-1);
-        let next = (pos + delta).clamp(0, rows.len() as isize - 1) as usize;
-        self.selected = Some(rows[next].clone());
-        self.scroll.scroll_to_item(next);
-        self.tui_reveal = Some(next);
+        };
+        self.selected = Some(row.clone());
+        self.scroll.scroll_to_item(ix);
+        self.tui_reveal = Some(ix);
         cx.notify();
-    }
-
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(-1, cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step(1, cx);
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_selected(false, cx);
     }
 
     fn activate(&mut self, row: ResultRow, split: bool, cx: &mut Context<Self>) {
@@ -406,18 +372,33 @@ impl TodoTool {
     }
 }
 
+impl crate::list::ListKeys for TodoTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.rows().iter().position(|r| r == selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_row(ix, cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(false, cx);
+    }
+    /// Shift+Enter: the match in a split to the right, as a Shift+click.
+    fn list_alternative_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_selected(true, cx);
+    }
+}
+
 impl Render for TodoTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The first scan waits for the tool to be shown.
         if !self.started {
             self.refresh(cx);
         }
-        let root = self
-            .shell
-            .root("TodoTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("TodoTool", cx), cx);
         let empty = self.scanned && !self.scanning && self.error.is_none() && self.files.is_empty();
         if empty {
             let state = self.shell.empty(nothing(cx), cx);
@@ -505,6 +486,9 @@ impl TodoTool {
                     .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
+                    // The rows first: `scroll_to_item` counts children, so row
+                    // `ix` must be child `ix` (the width probe after them).
+                    .children(rows)
                     .child(
                         canvas(
                             move |bounds, _, _| width.set(f32::from(bounds.size.width)),
@@ -515,8 +499,7 @@ impl TodoTool {
                         .left_0()
                         .w_full()
                         .h(px(0.)),
-                    )
-                    .children(rows),
+                    ),
             )
             .into_any_element()
     }

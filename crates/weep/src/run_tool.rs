@@ -1192,10 +1192,14 @@ impl Render for RunView {
                 body.push(line);
             }
         }
+        // The output scrolls by Fleet's list keys while the tool has the
+        // focus (the sweep: nothing moved it).
+        let scroll = crate::list::scroll_handle(self.scroll.clone(), line_height);
         div()
             .id("run-tool")
-            .key_context("RunTool")
+            .key_context(crate::list::context("RunTool"))
             .track_focus(&self.focus_handle)
+            .map(|d| crate::list::scroll_keys(d, None, scroll))
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1398,10 +1402,20 @@ impl RunView {
             cell,
             &self.tui_bars,
         );
+        let entity = cx.entity();
         div()
             .id("run-tool")
-            .key_context("RunTool")
+            .key_context(crate::list::context("RunTool"))
             .track_focus(&self.focus_handle)
+            .map(|d| {
+                crate::list::scroll_keys(d, None, move |mv, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        let top = this.tui_scroll.top;
+                        this.tui_scroll.top = crate::list::rows_scrolled(top, total, visible, mv);
+                        cx.notify();
+                    })
+                })
+            })
             .size_full()
             .relative()
             .flex()

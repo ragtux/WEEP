@@ -10,8 +10,11 @@
 use super::{display_path, Workspace};
 use crate::actions::{PopupConfirm, PopupDown, PopupUp};
 use crate::assets::{file_icon, icon};
+use crate::focus_cycle::{FocusNext, FocusPrev};
 use crate::theme::{metrics::RECENT_MAX_ROWS, Metrics, Theme};
-use gpui::{div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, TextOverflow};
+use gpui::{
+    div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, TextOverflow, Window,
+};
 use std::path::{Path, PathBuf};
 
 /// Fleet's three tiles: the action's id (its chord from the keymap) and the
@@ -38,12 +41,15 @@ pub fn recent_rows(recent: &[PathBuf], exists: impl Fn(&Path) -> bool, max: usiz
 }
 
 /// The selection after Up (`-1`) or Down (`+1`) in a list of `len` rows:
-/// it stops at either end, as Fleet's lists do.
+/// it stops at either end, as Fleet's lists do (the lists' one stepping,
+/// `list.rs`; the startup page's rows step so too).
 pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    (selected as isize + delta).clamp(0, len as isize - 1) as usize
+    let mv = if delta < 0 {
+        crate::list::Move::Up
+    } else {
+        crate::list::Move::Down
+    };
+    crate::list::step(Some(selected), len, mv, 1).unwrap_or(0)
 }
 
 /// `text` cut in two at its middle char: Fleet shortens a path in the
@@ -154,6 +160,7 @@ impl Workspace {
         p: usize,
         theme: &Theme,
         m: &Metrics,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let rows = self.empty_pane_rows();
@@ -165,10 +172,15 @@ impl Workspace {
             .w(px(m.tiles_width))
             .flex()
             .gap(px(m.tile_gap))
-            .children(EDITOR_TILES.iter().map(|(action, label)| {
+            .children(EDITOR_TILES.iter().enumerate().map(|(k, (action, label))| {
                 let chord = crate::keymap::hint_for(cx, action).unwrap_or_default();
                 let action = *action;
-                tile(
+                let handle = &self.panes[p].tile_focus[k];
+                let focused = handle.is_focused(window);
+                // A tile pressed by a key runs its action as a click does,
+                // from the pane (its keys are the workspace's).
+                let pane_focus = self.panes[p].focus_handle.clone();
+                let tile = tile(
                     ElementId::Name(format!("empty-tile-{action}").into()),
                     div()
                         .text_color(theme.tile_text_hint)
@@ -184,7 +196,19 @@ impl Workspace {
                     if let Some(action) = crate::keymap::action_for(action) {
                         window.dispatch_action(action, cx);
                     }
-                })
+                });
+                crate::focus_cycle::ring(
+                    crate::focus_cycle::stop(tile, handle, move |window, cx| {
+                        if let Some(action) = crate::keymap::action_for(action) {
+                            pane_focus.focus(window, cx);
+                            window.dispatch_action(action, cx);
+                        }
+                    }),
+                    focused,
+                    m.tile_radius,
+                    theme,
+                    m,
+                )
             }));
         let below = if rows.is_empty() {
             div()
@@ -307,7 +331,27 @@ impl Workspace {
     /// in either skin.
     pub(super) fn recent_keys(p: usize, d: Div, cx: &Context<Self>) -> Div {
         let (up, down, enter) = (cx.entity(), cx.entity(), cx.entity());
+        let (next, prev, click) = (cx.entity(), cx.entity(), cx.entity());
         d.key_context("EmptyPane")
+            // A click in the empty pane gives it the keys (its tiles' Tab).
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                click.update(cx, |this, cx| {
+                    if let Some(pane) = this.panes.get(p) {
+                        if !pane.focus_handle.contains_focused(window, cx) {
+                            pane.focus_handle.focus(window, cx);
+                        }
+                    }
+                })
+            })
+            // Fleet's cycle (the keyboard probe, `v-empty-tabs`): the pane
+            // itself (no ring), then the three tiles, around; the tree is
+            // not in it.
+            .on_action(move |_: &FocusNext, window, cx| {
+                next.update(cx, |this, cx| this.step_empty_pane(p, true, window, cx))
+            })
+            .on_action(move |_: &FocusPrev, window, cx| {
+                prev.update(cx, |this, cx| this.step_empty_pane(p, false, window, cx))
+            })
             .on_action(move |_: &PopupUp, _, cx| {
                 up.update(cx, |this, cx| this.step_recent(p, -1, cx))
             })
@@ -386,6 +430,25 @@ impl Workspace {
         out
     }
 
+    fn step_empty_pane(
+        &mut self,
+        p: usize,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(p) else {
+            return;
+        };
+        let mut stops = vec![pane.focus_handle.clone()];
+        // The tui skin draws no tiles: its pane is the only stop.
+        if crate::skin::Skin::current(cx) != crate::skin::Skin::Tui {
+            stops.extend(pane.tile_focus.iter().cloned());
+        }
+        crate::focus_cycle::step(&stops, forward, window, cx);
+        cx.notify();
+    }
+
     fn step_recent(&mut self, p: usize, delta: isize, cx: &mut Context<Self>) {
         let len = self.empty_pane_rows().len();
         if let Some(pane) = self.panes.get_mut(p) {
@@ -460,7 +523,8 @@ mod tests {
         assert_eq!(step_selection(0, -1, 3), 0);
         assert_eq!(step_selection(0, 1, 3), 1);
         assert_eq!(step_selection(2, 1, 3), 2);
-        assert_eq!(step_selection(5, -1, 3), 2);
+        // A selection past the rows (they shrank) comes back in first.
+        assert_eq!(step_selection(5, -1, 3), 1);
         assert_eq!(step_selection(0, 1, 0), 0);
     }
 

@@ -601,6 +601,20 @@ mod ghost_tests {
     }
 }
 
+// ---- a panel's gap dragged ----------------------------------------------------
+
+/// The panel a gap dragged so that the panel would be `size` leaves: open at
+/// that size, or `None`, collapsed. Under `min` the panel stops at `min` and
+/// holds there while the pointer goes on, which gives the hand time to stop;
+/// it collapses only once the pointer asks for less than `collapse`. Dragged
+/// back out, a collapsed panel opens at `min` on the same line, so the hold
+/// zone is one and the same both ways (Fleet's left, right and bottom panels,
+/// `docs/fleet-probe.md`, "A panel's gap dragged past its minimum": a
+/// distance, not a time; nothing changes however long the pointer rests).
+pub fn panel_drag(size: f32, min: f32, collapse: f32) -> Option<f32> {
+    (size >= collapse.min(min)).then_some(size.max(min))
+}
+
 // ---- the panels' halves -------------------------------------------------------
 
 /// A panel's two halves in `r`, `gap` apart: top and bottom for a side
@@ -1300,6 +1314,33 @@ mod row_scroll_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_holds_at_its_minimum_before_it_collapses() {
+        // Fleet's numbers: minimum 200, collapse under 100.
+        assert_eq!(panel_drag(360., 200., 100.), Some(360.));
+        assert_eq!(panel_drag(200., 200., 100.), Some(200.));
+        // The hold zone: the pointer goes on, the panel stays.
+        assert_eq!(panel_drag(150., 200., 100.), Some(200.));
+        assert_eq!(panel_drag(100., 200., 100.), Some(200.));
+        assert_eq!(panel_drag(99.5, 200., 100.), None);
+        assert_eq!(panel_drag(-40., 200., 100.), None);
+    }
+
+    #[test]
+    fn a_collapsed_panel_reopens_at_its_minimum_on_the_same_line() {
+        // Dragged back out from the window's edge: shut until the line, then
+        // the minimum, then the pointer.
+        assert_eq!(panel_drag(60., 200., 100.), None);
+        assert_eq!(panel_drag(100., 200., 100.), Some(200.));
+        assert_eq!(panel_drag(260., 200., 100.), Some(260.));
+    }
+
+    #[test]
+    fn no_hold_zone_when_the_line_is_past_the_minimum() {
+        assert_eq!(panel_drag(90., 80., 100.), Some(90.));
+        assert_eq!(panel_drag(79., 80., 100.), None);
+    }
 
     #[test]
     fn six_pixels_start_a_drag() {

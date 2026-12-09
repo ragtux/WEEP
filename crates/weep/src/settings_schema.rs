@@ -84,11 +84,26 @@ const fn link(label: &'static str, key: &'static str) -> Item {
     item(label, key, Kind::Link, "null")
 }
 
+/// `editor.guides`' link row: its default `[]` as Fleet's reset tooltip
+/// names it ("Reset to default: []", Linux probe 2026-12-09).
+const fn guides() -> Item {
+    item("Visual guides position", "editor.guides", Kind::Link, "[]")
+}
+
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
 // M9, WEEP's own (`weep.tests.runner`).
 const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
     ("\"nextest\"", "cargo nextest"),
+];
+// The web pack's step 2: the mode's choices. The first two labels as
+// Fleet's "On reformat" page shows them (`settings-workspace-scope-on-
+// reformat.png`); the third was not seen and is WEEP's words. The JSON
+// values are an estimate (`docs/web/format.md`).
+const TOOL_MODES: &[(&str, &str)] = &[
+    ("\"Auto\"", "If detected (run if found in the project)"),
+    ("\"Disabled\"", "Never"),
+    ("\"Enabled\"", "On every file it takes"),
 ];
 const THEMES: &[(&str, &str)] = &[
     ("\"dark\"", "Fleet Dark"),
@@ -155,6 +170,69 @@ const TERMINAL_CARETS: &[(&str, &str)] = &[
     ("\"Underline\"", "Underline"),
 ];
 
+/// The web pack's step 2: Fleet's "On reformat" group (Tools), its keys
+/// from `documentation.yaml`, its labels and defaults as Fleet's page shows
+/// them (`settings-workspace-scope-on-reformat.png` and `-end.png`, the
+/// forms pass) but Prettier's mode, which is WEEP's `Auto` where Fleet's
+/// page shows "Never" (the owner's decision 5). Shown only while the
+/// workspace holds a file a row's glob takes (`settings_view`,
+/// [`formatting_key`]).
+const ON_REFORMAT: Group = Group {
+    title: Some("On reformat"),
+    items: &[
+        item(
+            "Run Prettier",
+            "prettier.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "prettier.applicableFilesGlob",
+            Kind::Text,
+            "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
+        ),
+        item(
+            "Path to Prettier binary",
+            "prettier.specificBinary",
+            Kind::Text,
+            "\"\"",
+        ),
+        item(
+            "Run ESLint",
+            "nodejs.editor.formatOnSave.eslint.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "nodejs.editor.formatOnSave.eslint.glob",
+            Kind::Text,
+            "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
+        ),
+        item(
+            "Run StyleLint",
+            "nodejs.editor.formatOnSave.stylelint.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "nodejs.editor.formatOnSave.stylelint.glob",
+            Kind::Text,
+            "\"{**/*,*}.{css, less, scss}\"",
+        ),
+    ],
+};
+
+/// Whether `key` is one of the "On reformat" rows' (a formatter row's key
+/// in `weep_lang::formatters`), which show only where a tool may run.
+pub fn formatting_key(key: &str) -> bool {
+    weep_lang::formatters::FORMATTERS
+        .iter()
+        .any(|row| row.mode_key == key || row.glob_key == key || row.binary_key == Some(key))
+}
+
 pub const SECTIONS: &[Section] = &[
     Section {
         title: "General",
@@ -173,6 +251,27 @@ pub const SECTIONS: &[Section] = &[
                     "weep.showFrameRate",
                     "true",
                     "Count the frames the window paints in a second, with the last frame's time, the longest of that second and a graph of the rate, in its corner",
+                ),
+                // Fleet's row as its General page shows it (the vim probe,
+                // `21-settings-vim.png`); Fleet links "limited features".
+                described(
+                    "Enable Vim emulation",
+                    "vimEmulationEnabled",
+                    "false",
+                    "Experimental version with limited features",
+                ),
+                // WEEP's own rows: vim mode beyond the editor (`crate::vim`).
+                described(
+                    "Vim keys in lists",
+                    "weep.vim.lists",
+                    "true",
+                    "With Vim emulation, j and k, gg and G, Ctrl+D and Ctrl+U and / move in the tools' lists and the Files tree, and Ctrl+W moves between the panels and the editor",
+                ),
+                described(
+                    "Vim normal mode in fields",
+                    "weep.vim.fields",
+                    "true",
+                    "With Vim emulation, Escape in a single-line field (find, Goto, the prompts) goes to normal mode; a second Escape closes it",
                 ),
             ],
         }],
@@ -239,7 +338,7 @@ pub const SECTIONS: &[Section] = &[
                     check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
                     item("Line numbers", "editor.lineNumbers", Kind::Dropdown(LINE_NUMBERS), "\"On\""),
                     check("Show visual guides", "editor.showVisualGuides", "true"),
-                    link("Visual guides position", "editor.guides"),
+                    guides(),
                     check(
                         "Show problems and documentation tooltip on hover",
                         "editor.showTooltipOnHover",
@@ -338,6 +437,7 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                 )],
             },
+            ON_REFORMAT,
             Group {
                 title: Some("Files"),
                 items: &[
@@ -381,6 +481,13 @@ pub const SECTIONS: &[Section] = &[
                         "weep.cargo.registryLookups",
                         "false",
                         "On: the crate names you type or list in Cargo.toml are sent to crates.io to complete them and to show their versions. Off: WEEP sends nothing",
+                    ),
+                    // The web pack, WEEP's own row (`docs/web/package.md`).
+                    described(
+                        "Look up packages on the npm registry",
+                        "weep.npm.registryLookups",
+                        "false",
+                        "On: the package names you type or list in package.json are sent to registry.npmjs.org to complete them and to show their versions. Off: WEEP sends nothing",
                     ),
                 ],
             },
@@ -491,9 +598,9 @@ pub const SECTIONS: &[Section] = &[
 /// M10: the workspace scope (`settings-workspace-scope.png`,
 /// `f-ws-*.png`): what Fleet's page shows for the workspace's
 /// `.fleet/settings.json`, less what WEEP does not do. Left out: General's
-/// "Exclude folders from workspace" (`excluded`, which WEEP does not read),
-/// Tools' "On reformat" (Prettier, ESLint, StyleLint: JavaScript tools) and
-/// "Run and Debug" ("Reload classes after compilation": the JVM's).
+/// "Exclude folders from workspace" (`excluded`, which WEEP does not read)
+/// and "Run and Debug" ("Reload classes after compilation": the JVM's).
+/// Tools' "On reformat" came with the web pack's step 2.
 pub fn workspace_sections() -> &'static [Section] {
     static SECTIONS: std::sync::OnceLock<Vec<Section>> = std::sync::OnceLock::new();
     SECTIONS.get_or_init(|| {
@@ -546,7 +653,7 @@ const WORKSPACE_FIXED: &[Section] = &[
         groups: &[
             Group {
                 title: Some("Appearance"),
-                items: &[link("Visual guides position", "editor.guides")],
+                items: &[guides()],
             },
             Group {
                 title: Some("Code"),
@@ -569,6 +676,7 @@ const WORKSPACE_FIXED: &[Section] = &[
                     "true",
                 )],
             },
+            ON_REFORMAT,
             Group {
                 title: Some("Files"),
                 items: &[link("Exclude", "files.exclude")],
@@ -633,6 +741,33 @@ mod tests {
             }
         }
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
+    }
+
+    #[test]
+    fn the_on_reformat_rows_are_the_formatter_rows_keys_and_defaults() {
+        let of = |key: &str| ON_REFORMAT.items.iter().find(|i| i.key == key);
+        for row in weep_lang::formatters::FORMATTERS {
+            let mode = of(row.mode_key).unwrap();
+            assert_eq!(
+                mode.default,
+                format!("\"{}\"", row.mode_default.key()),
+                "{}",
+                row.id
+            );
+            let glob = of(row.glob_key).unwrap();
+            assert_eq!(
+                glob.default,
+                format!("\"{}\"", row.glob_default),
+                "{}",
+                row.id
+            );
+            assert_eq!(
+                row.binary_key.is_some(),
+                row.binary_key.and_then(of).is_some()
+            );
+        }
+        assert!(ON_REFORMAT.items.iter().all(|i| formatting_key(i.key)));
+        assert!(!formatting_key("editor.formatOnSave"));
     }
 
     #[test]
