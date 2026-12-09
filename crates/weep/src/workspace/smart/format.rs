@@ -144,8 +144,17 @@ impl Workspace {
             }
         }
         let saves = then_save || purpose == Purpose::Save;
+        // Nothing to run: a save asked for now writes now, as it always
+        // did; one carried over from a run replaced goes by the dialogs' rule.
+        let at_once = |this: &mut Self, cx: &mut Context<Self>| {
+            if purpose == Purpose::Save {
+                this.write_editor(editor, cx);
+            } else {
+                this.reformat_done(editor, saves, cx);
+            }
+        };
         let Some(path) = editor.read(cx).path(cx) else {
-            self.reformat_done(editor, saves, cx);
+            at_once(self, cx);
             return;
         };
         let range = match &purpose {
@@ -154,7 +163,7 @@ impl Workspace {
         };
         let steps = self.format_steps(&path, range.is_some(), cx);
         if steps.is_empty() {
-            self.reformat_done(editor, saves, cx);
+            at_once(self, cx);
             return;
         }
         self.smart.format.serial += 1;

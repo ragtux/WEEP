@@ -808,7 +808,7 @@ mod tests {
             cache.path(),
             None,
         )));
-        let s = help.survey_at(&root.join("package.json"), &root, text, None, Network::Off);
+        let s = help.survey_at(&root.join("package.json"), root, text, None, Network::Off);
         let labels: Vec<&str> = s.hints.iter().map(|h| h.label.as_str()).collect();
         // Installed wins over the lock; `d` is in neither though
         // something is installed; the peer gets nothing.
