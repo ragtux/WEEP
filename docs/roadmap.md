@@ -1023,8 +1023,10 @@ stands on the one below.
 
 Rust stands on rung 6 (M7 to M9). JavaScript, TypeScript and their JSX
 forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
-the IDE's own tier is the frameworks, step 7). HTML, CSS, SCSS, Less and
-JSON on rung 1 (the web pack's step 3), TOML and Markdown on rung 0.
+the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
+SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
+on rung 1 through their servers, with Tailwind's beside the host languages
+(step 7); TOML and Markdown on rung 0.
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1852,8 +1854,30 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      faults (rename without `prepareRename`, a hover's image, Coverage's
      empty words); the pack's surfaces seen in both skins, less far in the
      tui one.
-   - What stays: `docs/web.md`'s "Left" and each lane's; the TypeScript 7 server as a choice (step 1);
-     macOS and Windows; and step 7, the frameworks, not started.
+   - **Step 7 built** on 2026-12-09 on `keyboard` (`docs/web/frameworks.md`,
+     with a record per lane): a base lane (the language and server rows,
+     markers for Tailwind's start, a TypeScript server's plugins, Vue's
+     relay to vtsls, the tsdk, the three grammars generated again from
+     their pinned upstreams and found the same, several servers answering
+     one request), then Vue, Tailwind, Svelte and Astro in lanes of their
+     own, then two reviews (the start rules and the quiet rule; requests
+     and settings) and their fixes.
+   - **Step 7 closed** on Linux on 2026-12-09 (`docs/web/frameworks.md`,
+     "The closing pass"), with everything else merged on `keyboard` since
+     `f8177b5`: the quiet test against `f8177b5` with every framework
+     server on `PATH`, the same verdict on all 335 shots, the same
+     programs and none of the frameworks' (no `node`, `sh` or `watchman`);
+     every pixel difference accounted for (the toolbar's sizes, `target/`
+     and `Cargo.lock` shown by the folder look, the Settings group
+     search); the six framework scenes seen in both skins, the Settings
+     page's Tab stops, group search, resets in both scopes and scrolling,
+     a panel toggle, the panels' hold and files made outside WEEP checked
+     on screen. Nothing found to fix.
+   - What stays: `docs/web.md`'s "Left" and each lane's; the TypeScript 7
+     server as a choice (step 1); step 7's "Left" (Svelte's colours and
+     Tailwind's surfaces not measured against Fleet, rename, links and
+     inlay hints from the first server only, the project checkers of
+     decision 10); macOS and Windows.
 4. **C# and F#** (Rider; XL). Where the open servers are furthest behind
    JetBrains' engine, with Java: it starts with a written list of what will
    be missing. Fleet's 26 `dotnet/*` actions and 8 keys are the forms.

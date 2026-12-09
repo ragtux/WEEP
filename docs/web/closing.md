@@ -1,5 +1,8 @@
 # The web pack, closing pass: the quiet test and the surfaces the lanes did not see
 
+Step 7 (the frameworks: Vue, Tailwind, Svelte, Astro) came after this pass and was closed on
+its own the same day, with the same method: `docs/web/frameworks.md`, "The closing pass".
+
 The pass `docs/roadmap.md`'s "When a phase 2 milestone ends" asks for, on Linux, 2026-12-09,
 after the five lanes and the wiring (`wiring.md`) were merged on `web`. Everything ran through
 `tools/fleet-probe/xprobe.py` (Xvfb, scale 2, the release build), with `HOME`, `CARGO_HOME`,

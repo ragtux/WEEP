@@ -2,7 +2,8 @@
 
 Probed 2026-12-02 with WebStorm; step 1 built in M11 (2026-12-03 and 05), steps 2 to 6 built
 on 2026-12-08 and 09 in five lanes at once, merged and wired on `web` the same days, then
-reviewed and fixed. This is the record of the web pack (`docs/roadmap.md`, "The packs", entry
+reviewed and fixed; step 7 (the frameworks) built on 2026-12-09 in a base lane and four
+framework lanes on `keyboard`, reviewed, fixed and closed the same day. This is the record of the web pack (`docs/roadmap.md`, "The packs", entry
 3): the plan, the decisions, the files and what each owns, each step's status and what is left
 of it, what was seen on a screen, the network, and what is out and why. Keep it current: a step
 that gains or drops something says so in its own section below, and a surface seen on a screen
@@ -10,7 +11,9 @@ changes its row in "What was seen" and nothing else.
 
 The detailed record stays in `docs/web/`, a document per lane and one for the wiring:
 `format.md` (step 2), `markup.md` (step 3), `package.md` (step 4), `tests.md` (step 5),
-`debug.md` (step 6) and `wiring.md` (the five put together). Each lists its files, its ids,
+`debug.md` (step 6), `wiring.md` (the five put together), `closing.md` (the pack's closing
+pass) and, for step 7, `frameworks.md` with a document per framework lane (`vue.md`,
+`tailwind.md`, `svelte.md`, `astro.md`). Each lists its files, its ids,
 its estimates, what it saw and what it left, with the commands that test it. This document is
 the summary over them and the one to keep current; where a lane's document was written before
 the wiring or the review, "Where a lane's document is behind the code" below says what
@@ -82,7 +85,7 @@ The owner's, from the probe's synthesis (2026-12-02):
 6. **Network**: registry lookups for `package.json` are off unless a `weep.` key turns them
    on, as `weep.cargo.registryLookups` is (`weep.npm.registryLookups`).
 7. **Frameworks**, in this order: Vue, Tailwind, Svelte, Astro. React needs nothing beyond
-   TypeScript; Angular is not planned (step 7, not started).
+   TypeScript; Angular is not planned (step 7, built and closed on 2026-12-09).
 
 Taken in the lanes and the wiring (each lane's document gives the why at length):
 
@@ -171,7 +174,7 @@ Taken in the lanes and the wiring (each lane's document gives the why at length)
 | 5 | Tests: WEEP's reporters, the gutter's icons, coverage | `weep-run` (`testing::web`), `weep-syntax` (`testcalls`), `weep-npm` (`cover`) | `run_icons.rs`, `workspace/test_icons.rs`, `document.rs` | Built 2026-12-08 and 09 |
 | 6 | Debugging Node and Chrome through vscode-js-debug | `weep-dap` (`server`, `tree`, `js`, `install`, `adapters`) | `js_debug.rs`, `pack.rs`, `debugger.rs`, `workspace/debug.rs` | Built 2026-12-08 |
 | | The wiring: one Node, debugging every web row, coverage, `package.json`'s two lanes | `weep-run` (`RunConfig::place`, `node::node_fields`), `weep-npm` (`cover`) | `js_debug.rs`, `pack.rs`, `workspace/smart.rs` | Done 2026-12-08 |
-| 7 | The frameworks: Vue, Tailwind, Svelte, Astro | `weep-lang` (the rows, `Marker`, the servers' new fields), `weep-syntax` (`vue`, `svelte`, `astro`), `weep-lsp` (`relay`, `servers::tsdk`, `plugin_location`, `frameworks/`) | `workspace/smart.rs` (several servers' answers), `workspace/smart/frameworks.rs`, `workspace/smart/markup.rs` | Base lane built 2026-12-09 (`docs/web/frameworks.md`); the four lanes not started |
+| 7 | The frameworks: Vue, Tailwind, Svelte, Astro | `weep-lang` (the rows, `Marker`, `Text`, `Reworded`, the servers' new fields), `weep-syntax` (`vue`, `svelte`, `astro`, `layers`' `weep.fragment`), `weep-lsp` (`relay`, `servers::tsdk`, `plugin_location`, `pull::pulls`, `frameworks/`) | `workspace/smart.rs` (several servers' answers), `workspace/smart/frameworks.rs`, `workspace/smart/markup.rs`, `editor/smart.rs` (the colour swatch) | Built and closed 2026-12-09 (`docs/web/frameworks.md`): the base lane, the four lanes, two reviews, the closing pass |
 
 ### What each file owns
 
@@ -288,9 +291,14 @@ it on ("The network", below).
 | The js-debug choice in the attach dialog | A process called `node`, with JavaScript present |
 | Step 7: Vue's, Svelte's, Astro's server | A file of theirs opened with Smart Mode on; Vue's only beside vtsls (else said once) |
 | Step 7: vtsls' plugins | A framework's file in the index and its plugin found |
-| Step 7: Tailwind's server | A host language's file opened with Smart Mode on, and a `package.json` at or above it listing Tailwind, a Tailwind configuration file in the index, or a style sheet importing or configuring it (decision 2) |
+| Step 7: Tailwind's server | A host language's file opened with Smart Mode on, and a `package.json` at or above it listing Tailwind, a Tailwind configuration file in the index, or a style sheet importing or configuring it in Tailwind's own forms, outside comments (decision 2, read strictly since the review); stopped when that no longer holds. Its program from `PATH` or Fleet's `tailwindcss.languageServerPath` in the user's own settings |
+| Step 7: a framework server stopped | Its marker no longer holds, or no file of its languages is left in the index or the open documents |
+| Step 7: `$/onDidChangeTsOrJsFile` to Svelte's server | A script file under its root saved, closed after an edit, or edited (its text 300 ms after the last edit) |
+| Step 7: `workspace/didChangeWatchedFiles` to Tailwind's server | A save, or the index rebuilt, for a file one of its registered watchers names (so it runs no `watchman` and no watcher of its own) |
 
-The quiet test for the whole pack was run in the closing pass (below). Before it: the package lane traced a Rust-only workspace (`strace -f -e trace=execve`: `cargo`,
+The quiet test for the whole pack was run in the closing pass (below), and again over step 7 in
+its own closing pass (`docs/web/frameworks.md`, "The closing pass": the framework servers on
+`PATH`, none started on the Fleet fixture). Before it: the package lane traced a Rust-only workspace (`strace -f -e trace=execve`: `cargo`,
 `rustc`, `rust-analyzer` and its proc-macro server, `git`; no `node`, `npm` or package
 manager), and `pack.rs`'s tests hold that a Rust-only workspace gets no web type's module, no
 attach choice and keeps the native tools.
@@ -309,6 +317,7 @@ Every request the pack can make, and what gates it. None is made by a test unles
 | A missing server's install (M11's; now also the HTML, CSS and JSON servers, one package for the four rows) | npm's registry, through the `npm` on `PATH` | The user's click; into `servers/<folder>` |
 | A TypeScript server's type acquisition (npm, for `@types` packages) | npm's registry | Off unless `weep.typescript.disableAutomaticTypeAcquisition` is `false` in the user's own settings (review A10; a workspace cannot turn it back on) |
 | Step 7: a file a Vue or Astro component names by an `http:`/`https:` address, read by Volar | That address | Through a proxy no one listens on (`weep.http.proxy`, `http://127.0.0.1:9`) unless the user's own `weep.json.schemaDownload.enable` is on, in the `http` section and the process's `HTTP_PROXY`/`HTTPS_PROXY` (read before the section is asked for; decision 3; `docs/web/frameworks.md`) |
+| Step 7: a missing framework server's install (Vue, Svelte, Astro, Tailwind; each with `typescript@6` where it needs one) | npm's registry, through the `npm` on `PATH` | The user's click; into `servers/<row>`. Svelte's and Tailwind's servers fetch nothing themselves; vtsls' type acquisition stays off |
 
 What does not reach the network: the Node.js probe runs no version manager's shim (Volta, asdf,
 mise and nodenv can install a missing Node.js when run) and sets mise's auto-install switches
@@ -428,15 +437,33 @@ formatting. No `// web pack merge:` stand-in is left.
 
 ### Step 7: the frameworks (`docs/web/frameworks.md`)
 
-The owner's ten decisions of 2026-12-09 and the facts per server are in `frameworks.md`. The
+Built and closed on 2026-12-09. The owner's ten decisions of 2026-12-09 and the facts per server are in `frameworks.md`. The
 base lane built every shared change on 2026-12-09: the language rows and server rows, the
 servers' new fields (a TypeScript plugin, the relay, the tsdk, files told of, watched files,
 settings sent whole, markers by dependency, file name and style sheet text), the three
 grammars (each `parser.c` generated again from its pinned upstream and found the same), the
 relay, plugins and tsdk in `weep-lsp` with a real-server test per framework, several servers'
 answers in the workspace (completion together, hover and declaration in turn, colours
-together), the icons. Each framework has a working minimum. Left: the four lanes (Vue,
-Tailwind, Svelte, Astro, in their own files) and the step's closing.
+together), the icons. Each framework has a working minimum. Then the four lanes, each in its
+own files and record: **Vue** (`vue.md`: the template's colours measured against Fleet, a
+TypeScript layer per directive value, the hybrid mode against the real servers, the Vue
+server's pulled diagnostics, find usages from every server), **Tailwind** (`tailwind.md`:
+`tailwindcss.languageServerPath` from the user's own settings, watched files through WEEP so
+it runs no `watchman`, colours asked again as projects build, colour swatches in completion),
+**Svelte** (`svelte.md`: blocks, runes and directives on Fleet's keys, every `{…}` a quiet
+TypeScript layer, the nine settings sections pushed, a script file's unsaved text told) and
+**Astro** (`astro.md`: components and directives on Fleet's keys, its expressions as TSX
+layers, the server in all three parts, its two warnings said once in WEEP's words, completion
+matched per item's own edit). Two reviews followed: the start rules and the quiet rule
+(Tailwind's marker read strictly, markers off the main thread, servers stopped when their
+reason goes, watched files by the registered watchers) and requests and settings (find usages
+waiting for every server, the dead proxy in Volar's environment from the first open, what
+tsserver loads read from the user's own settings only). **The closing pass**
+(`frameworks.md`, "The closing pass"): the quiet test against `f8177b5` with every framework
+server on `PATH` gave both builds the same verdict on all 335 shots and the same programs, no
+framework server, `node`, `sh` or `watchman`; the pixel differences are the toolbar's sizes,
+`target/` and `Cargo.lock` shown by the folder look, and the Settings group search; the six
+scenes were seen in both skins. Nothing found to fix.
 
 **Two departures** (step 7's decisions 3 and 4): Prettier's and ESLint's default globs take
 `.vue`, `.svelte` and `.astro` where Fleet's page shows `{**/*,*}.{js,ts,jsx,tsx}`, as
@@ -516,6 +543,8 @@ skin, is `docs/web/closing.md`.
   browser session, the formatters and CSS; CSS hover, JSON completion and hover, SCSS, Less,
   Stylelint in the app; the missing adapter's install; attaching to a Node process; watches;
   hand-written test rows; the light theme.
+- **Step 7's own closing pass** (2026-12-09, after the frameworks were built) is recorded in
+  `docs/web/frameworks.md`, "The closing pass".
 
 ## What was seen
 
@@ -600,7 +629,10 @@ the pack:
   aliases (`weep/cargo/*` is `weep/build/*`, `layout.json`'s `cargoFeatures` is
   `buildChoices`); `weep.cargo.registryLookups` stays, crates.io's alone beside npm's key
   (`docs/weep-ids.md`). The tab and Goto's titles name the build tools present.
-- Step 7: the four framework lanes and the closing (`docs/web/frameworks.md`, "Left for the lanes and the closing").
+- Step 7 (`docs/web/frameworks.md`, "Left", and each lane's record): Svelte's colours and
+  Tailwind's surfaces not measured against Fleet; rename, links and inlay hints still go to
+  the first server on a file; vtsls' names among a Vue template's tag completion; the project
+  checkers (decision 10).
 
 ## Out, and why
 
@@ -627,4 +659,5 @@ From the probe's tiers, neither built nor out: project-wide TypeScript errors fr
 `tsc --noEmit`; the colour picker; postfix templates and surround-with beyond what the server
 sends; class and id links between HTML and CSS; the SchemaStore catalog; snapshot updates;
 `npm outdated` and "Run 'npm install'"; the HTTP client and a static preview server (the
-roadmap's Services); the frameworks past the base lane (step 7).
+roadmap's Services); the project checkers `vue-tsc`, `svelte-check` and `astro check` (step 7's
+decision 10).
