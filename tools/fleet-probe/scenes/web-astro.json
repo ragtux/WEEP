@@ -1,0 +1,23 @@
+{
+  "name": "web-astro",
+  "about": "The web pack's step 7, the Astro lane (docs/web/astro.md), WEEP only. The fixture is a folder with package.json naming astro (not installed) and prettier with prettier-plugin-astro (installed, and named in .prettierrc), tsconfig.json, src/pages/index.astro (frontmatter, a component with directives, expressions with elements inside them, a template literal value, a script, a SCSS style, a messy line), src/components/Card.astro and src/lib/data.ts importing Card.astro. Run it with vtsls and astro-ls on PATH under a scratch HOME and npm cache. Shots: the page coloured, with the missing Astro said once in WEEP's words; a completion inside a {…} expression after its dot and after two letters more (Emmet's item beside TypeScript's); the page after Reformat Code (the project's Prettier with the plugin); the page in the tui skin. Last before the tui skin, the Notifications popup (the missing Astro, once).",
+  "size": [
+    1280,
+    800
+  ],
+  "pos": [
+    100,
+    100
+  ],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["wait", 2000], ["key", "ctrl+k"], ["wait", 1500], ["type", "index.astro"], ["wait", 1500], ["key", "enter"], ["wait", 15000], ["key", "ctrl+home"], ["wait", 500], ["shot", "astro-page"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "10:1"], ["wait", 500], ["key", "enter"], ["wait", 500], ["key", "end"], ["key", "enter"], ["type", "{title."], ["wait", 4000], ["shot", "dot"],
+      ["type", "to"], ["wait", 4000], ["shot", "astro-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+home"], ["wait", 300], ["key", "alt+shift+f"], ["wait", 6000], ["shot", "astro-reformat"],
+      ["move", 1230, 17], ["wait", 300], ["click", "left"], ["wait", 1500], ["shot", "astro-notifications"],
+      ["key", "escape"], ["wait", 300], ["weep-settings", {"weep.skin": "tui"}], ["wait", 2500], ["key", "ctrl+home"], ["wait", 500], ["shot", "tui-astro"]
+    ]
+  }
+}

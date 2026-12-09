@@ -697,8 +697,8 @@ const ASTRO_MESSAGES: &[Reworded] = &[
     Reworded {
         starts: "Couldn't find Astro in workspace",
         says: Some(
-            "Astro is in the project's package.json but not installed: until its packages \
-             are installed (npm install), Astro's types are missing from the components",
+            "Astro is in package.json but not installed: its types are missing until the \
+             project's packages are installed (npm install)",
         ),
     },
     Reworded {

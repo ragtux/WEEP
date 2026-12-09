@@ -6162,6 +6162,18 @@ measures Fleet (`docs/web/frameworks.md`).
 | Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
 | A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
 
+### The Astro lane (2026-12-09)
+
+Fleet has nothing of Astro; each value is WEEP's own reading (`docs/web/astro.md`).
+
+| What | Value | Where, and why |
+|---|---|---|
+| A component's tag (`<Card>`, `<UI.Button>`: a capital or a dot) | `identifier.type` | `weep-syntax/src/astro.rs`; what a component of a TSX file paints as in WEEP |
+| A directive (`client:`, `server:`, `set:`, `is:`, `class:`, `define:`, `transition:`) | `metadata` | `astro.rs`; an instruction to the compiler, the key of attributes and decorators |
+| A template literal attribute value | `attributeValue.html`, its inside TSX's | `astro.rs` |
+| The `{…}` expressions | TSX layers, one per piece around the elements inside, their syntax errors unsaid | `astro.rs`, `layers.rs`' `weep.fragment`; measured in `docs/web/astro.md` |
+| Astro's server's two warnings | "Astro is in package.json but not installed: …", "Astro's formatter needs Prettier and its Astro plugin in the project: npm install --save-dev prettier prettier-plugin-astro", the server's level, once a session | WEEP's words, `weep-lang/src/table.rs`' `ASTRO_MESSAGES` |
+
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
 Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each

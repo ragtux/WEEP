@@ -18,7 +18,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Vue lane | Not started. Seams below |
 | Tailwind lane | Not started |
 | Svelte lane | Not started |
-| Astro lane | Not started |
+| Astro lane | Built 2026-12-09 (`docs/web/astro.md`): Astro's colours on Fleet's keys, the `{…}` expressions as TSX fragments (decision 9 measured: layers), folds and symbols; the server checked against the real one (tsdk fallbacks, `@astrojs/ts-plugin` in vtsls, the dead proxy, its two warnings said once in WEEP's words), Reformat Code with the project's Prettier and plugin; the completion popup matching each item against its own edit's text. Seen in both skins |
 | Closing (the quiet test on the whole step, the docs' summary in `docs/web.md`) | Not started; the base lane's own quiet check is under "The quiet rule" |
 
 ## The owner's decisions (2026-12-09)
@@ -342,8 +342,8 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
 ## Left for the lanes and the closing
 
 - Decision 6 (`tailwindcss.languageServerPath`), Svelte's `initializationOptions.configuration`,
-  Astro's quieted messages, Tailwind's Restart, the template expressions (decision 9), Astro's
-  `{…}` layers, the random-edit tests on the three grammars, the colours against Fleet.
+  Tailwind's Restart, the template expressions of Vue and Svelte (decision 9), the random-edit
+  tests on Vue's and Svelte's grammars, the colours against Fleet. (Astro's: done, `astro.md`.)
 - The closing quiet test over the whole step.
 
 ## What was seen

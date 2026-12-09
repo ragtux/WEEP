@@ -1,0 +1,20 @@
+{
+  "name": "web-astro-bare",
+  "about": "The web pack's step 7, the Astro lane (docs/web/astro.md), WEEP only. The fixture is a folder with a bare package.json and src/index.astro with a messy line: no Prettier in the project, so Reformat Code asks Astro's server, whose Prettier has no Astro plugin. Run it with astro-ls on PATH under a scratch HOME and npm cache. Shots: after Reformat Code (the server's warning said in WEEP's words), and after a second Reformat Code (not said again). Then the Notifications popup: the warning once.",
+  "size": [
+    1280,
+    800
+  ],
+  "pos": [
+    100,
+    100
+  ],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["wait", 2000], ["key", "ctrl+k"], ["wait", 1500], ["type", "index.astro"], ["wait", 1500], ["key", "enter"], ["wait", 12000], ["key", "alt+shift+f"], ["wait", 6000], ["shot", "bare-reformat"],
+      ["wait", 9000], ["key", "alt+shift+f"], ["wait", 6000], ["shot", "bare-again"],
+      ["move", 1230, 17], ["wait", 300], ["click", "left"], ["wait", 1500], ["shot", "bare-notifications"]
+    ]
+  }
+}
