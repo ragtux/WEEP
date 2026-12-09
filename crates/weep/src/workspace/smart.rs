@@ -1092,6 +1092,9 @@ impl Workspace {
         // Step 7: the settings at the start too, for a row that takes them
         // there (Svelte's `initializationOptions.configuration`).
         command.set_init_settings(&config, &sections);
+        // Decision 3: the `http` section's proxy also in the environment,
+        // read before the section is asked for.
+        command.set_proxy_env(&sections);
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());

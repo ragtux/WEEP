@@ -636,3 +636,72 @@ export default defineComponent({
     assert!(hover.to_string().contains("message: string"), "{hover}");
     assert!(labels(&completion).iter().any(|l| l == "div"));
 }
+
+/// A component whose `<i18n lang="json">` block names its schema by an
+/// `http:` address, which Volar's JSON service reads through request-light.
+fn i18n(port: u16) -> String {
+    format!(
+        "<template><p>hi</p></template>\n<i18n lang=\"json\">\n{{\n  \"$schema\": \"http://127.0.0.1:{port}/i18n.schema.json\",\n  \"en\": {{ \"hello\": \"Hello\" }}\n}}\n</i18n>\n"
+    )
+}
+
+/// Opens the component on the Vue server (alone: the JSON service needs no
+/// TypeScript server) with the `http` section as `proxy` says, asks about
+/// its i18n block at once, and counts the reads of the schema's address.
+fn i18n_schema_reads(user: Value, proxy: Proxy) -> Option<usize> {
+    let Some(vue_program) = program("vue-language-server") else {
+        eprintln!("skipped: no vue-language-server");
+        return None;
+    };
+    let listener = Listener::start();
+    let text = i18n(listener.port);
+    let (_dir, root) = project(&[
+        ("App.vue", &text),
+        ("package.json", "{\"name\": \"p\", \"private\": true}"),
+    ]);
+    let command = command_of("vue", vue_program, &root);
+    let user = user.as_object().cloned().unwrap_or_default();
+    let mut h = start_proxied(command, &root, &user, proxy);
+    let uri = open(&mut h, &root.join("App.vue"), &text);
+    // Asked at once, and twice more; the relay's requests answered `null`
+    // as the app answers them with no TypeScript server running.
+    for _ in 0..3 {
+        let asked = json!({
+            "textDocument": {"uri": uri},
+            "position": position(&uri, after(&text, "\"hel")).position,
+        });
+        h.client.request_raw("textDocument/hover", asked);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            for event in h.drain() {
+                if let Event::Notification { method, params } = event {
+                    if method == relay::REQUEST {
+                        for request in relay::requests(&params) {
+                            let back = relay::response_params(&request.id, Err(()));
+                            h.client.notify_raw(relay::RESPONSE, back);
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    Some(listener.count())
+}
+
+/// Decision 3 for Vue, and its race: the component opened and asked about
+/// before the server has its `http` section reads nothing (the proxy in
+/// its environment); the control without it reads the schema, as the
+/// user's own downloads on do.
+#[test]
+fn a_components_http_schema_goes_to_the_dead_proxy_from_the_first_open() {
+    let Some(answered) = i18n_schema_reads(json!({}), Proxy::Answered) else {
+        return;
+    };
+    assert_eq!(answered, 0);
+    assert_eq!(i18n_schema_reads(json!({}), Proxy::Unanswered), Some(0));
+    let bare = i18n_schema_reads(json!({}), Proxy::UnansweredBare).unwrap();
+    assert!(bare > 0, "the control read nothing: the block is not read");
+    let on = json!({"weep.json.schemaDownload.enable": true});
+    assert!(i18n_schema_reads(on, Proxy::Answered).unwrap() > 0);
+}

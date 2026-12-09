@@ -149,30 +149,12 @@ fn post(port: u16) -> String {
 /// `contentIntellisense`, which WEEP leaves off, so that its YAML service
 /// runs at all) with the `http` section `user`'s settings give, asks about
 /// the entry, and counts the connections a listener at the schema's
-/// address saw.
-fn schema_reads(user: Value) -> usize {
+/// address saw. `proxy`: the `http` section answered or not before the
+/// entry is opened (decision 3's race).
+fn schema_reads(user: Value, proxy: Proxy) -> usize {
     let server = program("astro-ls").unwrap();
-    use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    // Each request answered with an empty schema, and counted.
-    let seen = Arc::new(AtomicUsize::new(0));
-    let count = seen.clone();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            count.fetch_add(1, Ordering::SeqCst);
-            let mut request = [0u8; 4096];
-            let _ = stream.read(&mut request);
-            let body = "{}";
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
+    let listener = Listener::start();
+    let port = listener.port;
     let (_dir, root) = project(&[
         ("src/content/blog/post.md", &post(port)),
         ("package.json", "{\"name\": \"p\", \"private\": true}"),
@@ -192,18 +174,17 @@ fn schema_reads(user: Value) -> usize {
         args: vec!["--stdio".into()],
         row: Some(row),
         init_patch: Some(json!({"contentIntellisense": true})),
+        env: Vec::new(),
     };
     command.set_tsdk(&servers::tsdk(&root, Some(&server), None).unwrap());
-    let none = serde_json::Map::new();
     let user = user.as_object().cloned().unwrap_or_default();
-    let (config, sections) = servers::trusted(row, &none, &user);
-    let mut h = Harness::start_command(&command, &root, config, sections);
+    let mut h = start_proxied(command, &root, &user, proxy);
     let uri = open(&mut h, &entry, &post(port));
     for _ in 0..3 {
         let _ = hover(&mut h, &uri, after(&post(port), "tit"));
         h.settle(2);
     }
-    seen.load(Ordering::SeqCst)
+    listener.count()
 }
 
 #[test]
@@ -213,9 +194,23 @@ fn volars_http_reading_goes_to_the_dead_proxy_unless_downloads_are_on() {
         return;
     }
     // WEEP's settings: the schema is asked of no one.
-    assert_eq!(schema_reads(json!({})), 0);
+    assert_eq!(schema_reads(json!({}), Proxy::Answered), 0);
     // The user's own downloads on: the same entry reads it.
-    assert!(schema_reads(json!({"weep.json.schemaDownload.enable": true})) > 0);
+    let on = json!({"weep.json.schemaDownload.enable": true});
+    assert!(schema_reads(on, Proxy::Answered) > 0);
+}
+
+/// Decision 3's race: the entry opened and asked about before the server
+/// has its `http` section. The proxy in the process's environment holds
+/// the read back; without it (the control) the entry's schema is read.
+#[test]
+fn volars_http_reading_before_its_settings_goes_to_the_dead_proxy() {
+    if program("astro-ls").is_none() {
+        eprintln!("skipped: no astro-ls");
+        return;
+    }
+    assert_eq!(schema_reads(json!({}), Proxy::Unanswered), 0);
+    assert!(schema_reads(json!({}), Proxy::UnansweredBare) > 0);
 }
 
 const DATA: &str = "export const greeting: string = \"hi\";\n";
