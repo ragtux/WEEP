@@ -6056,3 +6056,92 @@ was seen on display 93 (scale 2).
 | a closed panel's edge of the window | a drag from there opens the panel (the owner's report) | nothing to grab → a strip with the resize cursor and line on the window's left and right margin, and on the first `PANEL_EDGE_GRIP` (4, estimate) of the status bar under the islands (their last 4 with the status bar hidden; it lay over the islands at first, on the editor's bottom scroll bar), starts the same drag as the gap (`render_edge_grip`); the panel opens once the pointer is past its minimum. Fleet's strip is unmeasured; not built in the tui skin |
 | the editor's bottom scroll bar | a line longer than the text area gives the pane a bar along its bottom: in the owner's shot a thumb on its track from the text's left edge (not the gutter's) to short of the island's right edge, a few px above the island's bottom | none → the upright bar's thumb, track, fades, press and drag along the text area's width at the view's bottom edge, whenever a line is longer than the text area and soft wrap is off (`hbar_thumb` and `content_width` in `editor.rs`; `Buffer::longest_line`, tested). The width is the longest line's chars at one space each plus the caret's margin, so a tab or a wide char counts short (estimate); the bar's inset from the island's bottom and its ends are not measured: Fleet's sits a little higher. Not in the tui skin, nor in hosted views |
 | the gutter's breakpoint hint on a wrapped line | not looked at | the dim dot was drawn on every row of the hovered line → on its first row only, where the click takes |
+
+## The web pack (Linux, `xprobe.py`, scale 2, 2026-12-08 and 09)
+
+The pack's record is `docs/web.md`; each lane's own estimates are in its document under
+`docs/web/`, gathered here. Fleet 1.48 was looked at twice for the pack: its "On reformat"
+Settings page in the forms pass' shots of M10, found after the format lane was built, and the
+markup lane's own pass. Everything else is WEEP's own and an estimate; no WebStorm size,
+colour, word or picture was taken, and nothing was read from a class file of Fleet's (review
+A1: what the format lane first took from them was withdrawn).
+
+### Seen in Fleet
+
+- **The "On reformat" page** (`tools/fleet-probe/out/m10/fleet-shots/start-forms/
+  settings-workspace-scope-on-reformat.png` and `-end.png`; workspace scope). A group under
+  Tools: "Run Prettier" (a dropdown reading "Never"), "Run for files" (an empty field with
+  `{**/*,*}.{js,ts,jsx,tsx}` greyed in it), "Path to Prettier binary" (empty); under a sub-heading
+  for ESLint, "Run ESLint" reading "If detected (run if found in the project)" and its "Run for
+  files" `{**/*,*}.{js,ts,jsx,tsx}`; under one for StyleLint, "Run StyleLint" reading the same
+  and `{**/*,*}.{css, less, scss}` (with the spaces). Under each mode a line points to the
+  editor's reformat-on-save setting. WEEP's rows (`settings_schema.rs`) take these labels and
+  defaults but Prettier's (WEEP's is `Auto`, the owner's decision 5, a departure); they draw
+  neither the sub-headings nor the lines. The dropdown was never opened: its third choice's
+  label is WEEP's ("On every file it takes") and the values `settings.json` holds are not known
+  (to confirm: set the dropdown in Fleet under `xprobe.py` and read the file it writes).
+- **The markup** (the markup lane, Fleet offline in its sandbox, display 231, Smart Mode off,
+  the scene `tools/fleet-probe/scenes/web-markup.json`'s fixture; by eye, not by pixel).
+  The status bar names "HTML" and "CSS". The file marks: a green `<>` for HTML; braces for
+  JSON (orange), CSS (blue) and Less (violet); a pink swirl for SCSS. A `<style>`'s CSS and a
+  `<script>`'s JavaScript are coloured by their own languages without Smart Mode. HTML: tag
+  names blue, their brackets dim, attribute names violet, values pink, a comment grey,
+  `<!doctype` in the keyword green with `html` violet, `&amp;` in the text's colour. CSS: an
+  at-rule's word green, a string pink, the selectors violet, a property's name cyan, a custom
+  property cyan where declared and blue inside `var()`, a value's word pink, a hex colour and
+  a number with a unit yellow, a function's name violet, a bare number inside a function
+  violet, a media feature's name violet. `comment-line` inside a `<script>` writes `//`;
+  inside a `<style>` and in a `.css` file it sets the line between `/*` (at column 0) and `*/`
+  (straight after the text), on a tag's line between `<!--` and `-->` after the indent, and
+  the caret moves to the next line. The crumb: a tag's name inside an element, the selectors
+  inside a rule. Fleet marks problems in the page without Smart Mode (6 in its widget).
+- **Against WEEP**: the style sheet's colours agree but the bare number in a function (WEEP's
+  `number.css`, yellow); the page's agree but the doctype (WEEP's is all `tag.html`) and the
+  entity (WEEP's `entityReference.html`, Fleet's key, used where Fleet was not seen to);
+  `comment-line`'s columns differ and WEEP's caret stays (older than the pack, every
+  language). M11 had already seen Fleet's "Node.js 24.22.3" item, which the pack now draws.
+
+### Estimates (WEEP's own)
+
+| What | Value | Where, and why |
+|---|---|---|
+| A reformat step's timeout | `STEP_TIMEOUT` 5 s, every step | `workspace/smart/format.rs`; before, a server's formatting before a save had none |
+| The app's own wait past a CLI step's timeout | `CLI_GRACE` 1 s, then its process group killed | `workspace/smart/format.rs` (review A5) |
+| How often a CLI run looks whether its process ended | `TICK` 5 ms | `weep-format/src/run.rs` |
+| A tool's error in a notification | `MESSAGE_LINES` 6 | `weep-format/src/run.rs` |
+| The "On reformat" modes' JSON values | `"Auto"`, `"Disabled"`, `"Enabled"` | `weep-lang/src/formatters.rs`; no source WEEP may read names them |
+| The third mode's label | "On every file it takes" | WEEP's words; Fleet's dropdown was not opened |
+| Prettier's default mode | `Auto`, where Fleet's page shows "Never" | A departure, beside `showEmptyStateOnLastClosedWindow`'s (the owner's decision 5, WebStorm's default) |
+| The reformat's notifications ("… not found", "… could not format …", "… did not answer in time", "Node.js not found") | WEEP's words | `workspace/smart/format.rs` |
+| Which HTML and CSS node paints as which of Fleet's keys | `docs/web/markup.md`, "The four grammars" | The keys and their colours are Fleet's; the assignment was set against Fleet by eye ("Seen in Fleet") |
+| The Symbols rows of a page and a style sheet | a tag row `tag#id.class` nested as written; a rule by its selectors (the class badge), an at-rule by its head (the module badge; `@keyframes`, `@mixin`, `@function` the function badge), custom properties and dialect variables (the variable badge) | Fleet's rows unseen |
+| A colour's swatch | The colour's text underlined in the colour, at a problem's underline's thickness and place; in the tui skin a straight stroke along its cells' bottom | Fleet has no form |
+| The colours asked of a server | 250 ms after the last change | `workspace/smart/markup.rs`; the semantic tokens' delay |
+| `comment-line` in a language with block marks alone | The line set between the marks after the indent, a space inside each | Fleet's form seen; its columns differ |
+| A schema fetch | 10 s, 8 MB | `weep-lsp/src/schemas.rs`; none measured |
+| The schema refusal | "schema downloads are off (weep.json.schemaDownload.enable turns them on)" | WEEP's words, shown by the server as a warning on the file's first char |
+| A missing optional server | The M11 notification as information, once on a machine | WEEP's own (rule 4) |
+| HTML's and the style sheets' file icons | `weep/file-html` (`<>`, Fleet's shape) and `weep/file-css` (a hash for CSS, SCSS and Less), outline drawings on the 16 grid with 1 px strokes; in the tui skin `<` green, `#` blue, red, yellow | Fleet marks the style sheets with coloured braces and a swirl; gpui paints an icon in one colour, and braces are JSON's |
+| The layers' depth | 3 | `weep-syntax/src/layers.rs`, a bound |
+| The npm tool's words ("npm", "Packages", "More", "Open a folder with a package.json to see its scripts", "package.json was not read", "Reading package.json…", "Not changed"), a member's script "{package}: {script}", the note "Scripts run through pnpm (pnpm-lock.yaml)" | WEEP's words | `weep-npm/src/project.rs` |
+| The build tool's tool named by several build tools | "Cargo and npm", under the first's icon; "Jump to {name} Tool", "Refresh {name} Projects" in Goto | `pack.rs` |
+| A workspace's members read | 200 at most, a `**` looking 6 folders deep | `weep-npm/src/project.rs` |
+| The version help's forms | "1.1.3, latest: 1.3.0", "not installed"; an outdated dependency a warning (WebStorm's level is lower; the help has errors and warnings only); the bump keeping the operator and the number of parts, `^x` for another shape | `weep-npm/src/help.rs` |
+| The registry | revalidated after 30 min; 10 s a request; a search at most once a second, 20 hits; 60 names listed; 256 packages in memory; a document at most 64 MB | `weep-npm/src/registry.rs`, `help.rs` |
+| The completion's trigger chars in `package.json` | `" ^ ~ . - @ /` | `weep-npm/src/help.rs` |
+| A `nodejs.interpreters` entry | A path as a string, or an object with a `path`: the `node` program, its `bin`, or the folder holding `bin`; the selector's link adds the key as an unsaved edit | Fleet's data does not give the shape |
+| A missing Node.js's install line | "nvm install x (fnm install x, volta install node@x)" | `weep-toolchain/src/node/mod.rs` |
+| "No Node.js interpreter", "No Node.js interpreter there" | WEEP's words | `workspace/toolchains.rs` |
+| The Node.js probe's timeout | 5 s, then `node --version` is killed | `weep-toolchain/src/node/mod.rs` (review A11) |
+| The version managers' folder layouts | nvm, fnm, Volta, asdf, mise, n, nvm-windows as recalled | Not checked against an install; the build machine has none |
+| The npm icon | `weep/npm`: a six-sided box with a gate in it, 16 units, 1 px strokes; `◇` in the tui skin where cargo's is `◆` | WEEP's own drawing |
+| A test file's calls read again | 250 ms after the last edit | `workspace/test_icons.rs`; a server's runnables' delay |
+| A test and a group starting on one row | The test's icon | As Rust's test before its module |
+| The tests' words | the row `(file)` for a file that failed whole; "WEEP's test reporter said nothing; running again with the runner's own report."; "'<name>': <runner> is not installed in <folder> (no node_modules/<runner> there or above it)"; Mocha's coverage needing c8 or nyc; "No test runner is named in <folder>"; "the project's tests"; Node's TAP suite `tests` | `weep-run/src/testing/web.rs`, `weep-npm/src/cover.rs` |
+| A debug server's announcement | `ANNOUNCE_TIMEOUT` 20 s | `weep-dap/src/server.rs` |
+| The longest socket path asked for | `SOCKET_PATH_LIMIT` 100 bytes; past it a private folder under `/tmp` | `weep-dap/src/server.rs` |
+| A child session's ids | its number above bit 40 (`SHIFT`); an id that does not fit aliased from 2^39 (`ALIAS`); the tree's breakpoint ids from 2^20 (`BREAKPOINT_BASE`) | `weep-dap/src/tree.rs` |
+| The attach check | 5 s for an inspector and its answer, 2 s for `/json/list` | `weep-dap/src/js.rs` |
+| The adapter's install | at most 16 MiB (`SIZE_LIMIT`), 120 s; a partial folder older than 10 min removed (`STALE_PARTIAL`) | `weep-dap/src/install.rs` |
+| The run.json list fields' type (`nodeOptions`, `appOptions`, `commandLineOptions`, the runners' options) | A list of strings, or one string split as a shell splits it | Fleet's documentation gives each a sentence and no type |
+| The debugger's words: the missing adapter, the install link and its toasts, the refusals of a row, the attach check's, a missing node's ("js-debug runs on Node.js: install it, or choose a Node.js toolchain") | WEEP's words | `weep-dap/src/adapters.rs`, `js.rs`, `server.rs`, `crates/weep/src/js_debug.rs`, `workspace/debug.rs` |

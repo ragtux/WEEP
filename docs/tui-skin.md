@@ -59,7 +59,7 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
 | `paint_scrollbar` | a one-cell column: rail and a thumb half a cell wide, in whole rows |
 | `button` | `[ Label ]`, a filled block when primary |
 | `checkbox`, `radio` | `[x]` `[ ]`, `(•)` `( )` |
-| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue), else by extension (`■` a lock file, `·` the rest) |
+| `file_glyph` | a file's glyph and colour by its language in `weep-lang`'s table (`◆` Rust yellow, `≡` TOML blue, `{` JSON green, `¶` Markdown, `▲` JavaScript yellow and TypeScript blue, `⊛` JSX and TSX blue; the web pack's `<` HTML green, `#` CSS blue, SCSS red and Less yellow), else by extension (`■` a lock file, `·` the rest) |
 | `redraw` | another frame, for grids read back while painting |
 | `RowScroll` | a list's first row in whole rows: wheel, reveal, reset (rule 6) |
 | `FrameBars` | the scroll bars a view's lists set on its island's right frame line, dragged and paged by rows |
@@ -791,6 +791,37 @@ Seen on SQLite under `xprobe.py`, 2026-12-06.
   and snippet rows with Enter and `weep/goto/git`; a Cargo target run; Rerun Failed; the
   Problems tool's click, Enter, filter and sort; TODO's `[Refresh]` and empty state; recent
   locations' Delete and Changed chip; the Symbols tool's two switches.
+
+### The web pack (`docs/web.md`)
+
+The pack draws almost nothing new: its surfaces are the forms above (the run icons and their
+menu, the Tests tool, the build tool's tool, the toolchain's item and selector, the Debug
+tools, the notifications, the Settings rows), filled by other data.
+
+- **File glyphs** (`file_glyph`): `<` in `icon_green` for HTML; `#` for the style sheets, in
+  `icon_blue` for CSS, `icon_red` for SCSS and `icon_yellow` for Less (all ASCII, in the mono
+  font; Fleet's `<>` and coloured braces and swirl have no one-cell form, and `{` is JSON's).
+  `jsonc` files (`tsconfig.json` among them) take JSON's `{` in `icon_green`.
+- **A colour in the text** (`BoxKind::Colour`): a straight stroke along the bottom of its cells
+  in the colour itself, drawn before a problem's stroke on the same cells, so a problem's lies
+  over it. Seen on `red`, `#3366cc` and `rgb(…)`.
+- **npm's kind of project** in the build tool's tool: `◇` where cargo's package is `◆`
+  (`Words::glyph`, in the bundled JetBrains Mono, checked by hand against its `cmap`: the
+  app's glyph test does not read `weep-npm`); a script row is the build tool's `$`. In the
+  Fleet skin the same row shows `weep/npm`. With a `Cargo.toml` and a `package.json` the
+  tab reads `Cargo and npm`, and each project gets the header row M12 gave several projects
+  (`▾ web npm`).
+- **Test calls** take the run icon's `▶` in the gutter's first cell on every `describe`, `it`
+  and `test` row (seen), as a Rust test does; their run fills the Tests tool's tree as above.
+- **A web debug session**: a process is a thread of the one session (`main.js [<pid>]`), so the
+  Debug tool's thread list reads as the process list with no new row form; "Starting…" while
+  the adapter starts. Not seen in this skin.
+- Seen under `xprobe.py`, 2026-12-08 and 09: the page's colours with the style's and the
+  script's layers, the file glyphs in the tree and on the tabs, the HTML server's problems, the
+  colour strokes; the scripts' run icons, the version hints and findings, the Node.js item and
+  the "Toolchains" selector, the npm tool's tree; the test calls' icons and a run in the Tests
+  tool. Not seen: the reformat's notifications, the "On reformat" and lookups rows, the
+  debugger on a web session, the attach dialog's js-debug choice.
 
 ## Checking it
 
