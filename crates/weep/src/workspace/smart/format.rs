@@ -33,6 +33,10 @@ use weep_lang::formatters::{Formatter, Mode, Runs, FORMATTERS};
 /// (estimate; Prettier answered in about 130 ms on this machine, Stylelint
 /// in about 300 ms, `docs/web/format.md`).
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+/// A command line step times out by itself after [`STEP_TIMEOUT`] and says
+/// so; the app's own timer for it waits this much longer, for a run that
+/// could not end (estimate).
+const CLI_GRACE: Duration = Duration::from_secs(1);
 
 /// What a reformat is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,10 +62,20 @@ struct Run {
     step: usize,
     steps: VecDeque<Planned>,
     purpose: Purpose,
+    /// A save this run took the place of (`reformat-code` while a save's
+    /// steps ran): written once the steps are done, as the save would have.
+    then_save: bool,
     editor: WeakEntity<EditorView>,
     path: PathBuf,
     /// Kills the command line tool running for the step.
     cancel: Option<weep_format::Cancel>,
+}
+
+impl Run {
+    /// Whether the document is written once the steps are done.
+    fn saves(&self) -> bool {
+        self.purpose == Purpose::Save || self.then_save
+    }
 }
 
 /// The reformats under way and what was said.
@@ -122,13 +136,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let document = editor.read(cx).document.entity_id();
+        let mut then_save = false;
         if let Some(old) = self.smart.format.running.remove(&document) {
+            then_save = old.saves();
             if let Some(cancel) = old.cancel {
                 cancel.cancel();
             }
         }
+        let saves = then_save || purpose == Purpose::Save;
         let Some(path) = editor.read(cx).path(cx) else {
-            self.reformat_done(editor, &purpose, cx);
+            self.reformat_done(editor, saves, cx);
             return;
         };
         let range = match &purpose {
@@ -137,7 +154,7 @@ impl Workspace {
         };
         let steps = self.format_steps(&path, range.is_some(), cx);
         if steps.is_empty() {
-            self.reformat_done(editor, &purpose, cx);
+            self.reformat_done(editor, saves, cx);
             return;
         }
         self.smart.format.serial += 1;
@@ -146,6 +163,7 @@ impl Workspace {
             step: 0,
             steps: steps.into(),
             purpose,
+            then_save,
             editor: editor.downgrade(),
             path,
             cancel: None,
@@ -263,7 +281,7 @@ impl Workspace {
         let Some(planned) = run.steps.pop_front() else {
             let run = self.smart.format.running.remove(&document).unwrap();
             if let Some(editor) = run.editor.upgrade() {
-                self.reformat_done(&editor, &run.purpose, cx);
+                self.reformat_done(&editor, run.saves(), cx);
             }
             return;
         };
@@ -297,7 +315,7 @@ impl Workspace {
                     self.format_next(document, cx);
                     return;
                 }
-                self.format_timeout(document, serial, step, None, cx);
+                self.format_timeout(document, serial, step, None, STEP_TIMEOUT, cx);
             }
             Step::Tool(row) => match &row.runs {
                 Runs::Cli(cli) => {
@@ -323,24 +341,34 @@ impl Workspace {
         }
     }
 
-    /// A step that has not answered in time is left behind (a command
-    /// line tool times out by itself, `cancel` kills it).
+    /// A step that has not answered in `after` is left behind; a command
+    /// line tool still running is killed.
     fn format_timeout(
         &mut self,
         document: EntityId,
         serial: u64,
         step: usize,
         name: Option<&'static str>,
+        after: Duration,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(STEP_TIMEOUT).await;
+            cx.background_executor().timer(after).await;
             let _ = this.update(cx, |this, cx| {
                 if !this.format_current(document, serial, step) {
                     return;
                 }
                 if let Some(name) = name {
-                    eprintln!("weep: {name}: no answer in {} ms", STEP_TIMEOUT.as_millis());
+                    eprintln!("weep: {name}: no answer in {} ms", after.as_millis());
+                }
+                if let Some(cancel) = this
+                    .smart
+                    .format
+                    .running
+                    .get_mut(&document)
+                    .and_then(|r| r.cancel.take())
+                {
+                    cancel.cancel();
                 }
                 this.format_next(document, cx);
             });
@@ -397,15 +425,28 @@ impl Workspace {
         }
         let work = cx.background_spawn(async move {
             let outcome = weep_format::run::run(&request, &cancel);
-            let edits = match &outcome {
-                Outcome::Text(new) => weep_format::minimal_edits(&text, new),
-                _ => Vec::new(),
+            // The buffer is LF: a CRLF answer becomes the file's ending,
+            // not carriage returns in the text.
+            let (edits, crlf) = match &outcome {
+                Outcome::Text(new) => {
+                    let (new, crlf) = weep_format::tool_text(new);
+                    (weep_format::minimal_edits(&text, &new), crlf)
+                }
+                _ => (Vec::new(), false),
             };
-            (outcome, edits)
+            (outcome, edits, crlf)
         });
+        self.format_timeout(
+            document,
+            serial,
+            step,
+            Some(row.name),
+            STEP_TIMEOUT + CLI_GRACE,
+            cx,
+        );
         let editor = editor.downgrade();
         cx.spawn(async move |this, cx| {
-            let (outcome, edits) = work.await;
+            let (outcome, edits, crlf) = work.await;
             let _ = this.update(cx, |this, cx| {
                 if !this.format_current(document, serial, step)
                     || !this.format_may_go_on(document, cx)
@@ -427,6 +468,9 @@ impl Workspace {
                 this.format_outcome(row, &path, outcome, cx);
                 if !edits.is_empty() {
                     editor.update(cx, |e, cx| e.replace_ranges_in_place(edits, cx));
+                }
+                if crlf {
+                    editor.update(cx, |e, cx| e.set_crlf(true, cx));
                 }
                 this.format_next(document, cx);
             });
@@ -568,17 +612,20 @@ impl Workspace {
                 this.format_next(document, cx);
             },
         );
-        self.format_timeout(document, serial, step, Some(server), cx);
+        self.format_timeout(document, serial, step, Some(server), STEP_TIMEOUT, cx);
     }
 
-    /// The steps are done: a save writes.
-    fn reformat_done(
-        &mut self,
-        editor: &Entity<EditorView>,
-        purpose: &Purpose,
-        cx: &mut Context<Self>,
-    ) {
-        if *purpose == Purpose::Save {
+    /// The steps are done (answered, timed out or dropped): a save writes,
+    /// by the closing dialogs' rule as an answer's step goes on by it: not
+    /// while a "Save changes?" dialog asks about the document (the save is
+    /// owed and written by the answer), nor once its tabs are closed or its
+    /// edits discarded.
+    fn reformat_done(&mut self, editor: &Entity<EditorView>, save: bool, cx: &mut Context<Self>) {
+        if !save {
+            return;
+        }
+        let document = editor.read(cx).document.entity_id();
+        if self.format_arrived(document, cx) == FormatReply::Save {
             self.write_editor(editor, cx);
         }
     }

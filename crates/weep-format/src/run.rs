@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weep_lang::formatters::Cli;
@@ -179,7 +179,13 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    // A group of its own, so a kill reaches what the tool started too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -200,14 +206,19 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
         }
         drop(stdin);
     });
+    // Each pipe's reader answers on a channel: a process the tool left
+    // behind may hold a pipe open, and nothing here waits on it past the
+    // deadline.
     let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = channel();
         std::thread::spawn(move || {
             let mut out = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut out);
             }
-            out
-        })
+            let _ = tx.send(out);
+        });
+        rx
     };
     let stdout = read(
         child
@@ -229,27 +240,88 @@ pub fn run(request: &Request, cancel: &Cancel) -> Outcome {
             Err(_) => break None,
         }
         if cancel.is_cancelled() || Instant::now() >= deadline {
-            let _ = child.kill();
+            kill_tree(&mut child);
             let _ = child.wait();
-            let _ = writer.join();
-            let _ = stdout.join();
-            let _ = stderr.join();
+            // The pipes' threads end when the last holder does; none is
+            // waited for.
             return Outcome::Failed(if cancel.is_cancelled() {
                 Failure::new(FailureKind::Cancelled, "")
             } else {
-                Failure::new(
-                    FailureKind::TimedOut,
-                    format!("no answer in {} ms", request.timeout.as_millis()),
-                )
+                timed_out(request)
             });
         }
         std::thread::sleep(TICK);
     };
-    let _ = writer.join();
-    let out = stdout.join().unwrap_or_default();
-    let err = stderr.join().unwrap_or_default();
+    // The tool ended; what it started may still hold a pipe. Its output is
+    // waited for until the deadline, then what is left is killed.
+    let mut outputs = [&stdout, &stderr].map(|rx| loop {
+        match rx.recv_timeout(TICK) {
+            Ok(out) => break Some(out),
+            Err(RecvTimeoutError::Disconnected) => break Some(Vec::new()),
+            Err(RecvTimeoutError::Timeout) => {
+                if cancel.is_cancelled() || Instant::now() >= deadline {
+                    break None;
+                }
+            }
+        }
+    });
+    if outputs.iter().any(Option::is_none) {
+        kill_group(child.id());
+        return Outcome::Failed(if cancel.is_cancelled() {
+            Failure::new(FailureKind::Cancelled, "")
+        } else {
+            timed_out(request)
+        });
+    }
+    drop(writer);
+    let err = outputs[1].take().unwrap_or_default();
+    let out = outputs[0].take().unwrap_or_default();
     let code = status.and_then(|s| s.code());
     read_outcome(request, code, &out, &err)
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn timed_out(request: &Request) -> Failure {
+    Failure::new(
+        FailureKind::TimedOut,
+        format!("no answer in {} ms", request.timeout.as_millis()),
+    )
+}
+
+/// Kills the tool and what it started: its process group on Unix, the
+/// tree under it on Windows (`prettier.cmd` is cmd.exe running node).
+fn kill_tree(child: &mut std::process::Child) {
+    kill_group(child.id());
+    let _ = child.kill();
+}
+
+/// Kills the process group `pid` leads (Unix), or the process tree under
+/// `pid` (Windows, `taskkill /T`). On Unix the id names that group as long
+/// as the tool is unreaped or any process of the group lives (a group's id
+/// is not handed to another process meanwhile): the timeout's kill comes
+/// before the reap, and the kill after the tool's exit only while a
+/// process of its holds a pipe. On Windows the tree is found from the
+/// tool, so once the tool has exited what it left is out of reach.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(pid) {
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// What the exit code and the two outputs say, by the row's reading.
@@ -445,6 +517,42 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A tool that started a process of its own (`prettier.cmd` through
+    /// cmd.exe, a shell's background job): a timeout kills both, and the
+    /// run does not wait for the pipes the grandchild holds open.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_what_the_tool_started_and_does_not_wait_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("survived");
+        let script = format!("(sleep 1; touch '{}') & sleep 30", marker.display());
+        let mut r = request("sh", &["-c", &script], "");
+        r.timeout = Duration::from_millis(200);
+        let started = Instant::now();
+        let Outcome::Failed(f) = run(&r, &Cancel::default()) else {
+            panic!()
+        };
+        assert_eq!(f.kind, FailureKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "the tool's own process outlived the kill");
+        // The tool itself ended, a process it left holds standard output:
+        // the run ends by its timeout, not by that process.
+        let mut r = request("sh", &["-c", "echo x; sleep 30 &"], "");
+        r.timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let _ = run(&r, &Cancel::default());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(unix)]

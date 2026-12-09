@@ -11,10 +11,16 @@ publish.workspace = true
 weep-lang.workspace = true
 # The line diff (Myers') a formatter's output becomes an edit through.
 weep-git.workspace = true
+# The buffer's line endings, which a tool's answer is read into.
+weep-text.workspace = true
 serde_json.workspace = true
 globset.workspace = true
 # The Node.js runtime a tool runs under (the workspace's chosen or pinned node).
 weep-toolchain.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# A tool's process group, killed on a timeout or a cancel.
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

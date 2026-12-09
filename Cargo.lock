@@ -7222,10 +7222,12 @@ name = "weep-format"
 version = "0.4.2"
 dependencies = [
  "globset",
+ "libc",
  "serde_json",
  "tempfile",
  "weep-git",
  "weep-lang",
+ "weep-text",
  "weep-toolchain",
 ]
 

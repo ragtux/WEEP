@@ -6,8 +6,17 @@
 //! algorithm, so a caret between two chars that both texts keep stays
 //! between them.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use weep_git::{diff_lines, LineOp};
+
+/// A tool's answer as the buffer holds text: CRLF endings made LF (the
+/// buffer keeps LF and writes the file's ending on save), and whether the
+/// tool chose CRLF, which the caller then sets as the file's ending. An LF
+/// answer chooses nothing: the tool was given LF.
+pub fn tool_text(new: &str) -> (Cow<'_, str>, bool) {
+    (weep_text::normalise_endings(new), new.contains("\r\n"))
+}
 
 /// The edits that turn `old` into `new`: char ranges of `old` with their
 /// replacements, in order and not overlapping. None when they are equal.
@@ -183,6 +192,21 @@ mod tests {
         check("no newline", "no newline\n");
         check("a\r\nb", "a\nb\n");
         check("ünï\ncödé\n", "ünï\n  cödé\n");
+    }
+
+    #[test]
+    fn a_tools_crlf_answer_becomes_the_files_ending_not_carriage_returns() {
+        // The buffer holds LF; a tool told to write CRLF (`endOfLine`)
+        // answers with it. The edit must not put `\r` into the buffer.
+        let old = "let a = 1\nlet b = 2\n";
+        let (new, crlf) = tool_text("let a = 1;\r\nlet b = 2;\r\n");
+        assert!(crlf);
+        let edits = check(old, &new);
+        assert!(edits.iter().all(|(_, t)| !t.contains('\r')), "{edits:?}");
+        assert_eq!(apply(old, &edits), "let a = 1;\nlet b = 2;\n");
+        // An LF answer says nothing about the file's ending.
+        let (new, crlf) = tool_text("a\n");
+        assert_eq!((new.as_ref(), crlf), ("a\n", false));
     }
 
     #[test]

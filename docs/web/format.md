@@ -120,7 +120,9 @@ mode is not `Disabled`, its glob (relative to the workspace's root) takes the fi
 10. **Each step is its own undo step** (the edits go through `replace_ranges_in_place`).
     Fleet's grouping was not checked.
 11. **A step's timeout is 5 s** (estimate), for every step; the server's formatting before a
-    save had none before, so a server that never answered held the save forever.
+    save had none before, so a server that never answered held the save forever. A CLI step
+    times out by itself and says so; the app's own timer for it waits 1 s more (`CLI_GRACE`,
+    estimate) and kills it (review A5).
 12. **Stylelint's exit codes**: 0 or 2 with text on standard output is the fixed text (2:
     problems left that it cannot fix); 2 with nothing is a syntax error; 0 with nothing is an
     ignored file; 78 is no configuration (checked, Stylelint 17).
@@ -174,6 +176,7 @@ WEEP's rows have neither (left).
 | Constant | Value | Where |
 | --- | --- | --- |
 | `STEP_TIMEOUT` | 5 s a step | `smart/format.rs` |
+| `CLI_GRACE` | 1 s, the app's timer for a CLI step past `STEP_TIMEOUT` | `smart/format.rs` |
 | `TICK` | 5 ms, how often a run looks whether its process ended | `weep-format/src/run.rs` |
 | `MESSAGE_LINES` | 6, a tool's error in a notification | `run.rs` |
 | The notifications' words ("… not found", "… could not format …", "… did not answer in time", "Node.js not found") | WEEP's own | `smart/format.rs` |
@@ -266,3 +269,23 @@ failures Fleet's notifications.
   as a departure.
 - `Cargo.toml`: the member `crates/weep-format`, `weep-format` and `globset` in
   `[workspace.dependencies]`.
+
+## Review fixes (2026-12-08)
+
+- **A2. A CRLF file.** The buffer holds LF; a tool told to write CRLF (Prettier's `endOfLine`)
+  answered with CRLF, and the edits put a `\r` before every `\n`, written as `\r\r\n`. The
+  answer is now read as the buffer holds text (`weep_format::tool_text`, `weep_text`'s
+  ending normalisation), and an answer with CRLF sets the document's ending to CRLF instead.
+  An LF answer chooses nothing (the tool was given LF), so a CRLF file stays CRLF. Tested as a
+  plain function; not run against Prettier with `endOfLine: crlf`.
+- **A3.** `reformat-code` while a save's steps ran replaced the run and lost the save: the new
+  run now writes once its steps are done (`Run::then_save`).
+- **A4.** A save whose last step timed out, or whose steps ran out, wrote the document even
+  while a "Save changes?" dialog asked about it. The end of every save's steps now goes by the
+  closing dialogs' rule as an answer does (`format_arrived`): written, owed to the dialog's
+  answer, or dropped.
+- **A5.** A CLI tool is started in a process group of its own (Unix); a timeout or a cancel
+  kills the group (`taskkill /T` on Windows), and the run waits on no pipe a process the tool
+  started holds open: the readers answer on channels until the deadline. Tested on Linux with a
+  shell that leaves a child behind. On Windows, once the tool itself has exited, what it left
+  is out of `taskkill /T`'s reach; not built or run on Windows.
