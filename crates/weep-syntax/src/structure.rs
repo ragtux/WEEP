@@ -239,9 +239,14 @@ impl SyntaxTree {
 
     /// The grammar `byte` is written in: an embedded range's (a
     /// `<style>`'s CSS inside HTML), else the file's. What a comment
-    /// toggle at `byte` takes its marks from.
+    /// toggle at `byte` takes its marks from, so a fragment's layer (an
+    /// expression in Astro's markup) is passed over for the one around it.
     pub fn language_at(&self, byte: usize) -> Language {
-        self.layer_at(byte).map_or(self.language, Layer::language)
+        self.layers
+            .iter()
+            .rev()
+            .find(|l| !l.fragment && l.holds(byte))
+            .map_or(self.language, Layer::language)
     }
 
     /// The underlying tree, for callers that want to walk it themselves.
@@ -510,7 +515,8 @@ impl SyntaxTree {
     pub fn errors(&self) -> Vec<Range<usize>> {
         let mut errors = Self::errors_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            // A fragment's pieces are no whole program: unsaid.
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
                 errors.extend(Self::errors_in(layer.language, &layer.tree));
             }
             errors.sort_by_key(|r| (r.start, r.end));
@@ -534,7 +540,7 @@ impl SyntaxTree {
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let mut problems = Self::problems_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            for layer in self.layers.iter().filter(|l| !l.fragment) {
                 problems.extend(Self::problems_in(layer.language, &layer.tree));
             }
             problems.sort_by_key(|p| (p.range.start, p.range.end));
@@ -610,6 +616,22 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 end_row,
                 inner: open.end_byte()..close.start_byte(),
                 ends: open.end_byte() - 1..close.start_byte(),
+            })
+        }
+        // Astro's frontmatter: from the end of its first fence to its
+        // second.
+        (Language::Astro, "frontmatter") => {
+            let open = node.child(0).filter(|c| c.kind() == "---")?;
+            let close = node
+                .child(node.child_count() - 1)
+                .filter(|c| c.kind() == "---" && c.id() != open.id())?;
+            let start_row = open.end_position().row;
+            let end_row = close.start_position().row;
+            (end_row > start_row).then(|| Fold {
+                start_row,
+                end_row,
+                inner: open.end_byte()..close.start_byte(),
+                ends: open.start_byte()..close.start_byte(),
             })
         }
         (Language::Html | Language::Vue | Language::Svelte | Language::Astro, "comment") => {

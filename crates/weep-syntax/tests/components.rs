@@ -129,7 +129,13 @@ fn a_svelte_components_script_and_style_are_layers() {
 #[test]
 fn an_astro_components_frontmatter_and_script_are_typescript() {
     let tree = SyntaxTree::parse(Language::Astro, ASTRO).unwrap();
-    let layers: Vec<Language> = tree.layers().iter().map(|l| l.language()).collect();
+    // The expressions' TSX fragments are `tests/astro.rs`'.
+    let layers: Vec<Language> = tree
+        .layers()
+        .iter()
+        .filter(|l| !l.is_fragment())
+        .map(|l| l.language())
+        .collect();
     assert_eq!(
         layers,
         [Language::TypeScript, Language::TypeScript, Language::Less]

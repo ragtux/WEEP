@@ -198,6 +198,28 @@ const LESS: &str = r#"// Variables.
 @media (min-width: 40em) { .card { display: grid; } }
 "#;
 
+/// An Astro component (the web pack's step 7): the frontmatter, a
+/// component, directives, expressions in the markup and as values, with
+/// elements inside them, a template literal value, an inline script.
+const ASTRO: &str = r#"---
+import Card from '../components/Card.astro';
+const { items = [1, 2] } = Astro.props;
+---
+<Card {...props} client:load set:html={html} class:list={["a", { b: true }]} title=`x${y}` />
+<ul>
+  {items.map((i) => <li class="x">{i * 2}</li>)}
+  {cond && <p>yes é</p>}
+</ul>
+<!-- c -->
+<script is:inline>const a = 1;</script>
+<script>
+  const n: number = 2;
+</script>
+<style lang="scss">
+  .x { color: red; }
+</style>
+"#;
+
 const PIECES: &[&str] = &[
     "",
     "a",
@@ -263,6 +285,22 @@ const HTML_PIECES: &[&str] = &[
     ">",
 ];
 
+/// Astro's own: what opens and closes its fences, expressions and
+/// directives, so the fragments come, go, split and join.
+const ASTRO_PIECES: &[&str] = &[
+    "---",
+    "{",
+    "}",
+    "{x}",
+    "<li>{i}</li>",
+    " client:load",
+    "={a}",
+    "<script>",
+    "</script>",
+    "=>",
+    "`",
+];
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -272,6 +310,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
     match language {
         Language::Sql => pieces.extend_from_slice(SQL_PIECES),
         Language::Html => pieces.extend_from_slice(HTML_PIECES),
+        Language::Astro => pieces.extend_from_slice(ASTRO_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         _ => {}
     }
@@ -427,6 +466,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
         (Language::Html, HTML),
+        (Language::Astro, ASTRO),
         (Language::Css, CSS),
         (Language::Scss, SCSS),
         (Language::Less, LESS),
@@ -489,6 +529,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
         (Language::Html, HTML),
+        (Language::Astro, ASTRO),
         (Language::Css, CSS),
         (Language::Scss, SCSS),
         (Language::Less, LESS),
