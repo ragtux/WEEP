@@ -28,7 +28,7 @@
 //! background executor.
 //!
 //! Where it draws: the hints are the document's inlay hints and the
-//! findings its problems (`Document::set_inlay_hints`, `set_diagnostics`,
+//! findings its problems (`Document::set_inlay_hints`, `set_diagnostics_from`,
 //! with the parser's errors kept beside them), so both skins show them as
 //! they show a server's; completion is the editor's popup.
 //!
@@ -72,7 +72,16 @@ pub(super) struct ManifestState {
     /// is dropped.
     completion_epoch: Arc<AtomicU64>,
     settings_watch: Option<Subscription>,
+    /// The view whose last completion a language server of the file gave,
+    /// the help having nothing to say there: its accepted and resolved
+    /// items are the server's.
+    served: Option<WeakEntity<EditorView>>,
 }
+
+/// The name the manifest help's findings are kept under among a
+/// document's problems, beside a language server's of the same file
+/// (`package.json`'s JSON server).
+const FINDINGS_SOURCE: &str = "weep-manifest-help";
 
 /// A manifest's document and what was last shown on it.
 struct Watched {
@@ -365,12 +374,27 @@ impl Workspace {
         let hints = hints(&survey);
         w.hints = hints.len();
         w.findings = (version, survey.findings.clone());
+        // A server of the file's language runs on it (the web pack:
+        // `package.json` has the JSON server): the findings go beside its
+        // problems, which stay, as do its other answers.
+        let served = doc
+            .read(cx)
+            .path
+            .as_deref()
+            .is_some_and(|p| !self.servers_of(p).is_empty());
         doc.update(cx, |d, cx| {
-            // The parser's errors stay, beside the findings.
-            d.clear_server_state(cx);
-            let mut problems = d.problems(markup).to_vec();
-            problems.extend(survey.findings.iter().map(problem));
-            d.set_diagnostics(version, problems, cx);
+            let findings = survey.findings.iter().map(problem);
+            if served {
+                d.set_diagnostics_from(FINDINGS_SOURCE, version, findings.collect(), cx);
+            } else {
+                // The parser's errors stay, beside the findings. Kept as a
+                // source of their own, so a server that starts on the file
+                // later adds its problems to them.
+                d.clear_server_state(cx);
+                let mut problems = d.problems(markup).to_vec();
+                problems.extend(findings);
+                d.set_diagnostics_from(FINDINGS_SOURCE, version, problems, cx);
+            }
             d.set_inlay_hints(version, hints, cx);
         });
         true
@@ -407,6 +431,23 @@ impl Workspace {
         self.manifest.editors.iter().any(|(e, _)| *e == weak)
     }
 
+    /// Whether `editor`'s last completion was a server's (the help had
+    /// nothing to say at the caret).
+    pub(super) fn manifest_served(&self, editor: &Entity<EditorView>) -> bool {
+        self.manifest
+            .served
+            .as_ref()
+            .is_some_and(|e| *e == editor.downgrade())
+    }
+
+    pub(super) fn set_manifest_served(&mut self, editor: &Entity<EditorView>, served: bool) {
+        if served {
+            self.manifest.served = Some(editor.downgrade());
+        } else if self.manifest_served(editor) {
+            self.manifest.served = None;
+        }
+    }
+
     fn manifest_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -416,7 +457,9 @@ impl Workspace {
         match event {
             EditorEvent::Accepted {
                 command: Some(command),
-            } if command.command == VERSIONS_COMMAND => self.manifest_complete(editor, false, cx),
+            } if command.command == VERSIONS_COMMAND => {
+                self.manifest_complete(editor, false, cx);
+            }
             EditorEvent::ProblemFixes(ix) => {
                 let titles: Vec<String> = self
                     .manifest_fix(editor, *ix, cx)
@@ -508,17 +551,18 @@ impl Workspace {
 
     /// Completion at the caret of a manifest's view: the items for what the
     /// caret is in, with what they need looked up in the background.
+    /// `false` when the help has nothing to say at the caret.
     pub(super) fn manifest_complete(
         &mut self,
         editor: &Entity<EditorView>,
         explicit: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(path) = editor.read(cx).document.read(cx).path.clone() else {
-            return;
+            return false;
         };
         let Some((help, helper)) = self.manifest_helper(&path) else {
-            return;
+            return false;
         };
         let (text, caret, version) = editor.update(cx, |e, cx| {
             let caret = e.caret(cx);
@@ -531,7 +575,7 @@ impl Workspace {
             .fetch_add(1, Ordering::SeqCst)
             + 1;
         let Some(plan) = helper.plan(&text, caret) else {
-            return;
+            return false;
         };
         // Names come from lists cut short: typing on asks again.
         let incomplete = plan.incomplete;
@@ -562,6 +606,7 @@ impl Workspace {
             });
         })
         .detach();
+        true
     }
 }
 

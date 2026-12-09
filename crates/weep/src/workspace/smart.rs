@@ -868,7 +868,7 @@ impl Workspace {
 
     /// The running servers of `path`'s language, in the order the language
     /// table asks them.
-    fn servers_of(&self, path: &Path) -> Vec<usize> {
+    pub(in crate::workspace) fn servers_of(&self, path: &Path) -> Vec<usize> {
         let Some(language) = weep_lang::of_path(path) else {
             return Vec::new();
         };
@@ -2075,13 +2075,15 @@ impl Workspace {
             // Typed or asked for (`completion`), the same lanes in the same
             // order ([`completion_lane`]).
             EditorEvent::Completion { explicit } => self.complete(editor, *explicit, cx),
-            // M9: a manifest's view has no server; its accepted and
-            // resolved completions and its problems' fixes are answered by
-            // the crates lane's own subscription (`manifest_editor_event`),
-            // so none of them is asked of a server here.
-            EditorEvent::Accepted { .. }
-            | EditorEvent::ResolveCompletion(_)
-            | EditorEvent::ProblemFixes(_)
+            // M9: a manifest's accepted and resolved completions and its
+            // problems' fixes are answered by the manifest help's own
+            // subscription (`manifest_editor_event`), so none of them is
+            // asked of a server here; but a completion the file's server
+            // gave where the help had nothing to say (the web pack's
+            // `package.json` beside the JSON server) is the server's.
+            EditorEvent::Accepted { .. } | EditorEvent::ResolveCompletion(_)
+                if self.manifest_owns(editor) && !self.manifest_served(editor) => {}
+            EditorEvent::ProblemFixes(_)
             | EditorEvent::ApplyProblemFix { .. }
             | EditorEvent::QuickFixPreview { .. }
                 if self.manifest_owns(editor) => {}
@@ -2166,7 +2168,21 @@ impl Workspace {
     fn complete(&mut self, editor: &Entity<EditorView>, explicit: bool, cx: &mut Context<Self>) {
         let lane = completion_lane(self.manifest_owns(editor), self.sql_owns(editor, cx));
         match lane {
-            CompletionLane::Manifest => self.manifest_complete(editor, explicit, cx),
+            CompletionLane::Manifest => {
+                // Where the help has nothing to say (outside a `package.json`'s
+                // dependencies), a server of the file's language answers, if
+                // one runs on it (the JSON server's keys and values).
+                let helped = self.manifest_complete(editor, explicit, cx);
+                let served = !helped
+                    && editor
+                        .read(cx)
+                        .path(cx)
+                        .is_some_and(|p| !self.servers_of(&p).is_empty());
+                self.set_manifest_served(editor, served);
+                if served {
+                    self.request_completion(editor, explicit, cx);
+                }
+            }
             CompletionLane::Sql => self.sql_completion(editor, explicit, cx),
             CompletionLane::Server => self.request_completion(editor, explicit, cx),
         }

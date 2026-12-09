@@ -1129,20 +1129,6 @@ impl Document {
         }
     }
 
-    /// The server published for this file: `problems` are in char offsets
-    /// of buffer `version` (the version the text was sent at).
-    pub fn set_diagnostics(
-        &mut self,
-        version: u64,
-        mut problems: Vec<Problem>,
-        cx: &mut Context<Self>,
-    ) {
-        problems.sort_by_key(|p| (p.range.start, p.range.end));
-        self.diagnostic_sources.clear();
-        self.diagnostics = Some((version, problems));
-        cx.notify();
-    }
-
     /// M11: the server `source` published for this file, one of several
     /// that may: its problems replace its last ones and the others' stay.
     pub fn set_diagnostics_from(
