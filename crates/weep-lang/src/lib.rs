@@ -281,6 +281,11 @@ pub struct Server {
     /// Else, what is sent as `initializationOptions`: a JSON object, or
     /// nothing.
     pub init_options: &'static str,
+    /// The web pack's step 7 (Svelte's): the settings as they are pushed
+    /// (its own section and the further ones, each under its name) are
+    /// also sent at the start, under this key of `initializationOptions`
+    /// (`configuration`).
+    pub init_settings_at: Option<&'static str>,
     /// The toolchain kind that may carry the program and under which it
     /// starts (rustup's `rust-analyzer` component).
     pub toolchain: Option<&'static str>,
@@ -499,6 +504,7 @@ impl Server {
         defaults: "",
         init_from_settings: false,
         init_options: "",
+        init_settings_at: None,
         toolchain: None,
         rust_analyzer: false,
         install: None,
@@ -977,8 +983,15 @@ mod tests {
                 "{}",
                 s.id
             );
-            // Only the JSON server never asks for its settings.
-            assert_eq!(s.push_settings, s.id == "json", "{}", s.id);
+            // Only the JSON server and Svelte's never ask for their
+            // settings; Svelte's takes them at the start too.
+            assert_eq!(
+                s.push_settings,
+                ["json", "svelte"].contains(&s.id),
+                "{}",
+                s.id
+            );
+            assert_eq!(s.init_settings_at.is_some(), s.id == "svelte", "{}", s.id);
         }
         // Nothing of a schema is fetched unless the user's key says so.
         let json = server("json").unwrap();

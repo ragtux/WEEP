@@ -86,6 +86,7 @@ pub(super) fn start_with(
     let none = serde_json::Map::new();
     let (mut config, sections) = servers::trusted(row, &none, &none);
     change(&mut config);
+    command.set_init_settings(&config, &sections);
     Harness::start_command(&command, root, config, sections)
 }
 

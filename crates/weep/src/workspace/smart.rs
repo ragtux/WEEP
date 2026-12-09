@@ -1085,6 +1085,9 @@ impl Workspace {
                 return None;
             }
         };
+        // Step 7: the settings at the start too, for a row that takes them
+        // there (Svelte's `initializationOptions.configuration`).
+        command.set_init_settings(&config, &sections);
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -1430,6 +1433,9 @@ impl Workspace {
             let Some(path) = d.path.clone() else { return };
             (path, d.buffer.text(), d.buffer.version())
         };
+        // Step 7: a script file's unsaved text to the servers told of it
+        // (Svelte's), whether or not a server runs on the file itself.
+        self.frameworks_changed(&path, &text, buffer_version);
         let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
@@ -1509,6 +1515,7 @@ impl Workspace {
                 }
             }
         }
+        self.frameworks_closed(path);
         // M12: what was asked of a server for the file is not taken back by it.
         self.problems_file_closed(path);
         self.run_icons.requests.forget(path);

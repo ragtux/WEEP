@@ -32,6 +32,11 @@ pub(in crate::workspace) struct FrameworkState {
     /// Rows whose server could not start beside the TypeScript server
     /// running, said once a session.
     said: HashSet<&'static str>,
+    /// The files whose unsaved text the servers told of their language
+    /// were sent (Svelte's: `$/onDidChangeTsOrJsFile` with the text), by
+    /// the buffer's version sent; a save or a close sends them back to the
+    /// disk.
+    told: HashMap<PathBuf, u64>,
 }
 
 /// The workspace's index and disk, as a marker reads them.
@@ -260,9 +265,56 @@ impl Workspace {
         }
     }
 
+    /// A file edited and not saved: the servers told of its language get
+    /// its text (Svelte's server reads a script file a component imports
+    /// from the disk otherwise: `docs/web/svelte.md`). Once a version.
+    pub(super) fn frameworks_changed(&mut self, path: &Path, text: &str, version: u64) {
+        let language = weep_lsp::language_id(path);
+        let told: Vec<usize> = (0..self.smart.servers.len())
+            .filter(|&ix| {
+                let server = &self.smart.servers[ix];
+                !server.exited && server.row.is_told_of(language)
+            })
+            .collect();
+        if told.is_empty() || self.smart.frameworks.told.get(path) == Some(&version) {
+            return;
+        }
+        let Some(uri) = weep_lsp::uri(path) else {
+            return;
+        };
+        self.smart
+            .frameworks
+            .told
+            .insert(path.to_path_buf(), version);
+        for ix in told {
+            let server = &mut self.smart.servers[ix];
+            if let Some(told) = &server.row.told_of {
+                server.client.notify_raw(
+                    told.method,
+                    serde_json::json!({ "uri": uri, "changes": [{ "text": text }] }),
+                );
+            }
+        }
+    }
+
+    /// A file closed: if its unsaved text was told, the servers read it
+    /// from the disk again (its edits may have been dropped).
+    pub(super) fn frameworks_closed(&mut self, path: &Path) {
+        if self.smart.frameworks.told.remove(path).is_some() {
+            self.tell_of(path);
+        }
+    }
+
     /// A file saved: the servers told of its language hear of it, and the
     /// servers that watch files.
     pub(super) fn frameworks_saved(&mut self, path: &Path) {
+        self.smart.frameworks.told.remove(path);
+        self.tell_of(path);
+        self.files_watched(vec![(path.to_path_buf(), CHANGED)]);
+    }
+
+    /// The servers told of `path`'s language: read it from the disk.
+    fn tell_of(&mut self, path: &Path) {
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };
@@ -276,7 +328,6 @@ impl Workspace {
                 }
             }
         }
-        self.files_watched(vec![(path.to_path_buf(), CHANGED)]);
     }
 
     /// The index was built again (`reindex`): what it gained and lost goes

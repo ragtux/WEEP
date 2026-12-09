@@ -72,6 +72,27 @@ impl ServerCommand {
         }
     }
 
+    /// The web pack's step 7: a row that takes its settings at the start
+    /// too (`init_settings_at`, Svelte's) has them laid into
+    /// `initializationOptions` under its key, as they are pushed: `config`
+    /// its own section, `sections` the further ones ([`trusted`]'s).
+    pub fn set_init_settings(
+        &mut self,
+        config: &serde_json::Value,
+        sections: &[(String, serde_json::Value)],
+    ) {
+        let Some(row) = self.row else {
+            return;
+        };
+        let Some(key) = row.init_settings_at else {
+            return;
+        };
+        let settings = crate::client::pushed(config, row.section, sections);
+        let mut all = self.init_patch.take().unwrap_or(serde_json::json!({}));
+        merge(&mut all, serde_json::json!({ key: settings }));
+        self.init_patch = Some(all);
+    }
+
     /// Whether settings changes are sent whole (vtsls').
     pub fn settings_in_change(&self) -> bool {
         self.row.is_some_and(|r| r.settings_in_change)
@@ -887,6 +908,72 @@ mod tests {
         tailwind.set_tsdk(Path::new("/t/lib"));
         assert_eq!(tailwind.args, ["--stdio"]);
         assert!(!vue.settings_in_change() && command("typescript").settings_in_change());
+    }
+
+    #[test]
+    fn svelte_gets_its_settings_at_the_start_and_is_trusted() {
+        let row = weep_lang::server("svelte").unwrap();
+        let mut svelte = ServerCommand {
+            name: "Svelte".into(),
+            program: PathBuf::from("/x"),
+            args: vec!["--stdio".into()],
+            row: Some(row),
+            init_patch: None,
+        };
+        let workspace: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"weep.svelte.plugin.svelte.compilerWarnings": {"a11y-missing-attribute": "ignore"},
+                "weep.prettier.svelteSortOrder": "options-styles-scripts-markup",
+                "weep.css.lint.emptyRules": "error",
+                "weep.typescript.disableAutomaticTypeAcquisition": false}"#,
+        )
+        .unwrap();
+        let user = serde_json::Map::new();
+        let (config, sections) = trusted(row, &workspace, &user);
+        svelte.set_init_settings(&config, &sections);
+        let init = svelte.init_options().unwrap();
+        // Decision 5: the project's code runs, as ESLint's does.
+        assert_eq!(init["isTrusted"], serde_json::json!(true));
+        let c = &init["configuration"];
+        assert_eq!(
+            c.pointer("/svelte/plugin/svelte/compilerWarnings/a11y-missing-attribute"),
+            Some(&serde_json::json!("ignore"))
+        );
+        assert_eq!(
+            c.pointer("/prettier/svelteSortOrder"),
+            Some(&serde_json::json!("options-styles-scripts-markup"))
+        );
+        assert_eq!(
+            c.pointer("/css/lint/emptyRules"),
+            Some(&serde_json::json!("error"))
+        );
+        // Every section the server reads is there, an object each.
+        for name in [
+            "svelte",
+            "typescript",
+            "javascript",
+            "css",
+            "scss",
+            "less",
+            "html",
+            "emmet",
+            "prettier",
+        ] {
+            assert!(c[name].is_object(), "{name}: {c}");
+        }
+        // Type acquisition stays the user's alone (it is nothing to this
+        // server, but the section is the TypeScript server's too).
+        assert_eq!(
+            c.pointer("/typescript/disableAutomaticTypeAcquisition"),
+            Some(&serde_json::json!(true))
+        );
+        // A row without the key gets nothing.
+        let mut vue = ServerCommand {
+            row: weep_lang::server("vue"),
+            ..svelte.clone()
+        };
+        vue.init_patch = None;
+        vue.set_init_settings(&config, &sections);
+        assert_eq!(vue.init_patch, None);
     }
 
     #[test]
