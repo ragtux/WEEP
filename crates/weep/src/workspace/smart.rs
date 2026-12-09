@@ -55,6 +55,7 @@ use weep_lsp::stale::{is_stale, FileState, Moment, Sent, Source, Versions};
 use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
+mod format; // the web pack's step 2: a reformat's steps, before a save too
 mod inlay;
 mod install; // M11: a missing server, and its install on a click
 mod rename;
@@ -292,6 +293,8 @@ pub(super) struct SmartMode {
     card_focus: Option<FocusHandle>,
     /// What tells the servers of each document's changes, by document.
     synced: HashMap<EntityId, gpui::Subscription>,
+    /// The web pack's step 2: the reformats under way (`smart/format.rs`).
+    format: format::FormatState,
 }
 
 impl SmartMode {
@@ -320,6 +323,7 @@ impl SmartMode {
             card_open: false,
             card_focus: None,
             synced: HashMap::new(),
+            format: Default::default(),
         }
     }
 }
@@ -3370,7 +3374,8 @@ impl Workspace {
     }
 
     /// `reformat-code`: the server's formatting of the whole file, in one
-    /// undo step.
+    /// undo step; with the web pack's tools, their steps
+    /// (`smart/format.rs`), on the selection where a tool takes a range.
     pub(super) fn reformat_code(
         &mut self,
         _: &ReformatCode,
@@ -3380,7 +3385,8 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        self.format_editor(&editor, |_, _| true, |_, _| {}, cx);
+        let range = editor.update(cx, |e, cx| e.selection_range(cx));
+        self.reformat(&editor, format::Purpose::Reformat(Some(range)), cx);
     }
 
     /// Asks the server to format the editor's file. When it answers (also
@@ -3440,27 +3446,17 @@ impl Workspace {
         true
     }
 
-    /// `save-file` through Smart Mode: `editor.formatOnSave` formats first
-    /// when the file has a server, then the document writes itself.
+    /// `save-file` through Smart Mode: `editor.formatOnSave` reformats
+    /// first (the server's formatting and the web pack's tools, each step
+    /// dropped once its tabs are closed or while a dialog asks whether to
+    /// save it, `workspace/closing.rs`), then the document writes itself.
     pub(super) fn save_editor(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
         self.end_rename_for_save(editor, cx);
         let document = editor.read(cx).document.entity_id();
         self.unwritten.save_asked(document);
         if crate::settings::for_root(cx, &self.root).editor_format_on_save() {
-            let e = editor.clone();
-            let started = self.format_editor(
-                editor,
-                // Not once its tabs are closed, nor while a dialog asks
-                // whether to save it (`workspace/closing.rs`).
-                move |this, cx| this.format_arrived(document, cx) == FormatReply::Save,
-                move |this, cx| {
-                    this.write_editor(&e, cx);
-                },
-                cx,
-            );
-            if started {
-                return;
-            }
+            self.reformat(editor, format::Purpose::Save, cx);
+            return;
         }
         self.write_editor(editor, cx);
     }

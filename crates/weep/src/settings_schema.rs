@@ -90,6 +90,13 @@ const TEST_RUNNERS: &[(&str, &str)] = &[
     ("\"cargo\"", "cargo test"),
     ("\"nextest\"", "cargo nextest"),
 ];
+// The web pack's step 2: Fleet's `ToolMode` values and its page's words
+// for them (read from Fleet 1.48's settings classes, its page not seen).
+const TOOL_MODES: &[(&str, &str)] = &[
+    ("\"Auto\"", "If detected (run if found in the project)"),
+    ("\"Disabled\"", "Never"),
+    ("\"Enabled\"", "Always"),
+];
 const THEMES: &[(&str, &str)] = &[
     ("\"dark\"", "Fleet Dark"),
     ("\"light\"", "Fleet Light"),
@@ -154,6 +161,68 @@ const TERMINAL_CARETS: &[(&str, &str)] = &[
     ("\"Block\"", "Block"),
     ("\"Underline\"", "Underline"),
 ];
+
+/// The web pack's step 2: Fleet's "On reformat" group (Tools), its keys,
+/// values and defaults from Fleet 1.48's settings classes but Prettier's
+/// mode, which is WEEP's `Auto` where Fleet's is `Disabled` (the owner's
+/// decision 5). The labels are those classes' words; the page itself was
+/// not seen. Shown only while the workspace holds a file a row's glob
+/// takes (`settings_view`, [`formatting_key`]).
+const ON_REFORMAT: Group = Group {
+    title: Some("On reformat"),
+    items: &[
+        item(
+            "Run Prettier",
+            "prettier.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "prettier.applicableFilesGlob",
+            Kind::Text,
+            "\"{**/*,*}.{js,ts,jsx,tsx}\"",
+        ),
+        item(
+            "Path to Prettier binary",
+            "prettier.specificBinary",
+            Kind::Text,
+            "\"\"",
+        ),
+        item(
+            "Run ESLint",
+            "nodejs.editor.formatOnSave.eslint.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "nodejs.editor.formatOnSave.eslint.glob",
+            Kind::Text,
+            "\"{**/*,*}.{js,ts,jsx,tsx}\"",
+        ),
+        item(
+            "Run StyleLint",
+            "nodejs.editor.formatOnSave.stylelint.mode",
+            Kind::Dropdown(TOOL_MODES),
+            "\"Auto\"",
+        ),
+        item(
+            "Run for files",
+            "nodejs.editor.formatOnSave.stylelint.glob",
+            Kind::Text,
+            "\"{**/*,*}.{css, less, scss}\"",
+        ),
+    ],
+};
+
+/// Whether `key` is one of the "On reformat" rows' (a formatter row's key
+/// in `weep_lang::formatters`), which show only where a tool may run.
+pub fn formatting_key(key: &str) -> bool {
+    weep_lang::formatters::FORMATTERS
+        .iter()
+        .any(|row| row.mode_key == key || row.glob_key == key || row.binary_key == Some(key))
+}
 
 pub const SECTIONS: &[Section] = &[
     Section {
@@ -338,6 +407,7 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                 )],
             },
+            ON_REFORMAT,
             Group {
                 title: Some("Files"),
                 items: &[
@@ -491,9 +561,9 @@ pub const SECTIONS: &[Section] = &[
 /// M10: the workspace scope (`settings-workspace-scope.png`,
 /// `f-ws-*.png`): what Fleet's page shows for the workspace's
 /// `.fleet/settings.json`, less what WEEP does not do. Left out: General's
-/// "Exclude folders from workspace" (`excluded`, which WEEP does not read),
-/// Tools' "On reformat" (Prettier, ESLint, StyleLint: JavaScript tools) and
-/// "Run and Debug" ("Reload classes after compilation": the JVM's).
+/// "Exclude folders from workspace" (`excluded`, which WEEP does not read)
+/// and "Run and Debug" ("Reload classes after compilation": the JVM's).
+/// Tools' "On reformat" came with the web pack's step 2.
 pub fn workspace_sections() -> &'static [Section] {
     static SECTIONS: std::sync::OnceLock<Vec<Section>> = std::sync::OnceLock::new();
     SECTIONS.get_or_init(|| {
@@ -569,6 +639,7 @@ const WORKSPACE_FIXED: &[Section] = &[
                     "true",
                 )],
             },
+            ON_REFORMAT,
             Group {
                 title: Some("Files"),
                 items: &[link("Exclude", "files.exclude")],
@@ -633,6 +704,33 @@ mod tests {
             }
         }
         assert_eq!(option_label(ZOOMS, &serde_json::json!(1)), "100%");
+    }
+
+    #[test]
+    fn the_on_reformat_rows_are_the_formatter_rows_keys_and_defaults() {
+        let of = |key: &str| ON_REFORMAT.items.iter().find(|i| i.key == key);
+        for row in weep_lang::formatters::FORMATTERS {
+            let mode = of(row.mode_key).unwrap();
+            assert_eq!(
+                mode.default,
+                format!("\"{}\"", row.mode_default.key()),
+                "{}",
+                row.id
+            );
+            let glob = of(row.glob_key).unwrap();
+            assert_eq!(
+                glob.default,
+                format!("\"{}\"", row.glob_default),
+                "{}",
+                row.id
+            );
+            assert_eq!(
+                row.binary_key.is_some(),
+                row.binary_key.and_then(of).is_some()
+            );
+        }
+        assert!(ON_REFORMAT.items.iter().all(|i| formatting_key(i.key)));
+        assert!(!formatting_key("editor.formatOnSave"));
     }
 
     #[test]

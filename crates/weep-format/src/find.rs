@@ -225,6 +225,20 @@ impl Glob {
     }
 }
 
+/// Whether a workspace holding the files at `paths` (relative to its
+/// root) has one some tool's row runs on by its default glob: what makes
+/// the tools' settings rows show (rule 4 of admission).
+pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
+    let globs: Vec<Glob> = weep_lang::formatters::FORMATTERS
+        .iter()
+        .filter_map(|row| Glob::new(row.glob_default))
+        .collect();
+    let root = Path::new("");
+    paths
+        .into_iter()
+        .any(|p| globs.iter().any(|g| g.matches(root, Path::new(p))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +263,10 @@ mod tests {
         }
         assert!(!stylelint.matches(root, Path::new("/w/a.js")));
         assert!(Glob::new("{**/*").is_none());
+        // What shows the rows: a web file or a stylesheet, not a Rust one.
+        assert!(present(["src/main.rs", "web/app.tsx"]));
+        assert!(present(["styles/site.scss"]));
+        assert!(!present(["src/main.rs", "Cargo.toml", "README.md"]));
     }
 
     /// A project folder: `package.json` with `listed` as dev dependencies,

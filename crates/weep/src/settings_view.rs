@@ -123,6 +123,11 @@ pub struct SettingsView {
     toolchains: Option<ToolchainRows>,
     /// The kinds of `toolchains` as last asked (`matches` reads them).
     present_kinds: Vec<&'static str>,
+    /// The web pack's step 2: whether the workspace holds a file a
+    /// formatter row runs on, asked at each frame, and the last answer:
+    /// the "On reformat" rows show only then.
+    formatting: Option<Rc<dyn Fn(&App) -> bool>>,
+    formatting_present: bool,
     query: String,
     root_name: SharedString,
     selected: TreeRow,
@@ -223,6 +228,8 @@ impl SettingsView {
             scope: Scope::Global,
             toolchains,
             present_kinds: Vec::new(),
+            formatting: None,
+            formatting_present: false,
             query: String::new(),
             root_name: root_name.into(),
             selected: TreeRow::Section(0),
@@ -276,6 +283,13 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// The web pack's step 2: what says whether the "On reformat" rows
+    /// show (rule 4 of admission); without it they never do.
+    pub fn with_formatting(mut self, present: Rc<dyn Fn(&App) -> bool>) -> Self {
+        self.formatting = Some(present);
+        self
+    }
+
     fn toolchain_rows(&self, cx: &App) -> Vec<ToolchainRow> {
         self.toolchains.as_ref().map(|f| f(cx)).unwrap_or_default()
     }
@@ -324,6 +338,9 @@ impl SettingsView {
             if !self.present_kinds.contains(&kind) {
                 return false;
             }
+        }
+        if !self.formatting_present && crate::settings_schema::formatting_key(item.key) {
+            return false;
         }
         self.query.is_empty()
             || item
@@ -1381,6 +1398,7 @@ impl Render for SettingsView {
         self.follow_field_focus(window, cx);
         // M10: the toolchain kinds in the workspace, for `matches`.
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
+        self.formatting_present = self.formatting.as_ref().is_some_and(|f| f(cx));
         let count = (!self.query.is_empty()).then(|| self.total_count());
         if Skin::current(cx) == Skin::Tui {
             return self

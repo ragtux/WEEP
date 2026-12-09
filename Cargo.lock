@@ -7109,6 +7109,7 @@ dependencies = [
  "weep-crates",
  "weep-dap",
  "weep-db",
+ "weep-format",
  "weep-git",
  "weep-history",
  "weep-keymap",
