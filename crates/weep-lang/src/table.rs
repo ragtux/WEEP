@@ -1,8 +1,8 @@
 //! The rows. Rust first: the pack every common tool is tried on first.
 
 use super::{
-    Install, Language, Marker, Package, Program, Roots, Section, Server, Text, ToldOf, TsPlugin,
-    Tsdk,
+    Install, Language, Marker, Package, Program, Reworded, Roots, Section, Server, Text, ToldOf,
+    TsPlugin, Tsdk,
 };
 
 /// What a row has when it has nothing above rung 0.
@@ -682,8 +682,33 @@ const ASTRO_SERVER: Server = Server {
         config_namespace: None,
     }),
     tsdk: Tsdk::InitOption("typescript.tsdk"),
+    messages: ASTRO_MESSAGES,
     ..Server::BLANK
 };
+
+/// Astro's server's two warnings (`docs/web/astro.md`), each said once a
+/// session in WEEP's words: its own come at every start of the server
+/// (one per root) and ask to restart it, which WEEP does by itself once
+/// the project changes. A missing Astro (`package.json` names it, it is
+/// not installed) leaves the components without Astro's types; a missing
+/// Prettier or `prettier-plugin-astro` comes only when the server is asked
+/// to format (Reformat Code with no Prettier in the project).
+const ASTRO_MESSAGES: &[Reworded] = &[
+    Reworded {
+        starts: "Couldn't find Astro in workspace",
+        says: Some(
+            "Astro is in the project's package.json but not installed: until its packages \
+             are installed (npm install), Astro's types are missing from the components",
+        ),
+    },
+    Reworded {
+        starts: "Couldn't load `prettier` or `prettier-plugin-astro`",
+        says: Some(
+            "Astro's formatter needs Prettier and its Astro plugin in the project: \
+             npm install --save-dev prettier prettier-plugin-astro",
+        ),
+    },
+];
 
 /// Tailwind CSS's server (`@tailwindcss/language-server`): class
 /// completion, hover, colours and problems in every file that may hold

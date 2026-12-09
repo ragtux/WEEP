@@ -147,6 +147,18 @@ pub struct ToldOf {
     pub method: &'static str,
 }
 
+/// The web pack's step 7: a `window/showMessage` of a server's that WEEP
+/// says in its own words, once a session, or not at all: a message that
+/// repeats at every start or asks for what WEEP does not do ("restart the
+/// language server").
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reworded {
+    /// How the server's message starts.
+    pub starts: &'static str,
+    /// WEEP's words for it; `None` drops it.
+    pub says: Option<&'static str>,
+}
+
 /// What a project must hold for a server to run in it at all (rule 4 of
 /// admission: a linter or a framework's server is neither started nor
 /// missed where the project has not set it up).
@@ -320,6 +332,9 @@ pub struct Server {
     /// left to ask: vtsls takes the notification's settings as all of its
     /// own, so `null` drops its plugins.
     pub settings_in_change: bool,
+    /// The web pack's step 7: the server's messages said otherwise
+    /// ([`Reworded`]; Astro's warnings of a missing Astro or Prettier).
+    pub messages: &'static [Reworded],
 }
 
 /// The language with this id.
@@ -510,6 +525,7 @@ impl Server {
         told_of: None,
         watched_files: false,
         settings_in_change: false,
+        messages: &[],
     };
 
     /// Whether this server is told of the files of the language `id`

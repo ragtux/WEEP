@@ -32,6 +32,9 @@ pub(in crate::workspace) struct FrameworkState {
     /// Rows whose server could not start beside the TypeScript server
     /// running, said once a session.
     said: HashSet<&'static str>,
+    /// The servers' messages said in WEEP's words (`Server::messages`),
+    /// each once a session: by row and the message's start.
+    reworded: HashSet<(&'static str, &'static str)>,
 }
 
 /// The workspace's index and disk, as a marker reads them.
@@ -207,6 +210,24 @@ impl Workspace {
         if self.smart.frameworks.said.insert(row.id) {
             self.notify(Level::Info, "Smart Mode", Some(why), cx);
         }
+    }
+
+    /// A server's `window/showMessage`: the text to say, `None` to say
+    /// nothing. A message its row says otherwise (`Server::messages`,
+    /// Astro's warnings of a missing Astro or Prettier, which its server
+    /// repeats at every start and for every root) is said in WEEP's words
+    /// once a session, or dropped; any other as it came.
+    pub(super) fn server_message(&mut self, ix: usize, text: String) -> Option<String> {
+        let row = self.smart.servers[ix].row;
+        let Some(reworded) = row.messages.iter().find(|m| text.starts_with(m.starts)) else {
+            return Some(text);
+        };
+        let first = self
+            .smart
+            .frameworks
+            .reworded
+            .insert((row.id, reworded.starts));
+        first.then_some(reworded.says?.to_string())
     }
 
     /// A server's own notification ([`Event::Notification`]).
