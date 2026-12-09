@@ -111,6 +111,93 @@ FROM users SELECT name;
 COPY users TO 'out.parquet' (FORMAT parquet);
 "#;
 
+const HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>T &amp; é</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    :root { --main: #3366cc; }
+    /* a card */
+    .card, #app > p:hover { color: var(--main); margin: 0 1.5em; }
+    @media (min-width: 40em) { .card { display: grid } }
+  </style>
+  <script>
+    // A counter.
+    const count = 1;
+    function add(a, b = 2) { return `${a + b}`; }
+    if (count < 2) { console.log(add(count), "</b>"); }
+  </script>
+</head>
+<body class="page">
+  <!-- a
+       comment -->
+  <div id="app" class="card wide" hidden>
+    <p>Hello <b>world</b><br/></p>
+    <img src="a.png" alt=''>
+  </div>
+  <style></style>
+  <script src="app.js"></script>
+</body>
+</html>
+"#;
+
+const CSS: &str = r#"@charset "utf-8";
+@import url("other.css") screen and (min-width: 40em);
+:root { --main: #3366cc; --pad: 4px; }
+/* A block
+   comment. */
+.card, #app > p:hover::before, a[href^="http"] {
+  color: var(--main);
+  margin: 0 1.5em -2px;
+  background: rgb(10 20 30 / 50%) url(a.png) no-repeat !important;
+  content: "é";
+}
+@media screen and (min-width: 40em) {
+  .card { display: grid; grid-template-columns: repeat(2, 1fr); }
+}
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@font-face { font-family: "X"; src: url(x.woff2); }
+"#;
+
+const SCSS: &str = r#"// Variables.
+@use "sass:math";
+$main: #3366cc;
+$pad: 4px !default;
+@mixin card($radius: 2px) { border-radius: $radius; }
+@function double($n) { @return $n * 2; }
+/* A block
+   comment. */
+.card {
+  color: $main;
+  padding: double($pad);
+  @include card(4px);
+  &:hover { color: darken($main, 10%); }
+  .title { font-weight: bold; }
+  @each $name in a, b { .#{$name} { margin: 0; } }
+  @if $pad > 2px { margin: math.div($pad, 2); } @else { margin: 0; }
+}
+@media (min-width: 40em) { .card { display: grid; } }
+"#;
+
+const LESS: &str = r#"// Variables.
+@import "other";
+@main: #3366cc;
+@pad: 4px;
+.rounded(@radius: 2px) { border-radius: @radius; }
+/* A block
+   comment. */
+.card {
+  color: @main;
+  padding: (@pad * 2);
+  .rounded(4px);
+  &:hover { color: darken(@main, 10%); }
+  .title { font-weight: bold; }
+}
+@media (min-width: 40em) { .card { display: grid; } }
+"#;
+
 const PIECES: &[&str] = &[
     "",
     "a",
@@ -158,11 +245,35 @@ const PIECES: &[&str] = &[
 /// as they were): dollar quotes, a cast, a statement's end, a line comment.
 const SQL_PIECES: &[&str] = &["$$", "$body$", "::", ";", "-- ", "BEGIN "];
 
+/// HTML's own: the tags that open and close an embedded range, so the
+/// layers come, go, split and join under the edits, with what is typed
+/// into a style sheet and a script.
+const HTML_PIECES: &[&str] = &[
+    "<style>",
+    "</style>",
+    "<script>",
+    "</script>",
+    "<div class=\"a\">",
+    "</div>",
+    "<!--",
+    "-->",
+    ".a { color: red }",
+    "let x = 1;",
+    "<",
+    ">",
+];
+
+/// The style sheets' own.
+const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
+
 /// What is typed into a text of `language`.
 fn pieces(language: Language) -> Vec<&'static str> {
     let mut pieces = PIECES.to_vec();
-    if language == Language::Sql {
-        pieces.extend_from_slice(SQL_PIECES);
+    match language {
+        Language::Sql => pieces.extend_from_slice(SQL_PIECES),
+        Language::Html => pieces.extend_from_slice(HTML_PIECES),
+        Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
+        _ => {}
     }
     pieces
 }
@@ -203,10 +314,21 @@ fn edit(tree: &mut SyntaxTree, text: &mut String, start: usize, end: usize, new:
     tree.edit(&edit);
 }
 
-/// Every node in order with its kind, bytes, points and error state.
+/// Every node in order with its kind, bytes, points and error state, the
+/// file's own tree and then each embedded range's under its language and
+/// ranges.
 fn dump(tree: &SyntaxTree) -> Vec<String> {
+    let mut out = dump_tree(tree.tree());
+    for layer in tree.layers() {
+        out.push(format!("layer {:?} {:?}", layer.language(), layer.ranges()));
+        out.extend(dump_tree(layer.tree()));
+    }
+    out
+}
+
+fn dump_tree(tree: &weep_syntax::Tree) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cursor = tree.tree().walk();
+    let mut cursor = tree.walk();
     loop {
         let n = cursor.node();
         out.push(format!(
@@ -262,8 +384,12 @@ fn check(language: Language, start: &str, seed: u64, rounds: usize) {
         // problems (`Language::reports_syntax_errors`), so such a tree
         // only colours a broken statement otherwise until the next
         // reparse; a text without errors must still come out the same.
+        // The web pack: the same of the two style sheet dialects' grammars
+        // (seen of SCSS's; Less's is its sibling and is let off with it),
+        // whose errors are no problems either. CSS's own, HTML's and the layers
+        // inside HTML come out the same every round.
         if a != b
-            && language == Language::Sql
+            && matches!(language, Language::Sql | Language::Scss | Language::Less)
             && fresh.tree().root_node().has_error()
             && tree.tree().root_node().has_error()
         {
@@ -300,6 +426,10 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
+        (Language::Html, HTML),
+        (Language::Css, CSS),
+        (Language::Scss, SCSS),
+        (Language::Less, LESS),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -332,7 +462,7 @@ fn reference(
     text: &str,
     range: Range<usize>,
 ) -> Vec<Span> {
-    h.highlight(language, text.as_bytes())
+    h.highlight_reference(language, text.as_bytes())
         .into_iter()
         .filter_map(|s| {
             let r = s.range.start.max(range.start)..s.range.end.min(range.end);
@@ -358,6 +488,10 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
         (Language::Sql, SQL),
+        (Language::Html, HTML),
+        (Language::Css, CSS),
+        (Language::Scss, SCSS),
+        (Language::Less, LESS),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

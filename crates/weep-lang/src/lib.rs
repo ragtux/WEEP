@@ -169,6 +169,16 @@ pub struct Server {
     /// (`experimental/*`, `rust-analyzer/*`) are sent to this server.
     pub rust_analyzer: bool,
     pub install: Option<Install>,
+    /// The web pack (`docs/web/markup.md`): the server takes its settings
+    /// pushed, not asked for: after the handshake and at every change it
+    /// is sent `workspace/didChangeConfiguration` with its own section and
+    /// the further ones, each under its name (the JSON server never asks).
+    pub push_settings: bool,
+    /// The web pack: the language does without the server (its files sit
+    /// in projects of every other language, as a JSON file does), so one
+    /// that is missing is said as information and once on this machine,
+    /// not as an error once a session (rule 4 of admission: quiet).
+    pub optional: bool,
 }
 
 /// The language with this id.
@@ -321,6 +331,26 @@ impl Server {
             .ancestors()
             .take_while(|a| a.starts_with(workspace))
             .any(marked)
+    }
+
+    /// The folder under WEEP's servers folder this server is installed
+    /// into and looked for in: the id of the first row that installs the
+    /// same packages (the HTML, CSS and JSON servers come in ESLint's
+    /// package, so one install serves the four), else its own.
+    pub fn install_folder(&self) -> &'static str {
+        let packages = |s: &Server| {
+            s.install
+                .as_ref()
+                .and_then(|i| i.into_folder.as_ref())
+                .map(|p| (p.manager, p.packages))
+        };
+        let Some(own) = packages(self) else {
+            return self.id;
+        };
+        SERVERS
+            .iter()
+            .find(|s| packages(s) == Some(own))
+            .map_or(self.id, |s| s.id)
     }
 
     /// [`Server::wanted`] against the disk.
@@ -565,6 +595,8 @@ mod tests {
         toolchain: None,
         rust_analyzer: false,
         install: None,
+        push_settings: false,
+        optional: false,
     };
 
     fn holds<'a>(marked: &'a [&'a str]) -> impl Fn(&Path, &str) -> bool + 'a {

@@ -19,6 +19,10 @@ tree-sitter-md.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-sequel.workspace = true
+tree-sitter-html.workspace = true
+tree-sitter-css.workspace = true
+tree-sitter-scss.workspace = true
+tree-sitter-less.workspace = true
 ropey.workspace = true
 
 [dev-dependencies]

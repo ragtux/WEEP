@@ -373,7 +373,7 @@ pub fn symbol_chain(
 
 /// A symbol named by `name_node`, spanning `item`.
 #[allow(clippy::too_many_arguments)]
-fn symbol(
+pub(crate) fn symbol(
     name_node: Node<'_>,
     name: String,
     signature: Option<String>,
@@ -803,9 +803,32 @@ impl SyntaxTree {
     /// Every symbol of the file, in source order: each reader takes its
     /// own ([`outline`], [`searched`], [`declared`], [`crumb_at`]).
     pub fn symbols(&self, text: &str) -> Vec<Symbol> {
-        let root = self.tree().root_node();
+        let mut out = Self::symbols_in(self.language(), self.tree().root_node(), text);
+        // An embedded range's symbols stand inside the host's symbol
+        // around it (a `<style>`'s rules under the `style` row).
+        for layer in self.layers() {
+            let at = layer.ranges()[0].start;
+            let around = out
+                .iter()
+                .filter(|s| s.start <= at && at < s.end)
+                .map(|s| s.depth + 1)
+                .max()
+                .unwrap_or(0);
+            let mut inner = Self::symbols_in(layer.language(), layer.tree().root_node(), text);
+            for symbol in &mut inner {
+                symbol.depth += around;
+            }
+            // After the last host symbol that starts before the range.
+            let place = out.partition_point(|s| s.start <= at);
+            out.splice(place..place, inner);
+        }
+        out
+    }
+
+    /// The symbols of one tree of `language`'s grammar.
+    fn symbols_in(language: Language, root: Node<'_>, text: &str) -> Vec<Symbol> {
         let mut out = Vec::new();
-        match self.language() {
+        match language {
             Language::Rust => {
                 let place = RustPlace {
                     depth: 0,
@@ -826,6 +849,10 @@ impl SyntaxTree {
                 crate::script::walk(root, text, &mut out)
             }
             Language::Sql => crate::sql::walk(root, text, true, &mut out),
+            Language::Html => crate::markup::walk_html(root, text, 0, &mut out),
+            Language::Css | Language::Scss | Language::Less => {
+                crate::markup::walk_css(root, text, 0, None, &mut out)
+            }
         }
         out
     }

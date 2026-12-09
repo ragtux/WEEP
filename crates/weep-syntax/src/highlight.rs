@@ -180,3 +180,85 @@ pub(crate) fn highlight_tree<'t, S: Source + ?Sized>(
     }
     spans
 }
+
+/// `base` with `over` laid on it: `over`'s spans whole, and of `base`'s
+/// what no span of `over` covers. Both sorted and without overlaps, as the
+/// result is (an embedded language's spans over its host's).
+pub(crate) fn overlay(base: Vec<Span>, over: Vec<Span>) -> Vec<Span> {
+    if over.is_empty() {
+        return base;
+    }
+    let mut out = Vec::with_capacity(base.len() + over.len());
+    let mut over = over.into_iter().peekable();
+    for span in base {
+        let mut at = span.range.start;
+        while let Some(next) = over.peek() {
+            if next.range.start >= span.range.end {
+                break;
+            }
+            if at < next.range.start {
+                out.push(Span {
+                    range: at..next.range.start,
+                    attribute: span.attribute,
+                });
+            }
+            at = at.max(next.range.end);
+            if next.range.end > span.range.end {
+                // It runs on over the next base span: kept for that one.
+                break;
+            }
+            out.extend(over.next());
+        }
+        if at < span.range.end {
+            out.push(Span {
+                range: at..span.range.end,
+                attribute: span.attribute,
+            });
+        }
+    }
+    out.extend(over);
+    out.sort_by_key(|s| s.range.start);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(range: Range<usize>, attribute: &'static str) -> Span {
+        Span { range, attribute }
+    }
+
+    #[test]
+    fn a_layers_spans_lie_over_the_hosts() {
+        let base = vec![span(0..4, "a"), span(6..20, "b"), span(30..40, "c")];
+        let over = vec![span(2..3, "x"), span(8..10, "y"), span(18..32, "z")];
+        assert_eq!(
+            overlay(base.clone(), over),
+            [
+                span(0..2, "a"),
+                span(2..3, "x"),
+                span(3..4, "a"),
+                span(6..8, "b"),
+                span(8..10, "y"),
+                span(10..18, "b"),
+                span(18..32, "z"),
+                span(32..40, "c"),
+            ]
+        );
+        assert_eq!(overlay(base.clone(), Vec::new()), base);
+        // Past the last base span, and between two.
+        assert_eq!(
+            overlay(
+                vec![span(0..2, "a"), span(10..12, "b")],
+                vec![span(4..6, "x"), span(20..22, "y")]
+            ),
+            [
+                span(0..2, "a"),
+                span(4..6, "x"),
+                span(10..12, "b"),
+                span(20..22, "y")
+            ]
+        );
+    }
+}
