@@ -1839,11 +1839,15 @@ Rust, databases and the web first, then C#, Python, Go and Java.
      turn on, a Vitest group's icon running a sibling's tests, test runs
      installing from the network, and the debugger blocking the window
      while js-debug started. All fixed but two on Windows (the debug
-     server's TCP port, its children unreaped) and the debug refusal's
-     list of types by presence.
-   - What stays: the closing pass (being done: the quiet test as scenes,
-     the tui skin's look, what the review left), then `docs/web.md`'s
-     "Left" and each lane's; the TypeScript 7 server as a choice (step 1);
+     server's TCP port, its children unreaped).
+   - Closed on Linux on 2026-12-09 (`docs/web.md`, "The closing pass"):
+     the quiet test as scenes against the commit before the pack, the same
+     verdict on all 335 shots and no process of the pack started; one leak
+     found and fixed (the JSON server for `.fleet/run.json`), and three
+     faults (rename without `prepareRename`, a hover's image, Coverage's
+     empty words); the pack's surfaces seen in both skins, less far in the
+     tui one.
+   - What stays: `docs/web.md`'s "Left" and each lane's; the TypeScript 7 server as a choice (step 1);
      macOS and Windows; and step 7, the frameworks, not started.
 4. **C# and F#** (Rider; XL). Where the open servers are furthest behind
    JetBrains' engine, with Java: it starts with a written list of what will

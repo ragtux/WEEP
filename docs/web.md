@@ -287,8 +287,7 @@ it on ("The network", below).
 | A package manager, `node`, a test runner, js-debug | The user runs or debugs a script, a row or a test |
 | The js-debug choice in the attach dialog | A process called `node`, with JavaScript present |
 
-The quiet test for the whole pack (`tools/fleet-probe/quiet.py`) is the closing pass's. Before
-it: the package lane traced a Rust-only workspace (`strace -f -e trace=execve`: `cargo`,
+The quiet test for the whole pack was run in the closing pass (below). Before it: the package lane traced a Rust-only workspace (`strace -f -e trace=execve`: `cargo`,
 `rustc`, `rust-analyzer` and its proc-macro server, `git`; no `node`, `npm` or package
 manager), and `pack.rs`'s tests hold that a Rust-only workspace gets no web type's module, no
 attach choice and keeps the native tools.
@@ -455,8 +454,7 @@ checked against the code before it was fixed.
   probe, with a timeout (A11); no JSON server for a file outside the workspace (A15); no test
   installing from the network unless asked (A16); the registry rows shown only where their
   build tool is (A13); the debug refusal no longer naming the web types in every workspace
-  (A14's first half: it names the row's type alone; listing the types of the languages present
-  was left to the debugger's merge, see the closing pass).
+  (A14; its second half, the types of the languages present, came in the closing pass).
 - **Correctness**: a partial `>` range no longer admits pre-releases (A8); a Vitest group's run
   icon no longer runs a sibling group's tests (A9).
 - **The debugger** (`9fbe0dc` to `759781d`, merged in `85c7dfe`): every process a test starts
@@ -471,7 +469,38 @@ checked against the code before it was fixed.
 
 ## The closing pass
 
-Being done (2026-12-09); its record is folded in here when it ends.
+Done on Linux on 2026-12-09; the record, with the full table of what was seen per surface and
+skin, is `docs/web/closing.md`.
+
+- **The quiet test**: `quiet.py` on 46 scenes (all but `web-markup`), 335 shots a build, under
+  `strace -f -e trace=execve`, the pack against `c1e3df4`, the commit before it. The
+  `compare.py` verdict is the same on every shot for both builds (and the same as the databases
+  pass on the 325 both share); 261 shots are pixel-equal, the rest differ by fixture paths,
+  timing, process ids and the bell where a scene opens the project's own JSON file. Both builds
+  start the same programs; no `node`, `npm` or server. One leak found and fixed: opening
+  `.fleet/run.json` (Edit Run Configurations) showed the missing JSON server's notice, or
+  started the server (`1579cb4`: no server for files in `.fleet/`).
+- **The traces**, with every web tool, node, npm and js-debug on `PATH`: a Rust-only workspace,
+  and one with a `.json` file never opened, start cargo, rustc, rust-analyzer and git alone; one
+  with the `.json` file opened adds the JSON server. **For the owner:** that last one is the
+  admission rule read literally (a file of the language is in the workspace and open).
+- **Fixed there**: the debug refusal names the debugged types of the languages present, plus
+  `command` (A14's second half, `a3a6401`); rename with a server that has no `prepareRename`
+  (the HTML and CSS servers; `821a924`); a hover's Markdown image left out of its lines
+  (`9f7f840`); the Coverage tool saying when a run measured no file (`2bc6bf0`).
+- **Seen, Fleet skin**: the npm tool and its Debug; a `node` row debugged from Run & Debug;
+  hover, quick evaluate, the console and Breakpoints without the panic row; a browser session
+  on 127.0.0.1; `package.json`'s hints, problems and completion beside the JSON server; the On
+  reformat and npm lookups rows (absent in a Rust workspace); a range reformat, a CRLF file
+  through Prettier kept CRLF, a save while typing; HTML completion, hover, rename and Symbols;
+  CSS completion and rename; Jest, Mocha and node:test in the Tests tool; Coverage on a Vitest
+  project; the Toolchains selector with a pinned `.nvmrc`. **Tui skin**: the npm tool,
+  `package.json`, Toolchains, the Settings rows, a debug session, the console, Breakpoints,
+  Tests, Coverage, the HTML rename and Symbols.
+- **Not looked at**: "Starting…" (the session ran within 150 ms); in the tui skin the hover, a
+  browser session, the formatters and CSS; CSS hover, JSON completion and hover, SCSS, Less,
+  Stylelint in the app; the missing adapter's install; attaching to a Node process; watches;
+  hand-written test rows; the light theme.
 
 ## What was seen
 
@@ -540,15 +569,15 @@ disagree, the code is right:
 Each step's own "Left" is in its section above and at length in its lane's document. Across
 the pack:
 
-- The quiet test as scenes (`quiet.py`) on the merged pack, with a process trace on the Fleet
-  fixture: not run yet.
-- The tui skin: seen for the markup, the package lane's surfaces and the tests' icons and
-  tool; not for the debugger, the reformat's notifications or the Settings rows.
+- The tui skin: not seen for the hover, a browser session, the formatters or CSS (the closing
+  pass).
+- From the closing pass (`docs/web/closing.md`, "Left"): Run with Coverage away from a test
+  measures the active file's project; thread rows read `tid=0`; js-debug launches Chrome before
+  a Chromium on `PATH`; the JavaScript Symbols tool names test callbacks `function()`; settings
+  search does not match group titles; the `+` chooser puts "npm" in Cargo's place.
 - macOS and Windows: nothing of the pack run there. On Windows the debug server's port and its
   reaping (B5, B6), a formatter's leftovers once the tool has exited, `npm.cmd` in the server
   install.
-- The debug refusal listing the run.json types of the languages present (the second half of
-  review A14).
 - The ids that name cargo for something common (`weep/cargo/*`, `weep.cargo.registryLookups`):
   the owner's to decide, as M12 left them; the tab and Goto's titles now name the build tools
   present.
