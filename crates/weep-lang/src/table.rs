@@ -82,6 +82,9 @@ pub static LANGUAGES: &[Language] = &[
         name: "JavaScript",
         extensions: &["js", "mjs", "cjs"],
         grammar: Some("javascript"),
+        // Web pack, lane `debug`: Fleet's run.json types the web
+        // languages' adapter debugs. A run type is one row's: JavaScript's.
+        run_types: &["node", "nodeAttach", "browser"],
         ..WEB
     },
     Language {
@@ -139,6 +142,8 @@ const WEB: Language = Language {
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
     servers: &["typescript", "eslint"],
+    // Web pack, lane `debug`: vscode-js-debug, for Node and the browsers.
+    adapter: Some("js-debug"),
     ..TEXT
 };
 

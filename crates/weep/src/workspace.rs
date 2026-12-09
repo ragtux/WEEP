@@ -1273,6 +1273,10 @@ impl Workspace {
             .detach();
         // M8: the debugger tools' views; their file opens and menus land here.
         let debug_views = crate::debug_tool::DebugViews::new(root.clone(), window, cx);
+        // Web pack: the Rust panic's breakpoint is listed where native
+        // programs are debugged (`workbench.rs` sets it again once indexed).
+        let native = present.has(crate::pack::Rung::NativeDebug);
+        debug_views.breakpoints.update(cx, |b, _| b.native = native);
         cx.subscribe_in(&debug_views.debug, window, Self::on_debug_view_event)
             .detach();
         cx.subscribe_in(&debug_views.breakpoints, window, Self::on_debug_view_event)

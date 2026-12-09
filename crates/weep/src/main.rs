@@ -31,6 +31,7 @@ mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
 mod debugger;
+mod js_debug; // web pack: run.json's node, nodeAttach and browser rows for vscode-js-debug
 mod dialog;
 mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)

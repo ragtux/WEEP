@@ -12,6 +12,15 @@ publish.workspace = true
 weep-toolchain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# An adapter installed on the user's click (`install.rs`): the download, its hash, the archive.
+ureq.workspace = true
+sha2.workspace = true
+flate2.workspace = true
+tar.workspace = true
+
+# A server adapter's process group, killed as a whole.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

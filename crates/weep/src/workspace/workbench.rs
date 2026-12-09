@@ -184,6 +184,15 @@ impl Workspace {
                 this.file_index = Arc::new(index);
                 // M11: the languages present, for the tools that wait for one.
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
+                // Web pack: what only a native debugger has is not listed
+                // where the languages present are debugged by another.
+                let native = this.present.has(crate::pack::Rung::NativeDebug);
+                this.debug_views.breakpoints.update(cx, |b, cx| {
+                    if b.native != native {
+                        b.native = native;
+                        cx.notify();
+                    }
+                });
                 // M10: a language's toolchain shows once a file of it is here.
                 this.toolchains_indexed(cx);
                 // M12: the build tools' manifests below the root are known now.

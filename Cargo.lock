@@ -7150,9 +7150,14 @@ dependencies = [
 name = "weep-dap"
 version = "0.4.2"
 dependencies = [
+ "flate2",
+ "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tar",
  "tempfile",
+ "ureq",
  "weep-toolchain",
 ]
 

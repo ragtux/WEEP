@@ -179,6 +179,16 @@ const DATA: &str = "Data Breakpoints";
 
 /// The tool's rows in order: every line breakpoint, then every exception
 /// breakpoint.
+/// The exception breakpoints a workspace lists: every adapter's filters
+/// as sessions reported them, and WEEP's own for a Rust panic only where
+/// native programs are debugged (`native`).
+pub fn shown_exceptions(all: &[ExceptionBreakpoint], native: bool) -> Vec<ExceptionBreakpoint> {
+    all.iter()
+        .filter(|e| native || e.filter != crate::breakpoints::RUST_PANIC)
+        .cloned()
+        .collect()
+}
+
 pub fn items(lines: Vec<BpRow>, exceptions: &[ExceptionBreakpoint]) -> Vec<Item> {
     lines
         .into_iter()
@@ -279,6 +289,10 @@ pub struct BreakpointsTool {
     selected: usize,
     /// Open documents' lines, set by the workspace.
     pub line_source: Option<LineSource>,
+    /// Web pack: whether the workspace debugs native programs
+    /// (`pack::Rung::NativeDebug`), set by the workspace: the Rust panic's
+    /// exception breakpoint is listed only then.
+    pub native: bool,
     /// Files read from disk for their lines, with the time they were read.
     disk: HashMap<PathBuf, (Option<SystemTime>, Vec<String>)>,
     focus_handle: FocusHandle,
@@ -322,6 +336,7 @@ impl BreakpointsTool {
             root,
             selected: 0,
             line_source: None,
+            native: true,
             disk: HashMap::new(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -377,7 +392,8 @@ impl BreakpointsTool {
             items(rows, &[])
         } else {
             let store = BreakpointStore::global(cx);
-            items(rows, store.read(cx).exception_breakpoints())
+            let exceptions = shown_exceptions(store.read(cx).exception_breakpoints(), self.native);
+            items(rows, &exceptions)
         };
         if let Some(session) = &self.follow.session {
             list.extend(
@@ -1522,6 +1538,16 @@ mod tests {
                 enabled: true,
             },
         ];
+        // Web pack: the Rust panic's entry is a native debugger's.
+        let native: Vec<&str> = shown_exceptions(&exceptions, true)
+            .iter()
+            .map(|e| e.filter.as_str())
+            .map(|f| if f == crate::breakpoints::RUST_PANIC { "panic" } else { "other" })
+            .collect();
+        assert_eq!(native.len(), exceptions.len());
+        assert!(shown_exceptions(&exceptions, false)
+            .iter()
+            .all(|e| e.filter != crate::breakpoints::RUST_PANIC));
         let list = items(rows, &exceptions);
         assert_eq!(list.len(), 3);
         assert!(matches!(&list[0], Item::Line(r) if r.name == "main.rs:2"));
