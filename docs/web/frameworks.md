@@ -15,7 +15,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Part | State |
 |---|---|
 | Base lane (S1–S5) | Built 2026-12-09 on `keyboard`. Each framework has a working minimum: its files open with HTML's colours and script and style layers, its server starts under its rule with its arguments, tsdk and plugins, Vue's relay works, Tailwind starts only by decision 2. Seen on screen ("What was seen") |
-| Vue lane | Not started. Seams below |
+| Vue lane | Built 2026-12-09 (`docs/web/vue.md`): the template's colours measured against Fleet, decision 9 (a TypeScript layer per directive value, none for `{{ }}`), the hybrid mode tested against the real servers, the Vue server's pulled diagnostics (registered, not advertised), find usages laid together from every server. Seen in both skins |
 | Tailwind lane | Built 2026-12-09 (`docs/web/tailwind.md`): decision 6, Fleet's `editor` keys for its `editor` section, watched files through WEEP (no `watchman`), colours asked again on its notifications, colour swatches in completion, the marker checked on version 4, version 3, a monorepo and none. Seen in both skins. No Restart (Fleet has no id) |
 | Svelte lane | Built 2026-12-09 (`docs/web/svelte.md`): the queries on Fleet's keys, every `{…}` a TypeScript fragment layer (`weep.fragment`, shared with Astro) (decision 9, measured), the blocks' folds, the snippets as symbols; the server's nine sections at its start and pushed, `isTrusted`, a script file's unsaved text told; tested against the real server (Svelte 4 and 5, without Svelte, vtsls' plugin); seen in both skins |
 | Astro lane | Built 2026-12-09 (`docs/web/astro.md`): Astro's colours on Fleet's keys, the `{…}` expressions as TSX fragments (decision 9 measured: layers), folds and symbols; the server checked against the real one (tsdk fallbacks, `@astrojs/ts-plugin` in vtsls, the dead proxy, its two warnings said once in WEEP's words), Reformat Code with the project's Prettier and plugin; the completion popup matching each item against its own edit's text. Seen in both skins |
@@ -334,15 +334,16 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
   changes, completion of several servers waiting as the code actions do (1.5 s), the
   components' names in the status bar ("Vue", "Svelte", "Astro", not measured in Fleet), their
   colours as HTML's, the icons: estimates in `docs/fleet-probe.md`, "The web pack, step 7".
-- **Several servers**: references, rename, links and inlay hints still go to the first server
-  that answers the method; the lanes take what they need.
+- **Several servers**: rename, links and inlay hints still go to the first server that answers
+  the method; references are every server's laid together (the Vue lane); the lanes take what
+  they need.
 - `version 3`'s `@tailwind …;` is read as the at-rule `@tailwind` followed by a char that is no
   part of a name (no regular expression in the table).
 
 ## Left for the lanes and the closing
 
-- The template expressions of Vue (decision 9), the random-edit tests on Vue's grammar, the
-  colours against Fleet. (Tailwind's, Svelte's and Astro's: done, in their own records.)
+- The colours against Fleet for Svelte (Vue's measured; Fleet has no Astro). (Each lane's own
+  "Left" is in its record.)
 - The closing quiet test over the whole step.
 
 ## What was seen

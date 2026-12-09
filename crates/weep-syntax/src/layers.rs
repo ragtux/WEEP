@@ -22,7 +22,8 @@
 //! - a content node's children are left out of the range unless the
 //!   pattern says `(#set! injection.include-children)`;
 //! - `(#set! weep.fragment)` (WEEP's own) marks a layer made of pieces of
-//!   an expression in the host's markup (Astro's and Svelte's `{…}`): it colours and
+//!   an expression in the host's markup (Astro's and Svelte's `{…}`, a Vue
+//!   directive's value or `v-for` clause): it colours and
 //!   folds as its language does, but its syntax errors are not said (the
 //!   pieces are no whole program; the host's server says what is wrong)
 //!   and a comment toggle there takes the host's marks.
@@ -41,11 +42,15 @@
 //! whose ranges changed otherwise (its tags were edited, a range came or
 //! went) is parsed whole: a tree continued under other ranges did not
 //! always come out as a fresh parse does (`tests/trees.rs` holds every
-//! layer against a fresh parse, edit by edit).
+//! layer against a fresh parse, edit by edit). A layer no edit reached,
+//! whose ranges come back the same and whose tree has no error, is kept
+//! as it is without a parse: a Vue template holds a layer per directive,
+//! hundreds in a large component.
 
 use crate::source::{NodeText, Pieces, Source};
 use crate::structure::grammar;
 use crate::Language;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Parser, Query, QueryCursor, StreamingIterator, Tree};
@@ -63,7 +68,12 @@ pub struct Layer {
     pub(crate) ranges: Vec<Range<usize>>,
     /// 1 for a layer of the file's own grammar, 2 for a layer's layer.
     pub(crate) depth: usize,
-    /// Pieces of an expression in the host's markup (`weep.fragment`).
+    /// Whether an edit since the parse reached its text: an untouched
+    /// layer whose ranges come back the same is kept without parsing (a
+    /// template's hundreds of small layers, `docs/web/vue.md`).
+    pub(crate) touched: bool,
+    /// A piece of a template (`(#set! weep.fragment)`): its syntax errors
+    /// are left out (a Vue directive's value is no program of its own).
     pub(crate) fragment: bool,
 }
 
@@ -101,6 +111,12 @@ impl Layer {
     }
 
     pub(crate) fn edit(&mut self, edit: &InputEdit) {
+        if !self.touched {
+            self.touched = self
+                .ranges
+                .iter()
+                .any(|r| edit.start_byte <= r.end && r.start <= edit.old_end_byte);
+        }
         self.tree.edit(edit);
         // The tree moves the ranges it was parsed in with the edit.
         self.ranges = byte_ranges(&self.tree.included_ranges());
@@ -113,6 +129,7 @@ impl Layer {
             tree: self.tree.clone(),
             ranges: self.ranges.clone(),
             depth: self.depth,
+            touched: self.touched,
             fragment: self.fragment,
         }
     }
@@ -395,33 +412,47 @@ pub(crate) fn parse<S: Source + ?Sized>(
         .into_iter()
         .map(|found| (found, 1))
         .collect();
+    // The old layers by language, depth and ranges (a template holds
+    // hundreds: no search through them for each).
+    let mut by_place: HashMap<(Language, usize, Vec<Range<usize>>), Layer> = HashMap::new();
+    for layer in old.drain(..).filter(|l| !l.ranges.is_empty()) {
+        by_place.insert((layer.language, layer.depth, layer.ranges.clone()), layer);
+    }
     let mut parser = Parser::new();
     let mut next = 0;
     while next < queue.len() {
         let ((language, ranges, fragment), depth) = queue[next].clone();
         next += 1;
         let bytes = byte_ranges(&ranges);
-        let same = |l: &Layer| l.language == language && l.depth == depth && !l.ranges.is_empty();
-        let continued = old
-            .iter()
-            .position(|l| same(l) && l.ranges == bytes)
-            .map(|ix| old.swap_remove(ix).tree);
-        if parser.set_language(&grammar(language)).is_err()
-            || parser.set_included_ranges(&ranges).is_err()
-        {
-            continue;
-        }
-        let parsed = parser.parse_with_options(
-            &mut |byte, _| source.piece_at(byte),
-            continued.as_ref(),
-            None,
-        );
-        let Some(parsed) = parsed else {
-            continue;
+        let continued = by_place.remove(&(language, depth, bytes.clone()));
+        let parsed = match continued {
+            // No edit reached its text and its ranges are the same: the
+            // tree a parse would give is the one it has. Not for a tree
+            // with errors: tree-sitter's recovery from a broken text may
+            // differ by the old tree it was continued from, and a parse
+            // again comes back as a fresh one (`tests/trees.rs`, Vue).
+            Some(layer) if !layer.touched && !layer.tree.root_node().has_error() => layer.tree,
+            continued => {
+                if parser.set_language(&grammar(language)).is_err()
+                    || parser.set_included_ranges(&ranges).is_err()
+                {
+                    continue;
+                }
+                let parsed = parser.parse_with_options(
+                    &mut |byte, _| source.piece_at(byte),
+                    continued.as_ref().map(|l| &l.tree),
+                    None,
+                );
+                let Some(parsed) = parsed else {
+                    continue;
+                };
+                // The layer's highlight queries, compiled where it is
+                // parsed (off the thread that draws, for a document's
+                // parse).
+                crate::warm(language);
+                parsed
+            }
         };
-        // The layer's highlight queries, compiled where it is parsed (off
-        // the thread that draws, for a document's parse).
-        crate::warm(language);
         if depth < MAX_DEPTH {
             let inner = find(language, &parsed, source);
             queue.extend(inner.into_iter().map(|found| (found, depth + 1)));
@@ -431,6 +462,7 @@ pub(crate) fn parse<S: Source + ?Sized>(
             tree: parsed,
             ranges: bytes,
             depth,
+            touched: false,
             fragment,
         });
     }

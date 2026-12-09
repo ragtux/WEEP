@@ -5,7 +5,7 @@
 //! (`weep_lang::Server::root`). A file may have several: every one is told
 //! its text, a request goes to the first that answers its method
 //! ([`Workspace::serving`]), and their diagnostics and code actions are
-//! laid together. The servers' answers arrive
+//! laid together, as are the usages they find (the web pack's step 7). The servers' answers arrive
 //! through a wake channel and [`Workspace::drain_servers`], as a run
 //! configuration's output does; each request carries a reply closure that
 //! runs with the answer.
@@ -1711,10 +1711,7 @@ impl Workspace {
     /// file's diagnostics (`weep_lsp::pull`: ESLint's), 250 ms after the
     /// last change, as the tokens are asked for.
     fn request_pulled_diagnostics(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let pulls = |ix: &usize| {
-            let capabilities = self.smart.servers[*ix].client.capabilities();
-            capabilities.is_some_and(weep_lsp::pull::provided)
-        };
+        let pulls = |ix: &usize| weep_lsp::pull::pulls(&self.smart.servers[*ix].client);
         if !self.servers_on(path).iter().any(pulls) {
             return;
         }
@@ -1741,10 +1738,7 @@ impl Workspace {
         };
         for ix in self.servers_on(path) {
             let server = &self.smart.servers[ix];
-            let pulls = server
-                .client
-                .capabilities()
-                .is_some_and(weep_lsp::pull::provided);
+            let pulls = weep_lsp::pull::pulls(&server.client);
             let Some(synced) = server.open.get(path).filter(|_| server.ready && pulls) else {
                 continue;
             };
@@ -2120,12 +2114,24 @@ impl Workspace {
         enc: Encoding,
         cx: &mut Context<Self>,
     ) -> Vec<crate::usages::UsageFile> {
+        let locations = locations.into_iter().map(|l| (l, enc)).collect();
+        self.usage_files_of(locations, cx)
+    }
+
+    /// [`Workspace::usage_files`] of locations each in its own server's
+    /// encoding (several servers' answers laid together); one place two
+    /// servers both name is listed once.
+    fn usage_files_of(
+        &self,
+        locations: Vec<(lsp::Location, Encoding)>,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::usages::UsageFile> {
         let active = self.active_editor().and_then(|e| e.read(cx).path(cx));
-        let mut found: Vec<(PathBuf, lsp::Range)> = locations
+        let mut found: Vec<(PathBuf, lsp::Range, Encoding)> = locations
             .into_iter()
-            .filter_map(|l| weep_lsp::path(&l.uri).map(|p| (p, l.range)))
+            .filter_map(|(l, enc)| weep_lsp::path(&l.uri).map(|p| (p, l.range, enc)))
             .collect();
-        found.sort_by_key(|(path, range)| {
+        found.sort_by_key(|(path, range, _)| {
             (
                 active.as_deref() != Some(path.as_path()),
                 path.clone(),
@@ -2133,8 +2139,14 @@ impl Workspace {
             )
         });
         let mut files: Vec<crate::usages::UsageFile> = Vec::new();
-        for (path, range) in found {
+        for (path, range, enc) in found {
             let (chars, _) = self.target_range(&path, range, enc, cx);
+            let known = files
+                .last()
+                .is_some_and(|f| f.path == path && f.usages.iter().any(|u| u.range == chars));
+            if known {
+                continue;
+            }
             let line = self.line_text(&path, range.start.line as usize, cx);
             let indent = line.chars().take_while(|c| c.is_whitespace()).count();
             let text: String = line.chars().skip(indent).collect();
@@ -3381,7 +3393,7 @@ impl Workspace {
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };
-        let Some(located) = self.locate(&editor, None, method::<References>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
         let (word, caret_row) = editor.update(cx, |e, cx| {
@@ -3393,42 +3405,84 @@ impl Workspace {
                 doc.buffer.offset_to_point(caret).row,
             )
         });
-        let server = located.server;
-        self.request::<References>(
-            server,
-            lsp::ReferenceParams {
-                text_document_position: lsp::TextDocumentPositionParams {
-                    text_document: lsp::TextDocumentIdentifier { uri: located.uri },
-                    position: located.position,
+        // The web pack's step 7: of several servers, every one that finds
+        // usages is asked and their answers laid together (a component's
+        // script and template are one server's, its style another's).
+        let located: Vec<Located> = self
+            .answering_all(&path, method::<References>())
+            .into_iter()
+            .filter_map(|server| self.locate_at(server, &editor, None, cx))
+            .collect();
+        if located.is_empty() {
+            return;
+        }
+        let show = move |this: &mut Workspace,
+                         all: Vec<Vec<(lsp::Location, Encoding)>>,
+                         cx: &mut Context<Workspace>| {
+            let locations: Vec<(lsp::Location, Encoding)> = all.into_iter().flatten().collect();
+            let title = if word.is_empty() {
+                "Usages".to_string()
+            } else {
+                format!("Usages of {word}")
+            };
+            if locations.is_empty() {
+                this.notify(Level::Info, title, Some("No usages found".into()), cx);
+                return;
+            }
+            let files = this.usage_files_of(locations, cx);
+            this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
+        };
+        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show)));
+        // Of several, one that does not answer in time is left out, as
+        // with the code actions.
+        if located.len() > 1 {
+            let gather = gather.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+                let _ = this.update(cx, |this, cx| {
+                    let arrived = gather.borrow_mut().overdue();
+                    if let Some((all, show)) = arrived {
+                        show(this, all, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        for (place, located) in located.into_iter().enumerate() {
+            let server = located.server;
+            let gather = gather.clone();
+            self.request::<References>(
+                server,
+                lsp::ReferenceParams {
+                    text_document_position: lsp::TextDocumentPositionParams {
+                        text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                        position: located.position,
+                    },
+                    work_done_progress_params: no_progress(),
+                    partial_result_params: Default::default(),
+                    // Fleet lists the usages without the declaration ("6 in 1
+                    // file" for a struct used six times, fifteenth pass).
+                    context: lsp::ReferenceContext {
+                        include_declaration: false,
+                    },
                 },
-                work_done_progress_params: no_progress(),
-                partial_result_params: Default::default(),
-                // Fleet lists the usages without the declaration ("6 in 1
-                // file" for a struct used six times, fifteenth pass).
-                context: lsp::ReferenceContext {
-                    include_declaration: false,
+                move |this, result, cx| {
+                    let enc = this.encoding_of(server);
+                    let locations: Vec<(lsp::Location, Encoding)> = result
+                        .ok()
+                        .and_then(|v| serde_json::from_value::<Option<Vec<lsp::Location>>>(v).ok())
+                        .flatten()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|l| (l, enc))
+                        .collect();
+                    let all = gather.borrow_mut().answer(place, locations);
+                    if let Some((all, show)) = all {
+                        show(this, all, cx);
+                    }
                 },
-            },
-            move |this, result, cx| {
-                let locations = result
-                    .ok()
-                    .and_then(|v| serde_json::from_value::<Option<Vec<lsp::Location>>>(v).ok())
-                    .flatten()
-                    .unwrap_or_default();
-                let enc = this.encoding_of(server);
-                let title = if word.is_empty() {
-                    "Usages".to_string()
-                } else {
-                    format!("Usages of {word}")
-                };
-                if locations.is_empty() {
-                    this.notify(Level::Info, title, Some("No usages found".into()), cx);
-                    return;
-                }
-                let files = this.usage_files(locations, enc, cx);
-                this.show_usages(&editor, caret_row, "Usages".into(), files, cx);
-            },
-        );
+            );
+        }
     }
 
     /// `quick-fixes` (Alt+Enter): the actions at the caret in Fleet's popup

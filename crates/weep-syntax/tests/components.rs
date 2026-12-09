@@ -91,7 +91,16 @@ fn a_component_has_its_frameworks_grammar() {
 fn a_vue_components_script_and_style_are_layers_by_their_lang() {
     let tree = SyntaxTree::parse(Language::Vue, VUE).unwrap();
     let layers: Vec<Language> = tree.layers().iter().map(|l| l.language()).collect();
-    assert_eq!(layers, [Language::TypeScript, Language::Scss]);
+    // The script, the two directives' values (the Vue lane's), the style.
+    assert_eq!(
+        layers,
+        [
+            Language::TypeScript,
+            Language::TypeScript,
+            Language::TypeScript,
+            Language::Scss
+        ]
+    );
     assert_eq!(
         tree.language_at(at(VUE, "const count")),
         Language::TypeScript

@@ -1,0 +1,29 @@
+{
+  "name": "web-vue",
+  "about": "The web pack's step 7, Vue lane (docs/web/vue.md), WEEP only. The fixture (recorded in vue.md): package.json with vue, tsconfig.json, .gitignore, node_modules holding vue 3.5, @vue/language-server and typescript 6, src/App.vue (a <script setup lang=\"ts\"> importing MyButton.vue and useCount from store.ts; a template with directives, interpolations, a v-else without its v-if and an unknown name), src/MyButton.vue, src/store.ts, src/main.ts using useCount. Run with vtsls and vue-language-server on PATH under a scratch HOME and npm cache. Shots: the component with both servers' problems; the documentation of a name in {{ }} (vtsls through the plugin); the template's completion of <My (the Vue server, through the relay); the usages of useCount from the component (in the .vue and .ts files); a directive's completion; then the component in the tui skin.",
+  "size": [1280, 800],
+  "pos": [100, 100],
+  "settle_ms": 3000,
+  "steps": {
+    "weep": [
+      ["wait", 2000], ["key", "ctrl+k"], ["wait", 1500], ["type", "App.vue"], ["wait", 1500],
+      ["key", "enter"], ["wait", 25000], ["key", "ctrl+home"], ["wait", 500], ["shot", "vue"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "15:30"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+shift+i"], ["wait", 3000], ["shot", "vue-documentation"],
+      ["key", "escape"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "19:5"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["type", "<My"], ["wait", 500], ["key", "ctrl+space"], ["wait", 4000], ["shot", "vue-template-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "19:7"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["type", " v-"], ["wait", 500], ["key", "ctrl+space"], ["wait", 4000], ["shot", "vue-directive-completion"],
+      ["key", "escape"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300], ["key", "ctrl+z"], ["wait", 300],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "5:30"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["key", "ctrl+u"], ["wait", 4000], ["shot", "vue-usages"],
+      ["key", "escape"], ["wait", 300],
+      ["weep-settings", {"weep.skin": "tui"}], ["wait", 2500], ["key", "ctrl+home"], ["wait", 800], ["shot", "tui-vue"],
+      ["key", "ctrl+l"], ["wait", 800], ["type", "19:5"], ["wait", 500], ["key", "enter"], ["wait", 500],
+      ["type", "<My"], ["wait", 500], ["key", "ctrl+space"], ["wait", 4000], ["shot", "tui-vue-template-completion"],
+      ["key", "escape"]
+    ]
+  }
+}
