@@ -201,6 +201,34 @@ pub(super) fn coverage_args(
     (what.into(), args.iter().map(|a| a.to_string()).collect())
 }
 
+/// Where the test configuration a coverage run takes from `candidates`
+/// (the first that its build tool's coverer runs, as [`coverage_args`]
+/// chooses) runs: its `file` (a test file, a `node` row's script), else
+/// its `packageFile`, else its `workingDir`, against the workspace's
+/// `root`. `None` when none is chosen or the row names no place; the
+/// project is then the active file's.
+pub(super) fn coverage_anchor(candidates: &[RunConfig], root: &Path) -> Option<PathBuf> {
+    let chosen = candidates.iter().find(|c| {
+        let row = serde_json::to_value(c).unwrap_or_default();
+        crate::pack::build_tool_of_run_type(&c.kind)
+            .and_then(|t| t.coverage)
+            .is_some_and(|coverer| (coverer.args)(&row).is_some())
+    })?;
+    let text = |key: &str| {
+        chosen
+            .rest
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    let place = text("file")
+        .or_else(|| text("packageFile"))
+        .or_else(|| chosen.working_dir.clone())
+        .filter(|p| !p.is_empty())?;
+    let place = weep_run::config::expand_variables(&place, root, None);
+    Some(root.join(place))
+}
+
 /// A project's label where several are shown: its folder in the workspace,
 /// `.` for the workspace's own.
 pub(super) fn project_title(workspace: &Path, project: &Path) -> String {
@@ -676,13 +704,16 @@ impl Workspace {
             .update(cx, |tool, cx| tool.set_status(status, cx));
     }
 
-    /// What a coverage run runs with: the build tool of the project the
-    /// active file is in, else of the first project that measures
-    /// coverage, with that project's root and where it builds; with no
-    /// project read, the first build tool of a language present that
-    /// measures it, at the workspace's root.
+    /// What a coverage run runs with: the build tool of the project
+    /// `anchor` is in (where the configuration run stands,
+    /// [`coverage_anchor`]), else of the project the active file is in,
+    /// else of the first project that measures coverage, with that
+    /// project's root and where it builds; with no project read, the first
+    /// build tool of a language present that measures it, at the
+    /// workspace's root.
     fn coverage_target(
         &self,
+        anchor: Option<PathBuf>,
         cx: &App,
     ) -> Option<(&'static BuildTool, Coverer, PathBuf, Option<PathBuf>)> {
         let covering: Vec<(&Shown, &'static BuildTool, Coverer)> = self
@@ -694,9 +725,10 @@ impl Workspace {
             .filter_map(|(shown, tool)| Some((shown, *tool, tool.coverage?)))
             .collect();
         let roots: Vec<&Path> = covering.iter().map(|(s, ..)| s.project.root()).collect();
-        let active = self.active_editor().and_then(|e| e.read(cx).path(cx));
-        let ix = active
-            .and_then(|file| build::project_of(&file, &roots))
+        let active = || self.active_editor().and_then(|e| e.read(cx).path(cx));
+        let ix = anchor
+            .and_then(|place| build::project_of(&place, &roots))
+            .or_else(|| active().and_then(|file| build::project_of(&file, &roots)))
             .unwrap_or(0);
         if let Some((shown, tool, coverer)) = covering.get(ix) {
             let project = &shown.project;
@@ -731,7 +763,8 @@ impl Workspace {
             .into_iter()
             .chain(self.run_icons.last_run.clone())
             .collect();
-        let Some((tool, coverer, root, output)) = self.coverage_target(cx) else {
+        let anchor = coverage_anchor(&candidates, &self.root);
+        let Some((tool, coverer, root, output)) = self.coverage_target(anchor, cx) else {
             self.set_coverage_status(CoverageStatus::Failed(NO_BUILD_TOOL), cx);
             return;
         };
@@ -1033,6 +1066,34 @@ mod tests {
             coverage_args("scripts", &other, &[test]),
             ("every test".to_string(), vec!["--all".to_string()])
         );
+    }
+
+    #[test]
+    fn coverage_runs_where_its_configuration_stands() {
+        let row = |value: Value| serde_json::from_value::<RunConfig>(value).unwrap();
+        let root = Path::new("/w");
+        let node_test = row(
+            json!({"name": "t", "type": "node", "file": "nodet/test/a.test.js",
+            "nodeOptions": "--test"}),
+        );
+        let plain = row(json!({"name": "m", "type": "node", "file": "main.js"}));
+        let vitest =
+            row(json!({"name": "v", "type": "vitest", "file": "$PROJECT_DIR$/web/a.test.ts"}));
+        let cargo = row(json!({"name": "c", "type": "cargo", "cargoArgs": ["test"],
+            "workingDir": "crates/x"}));
+        let bare = row(json!({"name": "c", "type": "cargo", "cargoArgs": ["test"]}));
+        let anchor = |rows: &[RunConfig]| coverage_anchor(rows, root);
+        // A row that runs no tests is passed over for the next.
+        assert_eq!(
+            anchor(&[plain.clone(), node_test]),
+            Some(PathBuf::from("/w/nodet/test/a.test.js"))
+        );
+        assert_eq!(anchor(&[plain]), None);
+        assert_eq!(anchor(&[vitest]), Some(PathBuf::from("/w/web/a.test.ts")));
+        assert_eq!(anchor(&[cargo]), Some(PathBuf::from("/w/crates/x")));
+        // No place named: the active file decides.
+        assert_eq!(anchor(&[bare]), None);
+        assert_eq!(anchor(&[]), None);
     }
 
     #[test]
