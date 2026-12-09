@@ -912,9 +912,10 @@ impl Workspace {
                 continue;
             }
             // A server the language does without (a JSON file's) only for
-            // the workspace's own files: WEEP's settings.json opened from
-            // Settings starts nothing and asks for no install (quiet).
-            if row.optional && !path.starts_with(&self.root) {
+            // the project's own files: WEEP's settings.json opened from
+            // Settings, or the workspace's `.fleet/run.json` from Edit Run
+            // Configurations, starts nothing and asks for no install (quiet).
+            if row.optional && editors_own(&self.root, path) {
                 continue;
             }
             let root = row.root_on_disk(&self.root, path);
@@ -3738,6 +3739,37 @@ fn completion_lane(manifest: bool, sql: bool) -> CompletionLane {
         CompletionLane::Sql
     } else {
         CompletionLane::Server
+    }
+}
+
+/// Whether `path` is the editor's own file rather than the project's: one
+/// outside the workspace's `root` (WEEP's settings.json) or in its `.fleet`
+/// folder (Fleet's `run.json` and `settings.json`, which WEEP reads
+/// itself). A language's optional server is not asked for them: a Rust
+/// workspace's run.json brings no JSON server (the closing pass of the web
+/// pack, `docs/web/closing.md`).
+fn editors_own(root: &Path, path: &Path) -> bool {
+    !path.starts_with(root) || path.starts_with(root.join(".fleet"))
+}
+
+#[cfg(test)]
+mod editors_own_tests {
+    use super::*;
+
+    #[test]
+    fn the_editors_own_files_are_outside_the_root_or_in_its_fleet_folder() {
+        let root = Path::new("/w");
+        for (path, own) in [
+            ("/home/u/.config/weep/settings.json", true),
+            ("/w/.fleet/run.json", true),
+            ("/w/.fleet/settings.json", true),
+            ("/w/data/config.json", false),
+            ("/w/package.json", false),
+            ("/w/.fleetish/a.json", false),
+            ("/w/sub/.fleet/run.json", false),
+        ] {
+            assert_eq!(editors_own(root, Path::new(path)), own, "{path}");
+        }
     }
 }
 
