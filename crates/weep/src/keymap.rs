@@ -36,6 +36,65 @@ const DATA_GRID: Option<&str> = Some("DataGrid");
 /// The Files tree (`file_tree.rs`): its Alt+Left and Alt+Right step through
 /// a compact folder's names there, and are `back` and `forward` elsewhere.
 const FILE_TREE: Option<&str> = Some("FileTree");
+/// A list's element (`list.rs`): every tool's rows.
+const LIST: Option<&str> = Some(crate::list::CONTEXT);
+/// A button, chip or check box that takes the focus (`focus_cycle.rs`).
+const STOP: Option<&str> = Some(crate::focus_cycle::STOP);
+/// Fleet's confirm dialog (`dialog.rs`).
+const DIALOG: Option<&str> = Some(crate::dialog::CONTEXT);
+
+/// The Fleet ids whose chord the focused component reads its own way (the
+/// keyboard probe: Fleet's keymap has no context conditions, so Space is
+/// `select` in a list and `toggle` on a check box, Ctrl+Enter
+/// `confirm-dialog` in a dialog and `open-in-tab` in a list): bound in the
+/// components' contexts beside [`bindings`], so a user's keymap that moves
+/// one of these ids moves it everywhere. None of them is a command the
+/// Goto panel offers.
+fn component_bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
+    use crate::focus_cycle as focus;
+    use crate::list;
+    match action {
+        "arrow-up" => vec![KeyBinding::new(keystroke, list::Up, LIST)],
+        "arrow-down" => vec![KeyBinding::new(keystroke, list::Down, LIST)],
+        "arrow-left" => vec![KeyBinding::new(keystroke, list::Left, LIST)],
+        "arrow-right" => vec![KeyBinding::new(keystroke, list::Right, LIST)],
+        "home" => vec![KeyBinding::new(keystroke, list::Home, LIST)],
+        "end" => vec![KeyBinding::new(keystroke, list::End, LIST)],
+        "page-up" => vec![KeyBinding::new(keystroke, list::PageUp, LIST)],
+        "page-down" => vec![KeyBinding::new(keystroke, list::PageDown, LIST)],
+        "confirm" => vec![
+            KeyBinding::new(keystroke, list::Confirm, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "select" => vec![
+            KeyBinding::new(keystroke, list::Select, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "toggle" => vec![
+            KeyBinding::new(keystroke, list::Toggle, LIST),
+            KeyBinding::new(keystroke, focus::Press, STOP),
+        ],
+        "alternative-confirm" => vec![KeyBinding::new(keystroke, list::AlternativeConfirm, LIST)],
+        "open-in-tab" => vec![KeyBinding::new(keystroke, list::OpenInTab, LIST)],
+        "navigate/edit" => vec![KeyBinding::new(keystroke, list::NavigateEdit, LIST)],
+        // Within the focused component only (`focus_cycle.rs`); the
+        // editor's, a popup's and a field's own Tab bind deeper and go first.
+        "focus-next" => vec![
+            KeyBinding::new(keystroke, focus::FocusNext, WORKSPACE),
+            KeyBinding::new(keystroke, focus::FocusNext, START_PAGE),
+        ],
+        "focus-prev" => vec![
+            KeyBinding::new(keystroke, focus::FocusPrev, WORKSPACE),
+            KeyBinding::new(keystroke, focus::FocusPrev, START_PAGE),
+        ],
+        "confirm-dialog" => vec![KeyBinding::new(
+            keystroke,
+            crate::dialog::ConfirmDialogAction,
+            DIALOG,
+        )],
+        _ => Vec::new(),
+    }
+}
 
 /// One table, three readers: the key bindings, the boxed action for an id
 /// (menus and the Goto panel dispatch it), and the list of canonical ids
@@ -959,7 +1018,11 @@ pub fn bind(keymap: &Keymap, cx: &mut App) {
     let mut bindings = Vec::new();
     for r in keymap.resolved(Platform::current()) {
         // gpui's parser refuses a few spellings; a bad chord must not take the app down.
-        let parsed = std::panic::catch_unwind(|| self::bindings(&r.keystroke, &r.action));
+        let parsed = std::panic::catch_unwind(|| {
+            let mut b = self::bindings(&r.keystroke, &r.action);
+            b.extend(component_bindings(&r.keystroke, &r.action));
+            b
+        });
         match parsed {
             Ok(b) => bindings.extend(b),
             Err(_) => eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action),
@@ -1270,6 +1333,50 @@ mod tests {
             1
         );
         assert!(!is_editor_action("files/next-compact-folder"));
+    }
+
+    /// The keyboard probe: Fleet's Space is `select` and `toggle`, Enter
+    /// `confirm`, Ctrl+Enter `confirm-dialog` and `open-in-tab`, F4 and
+    /// Ctrl+Down `navigate/edit`, Tab `focus-next`; the bundled keymap
+    /// carries them with Fleet's chords, and each binds in the components
+    /// that read it (a list, a focused stop, a dialog, the workspace).
+    #[test]
+    fn components_read_fleets_shared_chords() {
+        let keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        let chords = |action: &str| -> Vec<String> {
+            keymap
+                .resolved(Platform::Linux)
+                .into_iter()
+                .filter(|r| r.action == action)
+                .map(|r| r.keystroke)
+                .collect()
+        };
+        assert_eq!(chords("select"), ["space"]);
+        assert_eq!(chords("toggle"), ["space"]);
+        assert!(chords("navigate/edit").contains(&"f4".to_string()));
+        assert!(chords("navigate/edit").contains(&"ctrl-down".to_string()));
+        assert!(chords("confirm-dialog").contains(&"ctrl-enter".to_string()));
+        assert!(chords("open-in-tab").contains(&"ctrl-enter".to_string()));
+        assert!(chords("alternative-confirm").contains(&"shift-enter".to_string()));
+        assert_eq!(chords("focus-next"), ["tab"]);
+        assert_eq!(chords("focus-prev"), ["shift-tab"]);
+        // A list and a focused stop both read Space and Enter.
+        assert_eq!(component_bindings("space", "select").len(), 2);
+        assert_eq!(component_bindings("space", "toggle").len(), 2);
+        assert_eq!(component_bindings("enter", "confirm").len(), 2);
+        assert_eq!(component_bindings("f4", "navigate/edit").len(), 1);
+        assert_eq!(component_bindings("ctrl-enter", "confirm-dialog").len(), 1);
+        assert!(component_bindings("ctrl-enter", "save-file").is_empty());
+        // None of them is a command the Goto panel offers.
+        for id in [
+            "select",
+            "toggle",
+            "focus-next",
+            "navigate/edit",
+            "confirm-dialog",
+        ] {
+            assert!(!ACTION_IDS.contains(&id), "{id}");
+        }
     }
 
     #[test]

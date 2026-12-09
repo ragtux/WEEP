@@ -54,7 +54,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt;
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle,
-    Focusable, Hsla, KeyDownEvent, Render, ScrollHandle, SharedString, Task, Window,
+    Focusable, Hsla, Render, ScrollHandle, SharedString, Task, Window,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -874,47 +874,44 @@ impl TestTool {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keys = &event.keystroke;
-        let m = &keys.modifiers;
-        if m.control || m.alt || m.platform || m.function {
-            return;
-        }
+    /// Left on an open group folds it; on a test or a folded group it
+    /// goes up to the parent's row.
+    fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(selected) = self.selected.or(rows.first().map(|r| r.id)) else {
             return;
         };
         let row = rows.iter().find(|r| r.id == selected);
-        let to = |delta: isize| moved(&rows, Some(selected), delta);
-        match keys.key.as_str() {
-            "up" => self.select(to(-1).unwrap_or(selected), cx),
-            "down" => self.select(to(1).unwrap_or(selected), cx),
-            "pageup" => self.select(to(-10).unwrap_or(selected), cx),
-            "pagedown" => self.select(to(10).unwrap_or(selected), cx),
-            "home" => self.select(to(isize::MIN / 2).unwrap_or(selected), cx),
-            "end" => self.select(to(isize::MAX / 2).unwrap_or(selected), cx),
-            "left" => match row.and_then(|r| r.expanded) {
-                Some(true) => self.toggle(selected, cx),
-                // A test or a folded group: up to its parent's row.
-                _ => {
-                    let parent = (0..rows.len())
-                        .rev()
-                        .skip_while(|ix| rows[*ix].id != selected)
-                        .find(|ix| row.is_some_and(|r| rows[*ix].depth < r.depth));
-                    if let Some(ix) = parent {
-                        self.select(rows[ix].id, cx);
-                    }
+        match row.and_then(|r| r.expanded) {
+            Some(true) => self.toggle(selected, cx),
+            _ => {
+                let parent = (0..rows.len())
+                    .rev()
+                    .skip_while(|ix| rows[*ix].id != selected)
+                    .find(|ix| row.is_some_and(|r| rows[*ix].depth < r.depth));
+                if let Some(ix) = parent {
+                    self.select(rows[ix].id, cx);
                 }
-            },
-            "right" => match row.and_then(|r| r.expanded) {
-                Some(false) => self.toggle(selected, cx),
-                Some(true) => self.select(to(1).unwrap_or(selected), cx),
-                None => {}
-            },
-            "enter" => self.open(selected, cx),
-            _ => return,
+            }
         }
-        cx.stop_propagation();
+    }
+
+    /// Right unfolds a folded group, steps into an open one.
+    fn right(&mut self, cx: &mut Context<Self>) {
+        let rows = self.rows();
+        let Some(selected) = self.selected.or(rows.first().map(|r| r.id)) else {
+            return;
+        };
+        let row = rows.iter().find(|r| r.id == selected);
+        match row.and_then(|r| r.expanded) {
+            Some(false) => self.toggle(selected, cx),
+            Some(true) => {
+                if let Some(next) = moved(&rows, Some(selected), 1) {
+                    self.select(next, cx);
+                }
+            }
+            None => {}
+        }
     }
 
     /// The output pane's lines for the selected row.
@@ -1202,12 +1199,36 @@ fn measure_width(width: &Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     .size_full()
 }
 
+impl crate::list::ListKeys for TestTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        let selected = self.selected?;
+        self.rows().iter().position(|r| r.id == selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.rows().get(ix).map(|r| r.id) {
+            self.select(id, cx);
+        }
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.left(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.right(cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let first = self.rows().first().map(|r| r.id);
+        if let Some(selected) = self.selected.or(first) {
+            self.open(selected, cx);
+        }
+    }
+}
+
 impl Render for TestTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("TestTool", cx)
-            .on_key_down(cx.listener(Self::key));
+        let root = crate::list::keys(self.shell.list_root("TestTool", cx), cx);
         if self.session.is_none() {
             let empty = self.shell.empty(nothing(), cx);
             return root.child(empty);

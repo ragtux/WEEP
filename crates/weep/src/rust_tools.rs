@@ -86,6 +86,17 @@ impl ToolShell {
     /// font, measures the grid and forgets the last frame's scroll bars.
     /// The caller adds its `on_action`s and its body.
     pub fn root(&self, key_context: &'static str, cx: &App) -> Div {
+        self.root_in(gpui::KeyContext::parse(key_context).unwrap_or_default(), cx)
+    }
+
+    /// [`ToolShell::root`] for a view that is a list: its key context has
+    /// `List` beside the view's name, for Fleet's list keys (`list.rs`;
+    /// the caller passes the root through `list::keys`).
+    pub fn list_root(&self, key_context: &'static str, cx: &App) -> Div {
+        self.root_in(crate::list::context(key_context), cx)
+    }
+
+    fn root_in(&self, key_context: gpui::KeyContext, cx: &App) -> Div {
         let root = div()
             .key_context(key_context)
             .track_focus(&self.focus_handle)

@@ -17,7 +17,7 @@
 //! are the Breakpoints tool's measured ones, the words and colours are
 //! estimates (`docs/fleet-probe.md`, M9 cargo).
 
-use crate::actions::{CoverageClear, CoverageRun, PopupConfirm, PopupDown, PopupUp};
+use crate::actions::{CoverageClear, CoverageRun};
 use crate::annotations::{CoverageStore, Covered, FileCoverage};
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
@@ -175,7 +175,6 @@ impl Focusable for CoverageTool {
 
 impl CoverageTool {
     pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::cargo_tool::bind_keys_once(cx);
         let store = CoverageStore::try_global(cx).map(|s| cx.observe(&s, |_, _, cx| cx.notify()));
         CoverageTool {
             shell: ToolShell::new(cx),
@@ -204,23 +203,6 @@ impl CoverageTool {
             Some(store) => table(store.read(cx).files(), &self.root),
             None => (Vec::new(), (0, 0)),
         }
-    }
-
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.selected.saturating_sub(1);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.table(cx).0.len().saturating_sub(1);
-        self.selected = (self.selected + 1).min(last);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(self.selected, cx);
     }
 
     /// Opens row `ix`'s file at the first line the run missed.
@@ -277,14 +259,26 @@ impl CoverageTool {
     }
 }
 
+impl crate::list::ListKeys for CoverageTool {
+    fn list_len(&mut self, cx: &mut Context<Self>) -> usize {
+        self.table(cx).0.len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.reveal = true;
+        cx.notify();
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(self.selected, cx);
+    }
+}
+
 impl Render for CoverageTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("CoverageTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("CoverageTool", cx), cx);
         let (rows, totals) = self.table(cx);
         if rows.is_empty() && !matches!(self.status, CoverageStatus::Running(_)) {
             let empty = self.shell.empty(nothing(&self.status), cx);

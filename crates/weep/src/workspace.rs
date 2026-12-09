@@ -344,6 +344,37 @@ impl Half {
 /// right panels, left and right for the bottom one; never more). What is
 /// asked of the panel without naming a half goes to the current one, the
 /// half last used (`Deref`).
+/// What `toggle-*-panel` does to a panel (`Workspace::toggle_panel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelToggle {
+    Focus,
+    Hide,
+    ShowAndFocus,
+}
+
+/// Fleet's Alt+1 (the keyboard probe): open without the focus, focus it;
+/// open with it, hide; hidden, show and focus.
+fn panel_toggle(open: bool, focused: bool) -> PanelToggle {
+    match (open, focused) {
+        (false, _) => PanelToggle::ShowAndFocus,
+        (true, false) => PanelToggle::Focus,
+        (true, true) => PanelToggle::Hide,
+    }
+}
+
+#[cfg(test)]
+mod panel_toggle_tests {
+    use super::*;
+
+    #[test]
+    fn alt_1_focuses_then_hides_then_shows() {
+        assert_eq!(panel_toggle(true, false), PanelToggle::Focus);
+        assert_eq!(panel_toggle(true, true), PanelToggle::Hide);
+        assert_eq!(panel_toggle(false, false), PanelToggle::ShowAndFocus);
+        assert_eq!(panel_toggle(false, true), PanelToggle::ShowAndFocus);
+    }
+}
+
 struct Panel {
     open: bool,
     /// Width (left, right) or height (bottom), logical px at zoom 1.0.
@@ -752,6 +783,8 @@ struct Pane {
     tui_grid: Rc<Cell<(usize, usize)>>,
     /// M10: the selected row of the empty pane's recent files.
     recent_selected: usize,
+    /// The empty pane's three tiles as stops (`focus_cycle.rs`).
+    tile_focus: [FocusHandle; 3],
     /// The island and its tab row as last laid out, for a dragged tab.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     slots: Slots,
@@ -776,6 +809,7 @@ impl Pane {
             find,
             tui_grid: Rc::new(Cell::new((0, 0))),
             recent_selected: 0,
+            tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
         }
@@ -2141,14 +2175,28 @@ impl Workspace {
         }
     }
 
+    /// Alt+1, Alt+2, Alt+3 as Fleet's (the keyboard probe, §6): an open
+    /// panel without the focus takes it, one holding it hides, a hidden one
+    /// shows and takes it.
     fn toggle_panel(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.panel_mut(side);
-        panel.open = !panel.open;
-        if panel.open && panel.tools.is_empty() {
-            // Fleet gives the empty panel's button the keyboard focus (batch 2).
-            panel.button_focus.focus(window, cx);
-        } else if !panel.open && panel.contains_focused(window, cx) {
-            self.focus_editor_now(window, cx);
+        let panel = self.panel(side);
+        let focused = panel.open && panel.contains_focused(window, cx);
+        match panel_toggle(panel.open, focused) {
+            PanelToggle::Hide => {
+                self.panel_mut(side).open = false;
+                self.focus_editor_now(window, cx);
+            }
+            PanelToggle::Focus | PanelToggle::ShowAndFocus => {
+                let panel = self.panel_mut(side);
+                panel.open = true;
+                if panel.tools.is_empty() {
+                    // Fleet gives the empty panel's button the keyboard focus (batch 2).
+                    panel.button_focus.focus(window, cx);
+                } else {
+                    let active = panel.active;
+                    self.focus_tool_tab(side, active, window, cx);
+                }
+            }
         }
         self.save_layout();
         cx.notify();
@@ -3283,7 +3331,8 @@ impl Workspace {
         let is_tool = matches!(tab.view, TabView::Tool(_));
         let slots = pane.slots.clone();
         let selected = pane.active == Some(ix);
-        let focused = selected && tab.focus_handle(cx).is_focused(window);
+        // A stop inside the tab (a Changed Files card's button) keeps it focused.
+        let focused = selected && tab.focus_handle(cx).contains_focused(window, cx);
         let title: SharedString = tab.title(cx).into();
         let dirty = tab.is_dirty(cx);
         let gone = tab.is_gone(cx);
@@ -3866,7 +3915,7 @@ impl Workspace {
             .when(pane.active_tab().is_none(), |d| {
                 // The keys on the element that holds the pane's focus: a
                 // key context under it is not on the dispatch path.
-                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, cx))
+                Self::recent_keys(p, d, cx).child(self.render_empty_pane(p, theme, m, window, cx))
             })
             .into_any_element()
     }

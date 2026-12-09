@@ -144,6 +144,9 @@ pub struct TextInput {
     /// A password's field: every char is painted as `•` and nothing is
     /// copied or cut out of it (the Database tool's password dialog).
     pub masked: bool,
+    /// Tab and Shift+Tab go on to the field's component as `focus-next`
+    /// and `focus-prev` (`focus_cycle.rs`) instead of [`InputEvent::Tab`].
+    pub pass_tab: bool,
 }
 
 /// What a masked field paints for each char.
@@ -192,6 +195,7 @@ impl TextInput {
             mono: false,
             tui_prompt: true,
             masked: false,
+            pass_tab: false,
         }
     }
 
@@ -533,9 +537,15 @@ impl TextInput {
         cx.emit(InputEvent::Cancel);
     }
     fn tab(&mut self, _: &InputTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pass_tab {
+            return cx.propagate();
+        }
         cx.emit(InputEvent::Tab { shift: false });
     }
     fn back_tab(&mut self, _: &InputBackTab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pass_tab {
+            return cx.propagate();
+        }
         cx.emit(InputEvent::Tab { shift: true });
     }
 

@@ -171,6 +171,16 @@ pub struct SettingsView {
     /// groups show in the list again (`entered`).
     page_section: Option<usize>,
     focus_handle: FocusHandle,
+    /// The page list as a stop (`list.rs` walks it), each check box's and
+    /// drop-down's own, and the page's stops in the order the last frame
+    /// drew them (`focus_cycle.rs`).
+    tree_focus: FocusHandle,
+    control_focus: HashMap<&'static str, FocusHandle>,
+    page_stops: Vec<FocusHandle>,
+    focused_control: Option<&'static str>,
+    focused_field_now: Option<&'static str>,
+    /// Tab moved the focus: the stop it went to scrolls into the page's view.
+    reveal_focus: Rc<std::cell::Cell<bool>>,
     /// The tui skin's grid as last laid out, columns by rows of cells.
     tui_grid: Rc<std::cell::Cell<(usize, usize)>>,
     /// The lists' scroll bars on the island's frame (the tui skin).
@@ -225,7 +235,11 @@ impl SettingsView {
         toolchains: Option<ToolchainRows>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search", cx));
+        let search = cx.new(|cx| {
+            let mut input = TextInput::new("Search", cx);
+            input.pass_tab = true;
+            input
+        });
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Changed = event {
                 this.query = this.search.read(cx).text().to_string();
@@ -259,6 +273,12 @@ impl SettingsView {
             tui_seen: 0,
             page_section: Some(0),
             focus_handle: cx.focus_handle(),
+            tree_focus: cx.focus_handle(),
+            control_focus: HashMap::new(),
+            page_stops: Vec::new(),
+            focused_control: None,
+            focused_field_now: None,
+            reveal_focus: Rc::default(),
             tui_grid: Rc::new(std::cell::Cell::new((0, 0))),
             tui_bars: Default::default(),
             tui_scroll: skin::RowScroll::default(),
@@ -596,6 +616,7 @@ impl SettingsView {
         let input = cx.new(|cx| {
             let mut i = TextInput::new("", cx);
             i.set_text_at_end(&text, cx);
+            i.pass_tab = true;
             i
         });
         cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
@@ -876,9 +897,18 @@ impl SettingsView {
                 let on = value.as_bool().unwrap_or(false);
                 let key = item.key;
                 let toggle = entity.clone();
+                let press = entity.clone();
+                let handle = self.control_stop(key, cx);
+                let focused = self.focused_control == Some(key);
                 return div()
                     .min_h(px(Self::item_height(item, m)))
                     .relative()
+                    .when(focused, |d| {
+                        d.child(crate::focus_cycle::reveal(
+                            self.content_scroll.clone(),
+                            self.reveal_focus.clone(),
+                        ))
+                    })
                     .children(mark)
                     .pl(px(m.settings_card_pad_x + indent))
                     .pr(px(m.settings_card_pad_right))
@@ -886,7 +916,7 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .child(
+                    .child(crate::focus_cycle::stop(
                         div()
                             .id(ElementId::Name(
                                 format!("settings-check-{}", item.key).into(),
@@ -898,7 +928,7 @@ impl SettingsView {
                             .on_click(move |_, _, cx| {
                                 toggle.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
                             })
-                            .child(
+                            .child(crate::focus_cycle::check_ring(
                                 div()
                                     .size(px(m.settings_checkbox))
                                     .flex_shrink_0()
@@ -929,7 +959,12 @@ impl SettingsView {
                                                 .child("✓"),
                                         )
                                     }),
-                            )
+                                focused,
+                                on,
+                                3. * m.zoom,
+                                theme,
+                                m,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -937,7 +972,11 @@ impl SettingsView {
                                     .text_color(theme.text_primary)
                                     .child(label),
                             ),
-                    )
+                        &handle,
+                        move |_, cx| {
+                            press.update(cx, |this, cx| this.set(key, Value::Bool(!on), cx))
+                        },
+                    ))
                     .children(item.description.map(|d| {
                         div()
                             .pl(px(m.settings_checkbox + m.settings_checkbox_gap))
@@ -952,7 +991,12 @@ impl SettingsView {
                 let open = entity.clone();
                 let list = (self.dropdown == Some(key))
                     .then(|| self.render_options(item, options, &value, theme, m, cx));
-                div()
+                let handle = self.control_stop(key, cx);
+                let focused = self.focused_control == Some(key);
+                let (press, up, down) = (entity.clone(), entity.clone(), entity.clone());
+                // Enter and Space open and close the list; Up and Down set
+                // the option before or after (`step_option`).
+                let control = div()
                     .id(ElementId::Name(
                         format!("settings-drop-{}", item.key).into(),
                     ))
@@ -990,11 +1034,36 @@ impl SettingsView {
                         "expui/general/chevronDown",
                         m.icon_size,
                         theme.icon_secondary,
-                    ))
+                    ));
+                let control = crate::focus_cycle::stop(control, &handle, move |_, cx| {
+                    press.update(cx, |this, cx| {
+                        this.dropdown = match this.dropdown {
+                            Some(k) if k == key => None,
+                            _ => Some(key),
+                        };
+                        cx.notify();
+                    })
+                })
+                .key_context(crate::list::context(crate::focus_cycle::STOP))
+                .on_action(move |_: &crate::list::Up, _, cx| {
+                    up.update(cx, |this, cx| this.step_option(item, options, false, cx))
+                })
+                .on_action(move |_: &crate::list::Down, _, cx| {
+                    down.update(cx, |this, cx| this.step_option(item, options, true, cx))
+                });
+                crate::focus_cycle::ring(control, focused, m.button_radius, theme, m)
+                    .when(focused, |d| {
+                        d.child(crate::focus_cycle::reveal(
+                            self.content_scroll.clone(),
+                            self.reveal_focus.clone(),
+                        ))
+                    })
                     .into_any_element()
             }
             Kind::Text | Kind::Number => {
                 let input = self.field(item, cx);
+                self.page_stops.push(input.read(cx).focus_handle(cx));
+                let focused = self.focused_field_now == Some(item.key);
                 div()
                     .flex_1()
                     .min_w_0()
@@ -1006,6 +1075,13 @@ impl SettingsView {
                     .border_1()
                     .border_color(theme.input_border)
                     .bg(theme.input_bg)
+                    .relative()
+                    .when(focused, |d| {
+                        d.child(crate::focus_cycle::reveal(
+                            self.content_scroll.clone(),
+                            self.reveal_focus.clone(),
+                        ))
+                    })
                     .child(div().flex_1().min_w_0().h_full().child(input))
                     .into_any_element()
             }
@@ -1413,12 +1489,140 @@ impl SettingsView {
     }
 }
 
+impl SettingsView {
+    /// A check box's, drop-down's or link's stop, made when first drawn,
+    /// and put in the page's order.
+    fn control_stop(&mut self, key: &'static str, cx: &mut Context<Self>) -> FocusHandle {
+        let handle = self
+            .control_focus
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.page_stops.push(handle.clone());
+        handle
+    }
+
+    /// Tab's stops (the keyboard probe's `v-sttabs`: the search field, the
+    /// page list, then the page's controls top to bottom); Fleet's Plugins
+    /// link and its two ringless stops have no WEEP counterpart.
+    fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut out = vec![self.search.read(cx).focus_handle(cx)];
+        if self.list_shown && Skin::current(cx) != Skin::Tui {
+            out.push(self.tree_focus.clone());
+        }
+        out.extend(self.page_stops.iter().cloned());
+        out
+    }
+
+    fn focus_next(
+        &mut self,
+        _: &crate::focus_cycle::FocusNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropdown = None;
+        self.reveal_focus.set(true);
+        let stops = self.focus_stops(cx);
+        crate::focus_cycle::step(&stops, true, window, cx);
+        cx.notify();
+    }
+
+    fn focus_prev(
+        &mut self,
+        _: &crate::focus_cycle::FocusPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropdown = None;
+        self.reveal_focus.set(true);
+        let stops = self.focus_stops(cx);
+        crate::focus_cycle::step(&stops, false, window, cx);
+        cx.notify();
+    }
+
+    /// Up or Down on a focused drop-down: the option before or after the
+    /// one set, set at once (open or not).
+    fn step_option(
+        &mut self,
+        item: &'static Item,
+        options: &'static [(&'static str, &'static str)],
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.value_of(item, cx);
+        let at = options.iter().position(|(json, _)| {
+            serde_json::from_str::<Value>(json).is_ok_and(|v| values_equal(&v, &value))
+        });
+        let to = crate::list::step(
+            at,
+            options.len(),
+            if forward {
+                crate::list::Move::Down
+            } else {
+                crate::list::Move::Up
+            },
+            1,
+        );
+        if let Some(v) = to
+            .filter(|to| Some(*to) != at)
+            .and_then(|to| serde_json::from_str::<Value>(options[to].0).ok())
+        {
+            self.set(item.key, v, cx);
+        }
+    }
+}
+
+/// The page list walks with the keys while it holds the focus: Up and
+/// Down select a section or group and bring its part of the page up, Left
+/// and Right hide and show a section's groups.
+impl crate::list::ListKeys for SettingsView {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.tree_rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        self.tree_rows().iter().position(|r| *r == self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.tree_rows().get(ix).copied() {
+            self.select(row, cx);
+        }
+    }
+    fn list_focus(&self) -> Option<FocusHandle> {
+        Some(self.tree_focus.clone())
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            TreeRow::Section(s) if !self.collapsed.contains(&s) => self.toggle_section(s, cx),
+            TreeRow::Group(s, _) => self.select(TreeRow::Section(s), cx),
+            _ => {}
+        }
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let TreeRow::Section(s) = self.selected {
+            if self.collapsed.contains(&s) {
+                self.toggle_section(s, cx);
+            }
+        }
+    }
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let focused = self.search.read(cx).is_focused(window);
         self.follow_field_focus(window, cx);
+        self.focused_control = self
+            .control_focus
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(k, _)| *k);
+        self.page_stops.clear();
+        self.focused_field_now = self
+            .fields
+            .iter()
+            .find(|(_, f)| f.read(cx).is_focused(window))
+            .map(|(k, _)| *k);
         // M10: the toolchain kinds in the workspace, for `matches`.
         self.present_kinds = self.toolchain_rows(cx).iter().map(|r| r.kind).collect();
         self.formatting_present = self.formatting.as_ref().is_some_and(|f| f(cx));
@@ -1462,6 +1666,8 @@ impl Render for SettingsView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .size_full()
             .flex()
             .justify_center()
@@ -1555,7 +1761,24 @@ impl Render for SettingsView {
                             .flex()
                             .gap(px(m.settings_content_gap))
                             .when(self.list_shown, |d| {
-                                d.child(self.render_tree(&theme, &m, cx))
+                                let tree_focused = self.tree_focus.is_focused(window);
+                                let tree = crate::list::keys(
+                                    div()
+                                        .key_context(crate::list::context("SettingsTree"))
+                                        .track_focus(&self.tree_focus)
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .rounded(px(m.popup_row_radius))
+                                        .child(self.render_tree(&theme, &m, cx)),
+                                    cx,
+                                );
+                                d.child(crate::focus_cycle::ring(
+                                    tree,
+                                    tree_focused,
+                                    m.popup_row_radius,
+                                    &theme,
+                                    &m,
+                                ))
                             })
                             .child(self.render_content(&theme, &m, cx))
                             // The separator, after the page: at a zoom that

@@ -153,6 +153,10 @@ impl Workspace {
                     cx,
                 ),
                 GitToolEvent::Branches(at) => this.branches_menu(*at, cx),
+                GitToolEvent::OpenFile(path) => {
+                    this.open_path(path.clone(), false, cx);
+                    this.focus_active_editor(cx);
+                }
             },
         )
         .detach();
@@ -2622,6 +2626,21 @@ impl Workspace {
         if tree.read(cx).focus_handle(cx).contains_focused(window, cx) {
             tree.update(cx, |tree, cx| tree.request_context_menu(position, cx));
         } else if let Some(editor) = self.active_editor().cloned() {
+            // The focused view's own menu, not the editor's under another
+            // view (the sweep saw the editor's open over the Git tool); the
+            // editor's hangs under the caret, not at the pointer (the
+            // keyboard probe: by the row, nothing highlighted).
+            if !editor
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            {
+                return;
+            }
+            let position = editor.update(cx, |e, cx| {
+                let caret = e.caret(cx);
+                e.eval_char_window_bounds(caret, window, cx).bottom_left()
+            });
             self.editor_context_menu(&editor, position, cx);
         }
     }

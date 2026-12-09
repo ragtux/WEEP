@@ -79,6 +79,10 @@ impl Workspace {
             Tool::Debug => self.debug_views.debug.read(cx).focus_handle(cx),
             Tool::Breakpoints => self.debug_views.breakpoints.read(cx).focus_handle(cx),
             Tool::DebuggerConsole => self.debug_views.console.read(cx).focus_handle(cx),
+            // The Git tool's commit field (Fleet focuses it on opening), the
+            // History tool's search field: never the island with no keys.
+            Tool::Git => self.git_tool.read(cx).focus_handle(cx),
+            Tool::History => self.history_tool.read(cx).focus_handle(cx),
             // M10: the Snapshots and Gallery tools.
             Tool::Snapshots => self.history.snapshots.read(cx).focus_handle(cx),
             Tool::Gallery => self.history.gallery.read(cx).focus_handle(cx),

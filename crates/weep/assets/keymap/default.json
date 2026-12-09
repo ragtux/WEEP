@@ -1138,6 +1138,59 @@
       "mac": "cmd-shift-u",
       "key": "ctrl-shift-u",
       "action": "markdown/create-link"
+    },
+    {
+      "key": "shift-return",
+      "action": "alternative-confirm"
+    },
+    {
+      "key": "shift-numpadenter",
+      "action": "alternative-confirm"
+    },
+    {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "confirm-dialog"
+    },
+    {
+      "mac": "cmd-numpadenter",
+      "key": "ctrl-numpadenter",
+      "action": "confirm-dialog"
+    },
+    {
+      "key": "tab",
+      "action": "focus-next"
+    },
+    {
+      "key": "shift-tab",
+      "action": "focus-prev"
+    },
+    {
+      "mac": "cmd-down",
+      "key": "ctrl-down",
+      "action": "navigate/edit"
+    },
+    {
+      "key": "f4",
+      "action": "navigate/edit"
+    },
+    {
+      "mac": "cmd-return",
+      "key": "ctrl-return",
+      "action": "open-in-tab"
+    },
+    {
+      "mac": "cmd-numpadenter",
+      "key": "ctrl-numpadenter",
+      "action": "open-in-tab"
+    },
+    {
+      "key": "space",
+      "action": "select"
+    },
+    {
+      "key": "space",
+      "action": "toggle"
     }
   ]
 }

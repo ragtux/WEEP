@@ -3068,6 +3068,11 @@ pub struct Theme {
     pub checkbox_off_bg: Hsla,
     pub checkbox_off_border: Hsla,
     pub checkbox_icon: Hsla,
+    // checkbox.on.focusBorder and .focusOutline: a ticked check box holding
+    // the keyboard focus (an unticked one has the generic ring's colours,
+    // `checkbox.off.focus*` being `border.focused` and `focusOutline`).
+    pub checkbox_on_focus_border: Hsla,
+    pub checkbox_on_focus_outline: Hsla,
     // popup.goto.background, popup.footer.*
     pub popup_goto_bg: Hsla,
     pub popup_footer_bg: Hsla,
@@ -3776,6 +3781,8 @@ impl Theme {
             ),
             checkbox_off_border: c("checkbox.off.border.default", text_primary.with_alpha(0x59)),
             checkbox_icon: c("checkbox.icon.default", Color::rgb(0xFF, 0xFF, 0xFF)),
+            checkbox_on_focus_border: c("checkbox.on.focusBorder", Color::rgb(0x18, 0x19, 0x1B)),
+            checkbox_on_focus_outline: c("checkbox.on.focusOutline", Color::rgb(0x08, 0x70, 0xE4)),
             popup_goto_bg: first(&["popup.goto.background", "popup.background"], bg_secondary),
             popup_footer_bg: first(
                 &["popup.footer.background", "popup.background"],

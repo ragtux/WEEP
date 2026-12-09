@@ -18,6 +18,12 @@ use gpui::{
     FocusHandle, Focusable, SharedString, Subscription, Window,
 };
 
+/// The dialog's key context beside `Popup`: where Fleet's `confirm-dialog`
+/// is bound (`keymap.rs`).
+pub const CONTEXT: &str = "Dialog";
+
+gpui::actions!(dialog, [ConfirmDialogAction]);
+
 /// The close cross in the dialog's corner (`popup.closeIcon.default`).
 const CLOSE_ICON: &str = "expui/general/close";
 
@@ -206,6 +212,11 @@ impl ConfirmDialog {
 
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
         self.choose(self.focused, cx);
+    }
+    /// Fleet's `confirm-dialog` (Ctrl+Enter): the dialog's action, whatever
+    /// holds the focus, even Cancel (the keyboard probe deleted a folder so).
+    fn confirm_dialog(&mut self, _: &ConfirmDialogAction, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(0, cx);
     }
     fn cancel(&mut self, _: &PopupCancel, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(DialogEvent::Cancelled);
@@ -500,8 +511,9 @@ impl ConfirmDialog {
         deferred(
             div()
                 .id("confirm-dialog")
-                .key_context("Popup")
+                .key_context(gpui::KeyContext::parse("Popup Dialog").unwrap_or_default())
                 .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::confirm_dialog))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(cx.listener(Self::left))
@@ -571,8 +583,9 @@ impl Render for ConfirmDialog {
         deferred(
             div()
                 .id("confirm-dialog")
-                .key_context("Popup")
+                .key_context(gpui::KeyContext::parse("Popup Dialog").unwrap_or_default())
                 .track_focus(&self.focus_handle)
+                .on_action(cx.listener(Self::confirm_dialog))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(cx.listener(Self::left))

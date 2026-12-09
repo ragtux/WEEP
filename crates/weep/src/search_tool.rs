@@ -85,6 +85,11 @@ enum Filter {
 pub type Overrides = Rc<dyn Fn(&mut App) -> Vec<(PathBuf, String)>>;
 
 pub struct SearchTool {
+    /// The stops besides the fields and the list (`focus_cycle.rs`): Aa,
+    /// W, .*, Replace All, the options button.
+    toggle_focus: [FocusHandle; 3],
+    replace_all_focus: FocusHandle,
+    sliders_focus: FocusHandle,
     root: PathBuf,
     pub query: Entity<TextInput>,
     pub replace: Entity<TextInput>,
@@ -168,6 +173,9 @@ impl SearchTool {
             pending: None,
             overrides,
             focus_handle: cx.focus_handle(),
+            toggle_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            replace_all_focus: cx.focus_handle(),
+            sliders_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             width: Rc::default(),
             tui_grid: Rc::default(),
@@ -313,10 +321,7 @@ impl SearchTool {
                     self.open_selected(*shift, cx);
                 }
             }
-            InputEvent::Tab { shift } => {
-                let order = self.field_order();
-                self.tab_from(&self.query.clone(), &order, *shift, cx);
-            }
+            InputEvent::Tab { shift } => self.defer_step(!*shift, cx),
             InputEvent::Cancel => {}
         }
     }
@@ -329,10 +334,7 @@ impl SearchTool {
     ) {
         match event {
             InputEvent::Submit { .. } => self.replace_all(cx),
-            InputEvent::Tab { shift } => {
-                let order = self.field_order();
-                self.tab_from(&self.replace.clone(), &order, *shift, cx);
-            }
+            InputEvent::Tab { shift } => self.defer_step(!*shift, cx),
             _ => {}
         }
     }
@@ -350,50 +352,70 @@ impl SearchTool {
                 self.search_now(cx);
             }
             InputEvent::Tab { shift } => {
-                let order = self.field_order();
-                self.tab_from(&input, &order, *shift, cx);
+                let _ = input;
+                self.defer_step(!*shift, cx)
             }
             InputEvent::Cancel => {}
         }
     }
 
-    /// The fields shown, top to bottom: Tab goes down them and around.
-    fn field_order(&self) -> Vec<Entity<TextInput>> {
-        let mut order = vec![self.query.clone()];
+    /// Tab's stops, top to bottom and around: the query field and its
+    /// three toggles, the replace field and Replace All, the folder and
+    /// mask fields, the options button, the results.
+    fn focus_stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let field = |input: &Entity<TextInput>| input.read(cx).focus_handle(cx);
+        let mut out = vec![field(&self.query)];
+        out.extend(self.toggle_focus.iter().cloned());
         if self.replace_mode {
-            order.push(self.replace.clone());
+            out.push(field(&self.replace));
+            out.push(self.replace_all_focus.clone());
         }
         if self.scope_on {
-            order.push(self.scope.clone());
+            out.push(field(&self.scope));
         }
         if self.mask_on {
-            order.push(self.mask.clone());
+            out.push(field(&self.mask));
         }
-        order
+        out.push(self.sliders_focus.clone());
+        if !self.rows().is_empty() {
+            out.push(self.focus_handle.clone());
+        }
+        out
     }
 
-    fn tab_from(
-        &self,
-        from: &Entity<TextInput>,
-        order: &[Entity<TextInput>],
-        back: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let n = order.len();
-        let at = order.iter().position(|e| e == from).unwrap_or(0);
-        let to = if back { (at + n - 1) % n } else { (at + 1) % n };
-        self.defer_focus(order[to].clone(), cx);
-    }
-
-    /// Focus moves after the current event finishes, through the window.
-    fn defer_focus(&self, input: Entity<TextInput>, cx: &mut Context<Self>) {
+    /// Tab from a field: the next stop once the key's event is over.
+    fn defer_step(&self, forward: bool, cx: &mut Context<Self>) {
+        let this = cx.entity();
         cx.defer(move |cx| {
             if let Some(window) = cx.windows().first().copied() {
                 let _ = window.update(cx, |_, window, cx| {
-                    input.read(cx).focus_handle(cx).focus(window, cx);
+                    let stops = this.read(cx).focus_stops(cx);
+                    crate::focus_cycle::step(&stops, forward, window, cx);
                 });
             }
         });
+    }
+
+    fn focus_next(
+        &mut self,
+        _: &crate::focus_cycle::FocusNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stops = self.focus_stops(cx);
+        crate::focus_cycle::step(&stops, true, window, cx);
+        cx.notify();
+    }
+
+    fn focus_prev(
+        &mut self,
+        _: &crate::focus_cycle::FocusPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stops = self.focus_stops(cx);
+        crate::focus_cycle::step(&stops, false, window, cx);
+        cx.notify();
     }
 
     fn toggle(&mut self, which: Toggle, cx: &mut Context<Self>) {
@@ -816,10 +838,24 @@ impl Render for SearchTool {
             focused(&self.scope),
             focused(&self.mask),
         );
-        let toggle = |id, label, on, which| {
+        let toggle_focus = self.toggle_focus.clone();
+        let toggle = |id, label, on, which: Toggle| {
             let entity = entity.clone();
-            toggle_button(id, label, on, &theme, &m)
-                .on_click(move |_, _, cx| entity.update(cx, |this, cx| this.toggle(which, cx)))
+            let press = entity.clone();
+            let handle = &toggle_focus[which as usize];
+            crate::focus_cycle::ring(
+                crate::focus_cycle::stop(
+                    toggle_button(id, label, on, &theme, &m).on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.toggle(which, cx))
+                    }),
+                    handle,
+                    move |_, cx| press.update(cx, |this, cx| this.toggle(which, cx)),
+                ),
+                handle.is_focused(window),
+                m.button_radius,
+                &theme,
+                &m,
+            )
         };
         let chevron = {
             let entity = entity.clone();
@@ -900,18 +936,23 @@ impl Render for SearchTool {
                         ),
                 )
                 .child(div().w(px(m.search_replace_all_gap)).flex_shrink_0())
-                .child(
-                    crate::dialog::button(
-                        "search-replace-all",
-                        "Replace All".into(),
-                        crate::dialog::ButtonKind::Secondary,
-                        false,
-                        &theme,
-                        &m,
+                .child({
+                    let press = all.clone();
+                    crate::focus_cycle::stop(
+                        crate::dialog::button(
+                            "search-replace-all",
+                            "Replace All".into(),
+                            crate::dialog::ButtonKind::Secondary,
+                            self.replace_all_focus.is_focused(window),
+                            &theme,
+                            &m,
+                        )
+                        .px(px(m.search_replace_all_pad_x))
+                        .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx))),
+                        &self.replace_all_focus,
+                        move |_, cx| press.update(cx, |this, cx| this.replace_all(cx)),
                     )
-                    .px(px(m.search_replace_all_pad_x))
-                    .on_click(move |_, _, cx| all.update(cx, |this, cx| this.replace_all(cx))),
-                )
+                })
         });
         let scope_row = self.scope_on.then(|| {
             let pick = entity.clone();
@@ -947,35 +988,50 @@ impl Render for SearchTool {
         let (counter, counter_color) = self.counter(&theme, cx);
         let sliders = {
             let entity = entity.clone();
+            let press = entity.clone();
+            let sliders_focused = self.sliders_focus.is_focused(window);
             div()
                 .relative()
                 .flex_shrink_0()
-                .child(
-                    div()
-                        .id("search-sliders")
-                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.prevent_default()
-                        })
-                        .size(px(m.search_sliders_button))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(m.button_radius))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.ghost_hovered))
-                        .when(self.menu_open, |d| d.bg(theme.ghost_hovered))
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |this, cx| {
+                .child(crate::focus_cycle::ring(
+                    crate::focus_cycle::stop(
+                        div()
+                            .id("search-sliders")
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .size(px(m.search_sliders_button))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(m.button_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.ghost_hovered))
+                            .when(self.menu_open, |d| d.bg(theme.ghost_hovered))
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.menu_open = !this.menu_open;
+                                    cx.notify();
+                                })
+                            })
+                            .child(icon(
+                                "weep/sliders-outline",
+                                m.icon_size,
+                                theme.icon_primary,
+                            )),
+                        &self.sliders_focus,
+                        move |_, cx| {
+                            press.update(cx, |this, cx| {
                                 this.menu_open = !this.menu_open;
                                 cx.notify();
                             })
-                        })
-                        .child(icon(
-                            "weep/sliders-outline",
-                            m.icon_size,
-                            theme.icon_primary,
-                        )),
-                )
+                        },
+                    ),
+                    sliders_focused,
+                    m.button_radius,
+                    &theme,
+                    &m,
+                ))
                 .when(self.menu_open, |d| {
                     d.child(self.render_menu(&theme, &m, cx))
                 })
@@ -1011,6 +1067,8 @@ impl Render for SearchTool {
         div()
             .key_context("SearchTool")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::history_prev))

@@ -29,7 +29,7 @@
 //! the Breakpoints header's row with chips in the file tree's wash, the
 //! log's text the Run tool's (the terminal's font and line).
 
-use crate::actions::{PopupConfirm, PopupDown, PopupUp, QueryOutputCopy};
+use crate::actions::QueryOutputCopy;
 use crate::assets::icon;
 use crate::data_grid::{DataGrid, GridEvent};
 use crate::database_store::{ConnectionId, RequestId};
@@ -217,12 +217,7 @@ fn bind_keys_once(cx: &mut App) {
     } else {
         "ctrl-c"
     };
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, c),
-        KeyBinding::new("down", PopupDown, c),
-        KeyBinding::new("enter", PopupConfirm, c),
-        KeyBinding::new(copy, QueryOutputCopy, c),
-    ]);
+    cx.bind_keys([KeyBinding::new(copy, QueryOutputCopy, c)]);
 }
 
 pub struct QueryOutput {
@@ -435,22 +430,6 @@ impl QueryOutput {
         }
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.entries.len().saturating_sub(1);
-        self.select(self.selected.unwrap_or(last).saturating_sub(1), cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.entries.len().saturating_sub(1);
-        self.select(self.selected.map_or(last, |ix| (ix + 1).min(last)), cx);
-    }
-
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.selected {
-            self.open(ix, cx);
-        }
-    }
-
     /// Goes to the place an entry's error points at.
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some((path, offset)) = self.entries.get(ix).and_then(|e| e.target.clone()) {
@@ -519,14 +498,26 @@ fn tone_color(tone: LineTone, theme: &Theme) -> Hsla {
     }
 }
 
+impl crate::list::ListKeys for QueryOutput {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.entries.len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        self.selected
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected {
+            self.open(ix, cx);
+        }
+    }
+}
+
 impl Render for QueryOutput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("QueryOutput", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::confirm))
+        let root = crate::list::keys(self.shell.list_root("QueryOutput", cx), cx)
             .on_action(cx.listener(Self::copy));
         if self.active.is_some_and(|ix| ix >= self.tabs.len()) {
             self.active = None;

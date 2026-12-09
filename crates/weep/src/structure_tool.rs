@@ -44,7 +44,6 @@
 //! draws the hierarchy tool's rows: `▾`/`▸`, the kind's glyph
 //! (`list_popup::icon_glyph`, as Goto's tui rows), the signature.
 
-use crate::actions::{PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::editor::EditorView;
 use crate::empty_state::EmptyState;
@@ -54,15 +53,13 @@ use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, EntityId, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyBinding, Render, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window,
+    Focusable, FontWeight, Hsla, Render, ScrollHandle, SharedString, Subscription, WeakEntity,
+    Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weep_syntax::outline::{Key, Move, Outline, Row};
 use weep_syntax::{BadgeColor, BadgeShape, Symbol, SymbolKind};
-
-gpui::actions!(structure_tool, [StructureHome, StructureEnd]);
 
 /// The tree's indent per level in the tui skin, in cells (the hierarchy's).
 const TUI_INDENT: usize = 2;
@@ -198,28 +195,8 @@ pub fn badge(kind: SymbolKind, m: &Metrics, theme: &Theme) -> gpui::Div {
         .children(letter)
 }
 
-/// The tool's keys (bound once, from the first tool made).
-fn bind_keys(cx: &mut App) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BOUND: AtomicBool = AtomicBool::new(false);
-    if BOUND.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let ctx = Some(CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("left", PopupLeft, ctx),
-        KeyBinding::new("right", PopupRight, ctx),
-        KeyBinding::new("home", StructureHome, ctx),
-        KeyBinding::new("end", StructureEnd, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
-    ]);
-}
-
 impl StructureTool {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        bind_keys(cx);
         StructureTool {
             shell: ToolShell::new(cx),
             editor: None,
@@ -403,25 +380,7 @@ impl StructureTool {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::Up, window, cx);
-    }
-    fn down(&mut self, _: &PopupDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::Down, window, cx);
-    }
-    fn left(&mut self, _: &PopupLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::Left, window, cx);
-    }
-    fn right(&mut self, _: &PopupRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::Right, window, cx);
-    }
-    fn home(&mut self, _: &StructureHome, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::Home, window, cx);
-    }
-    fn end(&mut self, _: &StructureEnd, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(Move::End, window, cx);
-    }
-    fn confirm(&mut self, _: &PopupConfirm, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Fleet's Enter opens or closes a node with members and gives
         // the editor the focus at the symbol (seen).
         if let Some(ix) = self.selected_node() {
@@ -431,18 +390,40 @@ impl StructureTool {
     }
 }
 
+impl crate::list::ListKeys for StructureTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        let node = self.selected_node()?;
+        self.rows().iter().position(|r| r.node == node)
+    }
+    /// Fleet's tool moves the caret to the node a move selects (Up, Down,
+    /// Home, End), not when Left goes out to the parent or Right in to a
+    /// child (seen).
+    fn list_set_cursor(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.rows().get(ix).map(|r| r.node) else {
+            return;
+        };
+        self.selected = self.outline.key(node).cloned();
+        self.reveal = true;
+        self.go(node, false, window, cx);
+        cx.notify();
+    }
+    fn list_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(Move::Left, window, cx);
+    }
+    fn list_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(Move::Right, window, cx);
+    }
+    fn list_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(window, cx);
+    }
+}
+
 impl Render for StructureTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root(CONTEXT, cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root(CONTEXT, cx), cx);
         let has_editor = self.editor.as_ref().is_some_and(|e| e.upgrade().is_some());
         if !has_editor {
             return root.child(self.shell.empty(empty(NO_FILE), cx));

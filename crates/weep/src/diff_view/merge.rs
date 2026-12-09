@@ -33,7 +33,7 @@
 //! result's rows that differ from the base carry a 3 px bar at the pane's
 //! left edge (the result editor's line status, merge-25, merge-27).
 
-use super::{lines, styled_side, DiffView, DiffViewEvent, Side};
+use super::{lines, styled_side, DiffStop, DiffView, DiffViewEvent, Side};
 use crate::assets::icon;
 use crate::document::{Document, DocumentEvent};
 use crate::editor::{EditorEvent, EditorView, Embed, TextMetrics};
@@ -717,6 +717,7 @@ impl DiffView {
         label: String,
         dropdown: bool,
         enabled: bool,
+        focused: bool,
         theme: &Theme,
         m: &Metrics,
     ) -> gpui::Stateful<gpui::Div> {
@@ -727,7 +728,7 @@ impl DiffView {
             id,
             label.into(),
             crate::dialog::ButtonKind::Secondary,
-            false,
+            focused,
             theme,
             m,
         )
@@ -766,21 +767,41 @@ impl DiffView {
             let bounds: Rc<std::cell::Cell<Bounds<Pixels>>> = Rc::default();
             let seen = bounds.clone();
             let entity = cx.entity();
-            Self::pane_button(
+            let k = usize::from(side == Which::Theirs);
+            let shared = (self.cursor == Some(ix)).then(|| self.stops.accept_at.clone());
+            let button = Self::pane_button(
                 ElementId::NamedInteger(format!("merge-accept-{ix}").into(), pane as u64),
-                format!("Accept '{}'", names[usize::from(side == Which::Theirs)]),
+                format!("Accept '{}'", names[k]),
                 true,
                 true,
+                self.rings(ix, DiffStop::Accept(k)),
                 theme,
                 m,
             )
             .relative()
             .child(
-                canvas(|_, _, _| (), move |bounds, _, _, _| seen.set(bounds))
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, _, _| {
+                        seen.set(bounds);
+                        if let Some(shared) = &shared {
+                            let mut all = shared.get();
+                            all[k] = bounds;
+                            shared.set(all);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+            self.card_stop(
+                ix,
+                DiffStop::Accept(k),
+                button,
+                move |this, cx| this.press_accept(ix, k, cx),
+                cx,
             )
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -801,6 +822,7 @@ impl DiffView {
             "Merge Simple Changes".to_string(),
             false,
             simple,
+            self.rings(ix, DiffStop::Simple),
             theme,
             m,
         )
@@ -812,6 +834,17 @@ impl DiffView {
                 });
             })
         });
+        let merge_simple = if simple {
+            self.card_stop(
+                ix,
+                DiffStop::Simple,
+                merge_simple,
+                move |this, cx| this.merge_act(ix, MergeAct::Simple(None), cx),
+                cx,
+            )
+        } else {
+            merge_simple
+        };
         let slot = |button: gpui::Stateful<gpui::Div>| {
             div()
                 .flex_1()

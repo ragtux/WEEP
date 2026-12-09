@@ -21,7 +21,6 @@
 //! header is the Breakpoints tool's. Fleet has no such tool: the layout and
 //! words are estimates (`docs/fleet-probe.md`, M9).
 
-use crate::actions::{PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::empty_state::EmptyState;
 use crate::git_tool::tui_list;
@@ -31,7 +30,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, Render, ScrollHandle, SharedString, Window,
+    Render, ScrollHandle, SharedString, Window,
 };
 use std::path::{Path, PathBuf};
 use weep_lsp::hierarchy::{Call, Item};
@@ -310,27 +309,8 @@ fn nothing() -> EmptyState {
     }
 }
 
-/// The tool's keys (bound once, from the first tool made: `main.rs` is
-/// shared).
-fn bind_keys(cx: &mut App) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static BOUND: AtomicBool = AtomicBool::new(false);
-    if BOUND.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let ctx = Some("CallHierarchyTool");
-    cx.bind_keys([
-        KeyBinding::new("up", PopupUp, ctx),
-        KeyBinding::new("down", PopupDown, ctx),
-        KeyBinding::new("left", PopupLeft, ctx),
-        KeyBinding::new("right", PopupRight, ctx),
-        KeyBinding::new("enter", PopupConfirm, ctx),
-    ]);
-}
-
 impl HierarchyTool {
     pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        bind_keys(cx);
         HierarchyTool {
             shell: ToolShell::new(cx),
             root,
@@ -426,20 +406,7 @@ impl HierarchyTool {
         self.tree.as_ref().map(|t| t.rows()).unwrap_or_default()
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.selected.saturating_sub(1);
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let n = self.rows().len();
-        self.selected = (self.selected + 1).min(n.saturating_sub(1));
-        self.reveal = true;
-        cx.notify();
-    }
-
-    fn right(&mut self, _: &PopupRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn right(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.rows().get(self.selected).cloned() else {
             return;
         };
@@ -453,7 +420,7 @@ impl HierarchyTool {
         }
     }
 
-    fn left(&mut self, _: &PopupLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(row) = rows.get(self.selected).cloned() else {
             return;
@@ -470,10 +437,33 @@ impl HierarchyTool {
         }
     }
 
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.rows().get(self.selected).cloned() {
             self.open(row.node, cx);
         }
+    }
+}
+
+impl crate::list::ListKeys for HierarchyTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.reveal = true;
+        cx.notify();
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.left(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.right(cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
     }
 }
 
@@ -483,14 +473,7 @@ impl Render for HierarchyTool {
         if self.selected >= rows.len() {
             self.selected = rows.len().saturating_sub(1);
         }
-        let root = self
-            .shell
-            .root("CallHierarchyTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("CallHierarchyTool", cx), cx);
         if self.tree.is_none() {
             let empty = self.shell.empty(nothing(), cx);
             return root.child(empty);

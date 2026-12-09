@@ -26,7 +26,6 @@
 //! chevron box, Git's check box) and its header; the icons and the words
 //! are estimates (`docs/fleet-probe.md`, M9 cargo).
 
-use crate::actions::{PopupConfirm, PopupDown, PopupLeft, PopupRight, PopupUp};
 use crate::assets::icon;
 use crate::debug_tool::section_title;
 use crate::empty_state::{EmptyButton, EmptyState};
@@ -38,8 +37,7 @@ use crate::theme::{Metrics, Theme};
 use crate::tooltip::Tooltip;
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    Global, Hsla, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle,
-    SharedString, Window,
+    Hsla, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle, SharedString, Window,
 };
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -293,28 +291,6 @@ fn failed(words: &Words, error: &'static str) -> EmptyState {
     }
 }
 
-/// The tools' list keys, bound once for the app.
-struct KeysBound;
-impl Global for KeysBound {}
-
-pub(crate) fn bind_keys_once(cx: &mut App) {
-    if cx.has_global::<KeysBound>() {
-        return;
-    }
-    cx.set_global(KeysBound);
-    for context in ["CargoTool", "CoverageTool"] {
-        let c = Some(context);
-        cx.bind_keys([
-            KeyBinding::new("up", PopupUp, c),
-            KeyBinding::new("down", PopupDown, c),
-            KeyBinding::new("left", PopupLeft, c),
-            KeyBinding::new("right", PopupRight, c),
-            KeyBinding::new("enter", PopupConfirm, c),
-            KeyBinding::new("space", PopupConfirm, c),
-        ]);
-    }
-}
-
 pub struct CargoTool {
     shell: ToolShell,
     model: BuildModel,
@@ -340,7 +316,6 @@ impl Focusable for CargoTool {
 
 impl CargoTool {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        bind_keys_once(cx);
         CargoTool {
             shell: ToolShell::new(cx),
             model: BuildModel::default(),
@@ -412,19 +387,8 @@ impl CargoTool {
         cx.notify();
     }
 
-    fn up(&mut self, _: &PopupUp, _: &mut Window, cx: &mut Context<Self>) {
-        let ix = self.selected.saturating_sub(1);
-        self.select(ix, cx);
-    }
-
-    fn down(&mut self, _: &PopupDown, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.rows().len().saturating_sub(1);
-        let ix = (self.selected + 1).min(last);
-        self.select(ix, cx);
-    }
-
     /// Left folds the row (or goes to its parent), Right unfolds it.
-    fn left(&mut self, _: &PopupLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn left(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(row) = rows.get(self.selected) else {
             return;
@@ -440,7 +404,7 @@ impl CargoTool {
         }
     }
 
-    fn right(&mut self, _: &PopupRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn right(&mut self, cx: &mut Context<Self>) {
         let rows = self.rows();
         if let Some(fold) = rows.get(self.selected).and_then(|r| self.fold_of(r)) {
             self.open.insert(fold);
@@ -448,7 +412,7 @@ impl CargoTool {
         }
     }
 
-    fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
         self.activate(self.selected, cx);
     }
 
@@ -626,16 +590,34 @@ impl CargoTool {
     }
 }
 
+impl crate::list::ListKeys for CargoTool {
+    fn list_len(&mut self, _: &mut Context<Self>) -> usize {
+        self.rows().len()
+    }
+    fn list_cursor(&mut self, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.selected)
+    }
+    fn list_set_cursor(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(ix, cx);
+    }
+    fn list_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.left(cx);
+    }
+    fn list_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.right(cx);
+    }
+    fn list_confirm(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+    /// Space ticks a check box as Enter does (the tool's since M9).
+    fn list_toggle(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(cx);
+    }
+}
+
 impl Render for CargoTool {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self
-            .shell
-            .root("CargoTool", cx)
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::confirm));
+        let root = crate::list::keys(self.shell.list_root("CargoTool", cx), cx);
         let words = self.words();
         let empty = match (&self.model.status, self.model.projects.is_empty()) {
             (BuildStatus::NoManifest, _) => Some(nothing(&words)),
