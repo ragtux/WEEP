@@ -187,6 +187,10 @@ pub struct Client {
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
+    /// The web pack's step 7: the files the server asked to hear of through
+    /// a registration of `workspace/didChangeWatchedFiles`, by registration
+    /// id ([`Client::file_watchers`]).
+    watchers: HashMap<String, Vec<lsp_types::FileSystemWatcher>>,
     /// The workspace folders sent with `initialize`, the answer to
     /// `workspace/workspaceFolders`.
     folders: Value,
@@ -253,6 +257,7 @@ impl Client {
             push_settings: command.push_settings(),
             settings_in_change: command.settings_in_change(),
             registered: HashMap::new(),
+            watchers: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
             flycheck: Default::default(),
@@ -326,6 +331,14 @@ impl Client {
 
     pub fn capabilities(&self) -> Option<&ServerCapabilities> {
         self.capabilities.as_ref()
+    }
+
+    /// The web pack's step 7: every watcher the server registered for
+    /// `workspace/didChangeWatchedFiles` (Tailwind's: its configuration
+    /// files, lock files, style sheets, then each project's own files).
+    /// None before it registers any: it wants to hear of nothing yet.
+    pub fn file_watchers(&self) -> impl Iterator<Item = &lsp_types::FileSystemWatcher> {
+        self.watchers.values().flatten()
     }
 
     /// Whether the server answers `method`: advertised in its capabilities
@@ -721,6 +734,16 @@ impl Client {
             "client/registerCapability" => {
                 if let Ok(p) = serde_json::from_value::<lsp_types::RegistrationParams>(params) {
                     for r in p.registrations {
+                        if r.method == lsp_types::notification::DidChangeWatchedFiles::METHOD {
+                            let options = r.register_options.clone().and_then(|o| {
+                                serde_json::from_value::<
+                                    lsp_types::DidChangeWatchedFilesRegistrationOptions,
+                                >(o)
+                                .ok()
+                            });
+                            let watchers = options.map(|o| o.watchers).unwrap_or_default();
+                            self.watchers.insert(r.id.clone(), watchers);
+                        }
                         self.registered.insert(r.id, r.method);
                     }
                 }
@@ -729,6 +752,7 @@ impl Client {
             "client/unregisterCapability" => {
                 if let Ok(p) = serde_json::from_value::<lsp_types::UnregistrationParams>(params) {
                     for r in p.unregisterations {
+                        self.watchers.remove(&r.id);
                         self.registered.remove(&r.id);
                     }
                 }
@@ -1867,6 +1891,8 @@ exec 3<&0
 cat <&3 > "$log" &
 msg '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"hoverProvider":true}}}'
 msg '{"jsonrpc":"2.0","id":7,"method":"client/registerCapability","params":{"registrations":[{"id":"f","method":"textDocument/formatting"},{"id":"r","method":"textDocument/rename"}]}}'
+msg '{"jsonrpc":"2.0","id":5,"method":"client/registerCapability","params":{"registrations":[{"id":"w1","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.css"},{"globPattern":"**/package.json","kind":2}]}},{"id":"w2","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.ts"}]}}]}}'
+msg '{"jsonrpc":"2.0","id":6,"method":"client/unregisterCapability","params":{"unregisterations":[{"id":"w2","method":"workspace/didChangeWatchedFiles"}]}}'
 msg '{"jsonrpc":"2.0","id":8,"method":"client/unregisterCapability","params":{"unregisterations":[{"id":"r","method":"textDocument/rename"}]}}'
 msg '{"jsonrpc":"2.0","id":9,"method":"workspace/workspaceFolders"}'
 exec sleep 30
@@ -1905,6 +1931,20 @@ exec sleep 30
         assert!(h.client.provides("textDocument/formatting"));
         assert!(!h.client.provides("textDocument/rename"));
         assert!(!h.client.provides("textDocument/definition"));
+        // Step 7: the watchers of the registration still held, with their kinds.
+        let watchers: Vec<String> = h
+            .client
+            .file_watchers()
+            .map(|w| serde_json::to_string(w).unwrap())
+            .collect();
+        assert_eq!(
+            watchers,
+            [
+                r#"{"globPattern":"**/*.css"}"#,
+                r#"{"globPattern":"**/package.json","kind":2}"#
+            ]
+        );
+        assert!(h.client.provides("workspace/didChangeWatchedFiles"));
         let uri = crate::uri(dir.path()).unwrap();
         let body = answered
             .split("Content-Length")

@@ -248,6 +248,10 @@ pub(super) struct Server {
     /// where in its settings they go and those it was given
     /// (`smart/frameworks.rs`).
     plugins: Option<(&'static str, Value)>,
+    /// The web pack's step 7: stopped because its reason went away
+    /// (`smart/frameworks.rs`): `exited` for everything else, still polled
+    /// until its process ends so `exit` follows `shutdown`'s answer.
+    stopping: bool,
     _pump: Task<()>,
 }
 
@@ -1126,6 +1130,7 @@ impl Workspace {
             published: HashMap::new(),
             pending: HashMap::new(),
             plugins,
+            stopping: false,
             _pump: pump,
         });
         cx.notify();
@@ -1137,7 +1142,18 @@ impl Workspace {
         // By index: an event may start a server, and none leaves its place.
         let mut ix = 0;
         while ix < self.smart.servers.len() {
-            if !self.smart.servers[ix].exited {
+            let server = &mut self.smart.servers[ix];
+            if server.stopping {
+                // Stopped on purpose (`smart/frameworks.rs`): only its end matters.
+                if server
+                    .client
+                    .poll()
+                    .iter()
+                    .any(|e| matches!(e, Event::Exited(_)))
+                {
+                    server.stopping = false;
+                }
+            } else if !server.exited {
                 for event in self.smart.servers[ix].client.poll() {
                     if self.server_event(ix, event, cx) {
                         break;
@@ -1295,25 +1311,37 @@ impl Workspace {
                     };
                     self.notify_error("Smart Mode", detail, cx);
                 }
-                // What it gave its files goes; another server's on a file stays.
-                for path in open.keys() {
-                    let Some(doc) = self.document_at(path, cx) else {
-                        continue;
-                    };
-                    let shared = !self.servers_on(path).is_empty();
-                    doc.update(cx, |d, cx| {
-                        if !shared || !d.drop_diagnostics_from(row.id, cx) {
-                            d.clear_server_state(cx);
-                        }
-                    });
-                }
-                self.smart_refresh_editors(cx);
+                let open: Vec<PathBuf> = open.into_keys().collect();
+                self.files_left_by(row, &open, cx);
                 self.server_gone(pending, cx);
                 cx.notify();
                 return true;
             }
         }
         false
+    }
+
+    /// A server of `row` no longer has `paths` (it exited, was stopped or
+    /// closed them): what it gave them goes; another server's on a file
+    /// stays.
+    fn files_left_by(
+        &mut self,
+        row: &'static weep_lang::Server,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            let Some(doc) = self.document_at(path, cx) else {
+                continue;
+            };
+            let shared = !self.servers_on(path).is_empty();
+            doc.update(cx, |d, cx| {
+                if !shared || !d.drop_diagnostics_from(row.id, cx) {
+                    d.clear_server_state(cx);
+                }
+            });
+        }
+        self.smart_refresh_editors(cx);
     }
 
     fn request<R: lsp::request::Request>(
@@ -1362,11 +1390,14 @@ impl Workspace {
     /// A document opened (or Smart Mode turned on): its server starts if
     /// needed and gets `didOpen`; the document's edits and saves follow.
     pub(super) fn smart_document_opened(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let (path, text, buffer_version) = {
+        let (path, buffer_version) = {
             let d = doc.read(cx);
             let Some(path) = d.path.clone() else { return };
-            (path, d.buffer.text(), d.buffer.version())
+            (path, d.buffer.version())
         };
+        // Read only for a server that opens it: a document offered again
+        // to servers that all have it copies nothing.
+        let mut text: Option<String> = None;
         let Some(uri) = weep_lsp::uri(&path) else {
             return;
         };
@@ -1375,6 +1406,9 @@ impl Workspace {
             if self.smart.servers[ix].open.contains_key(&path) {
                 continue;
             }
+            let text = text
+                .get_or_insert_with(|| doc.read(cx).buffer.text())
+                .clone();
             let version = self.smart.versions.advance();
             let server = &mut self.smart.servers[ix];
             server
@@ -1436,20 +1470,21 @@ impl Workspace {
     /// Sends the document's text unless the server has it. Events come late
     /// (after the update that edits): what must not wait for them calls it.
     fn smart_document_changed(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
-        let (path, text, buffer_version) = {
+        let (path, buffer_version) = {
             let d = doc.read(cx);
             let Some(path) = d.path.clone() else { return };
-            (path, d.buffer.text(), d.buffer.version())
+            (path, d.buffer.version())
         };
         // Step 7: a script file's unsaved text to the servers told of it
         // (Svelte's), whether or not a server runs on the file itself.
-        self.frameworks_changed(&path, &text, buffer_version);
+        self.frameworks_changed(&path, buffer_version, cx);
         let on = self.servers_on(&path);
         // M10: a name being renamed in the text stays with the editor until
         // the rename ends (`smart/rename.rs`).
         if on.is_empty() || self.rename_holds(&path) {
             return;
         }
+        let text = doc.read(cx).buffer.text();
         // Every server on the file has its own count of what it was sent.
         let mut told = false;
         for ix in on {

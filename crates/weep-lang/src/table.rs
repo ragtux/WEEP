@@ -1,8 +1,8 @@
 //! The rows. Rust first: the pack every common tool is tried on first.
 
 use super::{
-    Install, Language, Marker, Package, Program, Reworded, Roots, Section, Server, Text, ToldOf,
-    TsPlugin, Tsdk,
+    AtRule, Install, Language, Marker, Package, Program, Reworded, Roots, Section, Server, Text,
+    Then, ToldOf, TsPlugin, Tsdk,
 };
 
 /// What a row has when it has nothing above rung 0.
@@ -807,18 +807,57 @@ const TAILWIND_SERVER: Server = Server {
         ]),
         Marker::Text(Text {
             files: &["*.css", "*.scss", "*.sass", "*.less", "*.pcss"],
+            // Each in the form Tailwind writes it: `@theme: dark;` is a
+            // Less or SCSS variable, `@plugin "x";` in a `.less` file
+            // Less's own plugin.
             at_rules: &[
                 // Version 4's.
-                "theme",
-                "plugin",
-                "utility",
-                "custom-variant",
-                "variant",
-                "reference",
+                AtRule {
+                    name: "theme",
+                    then: Then::Block,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "plugin",
+                    then: Then::Quoted,
+                    not_in: &["*.less"],
+                },
+                AtRule {
+                    name: "utility",
+                    then: Then::Block,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "custom-variant",
+                    then: Then::BlockOrParens,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "variant",
+                    then: Then::Block,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "reference",
+                    then: Then::Quoted,
+                    not_in: &[],
+                },
                 // Version 3's.
-                "tailwind",
-                "config",
-                "apply",
+                AtRule {
+                    name: "tailwind",
+                    then: Then::Word,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "config",
+                    then: Then::Quoted,
+                    not_in: &[],
+                },
+                AtRule {
+                    name: "apply",
+                    then: Then::Names,
+                    not_in: &[],
+                },
             ],
             imports: &["tailwindcss"],
         }),
@@ -840,6 +879,9 @@ const TAILWIND_SERVER: Server = Server {
             packages: &["@tailwindcss/language-server"],
         }),
     }),
+    // It only joins other languages' files, which are read well without
+    // it: a missing one is said once, as information (`docs/web/tailwind.md`).
+    optional: true,
     watched_files: true,
     program_key: Some("tailwindcss.languageServerPath"),
     // Its project is built after the first file opened (that file's

@@ -104,7 +104,27 @@ const NONE: &[(&str, &str)] = &[
 
 /// A project on disk as the workspace's index has it: every file but
 /// `node_modules`.
-struct OnDisk<'a>(&'a Path);
+struct OnDisk<'a>(&'a Path, Vec<String>);
+
+impl<'a> OnDisk<'a> {
+    fn new(root: &'a Path) -> OnDisk<'a> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if entry.file_name() != "node_modules" {
+                        walk(root, &path, out);
+                    }
+                } else if let Ok(rel) = path.strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, root, &mut out);
+        OnDisk(root, out)
+    }
+}
 
 impl weep_lang::Project for OnDisk<'_> {
     fn holds(&self, folder: &Path, name: &str) -> bool {
@@ -121,22 +141,8 @@ impl weep_lang::Project for OnDisk<'_> {
         Some(names)
     }
 
-    fn files(&self) -> Vec<String> {
-        fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if entry.file_name() != "node_modules" {
-                        walk(root, &path, out);
-                    }
-                } else if let Ok(rel) = path.strip_prefix(root) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
-                }
-            }
-        }
-        let mut out = Vec::new();
-        walk(self.0, self.0, &mut out);
-        out
+    fn files(&self) -> &[String] {
+        &self.1
     }
 
     fn head(&self, file: &str, bytes: usize) -> Option<String> {
@@ -147,7 +153,7 @@ impl weep_lang::Project for OnDisk<'_> {
 
 fn wanted(root: &Path, file: &str) -> bool {
     let row = weep_lang::server("tailwind").unwrap();
-    row.wanted(root, &root.join(file), &OnDisk(root))
+    row.wanted(root, &root.join(file), &OnDisk::new(root))
 }
 
 #[test]
@@ -325,6 +331,23 @@ fn a_version_4_project_gives_colours_hover_and_coloured_completion() {
     // WEEP reports the files it watches: the server registered its
     // watchers with WEEP instead of running its own (and `watchman`).
     assert!(h.client.provides(DidChangeWatchedFiles::METHOD));
+    // Its watchers are kept, so WEEP tells it only of what they name
+    // (`smart/frameworks.rs`, `Watchers`): style sheets and configuration
+    // files among them.
+    let patterns: Vec<String> = h
+        .client
+        .file_watchers()
+        .map(|w| serde_json::to_string(&w.glob_pattern).unwrap())
+        .collect();
+    eprintln!("Tailwind's watchers: {patterns:?}");
+    assert!(
+        patterns.iter().any(|p| p.contains("css,scss")),
+        "{patterns:?}"
+    );
+    assert!(
+        patterns.iter().any(|p| p.contains("tailwind.config")),
+        "{patterns:?}"
+    );
     let row = weep_lang::server("tailwind").unwrap();
     assert!(row
         .colours_again

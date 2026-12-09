@@ -96,6 +96,55 @@ A file of a package without Tailwind in a monorepo where another package has it 
 the server (the marker reads the whole index); the server answers nothing for it. Left so: the
 cost is one idle process in a repository that uses Tailwind.
 
+## The review's fixes (2026-12-09)
+
+- **The style sheet's text** (`weep_lang::Text`, `AtRule`, `Then`): each at-rule counts only in
+  the form Tailwind writes it. `@theme`, `@utility`, `@variant` need words then a block;
+  `@custom-variant` a name then a block or parentheses; `@plugin`, `@reference`, `@config` a
+  quoted string; `@tailwind` one name then `;`; `@apply` whitespace then names up to `;` or `}`.
+  A `:` after the name is a Less or SCSS variable (`@theme: dark;`), `@plugin` in a `.less` file
+  is Less's own, an `@` after a name's char is no at-rule (`x@apply`), and comments are blanked
+  first (`/* */` everywhere, `//` in SCSS, Less and Sass at a line's start or after whitespace,
+  `;`, `{`, `}`, so `url(//…)` stays). Before, `@theme: dark;`, `@plugin "x";` in Less,
+  `@variant: primary;`, `@config: 1;` and `/* x@apply.dev */` all held: a Less project without
+  Tailwind started the server for every HTML, CSS and script file.
+- **Optional** (decided): Tailwind's row is `optional`. It only joins other languages' files,
+  which are read well without it, so a missing server is said once on this machine as
+  information, as the HTML, CSS and JSON servers are, not an error with Install once a session.
+- **The marker in two parts** (`Marker::holds_beside`, `Marker::in_index`): the index part is
+  the same for every file, so it is read once an index off the main thread
+  (`weep_lang::markers_in_index`, from `frameworks_indexed` at the end of `reindex`, on the
+  index's `Arc`) and kept by row; the folder part (`package.json`'s dependencies) is kept by row
+  and folder. `Project::files` lends the index (`&[String]`), never copies it.
+- **What asks again**: a save of a file a marker reads (`Marker::reads_text_of`: a
+  `package.json`, a style sheet) through a subscription of its own, so a `package.json` with no
+  JSON server or a `.less` file with no CSS server counts; a reload of an open file another
+  program wrote is a save too. A new index forgets the folder part as well: an `npm install`
+  renames its lock file into the manifest's folder, which the folder watcher sees and rebuilds
+  the index for. A `package.json` changed by another program while not open reaches WEEP only so.
+- **Following the answer**: each open document gets a server now wanted for it (offered, so its
+  text is copied only then) and `didClose` from one no longer wanted; a document whose answers did
+  not change is not offered again (before, every document was offered after every reindex with
+  its whole text copied). A server left without a reason stops (`shutdown`, `exit`; killed after
+  5 s): Tailwind's when its marker no longer holds for an open file or its root, any server when
+  no file of its languages is left in the index (outside `node_modules`) or open.
+- **Watched files**: the watchers Tailwind registers are kept (`Client::file_watchers`) and a
+  change is sent only when one names it (its kind too), matched with `weep_format`'s globs:
+  Tailwind 0.16 registers `**/{tailwind,…}.{js,…}`, its lock files, `**/*.{css,scss,sass,less,pcss}`,
+  `tsconfig`s, then a project's style sheet and folders by their whole paths. A save of a
+  script file or a page tells it nothing, and colours are asked again only after a change was
+  sent.
+
+Seen under `xprobe.py` with `strace -f -e trace=execve,exit_group` (display 270, the release
+build, a scratch HOME and npm cache, Tailwind's server on `PATH`): a Less project (`less` in its
+`package.json`, `site.less` with `@theme: dark;`, `@variant: primary;`, `@config: 1;`,
+`@plugin "less-plugin-x";`, `/* see x@apply.dev */`, `// @apply p-4;`) with `index.html` and
+`site.less` opened ran `git rev-parse` and nothing else. `@import 'tailwindcss';` typed at the
+top of `site.less` and saved: `tailwindcss-language-server --stdio` started. The line deleted
+and saved: the server's node process ended with `exit_group(0)` (it answered `shutdown` and
+exited), WEEP saying "Tailwind CSS stopped: no file of the workspace wants it now" on its
+standard error.
+
 ## `watchman`
 
 `@parcel/watcher`'s Linux backend first asks Watchman for its socket through

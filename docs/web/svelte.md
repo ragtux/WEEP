@@ -102,9 +102,9 @@ quiet ones.
 - **Script files** (`Server::told_of`): a save sends `$/onDidChangeTsOrJsFile {uri}` (the base
   lane's; the server reads the file again). Measured: a `.ts` file edited and not saved is not
   seen by the server (it reads script files from the disk), so `frameworks_changed` now sends
-  `{uri, changes: [{text}]}` with the whole text once a buffer version, for every edit of a
-  JavaScript or TypeScript file while Svelte's server runs (whether or not a server runs on the
-  file itself); a close of such a file sends `{uri}` again, so dropped edits are dropped there
+  `{uri, changes: [{text}]}` with the whole text, 300 ms after the last edit of a JavaScript or
+  TypeScript file (`TOLD_AFTER`, an estimate), to the Svelte servers whose root holds the file
+  (whether or not a server runs on the file itself); a save or close cancels the wait, and a close of such a file sends `{uri}` again, so dropped edits are dropped there
   too. Files created and deleted: the server watches the workspace itself (chokidar, `.git`
   and `node_modules` left out) when the client registers no watchers, which WEEP does not
   (`didChangeWatchedFiles.dynamicRegistration` is not offered): a new `.ts` and a new
@@ -170,6 +170,25 @@ The screenshots are kept outside the repository. The quiet rule needs nothing ne
 traffic this lane adds (`$/onDidChangeTsOrJsFile` with a text) goes to a running Svelte
 server, which starts only for a `.svelte` file opened with Smart Mode on.
 
+## A script file's text: what it costs (the review, 2026-12-09)
+
+The review found every edit of a TypeScript or JavaScript file sending its whole text to every
+Svelte server, whatever its root. Measured against the real server (0.18.8, a scratch HOME) with
+a 5,000-line `lib.ts` (337 KB) imported by a page, by a temporary test (not kept) sending
+`$/onDidChangeTsOrJsFile` with the whole text, one char longer each time, from the debug build:
+
+| Sent | WEEP's side (JSON and the pipe) | The server's CPU over the next 4 s | The next completion |
+|---|---|---|---|
+| 100 times, once a keystroke | 0.7 ms each, 70 ms in all | 330 to 450 ms | 180 ms |
+| Once | 0.7 ms | 90 ms (mostly its idle work in those 4 s) | 186 ms |
+
+Per keystroke that is 337 KB through the pipe, about 0.7 ms of WEEP's main thread beside the
+text's copy, and about 3.5 ms of the server's CPU; the answer to the next request does not
+change. Ranges would cut the bytes but not safely (see "Left"), so the choice is a debounce:
+the text goes 300 ms after the last edit (`TOLD_AFTER`), read from the document then (nothing
+is copied per keystroke for it), once a buffer version, only to the servers whose root holds the
+file. A save or a close in the meantime sends `{uri}` (read the disk) and cancels the wait.
+
 ## Left
 
 - **`{#each}`'s `{:else}` as a fold of its own**: the grammar's node holds the tag alone.
@@ -179,7 +198,10 @@ server, which starts only for a `.svelte` file opened with Smart Mode on.
 - **Closing a tag while typing** (`html/tag`) and linked editing: the hook on typed text that
   HTML's server waits on too.
 - **The project checker** (`svelte-check`): decision 10, out of step 7.
-- **The script file's edits as ranges** rather than the whole text each version.
+- **The script file's edits as ranges** rather than the whole text after a pause: the server
+  applies a batch's ranges against the old text's line offsets and drops every change for a file
+  it holds no snapshot of, so ranges would need WEEP to know what the server holds; the whole
+  text heals itself.
 - **A script file edited before the server started**: the server reads the disk then; the
   next edit brings the text.
 - **The grammar's slowness on a big component** (141 ms per char at 1,600 lines, all the
