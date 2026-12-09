@@ -151,7 +151,16 @@ impl Server {
         }
         let mut child = cmd.spawn().map_err(|e| {
             remove_folder(&folder);
-            format!("cannot start {}: {e}", adapter.program.display())
+            // estimate: the words. An installed release is found without
+            // a node (`adapters.rs`): its absence shows here.
+            let node = match crate::js::is_node(&adapter.program.to_string_lossy()) {
+                true => format!(
+                    "; {} runs on Node.js: install it, or choose a Node.js toolchain",
+                    adapter.name
+                ),
+                false => String::new(),
+            };
+            format!("cannot start {}: {e}{node}", adapter.program.display())
         })?;
         let watchdog = watchdog(child.id());
         let stdout = child.stdout.take();
