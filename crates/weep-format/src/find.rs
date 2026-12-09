@@ -273,6 +273,44 @@ mod tests {
         assert!(!present(["src/main.rs", "Cargo.toml", "README.md"]));
     }
 
+    /// The web pack's merge: the rows show where a language whose files a
+    /// default glob takes is present (`weep_lang::present`), the style
+    /// sheets' three included now that they are languages. Fleet's globs
+    /// leave out some extensions of those languages (`.mjs`, `.cts`):
+    /// there no tool runs until a glob is widened, and no row shows.
+    #[test]
+    fn the_rows_show_where_the_languages_they_format_are_present() {
+        let formatted = [
+            ("a.js", "javascript"),
+            ("a.jsx", "javascriptreact"),
+            ("a.ts", "typescript"),
+            ("a.tsx", "typescriptreact"),
+            ("a.css", "css"),
+            ("a.scss", "scss"),
+            ("a.less", "less"),
+        ];
+        for (file, id) in formatted {
+            let ids: Vec<&str> = weep_lang::present([file]).iter().map(|l| l.id).collect();
+            assert_eq!(ids, [id], "{file}");
+            assert!(present([file]), "{file}");
+        }
+        for file in [
+            "index.html",
+            "data.json",
+            "tsconfig.json",
+            "main.rs",
+            "q.sql",
+        ] {
+            assert!(!present([file]), "{file}");
+        }
+        for file in ["a.mjs", "a.cts"] {
+            assert!(
+                !weep_lang::present([file]).is_empty() && !present([file]),
+                "{file}"
+            );
+        }
+    }
+
     /// A project folder: `package.json` with `listed` as dev dependencies,
     /// and `installed` packages in its `node_modules`.
     fn project(dir: &Path, listed: &[&str], installed: &[&str]) {

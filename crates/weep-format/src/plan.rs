@@ -105,7 +105,13 @@ mod tests {
         // A Rust file: its server alone; a file nothing formats: nothing.
         assert_eq!(ids(&plan(|_| false, true, false)), ["server"]);
         assert!(plan(|_| false, false, false).is_empty());
-        // A CSS file with no server and no row yet: Stylelint alone.
+        // A style sheet: its language's server formats (the CSS server,
+        // through its row), then Stylelint fixes, WebStorm's order; with no
+        // server running, Stylelint alone.
+        assert_eq!(
+            ids(&plan(only(&["stylelint"]), true, false)),
+            ["server", "stylelint"]
+        );
         assert_eq!(
             ids(&plan(only(&["stylelint"]), false, false)),
             ["stylelint"]
