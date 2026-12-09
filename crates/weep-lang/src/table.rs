@@ -41,18 +41,38 @@ pub static LANGUAGES: &[Language] = &[
         run_types: &["cargo"],
         ..TEXT
     },
+    // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
+    // that is opened. `jsonc` is JSON with comments, which the server
+    // takes by the id; the configuration files TypeScript reads with
+    // comments are in it by name, under the names they usually have (a
+    // file is in a language by its whole name or its extension, so one
+    // named otherwise is plain JSON and its comments are errors).
     Language {
         id: "json",
         name: "JSON",
         extensions: &["json"],
         grammar: Some("json"),
+        servers: &["json"],
         ..TEXT
     },
     Language {
         id: "jsonc",
         name: "JSON",
         extensions: &["jsonc"],
+        file_names: &[
+            "tsconfig.json",
+            "jsconfig.json",
+            "tsconfig.base.json",
+            "tsconfig.app.json",
+            "tsconfig.node.json",
+            "tsconfig.build.json",
+            "tsconfig.lib.json",
+            "tsconfig.spec.json",
+        ],
         grammar: Some("json"),
+        line_comment: Some("// "),
+        block_comment: Some(("/*", "*/")),
+        servers: &["json"],
         ..TEXT
     },
     Language {
@@ -127,6 +147,48 @@ pub static LANGUAGES: &[Language] = &[
         id: "tsv",
         name: "TSV",
         extensions: &["tsv"],
+        ..TEXT
+    },
+    // The web pack's markup (`docs/web/markup.md`): HTML, with the CSS of
+    // a `<style>` and the JavaScript of a `<script>` inside it by their
+    // own grammars (`weep-syntax`'s layers), and the three style sheet
+    // languages one server reads.
+    Language {
+        id: "html",
+        name: "HTML",
+        extensions: &["html", "htm", "xhtml"],
+        grammar: Some("html"),
+        block_comment: Some(("<!--", "-->")),
+        servers: &["html"],
+        ..TEXT
+    },
+    Language {
+        id: "css",
+        name: "CSS",
+        extensions: &["css"],
+        grammar: Some("css"),
+        block_comment: Some(("/*", "*/")),
+        servers: &["css"],
+        ..TEXT
+    },
+    Language {
+        id: "scss",
+        name: "SCSS",
+        extensions: &["scss"],
+        grammar: Some("scss"),
+        line_comment: Some("// "),
+        block_comment: Some(("/*", "*/")),
+        servers: &["css"],
+        ..TEXT
+    },
+    Language {
+        id: "less",
+        name: "Less",
+        extensions: &["less"],
+        grammar: Some("less"),
+        line_comment: Some("// "),
+        block_comment: Some(("/*", "*/")),
+        servers: &["css"],
         ..TEXT
     },
 ];
@@ -209,6 +271,8 @@ pub static SERVERS: &[Server] = &[
                 packages: &["@vtsls/language-server", "typescript"],
             }),
         }),
+        push_settings: false,
+        optional: false,
     },
     // ESLint's server (the VS Code extension's, as `vscode-langservers-extracted`
     // ships it). It lints with the project's own `eslint` package and says
@@ -276,7 +340,12 @@ pub static SERVERS: &[Server] = &[
                 packages: &["vscode-langservers-extracted"],
             }),
         }),
+        push_settings: false,
+        optional: false,
     },
+    HTML_SERVER,
+    CSS_SERVER,
+    JSON_SERVER,
 ];
 
 const RUST_ANALYZER: Server = Server {
@@ -305,4 +374,133 @@ const RUST_ANALYZER: Server = Server {
         line: "rustup component add rust-analyzer",
         into_folder: None,
     }),
+    push_settings: false,
+    optional: false,
+};
+
+/// The web pack's markup servers (`docs/web/markup.md`): the three VS
+/// Code ships for HTML, CSS and JSON, which come in the package ESLint's
+/// server does (`vscode-langservers-extracted`), so they share its folder
+/// under WEEP's own ([`Server::install_folder`]). What the three share:
+/// one a workspace, no marker, optional (a file of theirs is read well
+/// without), no toolchain.
+const MARKUP_SERVER: Server = Server {
+    id: "",
+    name: "",
+    programs: &[],
+    root_markers: &[],
+    roots: Roots::Workspace,
+    needs_marker: false,
+    settings: "",
+    section: "",
+    more_sections: &[],
+    defaults: "",
+    init_from_settings: false,
+    init_options: "",
+    toolchain: None,
+    rust_analyzer: false,
+    install: Some(Install {
+        line: "npm install -g vscode-langservers-extracted",
+        into_folder: Some(Package {
+            manager: "npm",
+            packages: &["vscode-langservers-extracted"],
+        }),
+    }),
+    push_settings: false,
+    optional: true,
+};
+
+/// The HTML server. It reads a `<style>`'s CSS and a `<script>`'s
+/// JavaScript itself (it carries a TypeScript of its own for that), asks
+/// for the three sections per file and fails on one answered `null`, so
+/// each is an object. `handledSchemas`: it reads `file:` paths itself and
+/// asks the client for nothing else. `provideFormatter`: without it the
+/// server waits for a client that registers formatting dynamically.
+const HTML_SERVER: Server = Server {
+    id: "html",
+    name: "HTML",
+    programs: &[Program {
+        name: "vscode-html-language-server",
+        args: &["--stdio"],
+    }],
+    settings: "weep.html",
+    section: "html",
+    more_sections: &[
+        Section {
+            settings: "weep.css",
+            section: "css",
+            defaults: "",
+        },
+        Section {
+            settings: "weep.javascript",
+            section: "javascript",
+            defaults: "",
+        },
+    ],
+    init_options: r#"{
+        "provideFormatter": true,
+        "embeddedLanguages": {"css": true, "javascript": true},
+        "handledSchemas": ["file"]
+    }"#,
+    ..MARKUP_SERVER
+};
+
+/// The CSS server, for SCSS and Less too: a section per language, asked
+/// for per file, an object each.
+const CSS_SERVER: Server = Server {
+    id: "css",
+    name: "CSS",
+    programs: &[Program {
+        name: "vscode-css-language-server",
+        args: &["--stdio"],
+    }],
+    settings: "weep.css",
+    section: "css",
+    more_sections: &[
+        Section {
+            settings: "weep.scss",
+            section: "scss",
+            defaults: "",
+        },
+        Section {
+            settings: "weep.less",
+            section: "less",
+            defaults: "",
+        },
+    ],
+    init_options: r#"{"provideFormatter": true, "handledSchemas": ["file"]}"#,
+    ..MARKUP_SERVER
+};
+
+/// The JSON server. It never asks for its settings: they are pushed. It
+/// offers formatting only when `provideFormatter` says so, and left to
+/// itself it fetches a schema's `http:` and `https:` address: with
+/// `handledSchemaProtocols` it reads `file:` alone and asks the client for
+/// the rest (`vscode/content`), which WEEP answers from its cache,
+/// downloads when `weep.json.schemaDownload.enable` is on, or refuses
+/// (rule 4 of admission; `weep_lsp::schemas`). The schemas named here are
+/// the associations VS Code's extensions make by file name; a file's own
+/// `$schema` is read as well. `weep.json.schemas` replaces the list.
+const JSON_SERVER: Server = Server {
+    id: "json",
+    name: "JSON",
+    programs: &[Program {
+        name: "vscode-json-language-server",
+        args: &["--stdio"],
+    }],
+    settings: "weep.json",
+    section: "json",
+    defaults: r#"{
+        "validate": {"enable": true},
+        "format": {"enable": true},
+        "schemaDownload": {"enable": false},
+        "schemas": [
+            {"fileMatch": ["package.json"], "url": "https://json.schemastore.org/package.json"},
+            {"fileMatch": ["tsconfig.json", "tsconfig.*.json"], "url": "https://json.schemastore.org/tsconfig.json"},
+            {"fileMatch": ["jsconfig.json", "jsconfig.*.json"], "url": "https://json.schemastore.org/jsconfig.json"}
+        ]
+    }"#,
+    init_options: r#"{"provideFormatter": true, "handledSchemaProtocols": ["file"]}"#,
+    push_settings: true,
+    ..MARKUP_SERVER
 };

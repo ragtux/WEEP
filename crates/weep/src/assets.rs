@@ -108,6 +108,10 @@ bundle!(
     "icons/weep/file-javascript.svg",
     "icons/weep/file-typescript.svg",
     "icons/weep/file-react.svg",
+    // The web pack's markup: angle brackets for HTML, a hash for the
+    // style sheets (CSS, SCSS and Less).
+    "icons/weep/file-html.svg",
+    "icons/weep/file-css.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -309,6 +313,8 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("typescript") => "weep/file-typescript",
         // Fleet shows the React atom for both.
         Some("javascriptreact" | "typescriptreact") => "weep/file-react",
+        Some("html") => "weep/file-html",
+        Some("css" | "scss" | "less") => "weep/file-css",
         _ if extension(name) == "json5" => "weep/file-json",
         _ => "weep/file-text",
     }
@@ -347,6 +353,12 @@ mod tests {
             ("shape.d.ts", "weep/file-typescript"),
             ("view.jsx", "weep/file-react"),
             ("view.TSX", "weep/file-react"),
+            ("index.html", "weep/file-html"),
+            ("a.HTM", "weep/file-html"),
+            ("style.css", "weep/file-css"),
+            ("style.scss", "weep/file-css"),
+            ("style.less", "weep/file-css"),
+            ("tsconfig.json", "weep/file-json"),
             ("notes.txt", "weep/file-text"),
             ("Makefile", "weep/file-text"),
         ] {
@@ -357,6 +369,8 @@ mod tests {
             "weep/file-javascript",
             "weep/file-typescript",
             "weep/file-react",
+            "weep/file-html",
+            "weep/file-css",
         ] {
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");

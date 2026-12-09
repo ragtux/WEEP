@@ -171,6 +171,16 @@ pub struct Server {
     /// (`experimental/*`, `rust-analyzer/*`) are sent to this server.
     pub rust_analyzer: bool,
     pub install: Option<Install>,
+    /// The web pack (`docs/web/markup.md`): the server takes its settings
+    /// pushed, not asked for: after the handshake and at every change it
+    /// is sent `workspace/didChangeConfiguration` with its own section and
+    /// the further ones, each under its name (the JSON server never asks).
+    pub push_settings: bool,
+    /// The web pack: the language does without the server (its files sit
+    /// in projects of every other language, as a JSON file does), so one
+    /// that is missing is said as information and once on this machine,
+    /// not as an error once a session (rule 4 of admission: quiet).
+    pub optional: bool,
 }
 
 /// The language with this id.
@@ -323,6 +333,26 @@ impl Server {
             .ancestors()
             .take_while(|a| a.starts_with(workspace))
             .any(marked)
+    }
+
+    /// The folder under WEEP's servers folder this server is installed
+    /// into and looked for in: the id of the first row that installs the
+    /// same packages (the HTML, CSS and JSON servers come in ESLint's
+    /// package, so one install serves the four), else its own.
+    pub fn install_folder(&self) -> &'static str {
+        let packages = |s: &Server| {
+            s.install
+                .as_ref()
+                .and_then(|i| i.into_folder.as_ref())
+                .map(|p| (p.manager, p.packages))
+        };
+        let Some(own) = packages(self) else {
+            return self.id;
+        };
+        SERVERS
+            .iter()
+            .find(|s| packages(s) == Some(own))
+            .map_or(self.id, |s| s.id)
     }
 
     /// [`Server::wanted`] against the disk.
@@ -559,6 +589,67 @@ mod tests {
         }
     }
 
+    /// The web pack's markup (`docs/web/markup.md`).
+    #[test]
+    fn the_markup_languages_have_their_servers() {
+        let servers =
+            |id: &str| -> Vec<&str> { language(id).unwrap().servers().map(|s| s.id).collect() };
+        assert_eq!(servers("html"), ["html"]);
+        for id in ["css", "scss", "less"] {
+            assert_eq!(servers(id), ["css"], "{id}");
+        }
+        for id in ["json", "jsonc"] {
+            assert_eq!(servers(id), ["json"], "{id}");
+        }
+        let id = |p: &str| of_path(Path::new(p)).map(|l| l.id);
+        assert_eq!(id("site/index.HTML"), Some("html"));
+        assert_eq!(id("a.htm"), Some("html"));
+        assert_eq!(id("a.scss"), Some("scss"));
+        assert_eq!(id("a.less"), Some("less"));
+        // TypeScript's configuration files take comments.
+        assert_eq!(id("app/tsconfig.json"), Some("jsonc"));
+        assert_eq!(id("jsconfig.json"), Some("jsonc"));
+        assert_eq!(id("tsconfig.build.json"), Some("jsonc"));
+        assert_eq!(id("tsconfig.mine.json"), Some("json"));
+        assert_eq!(id("package.json"), Some("json"));
+        for id in ["html", "css", "json"] {
+            let row = server(id).unwrap();
+            // A file of theirs is read well without: a missing one is no
+            // error (rule 4 of admission).
+            assert!(row.optional, "{id}");
+            assert!(!row.needs_marker && row.roots == Roots::Workspace, "{id}");
+            // One install serves the three and ESLint: its package's.
+            assert_eq!(row.install_folder(), "eslint", "{id}");
+            // Each is told to offer its formatter and to read `file:` alone.
+            assert!(row.init_options.contains("\"provideFormatter\": true"));
+            assert!(row.init_options.contains("[\"file\"]"), "{id}");
+        }
+        // A row alone in its package keeps its own folder, as one that
+        // installs into none does.
+        assert_eq!(server("eslint").unwrap().install_folder(), "eslint");
+        assert_eq!(server("typescript").unwrap().install_folder(), "typescript");
+        assert_eq!(
+            server("rust-analyzer").unwrap().install_folder(),
+            "rust-analyzer"
+        );
+        for s in SERVERS {
+            assert_eq!(
+                s.optional,
+                ["html", "css", "json"].contains(&s.id),
+                "{}",
+                s.id
+            );
+            // Only the JSON server never asks for its settings.
+            assert_eq!(s.push_settings, s.id == "json", "{}", s.id);
+        }
+        // Nothing of a schema is fetched unless the user's key says so.
+        let json = server("json").unwrap();
+        assert!(json
+            .defaults
+            .contains("\"schemaDownload\": {\"enable\": false}"));
+        assert!(json.init_options.contains("handledSchemaProtocols"));
+    }
+
     const MARKED: Server = Server {
         id: "m",
         name: "m",
@@ -575,6 +666,8 @@ mod tests {
         toolchain: None,
         rust_analyzer: false,
         install: None,
+        push_settings: false,
+        optional: false,
     };
 
     fn holds<'a>(marked: &'a [&'a str]) -> impl Fn(&Path, &str) -> bool + 'a {

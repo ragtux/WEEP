@@ -1556,6 +1556,26 @@ impl Document {
         self.annotations.marks.current(&self.buffer)
     }
 
+    /// The web pack: the colours a server found in the text, for buffer
+    /// `version`.
+    pub fn set_colour_swatches(
+        &mut self,
+        version: u64,
+        swatches: Vec<crate::annotations::ColourSwatch>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.annotations.colours.set(version, swatches) {
+            cx.notify();
+        }
+    }
+
+    /// The colours in the current text: those an edit emptied are gone.
+    pub fn colour_swatches(&self) -> Vec<crate::annotations::ColourSwatch> {
+        let mut swatches = self.annotations.colours.current(&self.buffer);
+        swatches.retain(|s| !s.range.is_empty());
+        swatches
+    }
+
     // ---- M9: coverage (`annotations::CoverageStore`) -------------------------------
 
     /// The coverage run this document has looked at, by the store's

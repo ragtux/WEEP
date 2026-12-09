@@ -123,6 +123,14 @@ pub enum Event {
     RefreshCodeLens,
     /// `workspace/inlayHint/refresh`.
     RefreshInlayHints,
+    /// `vscode/content` (the web pack): the JSON server asks for the text
+    /// at an address it does not read itself, a schema's `https:` one. The
+    /// owner answers with [`Client::respond`]: the text as a string, or an
+    /// error whose message the server shows (`crate::schemas` decides).
+    Content {
+        id: Value,
+        uri: String,
+    },
     /// The server's stdout closed; its exit code when it had exited.
     Exited(Option<i32>),
 }
@@ -163,6 +171,9 @@ pub struct Client {
     /// M11: the further sections the server asks for, by name (the
     /// language table's `Server::more_sections`).
     sections: Vec<(String, Value)>,
+    /// The web pack: the settings are pushed, after the handshake and at
+    /// every change (the language table's `Server::push_settings`).
+    push_settings: bool,
     /// Methods the server registered through `client/registerCapability`,
     /// by registration id.
     registered: HashMap<String, String>,
@@ -229,6 +240,7 @@ impl Client {
             encoding: Encoding::Utf16,
             config,
             sections: Vec::new(),
+            push_settings: command.push_settings(),
             registered: HashMap::new(),
             folders: Value::Null,
             progress: HashMap::new(),
@@ -367,14 +379,29 @@ impl Client {
     /// Replaces the settings subtree and tells the server
     /// (`workspace/didChangeConfiguration` with no settings): rust-analyzer
     /// asks `workspace/configuration` again and takes the new values
-    /// without a restart (`check.command`, `checkOnSave` included).
+    /// without a restart (`check.command`, `checkOnSave` included). A
+    /// server whose settings are pushed is sent them whole.
     pub fn set_config(&mut self, config: Value) {
         self.config = config;
+        let settings = self.pushed_settings().unwrap_or(Value::Null);
         self.notify::<lsp_types::notification::DidChangeConfiguration>(
-            lsp_types::DidChangeConfigurationParams {
-                settings: Value::Null,
-            },
+            lsp_types::DidChangeConfigurationParams { settings },
         );
+    }
+
+    /// What a server that takes its settings pushed is sent: its own
+    /// section and the further ones, each under its name. `None` for a
+    /// server that asks.
+    fn pushed_settings(&self) -> Option<Value> {
+        self.push_settings
+            .then(|| configuration(&self.config, &self.section, &self.sections, None))
+            .map(|all| {
+                if self.sections.is_empty() && !self.section.is_empty() {
+                    json!({ self.section.clone(): all })
+                } else {
+                    all
+                }
+            })
     }
 
     /// What the server's checks (`cargo check`, `cargo clippy`) are doing,
@@ -573,6 +600,14 @@ impl Client {
                     lsp_types::notification::Initialized::METHOD,
                     &InitializedParams {},
                 ));
+                // Before anything queued: the server reads its files by
+                // the settings.
+                if let Some(settings) = self.pushed_settings() {
+                    self.send_now(&notification_body(
+                        lsp_types::notification::DidChangeConfiguration::METHOD,
+                        &lsp_types::DidChangeConfigurationParams { settings },
+                    ));
+                }
                 for frame in std::mem::take(&mut self.queued) {
                     let _ = self.out.send(frame);
                 }
@@ -703,6 +738,20 @@ impl Client {
                 let folders = self.folders.clone();
                 self.respond(id, Ok(folders));
             }
+            // The JSON server sends the address alone, in a list.
+            "vscode/content" => {
+                let uri = match &params {
+                    Value::Array(items) => items.first().and_then(Value::as_str),
+                    other => other.as_str().or(other.get("uri").and_then(Value::as_str)),
+                };
+                match uri {
+                    Some(uri) => events.push(Event::Content {
+                        id,
+                        uri: uri.to_string(),
+                    }),
+                    None => self.respond(id, Err(ResponseError::new(-32602, "no address"))),
+                }
+            }
             _ => self.respond(
                 id,
                 Err(ResponseError::new(
@@ -813,6 +862,9 @@ pub fn advertises(c: &ServerCapabilities, method: &str) -> bool {
             Some(CodeAction::Options(o)) if o.resolve_provider == Some(true)
         ),
         "textDocument/formatting" => one_of(&c.document_formatting_provider),
+        // The web pack: asked of the first server on a file that answers.
+        "textDocument/documentColor" => crate::color::provided(c),
+        "textDocument/documentLink" => crate::links::provided(c),
         "textDocument/semanticTokens/full" => match &c.semantic_tokens_provider {
             None => false,
             Some(SemanticTokensServerCapabilities::SemanticTokensOptions(o)) => {
@@ -1001,6 +1053,14 @@ pub fn client_capabilities(rust_analyzer: bool) -> ClientCapabilities {
             // Fleet's code vision (`editor.showCodeVision`).
             code_lens: Some(CodeLensClientCapabilities {
                 dynamic_registration: Some(false),
+            }),
+            // The web pack: colour swatches and links, each asked whole.
+            color_provider: Some(lsp_types::DocumentColorClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
+            document_link: Some(lsp_types::DocumentLinkClientCapabilities {
+                dynamic_registration: Some(false),
+                tooltip_support: Some(false),
             }),
             // `editor.showInlayHints`; nothing is resolved later, so a
             // label comes whole.

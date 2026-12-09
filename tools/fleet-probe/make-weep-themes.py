@@ -37,7 +37,13 @@ ATTRS = ["editor.text.scheme","editor.selection","editor.selection.focused","edi
   # rename, the weak warning) and the semantic tokens (weep-lsp).
   "diff.added.resolved","diff.deleted.resolved","diff.modified.resolved","diff.conflict",
   "diff.conflict.resolved","editor.rename.current","editor.rename.entries","problem.warning.weak",
-  "identifier.method.static","string.formatItem"]
+  "identifier.method.static","string.formatItem",
+  # The web pack: Fleet's keys for CSS and the rest of HTML's (weep-syntax's markup grammars).
+  "attributeName.css","entityReference.html","hex.css","identifier.css","identifier.function.css",
+  "identifier.variable.css","keyword.css","keyword.important.css","mixin.css","number.css",
+  "number.unit.css","propertyName.css","propertyValue.css","punctuation.css","selector.css",
+  "selector.class.css","selector.id.css","selector.pseudo.css","selector.tag.css","string.css",
+  "tag.html","tagName.custom.html"]
 for f in sorted(src.glob("*.resolved.json")):
     name = f.name.replace(".resolved.json", "")
     r = json.load(open(f))

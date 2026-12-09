@@ -435,7 +435,8 @@ mod corpus {
     }
 
     /// The grammar's errors are still there to be read: only their report
-    /// is left out, for SQL alone.
+    /// is left out, for SQL and (the web pack, for the same reason: its
+    /// corpus is in `markup.rs`) the four markup grammars.
     #[test]
     fn broken_sql_has_errors_in_the_tree_but_no_problems() {
         let tree = SyntaxTree::parse(Language::Sql, "SELECT FROM WHERE (;").unwrap();
@@ -443,7 +444,11 @@ mod corpus {
         assert!(tree.problems().is_empty());
         assert!(!Language::Sql.reports_syntax_errors());
         for language in Language::all() {
-            assert_eq!(language.reports_syntax_errors(), language != Language::Sql);
+            let silent = matches!(
+                language,
+                Language::Sql | Language::Html | Language::Css | Language::Scss | Language::Less
+            );
+            assert_eq!(language.reports_syntax_errors(), !silent);
         }
     }
 }

@@ -598,6 +598,12 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         Some("javascript") => ("▲", theme.icon_yellow),
         Some("typescript") => ("▲", theme.icon_blue),
         Some("javascriptreact" | "typescriptreact") => ("⊛", theme.icon_blue),
+        // The web pack's markup: a bracket for HTML, a hash for the style
+        // sheets, each dialect in a colour of its own.
+        Some("html") => ("<", theme.icon_green),
+        Some("css") => ("#", theme.icon_blue),
+        Some("scss") => ("#", theme.icon_red),
+        Some("less") => ("#", theme.icon_yellow),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),
