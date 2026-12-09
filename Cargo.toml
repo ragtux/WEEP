@@ -20,6 +20,7 @@ members = [
     "crates/weep-history",
     "crates/weep-markdown",
     "crates/weep-db",
+    "crates/weep-format",
     "crates/ztracing",
 ]
 
@@ -49,6 +50,7 @@ weep-toolchain = { path = "crates/weep-toolchain" }
 weep-history = { path = "crates/weep-history" }
 weep-markdown = { path = "crates/weep-markdown" }
 weep-db = { path = "crates/weep-db" }
+weep-format = { path = "crates/weep-format" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -71,6 +73,8 @@ tempfile = "3"
 regex = "1"
 # The workspace walk behind Goto and the Search tool (the walker ripgrep uses: .gitignore, hidden files).
 ignore = "0.4"
+# Fleet's globs of the files a formatter runs on (`prettier.applicableFilesGlob`); `ignore` brings it already.
+globset = "0.4"
 # Fleet's Delete sends a file to the system trash without a dialog (ninth pass).
 trash = "5"
 # The terminal's PTY, parser and grid (Apache-2.0; what Zed uses too). WEEP paints the grid itself.

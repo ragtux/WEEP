@@ -623,3 +623,73 @@ fn type_hierarchy_and_marks_of_a_typescript_server() {
         ));
     assert!(h::types(&types.response(id, 60).unwrap_or_default()).is_empty());
 }
+
+/// The web pack's step 2: ESLint's fixes for a whole file, as a reformat
+/// asks for them (`weep_lang::formatters`' row: the `source.fixAll.eslint`
+/// code action, over the whole text, with no problems in its context). The
+/// answer carries its edit, so it is applied as it arrives and nothing is
+/// left to a command.
+#[test]
+fn eslint_fixes_a_whole_file_through_its_code_action() {
+    let (_dir, root, uri) = fixture();
+    let Some(node_path) = eslint_node_path() else {
+        eprintln!("skipped: no eslint on PATH");
+        return;
+    };
+    let lint_settings = [("weep.eslint.nodePath", json!(node_path))];
+    let Some(mut lint) = start("eslint", &root, &lint_settings) else {
+        eprintln!("skipped: no ESLint server on PATH");
+        return;
+    };
+    let row = weep_lang::formatters::formatter("eslint").unwrap();
+    let weep_lang::formatters::Runs::Server { server, kind } = row.runs else {
+        panic!("ESLint's row is not a server's");
+    };
+    assert_eq!(server, "eslint");
+    open(&mut lint, &uri);
+    // Linted once, so the server has the file's configuration.
+    lint.ask::<crate::pull::DocumentDiagnosticRequest>(
+        60,
+        || crate::pull::params(uri.clone()),
+        |v| crate::pull::items(v).is_some_and(|items| !items.is_empty()),
+    );
+    let whole = Range::new(
+        lsp_types::Position::new(0, 0),
+        lsp_types::Position::new(APP.lines().count() as u32, 0),
+    );
+    let params = || CodeActionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        range: whole,
+        context: CodeActionContext {
+            diagnostics: Vec::new(),
+            only: Some(vec![lsp_types::CodeActionKind::from(kind.to_string())]),
+            trigger_kind: Some(lsp_types::CodeActionTriggerKind::AUTOMATIC),
+        },
+        work_done_progress_params: no_progress(),
+        partial_result_params: Default::default(),
+    };
+    let answer = lint.ask::<CodeActionRequest>(60, params, |v| v.is_array());
+    let actions: Vec<lsp_types::CodeActionOrCommand> = serde_json::from_value(answer).unwrap();
+    let action = actions
+        .into_iter()
+        .find_map(|a| match a {
+            lsp_types::CodeActionOrCommand::CodeAction(a)
+                if a.kind.as_ref().map(|k| k.as_str()) == Some(kind) =>
+            {
+                Some(a)
+            }
+            _ => None,
+        })
+        .expect("no fix-all action");
+    let edit = action.edit.expect("the fix-all action carries no edit");
+    let files = crate::edits::workspace_edit_files(&edit);
+    assert_eq!(files.len(), 1);
+    let changes = crate::edits::changes(APP, &files[0].edits, lint.client.encoding());
+    let fixed = crate::edits::apply(APP, &changes);
+    // Fixed until nothing more is: `var` to `let`, then to `const`.
+    assert!(fixed.contains("const legacy = 1;"), "{fixed}");
+    assert!(fixed.contains("const fixed = count + legacy;"), "{fixed}");
+    // The type server's line is not ESLint's business.
+    assert!(fixed.contains("const count = \"text\";"), "{fixed}");
+    lint.client.shutdown();
+}

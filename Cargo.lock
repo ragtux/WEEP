@@ -7171,6 +7171,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "weep-format"
+version = "0.4.2"
+dependencies = [
+ "globset",
+ "serde_json",
+ "tempfile",
+ "weep-git",
+ "weep-lang",
+]
+
+[[package]]
 name = "weep-git"
 version = "0.4.2"
 dependencies = [

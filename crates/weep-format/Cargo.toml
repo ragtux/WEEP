@@ -1,0 +1,18 @@
+[package]
+name = "weep-format"
+description = "Formatting beside the language servers for WEEP (no gpui): a project's Prettier and Stylelint found and run on unsaved text, the minimal edit of their output, and the order of a reformat's steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+weep-lang.workspace = true
+# The line diff (Myers') a formatter's output becomes an edit through.
+weep-git.workspace = true
+serde_json.workspace = true
+globset.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
