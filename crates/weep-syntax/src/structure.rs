@@ -65,6 +65,9 @@ pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
         Language::Css => tree_sitter_css::LANGUAGE.into(),
         Language::Scss => tree_sitter_scss::language(),
         Language::Less => tree_sitter_less::language(),
+        Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+        Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
+        Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
     }
 }
 
@@ -592,7 +595,10 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
         ) => block_comment_fold(node, text),
         // An element over several rows: from the end of its start tag to
         // its end tag. A `<!-- -->` comment between its marks.
-        (Language::Html, "element" | "script_element" | "style_element") => {
+        (
+            Language::Html | Language::Vue | Language::Svelte | Language::Astro,
+            "element" | "script_element" | "style_element" | "template_element",
+        ) => {
             let open = node.child(0).filter(|c| c.kind() == "start_tag")?;
             let close = node
                 .child(node.child_count() - 1)
@@ -606,7 +612,9 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
                 ends: open.end_byte() - 1..close.start_byte(),
             })
         }
-        (Language::Html, "comment") => delimited_fold(node, text, "<!--", "-->"),
+        (Language::Html | Language::Vue | Language::Svelte | Language::Astro, "comment") => {
+            delimited_fold(node, text, "<!--", "-->")
+        }
         (Language::Markdown, "section") => {
             let heading = node.named_child(0)?;
             if !matches!(heading.kind(), "atx_heading" | "setext_heading") {

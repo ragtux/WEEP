@@ -127,6 +127,13 @@ impl Harness {
         }
     }
 
+    /// The events polled and not looked at yet, taken out (the web
+    /// pack's step 7: a relay's requests).
+    pub(crate) fn drain(&mut self) -> Vec<Event> {
+        self.events.extend(self.client.poll());
+        self.events.split_off(self.seen)
+    }
+
     pub(crate) fn response(&mut self, id: RequestId, secs: u64) -> Result<Value, ResponseError> {
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {

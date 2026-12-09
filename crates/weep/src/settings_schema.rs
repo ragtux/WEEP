@@ -184,7 +184,7 @@ const ON_REFORMAT: Group = Group {
             "Run for files",
             "prettier.applicableFilesGlob",
             Kind::Text,
-            "\"{**/*,*}.{js,ts,jsx,tsx}\"",
+            "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
         ),
         item(
             "Path to Prettier binary",
@@ -202,7 +202,7 @@ const ON_REFORMAT: Group = Group {
             "Run for files",
             "nodejs.editor.formatOnSave.eslint.glob",
             Kind::Text,
-            "\"{**/*,*}.{js,ts,jsx,tsx}\"",
+            "\"{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}\"",
         ),
         item(
             "Run StyleLint",

@@ -23,6 +23,10 @@ mod sql;
 pub mod structure;
 pub mod symbols;
 pub mod testcalls;
+// The web pack's step 7: the components' queries, each its framework lane's file.
+mod astro;
+mod svelte;
+mod vue;
 pub use complete::{complete_statement, StatementEdit};
 pub use layers::Layer;
 pub use source::Source;
@@ -52,10 +56,15 @@ pub enum Language {
     Css,
     Scss,
     Less,
+    /// The web pack's step 7 (`docs/web/frameworks.md`): the components,
+    /// hosts of HTML's nodes with script and style layers.
+    Vue,
+    Svelte,
+    Astro,
 }
 
 /// How many grammars there are ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 12;
+pub(crate) const LANGUAGES: usize = 15;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -85,6 +94,9 @@ impl Language {
             Language::Css => "css",
             Language::Scss => "scss",
             Language::Less => "less",
+            Language::Vue => "vue",
+            Language::Svelte => "svelte",
+            Language::Astro => "astro",
         }
     }
 
@@ -145,10 +157,21 @@ impl Language {
     /// lag the languages (the tests' corpus counts what each misreads).
     /// Their servers say what is wrong, and a `<script>`'s JavaScript,
     /// a layer of its own grammar, still reports its own.
+    ///
+    /// Nor do the components' (the web pack's step 7): their markup is
+    /// HTML's, read by grammars that lag their languages; their servers
+    /// say what is wrong, and a script's layer reports its own.
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
-            Language::Sql | Language::Html | Language::Css | Language::Scss | Language::Less
+            Language::Sql
+                | Language::Html
+                | Language::Css
+                | Language::Scss
+                | Language::Less
+                | Language::Vue
+                | Language::Svelte
+                | Language::Astro
         )
     }
 
@@ -166,6 +189,9 @@ impl Language {
             Language::Css,
             Language::Scss,
             Language::Less,
+            Language::Vue,
+            Language::Svelte,
+            Language::Astro,
         ]
     }
 }
@@ -395,6 +421,29 @@ fn compile(language: Language) -> Option<Compiled> {
             "",
             "",
         ),
+        // The web pack's step 7: each component's queries are its lane's
+        // file's.
+        Language::Vue => HighlightConfiguration::new(
+            tree_sitter_vue_next::LANGUAGE.into(),
+            "vue",
+            &vue::highlights(),
+            injections(language),
+            "",
+        ),
+        Language::Svelte => HighlightConfiguration::new(
+            tree_sitter_svelte_ng::LANGUAGE.into(),
+            "svelte",
+            &svelte::highlights(),
+            injections(language),
+            "",
+        ),
+        Language::Astro => HighlightConfiguration::new(
+            tree_sitter_astro_next::LANGUAGE.into(),
+            "astro",
+            &astro::highlights(),
+            injections(language),
+            "",
+        ),
     };
     match config {
         Ok(mut config) => {
@@ -519,7 +568,9 @@ fn injections(language: Language) -> &'static str {
             tree_sitter_javascript::INJECTIONS_QUERY
         }
         // The injections WEEP follows into layers (`layers::embeds`).
-        Language::Html => layers::embeds(language),
+        Language::Html | Language::Vue | Language::Svelte | Language::Astro => {
+            layers::embeds(language)
+        }
         Language::Json
         | Language::Toml
         | Language::Sql

@@ -140,7 +140,9 @@ impl Language {
             | "importmap"
             | "speculationrules" => Language::Json,
             "css" | "text/css" => Language::Css,
-            "scss" => Language::Scss,
+            // PostCSS reads as SCSS does near enough (the web pack's
+            // step 7: `<style lang="postcss">`).
+            "scss" | "postcss" => Language::Scss,
             "less" | "text/less" => Language::Less,
             "html" | "htm" | "text/html" => Language::Html,
             "markdown" | "md" => Language::Markdown,
@@ -157,6 +159,9 @@ impl Language {
 pub(crate) fn embeds(language: Language) -> &'static str {
     match language {
         Language::Html => HTML_INJECTIONS,
+        Language::Vue => crate::vue::INJECTIONS,
+        Language::Svelte => crate::svelte::INJECTIONS,
+        Language::Astro => crate::astro::INJECTIONS,
         _ => "",
     }
 }

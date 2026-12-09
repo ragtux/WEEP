@@ -294,6 +294,9 @@ pub fn icon_glyph(path: &str, theme: &Theme) -> (&'static str, Hsla) {
         "file-react" => skin::file_glyph("a.tsx", theme),
         "file-html" => skin::file_glyph("a.html", theme),
         "file-css" => skin::file_glyph("a.css", theme),
+        "file-vue" => skin::file_glyph("a.vue", theme),
+        "file-svelte" => skin::file_glyph("a.svelte", theme),
+        "file-astro" => skin::file_glyph("a.astro", theme),
         // A connection, as the Database tool's tree marks one.
         "database" => ("◆", theme.text_secondary),
         _ => ("·", theme.text_tertiary),

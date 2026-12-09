@@ -90,6 +90,124 @@ pub enum Roots {
 pub struct Program {
     pub name: &'static str,
     pub args: &'static [&'static str],
+    /// The web pack's step 7: where in the server's own settings section
+    /// a list of TypeScript server plugins goes (a JSON pointer), for a
+    /// program that loads the plugins other rows name
+    /// ([`Server::ts_plugin`]): vtsls' `tsserver.globalPlugins`. `None`
+    /// for a program that takes none.
+    pub plugins_at: Option<&'static str>,
+}
+
+impl Program {
+    /// A program with arguments and nothing else.
+    pub const fn new(name: &'static str, args: &'static [&'static str]) -> Program {
+        Program {
+            name,
+            args,
+            plugins_at: None,
+        }
+    }
+}
+
+/// The web pack's step 7: a plugin a framework's server needs inside the
+/// workspace's TypeScript server, so that `.ts` files know the
+/// framework's files (`@vue/typescript-plugin`, `typescript-svelte-plugin`,
+/// `@astrojs/ts-plugin`). It is handed to a program with
+/// [`Program::plugins_at`] once a file of the row's languages is in the
+/// workspace (`weep_lsp::servers::global_plugins`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct TsPlugin {
+    /// The npm package, which is the plugin's name.
+    pub name: &'static str,
+    /// The language ids the TypeScript server is to take files of for
+    /// it (`["vue"]`); empty for a plugin that only teaches `.ts` files.
+    pub languages: &'static [&'static str],
+    /// The settings section the plugin reads its options from.
+    pub config_namespace: Option<&'static str>,
+}
+
+/// The web pack's step 7: how a server is told which TypeScript to load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tsdk {
+    /// It is not told (it brings its own, or needs none).
+    None,
+    /// An argument, the folder written right after it (`--tsdk=`).
+    Arg(&'static str),
+    /// A dotted path in `initializationOptions` (`typescript.tsdk`).
+    InitOption(&'static str),
+}
+
+/// The web pack's step 7: a notification a server wants when a file of
+/// other languages is saved (Svelte's server hears of `.ts` and `.js`
+/// files through `$/onDidChangeTsOrJsFile`, `{uri}`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToldOf {
+    /// The language ids of the files it is told of.
+    pub languages: &'static [&'static str],
+    pub method: &'static str,
+}
+
+/// What a project must hold for a server to run in it at all (rule 4 of
+/// admission: a linter or a framework's server is neither started nor
+/// missed where the project has not set it up).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// Nothing: the server runs for every file of its languages.
+    Always,
+    /// One of [`Server::root_markers`] in the file's folder or a folder
+    /// above it, up to the workspace's root (ESLint's configuration).
+    RootMarker,
+    /// The manifest in the file's folder or any above it up to the
+    /// workspace's root lists one of `names` among its dependencies
+    /// (`package.json`'s `dependencies`, `devDependencies`,
+    /// `peerDependencies`). A name ending in `*` takes what starts so
+    /// (`@tailwindcss/*`, a scope).
+    Dependency {
+        manifest: &'static str,
+        names: &'static [&'static str],
+    },
+    /// A file of the workspace's index whose name matches one of these
+    /// (`*` any run of chars).
+    Files(&'static [&'static str]),
+    /// A file of the workspace's index whose name matches one of
+    /// [`Text::files`] and whose first [`Text::HEAD`] bytes hold one of
+    /// its patterns.
+    Text(Text),
+    /// Any of these.
+    Any(&'static [Marker]),
+}
+
+/// What [`Marker::Text`] looks for in a file's text. Plain patterns, not
+/// regular expressions: the table has no dependency.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Text {
+    pub files: &'static [&'static str],
+    /// At-rules: `@name` and then a char that is no part of a name
+    /// (`@apply `, `@theme{`).
+    pub at_rules: &'static [&'static str],
+    /// `@import` of a package, with or without a path inside it:
+    /// `@import "tailwindcss"`, `@import 'tailwindcss/theme.css'`.
+    pub imports: &'static [&'static str],
+}
+
+impl Text {
+    /// How much of a file is read.
+    pub const HEAD: usize = 64 * 1024;
+}
+
+/// What a [`Marker`] asks of the workspace: the disk and its file index,
+/// or a test's stand-in.
+pub trait Project {
+    /// Whether `folder` has an entry `name`.
+    fn holds(&self, folder: &Path, name: &str) -> bool;
+    /// The dependency names a manifest lists, `None` when it is not there
+    /// or not read.
+    fn dependencies(&self, manifest: &Path) -> Option<Vec<String>>;
+    /// The workspace's files, relative to its root, `/` between parts:
+    /// its index, which leaves out what is ignored.
+    fn files(&self) -> Vec<String>;
+    /// The first `bytes` of a file of [`Project::files`], as text.
+    fn head(&self, file: &str, bytes: usize) -> Option<String>;
 }
 
 /// A section of `workspace/configuration` and the prefix of the flat
@@ -139,11 +257,10 @@ pub struct Server {
     /// Files or folders that mark a project's root.
     pub root_markers: &'static [&'static str],
     pub roots: Roots,
-    /// The server runs only for a file with one of the markers in its
-    /// folder or a folder above it, up to the workspace's root: a linter
-    /// is neither started nor missed in a project that has not set it up
-    /// (rule 4 of admission).
-    pub needs_marker: bool,
+    /// What the project must hold for the server to run at all
+    /// ([`Server::wanted`]): ESLint's configuration files, Tailwind's
+    /// dependency, configuration or style sheet (rule 4 of admission).
+    pub marker: Marker,
     /// The prefix of the flat `settings.json` keys that are this server's:
     /// `<prefix>.a.b` is handed to it as `{"a": {"b": ...}}`. Fleet's own
     /// prefix where Fleet has keys for the server (`rust-analyzer`), else
@@ -181,6 +298,28 @@ pub struct Server {
     /// that is missing is said as information and once on this machine,
     /// not as an error once a session (rule 4 of admission: quiet).
     pub optional: bool,
+    /// The web pack's step 7: the plugin the server needs inside the
+    /// workspace's TypeScript server.
+    pub ts_plugin: Option<TsPlugin>,
+    /// The web pack's step 7: the server asks its client to pass requests
+    /// on to the TypeScript server (`tsserver/request`, answered with
+    /// `tsserver/response`; Vue's). It runs only beside a TypeScript
+    /// server that loads plugins ([`Program::plugins_at`]).
+    pub type_server_relay: bool,
+    /// The web pack's step 7: how it is told which TypeScript to load.
+    pub tsdk: Tsdk,
+    /// The web pack's step 7: what it is told of other files.
+    pub told_of: Option<ToldOf>,
+    /// The web pack's step 7: the server is sent
+    /// `workspace/didChangeWatchedFiles` for files created, changed and
+    /// deleted in the workspace (Tailwind's, which reloads its project when
+    /// a configuration or a style sheet changes).
+    pub watched_files: bool,
+    /// The web pack's step 7: a change of settings is sent whole in
+    /// `workspace/didChangeConfiguration`, not as `null` with the server
+    /// left to ask: vtsls takes the notification's settings as all of its
+    /// own, so `null` drops its plugins.
+    pub settings_in_change: bool,
 }
 
 /// The language with this id.
@@ -311,28 +450,11 @@ impl Server {
         }
     }
 
-    /// Whether the server runs for `file` at all ([`Server::needs_marker`]).
+    /// Whether the server runs for `file` at all ([`Server::marker`]).
     /// A file outside the workspace is looked at in its own folder alone.
-    pub fn wanted(
-        &self,
-        workspace: &Path,
-        file: &Path,
-        holds: &dyn Fn(&Path, &str) -> bool,
-    ) -> bool {
-        if !self.needs_marker {
-            return true;
-        }
-        let marked = |folder: &Path| self.root_markers.iter().any(|m| holds(folder, m));
-        let Some(folder) = file.parent() else {
-            return false;
-        };
-        if !folder.starts_with(workspace) {
-            return marked(folder);
-        }
-        folder
-            .ancestors()
-            .take_while(|a| a.starts_with(workspace))
-            .any(marked)
+    pub fn wanted(&self, workspace: &Path, file: &Path, project: &dyn Project) -> bool {
+        self.marker
+            .holds(self.root_markers, workspace, file, project)
     }
 
     /// The folder under WEEP's servers folder this server is installed
@@ -355,14 +477,209 @@ impl Server {
             .map_or(self.id, |s| s.id)
     }
 
-    /// [`Server::wanted`] against the disk.
-    pub fn wanted_on_disk(&self, workspace: &Path, file: &Path) -> bool {
-        self.wanted(workspace, file, &|folder, name| folder.join(name).exists())
-    }
-
     /// [`Server::root`] against the disk.
     pub fn root_on_disk(&self, workspace: &Path, file: &Path) -> PathBuf {
         self.root(workspace, file, &|folder, name| folder.join(name).exists())
+    }
+}
+
+impl Server {
+    /// A row with nothing in it, to build rows and tests' rows on
+    /// (`..Server::BLANK`).
+    pub const BLANK: Server = Server {
+        id: "",
+        name: "",
+        programs: &[],
+        root_markers: &[],
+        roots: Roots::Workspace,
+        marker: Marker::Always,
+        settings: "",
+        section: "",
+        more_sections: &[],
+        defaults: "",
+        init_from_settings: false,
+        init_options: "",
+        toolchain: None,
+        rust_analyzer: false,
+        install: None,
+        push_settings: false,
+        optional: false,
+        ts_plugin: None,
+        type_server_relay: false,
+        tsdk: Tsdk::None,
+        told_of: None,
+        watched_files: false,
+        settings_in_change: false,
+    };
+
+    /// Whether this server is told of the files of the language `id`
+    /// ([`Server::told_of`]).
+    pub fn is_told_of(&self, id: &str) -> bool {
+        self.told_of
+            .as_ref()
+            .is_some_and(|t| t.languages.contains(&id))
+    }
+}
+
+impl Marker {
+    /// Whether the project holds what the marker asks for, for `file` of
+    /// the workspace at `workspace`; `root_markers` are the row's.
+    pub fn holds(
+        &self,
+        root_markers: &[&str],
+        workspace: &Path,
+        file: &Path,
+        project: &dyn Project,
+    ) -> bool {
+        match self {
+            Marker::Always => true,
+            Marker::RootMarker => folders_up(workspace, file)
+                .iter()
+                .any(|folder| root_markers.iter().any(|m| project.holds(folder, m))),
+            Marker::Dependency { manifest, names } => {
+                folders_up(workspace, file).iter().any(|folder| {
+                    if !project.holds(folder, manifest) {
+                        return false;
+                    }
+                    let listed = project.dependencies(&folder.join(manifest));
+                    listed.is_some_and(|listed| {
+                        listed
+                            .iter()
+                            .any(|dep| names.iter().any(|n| names_package(n, dep)))
+                    })
+                })
+            }
+            Marker::Files(patterns) => project
+                .files()
+                .iter()
+                .filter(|f| !in_node_modules(f))
+                .any(|f| patterns.iter().any(|p| matches_name(p, file_name(f)))),
+            Marker::Text(text) => project.files().iter().any(|f| {
+                !in_node_modules(f)
+                    && text.files.iter().any(|p| matches_name(p, file_name(f)))
+                    && project
+                        .head(f, Text::HEAD)
+                        .is_some_and(|head| text.finds(&head))
+            }),
+            Marker::Any(markers) => markers
+                .iter()
+                .any(|m| m.holds(root_markers, workspace, file, project)),
+        }
+    }
+
+    /// Whether the marker reads the index ([`Marker::Files`] or
+    /// [`Marker::Text`]): its answer may change while WEEP runs.
+    pub fn reads_index(&self) -> bool {
+        match self {
+            Marker::Files(_) | Marker::Text(_) => true,
+            Marker::Any(markers) => markers.iter().any(Marker::reads_index),
+            _ => false,
+        }
+    }
+}
+
+impl Text {
+    /// Whether `text` holds one of the patterns.
+    pub fn finds(&self, text: &str) -> bool {
+        let name_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        for (at, _) in text.match_indices('@') {
+            let rest = &text[at + 1..];
+            for rule in self.at_rules {
+                if let Some(after) = rest.strip_prefix(rule) {
+                    if !after.starts_with(name_char) {
+                        return true;
+                    }
+                }
+            }
+            let Some(after) = rest.strip_prefix("import") else {
+                continue;
+            };
+            let after = after.trim_start();
+            let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+                continue;
+            };
+            let inside = &after[1..];
+            let Some(end) = inside.find(quote) else {
+                continue;
+            };
+            let named = &inside[..end];
+            for package in self.imports {
+                if let Some(path) = named.strip_prefix(package) {
+                    if path.is_empty() || (path.len() > 1 && path.starts_with('/')) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The folders from `file`'s up to the workspace's root, nearest first; a
+/// file outside the workspace has its own folder alone.
+fn folders_up(workspace: &Path, file: &Path) -> Vec<PathBuf> {
+    let Some(folder) = file.parent() else {
+        return Vec::new();
+    };
+    if !folder.starts_with(workspace) {
+        return vec![folder.to_path_buf()];
+    }
+    folder
+        .ancestors()
+        .take_while(|a| a.starts_with(workspace))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn in_node_modules(path: &str) -> bool {
+    path.split('/').any(|part| part == "node_modules")
+}
+
+/// Whether a dependency `dep` is the package `name` names (a name ending
+/// in `*` takes what starts so: `@tailwindcss/*`).
+fn names_package(name: &str, dep: &str) -> bool {
+    match name.strip_suffix('*') {
+        Some(scope) => dep.starts_with(scope) && dep.len() > scope.len(),
+        None => name == dep,
+    }
+}
+
+/// `name` against a pattern where `*` is any run of chars.
+pub fn matches_name(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => {
+            let Some(rest) = name.strip_prefix(head) else {
+                return false;
+            };
+            (0..=rest.len())
+                .filter(|&i| rest.is_char_boundary(i))
+                .any(|i| matches_name(tail, &rest[i..]))
+        }
+    }
+}
+
+/// The disk, without an index: [`Project::files`] is empty and no
+/// manifest is read, so only [`Marker::RootMarker`] can hold (a caller
+/// without the index).
+pub struct Disk;
+
+impl Project for Disk {
+    fn holds(&self, folder: &Path, name: &str) -> bool {
+        folder.join(name).exists()
+    }
+    fn dependencies(&self, _: &Path) -> Option<Vec<String>> {
+        None
+    }
+    fn files(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn head(&self, _: &str, _: usize) -> Option<String> {
+        None
     }
 }
 
@@ -562,7 +879,7 @@ mod tests {
             "javascriptreact",
         ] {
             let servers: Vec<_> = language(id).unwrap().servers().map(|s| s.id).collect();
-            assert_eq!(servers, ["typescript", "eslint"], "{id}");
+            assert_eq!(servers, ["typescript", "eslint", "tailwind"], "{id}");
         }
         // Neither is on a machine by default: both can go into WEEP's folder.
         for id in ["typescript", "eslint"] {
@@ -612,9 +929,9 @@ mod tests {
     fn the_markup_languages_have_their_servers() {
         let servers =
             |id: &str| -> Vec<&str> { language(id).unwrap().servers().map(|s| s.id).collect() };
-        assert_eq!(servers("html"), ["html"]);
+        assert_eq!(servers("html"), ["html", "tailwind"]);
         for id in ["css", "scss", "less"] {
-            assert_eq!(servers(id), ["css"], "{id}");
+            assert_eq!(servers(id), ["css", "tailwind"], "{id}");
         }
         for id in ["json", "jsonc"] {
             assert_eq!(servers(id), ["json"], "{id}");
@@ -635,7 +952,10 @@ mod tests {
             // A file of theirs is read well without: a missing one is no
             // error (rule 4 of admission).
             assert!(row.optional, "{id}");
-            assert!(!row.needs_marker && row.roots == Roots::Workspace, "{id}");
+            assert!(
+                row.marker == Marker::Always && row.roots == Roots::Workspace,
+                "{id}"
+            );
             // One install serves the three and ESLint: its package's.
             assert_eq!(row.install_folder(), "eslint", "{id}");
             // Each is told to offer its formatter and to read `file:` alone.
@@ -671,22 +991,28 @@ mod tests {
     const MARKED: Server = Server {
         id: "m",
         name: "m",
-        programs: &[],
         root_markers: &["go.work", "go.mod"],
         roots: Roots::Marker,
-        needs_marker: false,
         settings: "weep.m",
         section: "m",
-        more_sections: &[],
-        defaults: "",
-        init_from_settings: false,
-        init_options: "",
-        toolchain: None,
-        rust_analyzer: false,
-        install: None,
-        push_settings: false,
-        optional: false,
+        ..Server::BLANK
     };
+
+    /// A test's folders answer [`Project::holds`]; nothing else is there.
+    impl<F: Fn(&Path, &str) -> bool> Project for F {
+        fn holds(&self, folder: &Path, name: &str) -> bool {
+            self(folder, name)
+        }
+        fn dependencies(&self, _: &Path) -> Option<Vec<String>> {
+            None
+        }
+        fn files(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn head(&self, _: &str, _: usize) -> Option<String> {
+            None
+        }
+    }
 
     fn holds<'a>(marked: &'a [&'a str]) -> impl Fn(&Path, &str) -> bool + 'a {
         // As paths: a joined one carries the platform's separator.
@@ -712,7 +1038,7 @@ mod tests {
     #[test]
     fn a_linter_runs_only_where_a_project_set_it_up() {
         let eslint = server("eslint").unwrap();
-        assert!(eslint.needs_marker);
+        assert_eq!(eslint.marker, Marker::RootMarker);
         let w = Path::new("/w");
         let file = Path::new("/w/app/src/a.ts");
         let wanted = |marked: &[&str]| eslint.wanted(w, file, &holds(marked));
@@ -769,5 +1095,258 @@ mod tests {
             w.join("svc")
         );
         assert_eq!(MARKED.root_on_disk(w, &w.join("other/main.go")), w);
+    }
+}
+
+/// The web pack's step 7 (`docs/web/frameworks.md`): the components' rows,
+/// the frameworks' servers and what starts Tailwind's.
+#[cfg(test)]
+mod frameworks {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_component_is_in_its_frameworks_language() {
+        let id = |p: &str| of_path(Path::new(p)).map(|l| l.id);
+        assert_eq!(id("src/App.vue"), Some("vue"));
+        assert_eq!(id("src/routes/+page.svelte"), Some("svelte"));
+        assert_eq!(id("src/pages/index.astro"), Some("astro"));
+        let servers =
+            |id: &str| -> Vec<&str> { language(id).unwrap().servers().map(|s| s.id).collect() };
+        assert_eq!(servers("vue"), ["typescript", "vue", "eslint", "tailwind"]);
+        assert_eq!(servers("svelte"), ["svelte", "eslint", "tailwind"]);
+        assert_eq!(servers("astro"), ["astro", "eslint", "tailwind"]);
+        for id in ["vue", "svelte", "astro"] {
+            let row = language(id).unwrap();
+            assert_eq!(row.grammar, Some(id));
+            assert_eq!(
+                (row.toolchain, row.adapter),
+                (Some("node"), Some("js-debug"))
+            );
+            // The run types stay JavaScript's: a dev server is an npm script.
+            assert!(row.run_types.is_empty() && row.build_tool.is_none());
+        }
+        // Tailwind's server on every file that may hold classes.
+        for id in [
+            "html",
+            "css",
+            "scss",
+            "less",
+            "typescript",
+            "typescriptreact",
+            "javascript",
+            "javascriptreact",
+            "vue",
+            "svelte",
+            "astro",
+        ] {
+            assert_eq!(servers(id).last(), Some(&"tailwind"), "{id}");
+        }
+        assert!(!servers("json").contains(&"tailwind"));
+    }
+
+    #[test]
+    fn the_frameworks_servers_say_what_they_need() {
+        let vue = server("vue").unwrap();
+        assert!(vue.type_server_relay);
+        assert_eq!(vue.tsdk, Tsdk::Arg("--tsdk="));
+        let plugin = vue.ts_plugin.as_ref().unwrap();
+        assert_eq!(
+            (plugin.name, plugin.languages),
+            ("@vue/typescript-plugin", &["vue"][..])
+        );
+        let astro = server("astro").unwrap();
+        assert_eq!(astro.tsdk, Tsdk::InitOption("typescript.tsdk"));
+        let svelte = server("svelte").unwrap();
+        assert!(svelte.is_told_of("typescript") && svelte.is_told_of("javascript"));
+        assert!(!svelte.is_told_of("svelte") && !vue.is_told_of("typescript"));
+        assert!(server("tailwind").unwrap().watched_files);
+        // Only vtsls loads plugins, and its settings go whole.
+        let types = server("typescript").unwrap();
+        assert_eq!(
+            types.programs[0].plugins_at,
+            Some("/tsserver/globalPlugins")
+        );
+        assert_eq!(types.programs[1].plugins_at, None);
+        assert!(types.settings_in_change);
+        for s in SERVERS {
+            assert_eq!(s.settings_in_change, s.id == "typescript", "{}", s.id);
+            // Every TypeScript an install brings is 6, the last with a
+            // `tsserver` the plugins load in (decision 8).
+            if let Some(install) = &s.install {
+                assert!(!install.line.contains("typescript "), "{}", s.id);
+                assert!(!install.line.ends_with("typescript"), "{}", s.id);
+            }
+        }
+        // Volar's servers get the dead proxy (decision 3).
+        for id in ["vue", "astro"] {
+            let http = server(id)
+                .unwrap()
+                .more_sections
+                .iter()
+                .find(|s| s.section == "http");
+            assert!(http.unwrap().defaults.contains("127.0.0.1"), "{id}");
+        }
+        // The packages: one folder each.
+        for id in ["vue", "svelte", "astro", "tailwind"] {
+            assert_eq!(server(id).unwrap().install_folder(), id);
+        }
+    }
+
+    #[test]
+    fn a_pattern_takes_a_name() {
+        assert!(matches_name("tailwind.config.js", "tailwind.config.js"));
+        assert!(matches_name(
+            "tailwind.config.*.ts",
+            "tailwind.config.dark.ts"
+        ));
+        assert!(matches_name(
+            "tailwind.*.config.cjs",
+            "tailwind.site.config.cjs"
+        ));
+        assert!(!matches_name(
+            "tailwind.*.config.cjs",
+            "tailwind.config.cjs.bak"
+        ));
+        assert!(matches_name("*.css", "a.css"));
+        assert!(!matches_name("*.css", "a.scss"));
+        assert!(matches_name("*.scss", "a.scss"));
+    }
+
+    fn tailwind_text() -> &'static Text {
+        match &server("tailwind").unwrap().marker {
+            Marker::Any(markers) => markers
+                .iter()
+                .find_map(|m| match m {
+                    Marker::Text(t) => Some(t),
+                    _ => None,
+                })
+                .unwrap(),
+            _ => panic!("Tailwind's marker is several"),
+        }
+    }
+
+    #[test]
+    fn a_style_sheet_that_uses_tailwind_is_known_by_its_text() {
+        let text = tailwind_text();
+        for yes in [
+            "@import \"tailwindcss\";",
+            "@import 'tailwindcss/theme.css' layer(theme);",
+            "@import\"tailwindcss\";",
+            "@theme { --color-x: red; }",
+            "@theme{}",
+            "@plugin \"@tailwindcss/forms\";",
+            "@utility tab-4 { tab-size: 4; }",
+            "@custom-variant dark (&:where(.dark, .dark *));",
+            "@reference \"../app.css\";",
+            "@tailwind base;",
+            "@config \"./tailwind.config.js\";",
+            ".btn { @apply px-4 py-2; }",
+        ] {
+            assert!(text.finds(yes), "{yes}");
+        }
+        for no in [
+            "@import \"tailwindcss-animate-not\";",
+            "@import \"./tailwindcss.css\";",
+            "@import \"tailwindcss/\";",
+            "@media (min-width: 40em) {}",
+            "@themes {}",
+            "@applying {}",
+            "a { color: red }",
+            "",
+        ] {
+            assert!(!text.finds(no), "{no}");
+        }
+    }
+
+    /// A workspace in memory: its files with their text, and the
+    /// dependencies of its manifests.
+    #[derive(Default)]
+    struct Fake {
+        files: HashMap<String, String>,
+        deps: HashMap<PathBuf, Vec<String>>,
+    }
+
+    impl Fake {
+        fn file(mut self, path: &str, text: &str) -> Fake {
+            self.files.insert(path.to_string(), text.to_string());
+            self
+        }
+        fn manifest(mut self, folder: &str, deps: &[&str]) -> Fake {
+            let at = Path::new("/w").join(folder).join("package.json");
+            self.deps
+                .insert(at, deps.iter().map(|d| d.to_string()).collect());
+            self.file(
+                format!("{folder}/package.json").trim_start_matches('/'),
+                "{}",
+            )
+        }
+    }
+
+    impl Project for Fake {
+        fn holds(&self, folder: &Path, name: &str) -> bool {
+            let Ok(inside) = folder.join(name).strip_prefix("/w").map(Path::to_path_buf) else {
+                return false;
+            };
+            self.files.contains_key(inside.to_str().unwrap())
+        }
+        fn dependencies(&self, manifest: &Path) -> Option<Vec<String>> {
+            self.deps.get(manifest).cloned()
+        }
+        fn files(&self) -> Vec<String> {
+            self.files.keys().cloned().collect()
+        }
+        fn head(&self, file: &str, bytes: usize) -> Option<String> {
+            let text = self.files.get(file)?;
+            Some(text[..bytes.min(text.len())].to_string())
+        }
+    }
+
+    /// The owner's decision 2: Tailwind starts where a `package.json` at or
+    /// above the file lists it, a configuration file is in the index, or a
+    /// style sheet imports or configures it; never for `node_modules`.
+    #[test]
+    fn tailwind_starts_where_the_project_uses_it() {
+        let tailwind = server("tailwind").unwrap();
+        let w = Path::new("/w");
+        let file = Path::new("/w/app/src/index.html");
+        let wanted = |p: Fake| tailwind.wanted(w, file, &p);
+        // Nothing: a plain HTML and CSS workspace starts nothing.
+        assert!(!wanted(
+            Fake::default()
+                .file("app/src/index.html", "<p class=\"p-4\">")
+                .file("app/src/site.css", "a { color: red }")
+                .manifest("app", &["vite"])
+        ));
+        // (a) a dependency, here or above, a scope's too.
+        assert!(wanted(Fake::default().manifest("app", &["tailwindcss"])));
+        assert!(wanted(Fake::default().manifest("", &["@tailwindcss/vite"])));
+        assert!(!wanted(Fake::default().manifest("other", &["tailwindcss"])));
+        assert!(!wanted(
+            Fake::default().manifest("", &["tailwindcss-animate"])
+        ));
+        // (b) a configuration file anywhere in the index.
+        assert!(wanted(Fake::default().file("web/tailwind.config.ts", "")));
+        assert!(wanted(Fake::default().file("tailwind.config.cjs", "")));
+        assert!(!wanted(Fake::default().file("tailwind.config.json", "")));
+        assert!(!wanted(
+            Fake::default().file("node_modules/x/tailwind.config.js", "")
+        ));
+        // (c) a style sheet.
+        assert!(wanted(
+            Fake::default().file("app/main.css", "@import \"tailwindcss\";")
+        ));
+        assert!(wanted(Fake::default().file("s.scss", ".a { @apply p-4; }")));
+        assert!(!wanted(
+            Fake::default().file("main.js", "@import \"tailwindcss\";")
+        ));
+        assert!(!wanted(
+            Fake::default().file("node_modules/t/index.css", "@import \"tailwindcss\";")
+        ));
+        // Past the first 64 KB nothing is read.
+        let late = format!("{}@tailwind base;", " ".repeat(Text::HEAD));
+        assert!(!wanted(Fake::default().file("late.css", &late)));
+        assert!(tailwind.marker.reads_index());
+        assert!(!server("eslint").unwrap().marker.reads_index());
     }
 }

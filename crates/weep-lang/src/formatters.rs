@@ -162,7 +162,10 @@ pub static FORMATTERS: &[Formatter] = &[
         mode_key: "nodejs.editor.formatOnSave.eslint.mode",
         mode_default: Mode::Auto,
         glob_key: "nodejs.editor.formatOnSave.eslint.glob",
-        glob_default: "{**/*,*}.{js,ts,jsx,tsx}",
+        // Fleet's page shows `{**/*,*}.{js,ts,jsx,tsx}`; the web pack's
+        // step 7 widens it to the components as WebStorm's does (the
+        // owner's decision 4, a departure: `docs/web.md`).
+        glob_default: "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}",
         binary_key: None,
         runs: Runs::Server {
             server: "eslint",
@@ -181,7 +184,8 @@ pub static FORMATTERS: &[Formatter] = &[
         // as its default).
         mode_default: Mode::Auto,
         glob_key: "prettier.applicableFilesGlob",
-        glob_default: "{**/*,*}.{js,ts,jsx,tsx}",
+        // Widened as ESLint's (decision 4 of step 7, a departure).
+        glob_default: "{**/*,*}.{js,ts,jsx,tsx,vue,svelte,astro}",
         binary_key: Some("prettier.specificBinary"),
         runs: Runs::Cli(Cli {
             package: "prettier",

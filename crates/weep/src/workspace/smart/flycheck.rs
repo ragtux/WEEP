@@ -204,7 +204,9 @@ impl Workspace {
         let mut changed = false;
         // M11: every server's own keys, as its row names them.
         for server in self.smart.servers.iter_mut().filter(|s| !s.exited) {
-            let (config, sections) = weep_lsp::servers::trusted(server.row, &settings, &user);
+            let (mut config, sections) = weep_lsp::servers::trusted(server.row, &settings, &user);
+            // The web pack's step 7: a TypeScript server's plugins stay.
+            Self::keep_plugins(server, &mut config);
             if server.client.config() != &config || server.client.sections() != sections {
                 server.client.set_sections(sections);
                 server.client.set_config(config);

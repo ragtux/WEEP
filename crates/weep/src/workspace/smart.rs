@@ -56,12 +56,37 @@ use weep_lsp::sync::{content_change, incremental};
 use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
 mod format; // the web pack's step 2: a reformat's steps, before a save too
+mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
 mod inlay;
 mod install; // M11: a missing server, and its install on a click
 mod markup; // the web pack: schemas, colours, links
 mod rename;
 
 type Reply = Box<dyn FnOnce(&mut Workspace, Result<Value, ResponseError>, &mut Context<Workspace>)>;
+
+/// The web pack's step 7: what [`Workspace::ask_in_turn`] hands the
+/// answer to, with where it was asked.
+type TurnReply =
+    Box<dyn FnOnce(&mut Workspace, Located, Result<Value, ResponseError>, &mut Context<Workspace>)>;
+
+/// The web pack's step 7: what [`Workspace::ask_in_turn`] asks each
+/// server, made from where it is asked.
+type TurnParams<R> = Rc<dyn Fn(&Located) -> <R as lsp::request::Request>::Params>;
+
+/// Whether a server's answer says nothing: `null`, an empty list, a hover
+/// without text.
+fn answer_is_empty(answer: &Value) -> bool {
+    match answer {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::String(text) => text.trim().is_empty(),
+        Value::Object(o) => o.get("contents").is_some_and(|c| match c {
+            Value::Object(m) => m.get("value").is_none_or(answer_is_empty),
+            other => answer_is_empty(other),
+        }),
+        _ => false,
+    }
+}
 
 /// A request in flight.
 struct Pending {
@@ -219,6 +244,10 @@ pub(super) struct Server {
     /// them, since a server publishes again only when its list changes.
     published: HashMap<PathBuf, Vec<lsp::Diagnostic>>,
     pending: HashMap<RequestId, Pending>,
+    /// The web pack's step 7: for a TypeScript server that loads plugins,
+    /// where in its settings they go and those it was given
+    /// (`smart/frameworks.rs`).
+    plugins: Option<(&'static str, Value)>,
     _pump: Task<()>,
 }
 
@@ -305,6 +334,8 @@ pub(super) struct SmartMode {
     synced: HashMap<EntityId, gpui::Subscription>,
     /// The web pack's step 2: the reformats under way (`smart/format.rs`).
     format: format::FormatState,
+    /// The web pack's step 7 (`smart/frameworks.rs`).
+    frameworks: frameworks::FrameworkState,
 }
 
 impl SmartMode {
@@ -337,6 +368,7 @@ impl SmartMode {
             card_stops: Vec::new(),
             synced: HashMap::new(),
             format: Default::default(),
+            frameworks: Default::default(),
         }
     }
 }
@@ -998,7 +1030,7 @@ impl Workspace {
         let mut servers = Vec::new();
         for row in language.servers() {
             // A linter only where the project set it up.
-            if !row.wanted_on_disk(&self.root, path) {
+            if !self.marker_holds(row, path) {
                 continue;
             }
             // A server the language does without (a JSON file's) only for
@@ -1032,7 +1064,7 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
-        let command = match weep_lsp::servers::find(row, &root, own.as_deref()) {
+        let mut command = match weep_lsp::servers::find(row, &root, own.as_deref()) {
             Ok(command) => command,
             Err(missing) => {
                 self.server_missing(missing, root, cx);
@@ -1043,8 +1075,16 @@ impl Workspace {
         // the Cargo tool's feature keys are the workspace's), but what
         // downloads is the user's alone (`servers::USER_ONLY`).
         let settings = crate::settings::for_root(cx, &self.root);
-        let (config, sections) =
+        let (mut config, sections) =
             weep_lsp::servers::trusted(row, settings.values(), Self::settings(cx).values());
+        // The web pack's step 7: the tsdk, the plugins, the relay's host.
+        let plugins = match self.prepare_start(row, &root, &mut command, &mut config, cx) {
+            Ok(plugins) => plugins,
+            Err(why) => {
+                self.start_refused(row, root, why, cx);
+                return None;
+            }
+        };
         let (tx, mut rx) = unbounded::<()>();
         let client = match Client::spawn(&command, &root, config, move || {
             let _ = tx.unbounded_send(());
@@ -1078,6 +1118,7 @@ impl Workspace {
             open: HashMap::new(),
             published: HashMap::new(),
             pending: HashMap::new(),
+            plugins,
             _pump: pump,
         });
         cx.notify();
@@ -1213,6 +1254,9 @@ impl Workspace {
                 }
             }
             Event::Content { id, uri } => self.content_requested(ix, id, uri, cx),
+            Event::Notification { method, params } => {
+                self.server_notification(ix, &method, params, cx)
+            }
             Event::Exited(code) => {
                 let server = &mut self.smart.servers[ix];
                 server.exited = true;
@@ -1444,6 +1488,9 @@ impl Workspace {
                 },
             );
         }
+        // The web pack's step 7: the servers told of the file, and those
+        // that watch files.
+        self.frameworks_saved(&path);
         // A linter that runs on save has its answer now.
         self.request_pulled_diagnostics(&path, cx);
     }
@@ -2294,11 +2341,77 @@ impl Workspace {
         explicit: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, None, method::<CompletionRequest>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
+            return;
+        };
+        // The web pack's step 7: every server on the file that completes
+        // is asked, and their items are shown together in the row's
+        // order (a component's TypeScript, its framework's, Tailwind's).
+        let located: Vec<Located> = self
+            .answering_all(&path, method::<CompletionRequest>())
+            .into_iter()
+            .filter_map(|server| self.locate_at(server, editor, None, cx))
+            .collect();
+        if located.is_empty() {
             // M10: no server: the file's snippets alone (`editor/snippet.rs`).
             editor.update(cx, |e, cx| e.show_snippet_completions(explicit, cx));
             return;
+        }
+        let version = located[0].version;
+        let target = editor.clone();
+        let show = move |this: &mut Workspace,
+                         answers: Vec<(Vec<Candidate>, bool)>,
+                         cx: &mut Context<Workspace>| {
+            // A manifest's view whose newest completion went to its help
+            // since: this late answer would be shown in the help's lane
+            // and its items accepted by the help.
+            if this.manifest_owns(&target) && !this.manifest_served(&target) {
+                return;
+            }
+            let is_incomplete = answers.iter().any(|(_, incomplete)| *incomplete);
+            let candidates: Vec<Candidate> =
+                answers.into_iter().flat_map(|(items, _)| items).collect();
+            target.update(cx, |e, cx| {
+                e.show_completions(candidates, version, is_incomplete, explicit, cx)
+            });
         };
+        let gather = Rc::new(RefCell::new(Gather::new(located.len(), show)));
+        // Of several, one that does not answer in time is left out (and its
+        // late answer dropped), as for the code actions.
+        if located.len() > 1 {
+            let gather = gather.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(CODE_ACTIONS_WAIT).await;
+                let _ = this.update(cx, |this, cx| {
+                    let arrived = gather.borrow_mut().overdue();
+                    if let Some((all, show)) = arrived {
+                        show(this, all, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        for (place, located) in located.into_iter().enumerate() {
+            let gather = gather.clone();
+            self.request_completion_of(editor, located, explicit, cx, move |this, answer, cx| {
+                let all = gather.borrow_mut().answer(place, answer);
+                if let Some((all, show)) = all {
+                    show(this, all, cx);
+                }
+            });
+        }
+    }
+
+    /// One server's completion at `located`: its items as candidates and
+    /// whether the list is incomplete.
+    fn request_completion_of(
+        &mut self,
+        editor: &Entity<EditorView>,
+        located: Located,
+        explicit: bool,
+        cx: &mut Context<Self>,
+        reply: impl FnOnce(&mut Workspace, (Vec<Candidate>, bool), &mut Context<Workspace>) + 'static,
+    ) {
         let enc = self.encoding_of(located.server);
         // The char before the caret, when it is one of the server's triggers.
         let trigger = {
@@ -2325,10 +2438,8 @@ impl Workspace {
                 trigger_character: None,
             },
         });
-        let editor = editor.clone();
         let server = located.server;
         let path = located.path.clone();
-        let version = located.version;
         self.request::<CompletionRequest>(
             server,
             lsp::CompletionParams {
@@ -2341,61 +2452,50 @@ impl Workspace {
                 context,
             },
             move |this, result, cx| {
-                // A manifest's view whose newest completion went to its help
-                // since: this late answer would be shown in the help's lane
-                // and its items accepted by the help.
-                if this.manifest_owns(&editor) && !this.manifest_served(&editor) {
-                    return;
-                }
-                let Ok(value) = result else { return };
-                let Ok(answer) = serde_json::from_value::<Option<lsp::CompletionResponse>>(value)
-                else {
-                    return;
-                };
+                let answer = result
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Option<lsp::CompletionResponse>>(v).ok())
+                    .flatten();
                 let (items, is_incomplete) = match answer {
                     Some(lsp::CompletionResponse::Array(items)) => (items, false),
                     Some(lsp::CompletionResponse::List(list)) => (list.items, list.is_incomplete),
                     None => (Vec::new(), false),
                 };
-                let Some(s) = this.smart.servers.get(server) else {
-                    return;
-                };
-                let enc = s.client.encoding();
-                let Some(synced) = s.open.get(&path) else {
-                    return;
-                };
-                if synced.buffer_version != version {
-                    // Typed on since: the view asks again on its own.
-                }
-                let index = LineIndex::new(&synced.text);
-                let candidates: Vec<Candidate> = items
-                    .iter()
-                    .map(|item| {
-                        let replace = match &item.text_edit {
-                            Some(lsp::CompletionTextEdit::Edit(e)) => {
-                                Some(index.range(e.range, enc))
-                            }
-                            Some(lsp::CompletionTextEdit::InsertAndReplace(e)) => {
-                                Some(index.range(e.replace, enc))
-                            }
-                            None => None,
-                        };
-                        let additional = item
-                            .additional_text_edits
-                            .as_ref()
-                            .map(|edits| weep_lsp::changes(&synced.text, edits, enc))
-                            .unwrap_or_default();
-                        Candidate {
-                            item: item.clone(),
-                            server: Some(server),
-                            replace,
-                            additional,
-                        }
+                let candidates = this
+                    .smart
+                    .servers
+                    .get(server)
+                    .and_then(|s| Some((s.client.encoding(), s.open.get(&path)?)))
+                    .map(|(enc, synced)| {
+                        let index = LineIndex::new(&synced.text);
+                        items
+                            .iter()
+                            .map(|item| {
+                                let replace = match &item.text_edit {
+                                    Some(lsp::CompletionTextEdit::Edit(e)) => {
+                                        Some(index.range(e.range, enc))
+                                    }
+                                    Some(lsp::CompletionTextEdit::InsertAndReplace(e)) => {
+                                        Some(index.range(e.replace, enc))
+                                    }
+                                    None => None,
+                                };
+                                let additional = item
+                                    .additional_text_edits
+                                    .as_ref()
+                                    .map(|edits| weep_lsp::changes(&synced.text, edits, enc))
+                                    .unwrap_or_default();
+                                Candidate {
+                                    item: item.clone(),
+                                    server: Some(server),
+                                    replace,
+                                    additional,
+                                }
+                            })
+                            .collect()
                     })
-                    .collect();
-                editor.update(cx, |e, cx| {
-                    e.show_completions(candidates, version, is_incomplete, explicit, cx)
-                });
+                    .unwrap_or_default();
+                reply(this, (candidates, is_incomplete), cx);
             },
         );
     }
@@ -2479,22 +2579,31 @@ impl Workspace {
         mouse: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(located) = self.locate(editor, offset, method::<HoverRequest>(), cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
+        // The web pack's step 7: of several servers, the first in the
+        // row's order that has something to say (vtsls in a component's
+        // script, Vue's server in its template).
+        let servers = self.answering_all(&path, method::<HoverRequest>());
         let anchor = offset.unwrap_or_else(|| editor.update(cx, |e, cx| e.caret(cx)));
-        let editor = editor.clone();
-        let server = located.server;
-        self.request::<HoverRequest>(
-            server,
-            lsp::HoverParams {
+        let target = editor.clone();
+        self.ask_in_turn::<HoverRequest>(
+            editor,
+            offset,
+            servers.into(),
+            Rc::new(|located: &Located| lsp::HoverParams {
                 text_document_position_params: lsp::TextDocumentPositionParams {
-                    text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                    text_document: lsp::TextDocumentIdentifier {
+                        uri: located.uri.clone(),
+                    },
                     position: located.position,
                 },
                 work_done_progress_params: no_progress(),
-            },
-            move |this, result, cx| {
+            }),
+            Box::new(move |this, located, result, cx| {
+                let editor = target;
+                let server = located.server;
                 let hover = result
                     .ok()
                     .and_then(|v| serde_json::from_value::<Option<lsp::Hover>>(v).ok())
@@ -2512,7 +2621,8 @@ impl Workspace {
                     None => (Vec::new(), None),
                 };
                 editor.update(cx, |e, cx| e.show_hover(lines, anchor, range, mouse, cx));
-            },
+            }),
+            cx,
         );
     }
 
@@ -2589,32 +2699,38 @@ impl Workspace {
         } else {
             method::<GotoDefinition>()
         };
-        let Some(located) = self.locate(editor, offset, asked, cx) else {
+        let Some(path) = editor.read(cx).path(cx) else {
             return;
         };
-        // Asked from the caret on the declaration itself, Fleet lists the
-        // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
-        let asked =
-            (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
-        // The web pack: where there is no declaration, a link is followed.
-        let link = (!type_def).then(|| (located.path.clone(), located.position));
-        let params = lsp::GotoDefinitionParams {
+        // The web pack's step 7: of several servers, the first in the
+        // row's order that knows a declaration.
+        let servers = self.answering_all(&path, asked);
+        let params = Rc::new(|located: &Located| lsp::GotoDefinitionParams {
             text_document_position_params: lsp::TextDocumentPositionParams {
-                text_document: lsp::TextDocumentIdentifier { uri: located.uri },
+                text_document: lsp::TextDocumentIdentifier {
+                    uri: located.uri.clone(),
+                },
                 position: located.position,
             },
             work_done_progress_params: no_progress(),
             partial_result_params: Default::default(),
-        };
-        let server = located.server;
+        });
         let title = if type_def {
             "Type Declaration"
         } else {
             "Declaration"
         };
         let reply = move |this: &mut Workspace,
+                          located: Located,
                           result: Result<Value, ResponseError>,
                           cx: &mut Context<Workspace>| {
+            // Asked from the caret on the declaration itself, Fleet lists the
+            // usages instead of going nowhere (M10 pass, `declondecl-81.png`).
+            let asked =
+                (offset.is_none() && !type_def).then(|| (located.uri.clone(), located.position));
+            // The web pack: where there is no declaration, a link is followed.
+            let link = (!type_def).then(|| (located.path.clone(), located.position));
+            let server = located.server;
             let answer = result
                 .ok()
                 .and_then(|v| serde_json::from_value::<Option<lsp::GotoDefinitionResponse>>(v).ok())
@@ -2643,10 +2759,60 @@ impl Workspace {
             let enc = this.encoding_of(server);
             this.open_targets(title, targets, enc, cx);
         };
+        let (servers, reply) = (servers.into(), Box::new(reply));
         if type_def {
-            self.request::<GotoTypeDefinition>(server, params, reply);
+            self.ask_in_turn::<GotoTypeDefinition>(editor, offset, servers, params, reply, cx);
         } else {
-            self.request::<GotoDefinition>(server, params, reply);
+            self.ask_in_turn::<GotoDefinition>(editor, offset, servers, params, reply, cx);
+        }
+    }
+
+    /// The web pack's step 7: the servers on `path` that answer `method`,
+    /// ready or not, in the row's order; a file's one server is asked
+    /// whatever it says it answers, as [`Workspace::serving`] does.
+    fn answering_all(&self, path: &Path, method: &str) -> Vec<usize> {
+        let on = self.servers_on(path);
+        if on.len() <= 1 {
+            return on;
+        }
+        let provides = |ix: &usize| self.smart.servers[*ix].client.provides(method);
+        let answering: Vec<usize> = on.iter().copied().filter(provides).collect();
+        if answering.is_empty() {
+            on[..1].to_vec()
+        } else {
+            answering
+        }
+    }
+
+    /// The web pack's step 7: asks the first of `servers` that is ready;
+    /// an empty answer (`null`, `[]`, a hover with no text) goes on to the
+    /// next, and the last answer, empty or not, is `reply`'s.
+    fn ask_in_turn<R: lsp::request::Request>(
+        &mut self,
+        editor: &Entity<EditorView>,
+        offset: Option<usize>,
+        mut servers: VecDeque<usize>,
+        params: TurnParams<R>,
+        reply: TurnReply,
+        cx: &mut Context<Self>,
+    ) where
+        R::Params: serde::Serialize,
+    {
+        while let Some(server) = servers.pop_front() {
+            let Some(located) = self.locate_at(server, editor, offset, cx) else {
+                continue;
+            };
+            let asked = params(&located);
+            let editor = editor.clone();
+            self.request::<R>(server, asked, move |this, result, cx| {
+                let empty = result.as_ref().map_or(true, answer_is_empty);
+                if empty && !servers.is_empty() {
+                    this.ask_in_turn::<R>(&editor, offset, servers, params, reply, cx);
+                } else {
+                    reply(this, located, result, cx);
+                }
+            });
+            return;
         }
     }
 

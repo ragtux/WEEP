@@ -186,7 +186,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let (index, stamps) = index;
-                this.file_index = Arc::new(index);
+                let before = std::mem::replace(&mut this.file_index, Arc::new(index));
                 // Its folders are looked at for files other programs make.
                 this.folders_walked(stamps);
                 // M11: the languages present, for the tools that wait for one.
@@ -208,6 +208,9 @@ impl Workspace {
                 this.databases_indexed(cx);
                 // The web pack's step 2: the "On reformat" settings rows.
                 this.formatting_indexed();
+                // The web pack's step 7: the markers, the plugins, the
+                // watched files (`smart/frameworks.rs`).
+                this.frameworks_indexed(before.entries(), cx);
                 cx.notify();
             });
         })

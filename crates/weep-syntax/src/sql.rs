@@ -446,7 +446,14 @@ mod corpus {
         for language in Language::all() {
             let silent = matches!(
                 language,
-                Language::Sql | Language::Html | Language::Css | Language::Scss | Language::Less
+                Language::Sql
+                    | Language::Html
+                    | Language::Css
+                    | Language::Scss
+                    | Language::Less
+                    | Language::Vue
+                    | Language::Svelte
+                    | Language::Astro
             );
             assert_eq!(language.reports_syntax_errors(), !silent);
         }

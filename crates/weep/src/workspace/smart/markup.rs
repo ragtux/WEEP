@@ -33,11 +33,35 @@ fn schemas_dir() -> Option<PathBuf> {
 #[derive(Debug, Default)]
 pub(super) struct ColourRequests {
     epoch: HashMap<PathBuf, u64>,
+    /// The web pack's step 7: each server's colours for a file's text of
+    /// a buffer version, laid together (the CSS server's and Tailwind's).
+    found: HashMap<PathBuf, (u64, std::collections::BTreeMap<usize, Vec<ColourSwatch>>)>,
 }
 
 impl ColourRequests {
     pub(super) fn forget(&mut self, path: &Path) {
         self.epoch.remove(path);
+        self.found.remove(path);
+    }
+
+    /// `server`'s colours for `version` of the file, and every server's
+    /// for that version together, in the servers' order.
+    fn land(
+        &mut self,
+        path: &Path,
+        version: u64,
+        server: usize,
+        swatches: Vec<ColourSwatch>,
+    ) -> Vec<ColourSwatch> {
+        let entry = self
+            .found
+            .entry(path.to_path_buf())
+            .or_insert_with(|| (version, Default::default()));
+        if entry.0 != version {
+            *entry = (version, Default::default());
+        }
+        entry.1.insert(server, swatches);
+        entry.1.values().flatten().cloned().collect()
     }
 }
 
@@ -114,10 +138,22 @@ impl Workspace {
         .detach();
     }
 
-    fn send_colours_request(&mut self, path: &Path, _cx: &mut Context<Self>) {
-        let Some(ix) = self.answering(path, method::<DocumentColor>()) else {
-            return;
-        };
+    fn send_colours_request(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // The web pack's step 7: every server that finds colours is asked.
+        let servers: Vec<usize> = self
+            .servers_on(path)
+            .into_iter()
+            .filter(|&ix| {
+                let s = &self.smart.servers[ix];
+                s.ready && !s.exited && s.client.provides(method::<DocumentColor>())
+            })
+            .collect();
+        for ix in servers {
+            self.send_colours_request_to(ix, path, cx);
+        }
+    }
+
+    fn send_colours_request_to(&mut self, ix: usize, path: &Path, _cx: &mut Context<Self>) {
         let Some(uri) = weep_lsp::uri(path) else {
             return;
         };
@@ -151,7 +187,8 @@ impl Workspace {
                     })
                     .filter(|s| !s.range.is_empty())
                     .collect();
-                doc.set_colour_swatches(asked, swatches, cx);
+                let all = this.smart.colours.land(&path, asked, ix, swatches);
+                doc.set_colour_swatches(asked, all, cx);
             });
         });
     }
