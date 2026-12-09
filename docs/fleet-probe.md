@@ -6257,10 +6257,20 @@ chain; Ctrl+W `h` into the Files tree and `l` back. Fixed on the way: the select
 below the view in the TODO and Search tools (older than the milestone), and the Search tool's
 Tab in the tui skin.
 
-Left: the tui skin's Settings controls are no Tab stops; the first Alt+P after opening a file
-through Goto or Ctrl+O is lost; files created while WEEP runs did not show in the tree or Goto
-(not checked against the baseline); Memory's Home goes to the loaded range's top, not the
-address; the Git tool's list stop in the tui skin shows no cursor with nothing selected; with
-vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from
-the editor; Parallel Stacks not scrolled (one thread fitted); Fleet's ringless Tab stops not
-copied; the new stops are not scrolled into view.
+Left: the first Alt+P after opening a file through Goto or Ctrl+O is lost; files created while
+WEEP runs did not show in the tree or Goto (not checked against the baseline); with vim on,
+Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from the
+editor; Fleet's ringless Tab stops not copied.
+
+Done after the pass (2026-12-09, seen in both skins under `xprobe.py`): the tui skin's Settings
+page walks by Tab in the Fleet skin's order (the search field, the page list, every check box,
+drop-down and field), the page scrolled by rows to the control reached, Shift+Tab from the
+field going round to the page's last control; a stop Tab reaches inside a scrolled region is
+brought into view once, in `focus_cycle.rs` for every view that marks its region (Settings,
+the Git tool's Pull & Push block, the Changed Files cards, the Notifications list), and the
+window is drawn once more after a Tab, so a component's frame lights for a stop that was out
+of view; the Git tool's list in the tui skin shows its cursor on the first file while nothing
+is selected; Memory's Home brings the address's row to the top in both skins (it went to the
+top of the rows loaded round the address);
+Parallel Stacks with nine threads (a fixture of eight workers parked at depths 0 to 7 under
+lldb-dap) scrolled by Up, Down, Home, End and the pages in both skins with no change needed.
