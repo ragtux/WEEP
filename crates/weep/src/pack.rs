@@ -975,8 +975,19 @@ mod tests {
             let row = weep_lang::language(id).unwrap();
             assert_eq!(row.adapter, Some(weep_dap::JS_DEBUG), "{id}");
         }
-        // Fleet's three types, read by the adapter's module, built by nothing.
-        for kind in ["node", "nodeAttach", "browser"] {
+        // Fleet's three types, read by the adapter's module, built by
+        // nothing; and the other lanes' types (the web pack's merge), whose
+        // run's command the module debugs, so no Debug row they show is
+        // without a start.
+        for kind in [
+            "node",
+            "nodeAttach",
+            "browser",
+            "npm",
+            "vitest",
+            "jest",
+            "mocha",
+        ] {
             assert_eq!(adapter_name(kind), Some(weep_dap::JS_DEBUG), "{kind}");
             assert!(debuggable(kind) && debugs_its_language(kind));
             assert!(debug_start(kind).is_some(), "{kind}");

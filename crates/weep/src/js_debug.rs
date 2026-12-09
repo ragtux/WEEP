@@ -14,6 +14,12 @@
 //! Fleet's `nodeAttach` names a process; attaching to a port, and to a
 //! browser already running, are WEEP's own, under `weep.` keys.
 //!
+//! Every other type of the web languages (`npm`, `vitest`, `jest`,
+//! `mocha`, and a `node` row passing `--test`) is debugged as the command
+//! line its run starts (`RunConfig::command`, `weep-run`'s), under Node
+//! ([`debug_command`]): js-debug follows every Node process the command
+//! starts, a script's or a runner's workers.
+//!
 //! Plain functions, tested below; `pack.rs` reaches them by the adapter's
 //! name, `workspace/debug.rs` starts what they return.
 
@@ -52,16 +58,10 @@ pub fn skip_files(skip_dependencies: bool) -> Vec<String> {
 }
 
 /// A field that is a list of options: Fleet's array of strings, or one
-/// string split at spaces.
+/// string split as a shell splits it (`weep-run`'s reading of every web
+/// row's lists).
 fn options(config: &RunConfig, key: &str) -> Vec<String> {
-    match config.rest.get(key) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
-        Some(Value::String(text)) => text.split_whitespace().map(str::to_string).collect(),
-        _ => Vec::new(),
-    }
+    weep_run::node::words(config, key, &|s| s.to_string())
 }
 
 fn text<'a>(config: &'a RunConfig, key: &str) -> Option<&'a str> {
@@ -81,19 +81,22 @@ fn number(config: &RunConfig, key: &str) -> Option<u64> {
 }
 
 /// The row's folder and environment, as a run of it resolves them
-/// (`workingDir`, `environmentFile`, `environment`, the `$..$` variables).
-// web pack merge: lane `package` makes `weep-run` resolve `node` rows itself
-// (`RunConfig::command`); take the folder and environment from there.
-fn folder_and_environment(
-    config: &RunConfig,
-    cx: &Context,
-) -> Result<(PathBuf, Vec<(String, String)>), String> {
-    let mut plain = config.clone();
-    plain.kind = "command".into();
-    plain.program = Some("node".into());
-    plain.args.clear();
-    let command = plain.command(cx.root, cx.env_file)?;
-    Ok((command.cwd, command.env))
+/// (`workingDir`, `environmentFile`, `environment`, the `$..$` variables:
+/// `RunConfig::place`, what every type shares).
+fn folder_and_environment(config: &RunConfig, cx: &Context) -> (PathBuf, Vec<(String, String)>) {
+    config.place(cx.root, cx.env_file, None)
+}
+
+/// Whether a row of this type is debugged as the command line its run
+/// starts ([`debug_command`]) rather than by a launch of js-debug's own:
+/// any type of the web languages but the three above, and a `node` row
+/// that runs Node's own test runner.
+fn as_command(config: &RunConfig) -> bool {
+    match config.kind.as_str() {
+        NODE => weep_run::node::passes_test(config),
+        NODE_ATTACH | BROWSER => false,
+        _ => true,
+    }
 }
 
 /// A path of the row: absolute, or relative to the row's folder.
@@ -109,21 +112,31 @@ fn resolve(path: &str, cwd: &Path) -> PathBuf {
 /// The debug session a row of one of the three types starts, or why not.
 pub fn start(config: &RunConfig, cx: &Context) -> Result<Start, String> {
     let name = &config.name;
-    let (cwd, env) = folder_and_environment(config, cx)?;
+    if as_command(config) {
+        // `weep-run` makes the command (an `npm` row's package manager, a
+        // test row's runner, name pattern and file) and says what it lacks.
+        let command = config.command(cx.root, cx.env_file)?;
+        return Ok(debug_command(name, &command, cx.skip_dependencies));
+    }
+    let (cwd, env) = folder_and_environment(config, cx);
     let skip = skip_files(cx.skip_dependencies);
     match config.kind.as_str() {
         NODE => {
-            let file = text(config, "file").ok_or_else(|| format!("'{name}' has no file"))?;
-            let runtime = match text(config, "nodeExecutablePath") {
-                Some(path) => Some(resolve(path, &cwd)),
-                None => js::node(cx.root),
+            // The fields a run of the row reads, read the same way.
+            let home = weep_toolchain::home();
+            let x = |s: &str| weep_run::config::expand_variables(s, cx.root, home.as_deref());
+            let fields = weep_run::node::node_fields(config, &x);
+            let file = fields.file.ok_or_else(|| format!("'{name}' has no file"))?;
+            let runtime = match fields.executable {
+                Some(path) => Some(resolve(&path, &cwd)),
+                None => js::node(&cwd),
             };
             Ok(js::node_launch(&NodeLaunch {
                 name: name.clone(),
-                program: Some(resolve(file, &cwd)),
-                args: options(config, "appOptions"),
+                program: Some(resolve(&file, &cwd)),
+                args: fields.app_options,
                 runtime,
-                runtime_args: options(config, "nodeOptions"),
+                runtime_args: fields.node_options,
                 cwd,
                 root: cx.root.to_path_buf(),
                 env,
@@ -204,18 +217,31 @@ pub fn browser_profile(config_dir: Option<&Path>, kind: &str) -> PathBuf {
 }
 
 /// "Debug this command line under Node": the command is started as it is
-/// and every Node process it starts is debugged.
-// web pack merge: the `npm` rows (lane `package`) and the `vitest`, `jest`
-// and `mocha` rows (lane `tests`) debug through this, with the command
-// their own code resolves; `pack::debug_start` is where they are wired.
-#[allow(dead_code)] // no caller until the merge
+/// and every Node process it starts is debugged. A bare program (`npm`,
+/// `node`) is the one a run would start: under the workspace's Node.js
+/// toolchain, whose `PATH` is set unless the row sets its own
+/// (`weep_toolchain::resolve`, as `Run::spawn` does).
 pub fn debug_command(name: &str, command: &weep_run::Command, skip_dependencies: bool) -> Start {
+    let resolved =
+        weep_toolchain::resolve(Path::new(&command.program), &command.args, &command.cwd);
+    let mut env: Vec<(String, String)> = resolved
+        .env
+        .iter()
+        .filter(|(k, _)| !command.env.iter().any(|(own, _)| k == own.as_str()))
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    env.extend(command.env.iter().cloned());
     js::command_under_node(
         name,
-        Path::new(&command.program),
+        &resolved.program,
         &command.args,
         &command.cwd,
-        &command.env,
+        &env,
         &skip_files(skip_dependencies),
     )
 }
@@ -372,6 +398,60 @@ mod tests {
         assert_eq!(a["runtimeArgs"], json!(["run", "test"]));
         assert_eq!(a["env"], json!({"CI": "1"}));
         assert_eq!(a.get("program"), None);
+    }
+
+    /// The web pack's merge: an `npm` row, a test runner's row and Node's
+    /// own test runner's are debugged as the command a run of them starts.
+    #[test]
+    fn the_other_web_rows_are_debugged_as_their_runs_command() {
+        let dir = std::env::temp_dir().join(format!("weep-js-debug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.as_path();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/vitest")).unwrap();
+        std::fs::write(root.join("node_modules/vitest/vitest.mjs"), "").unwrap();
+        let command_of = |text: &str| {
+            let (attach, a) = arguments(start(&row(text), &cx(root)).unwrap());
+            assert!(!attach);
+            assert_eq!(a.get("program"), None, "{a}");
+            (a["runtimeExecutable"].clone(), a["runtimeArgs"].clone(), a)
+        };
+        let (program, args, a) = command_of(
+            r#"{"type": "npm", "name": "dev", "scripts": "dev", "commandArguments": "--port 1",
+                "environment": {"MODE": "dev"}}"#,
+        );
+        assert_eq!(program, json!("npm"));
+        assert_eq!(args, json!(["run", "dev", "--", "--port", "1"]));
+        assert_eq!(a["cwd"], json!(root));
+        assert_eq!(a["env"]["MODE"], json!("dev"));
+        assert_eq!(a["autoAttachChildProcesses"], json!(true));
+        let entry = root.join("node_modules/vitest/vitest.mjs");
+        let file = root.join("a.test.ts");
+        let (program, args, _) = command_of(
+            r#"{"type": "vitest", "name": "adds", "file": "a.test.ts", "testNames": ["adds"]}"#,
+        );
+        assert_eq!(program, json!("node"));
+        let args: Vec<String> = serde_json::from_value(args).unwrap();
+        assert_eq!(
+            args[..2],
+            [entry.display().to_string(), "--run".to_string()]
+        );
+        assert!(args[2].starts_with("--testNamePattern=^ ?adds"), "{args:?}");
+        assert_eq!(args[3], file.display().to_string());
+        let (program, args, _) = command_of(
+            r#"{"type": "node", "name": "t", "file": "a.test.js", "nodeOptions": ["--test"]}"#,
+        );
+        assert_eq!(program, json!("node"));
+        assert_eq!(args, json!(["--test", root.join("a.test.js")]));
+        // What the run would say is said: Jest is not installed here.
+        let error = start(
+            &row(r#"{"type": "jest", "name": "j", "file": "a.test.js"}"#),
+            &cx(root),
+        )
+        .unwrap_err();
+        assert!(error.contains("jest is not installed"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

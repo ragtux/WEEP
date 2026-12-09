@@ -12,9 +12,9 @@
 //! A script runs as Fleet's `npm` row (`weep_run::node::script_row`):
 //! `command` `run`, `scripts` the script, `packageFile` the package's own
 //! file, so it runs in the package's folder through the package manager
-//! the project uses, detected when it starts. Debugging a script is the
-//! debugger's (the web pack's `debug` lane): no row has a Debug action
-//! here.
+//! the project uses, detected when it starts. Its Debug starts the same
+//! row under the language's debug adapter, which debugs the command line
+//! and every Node process it starts (the app's `js_debug`).
 
 use crate::manifest::Manifest;
 use serde_json::Value;
@@ -177,11 +177,18 @@ impl NpmProject {
                 icon: Some(Icon::Script),
                 tip: Some(command.clone()).filter(|c| !c.is_empty()),
                 file: Some(package.file()),
-                actions: vec![Action {
-                    id: "run",
-                    kind: ActionKind::Run,
-                    label: format!("Run '{name}'"),
-                }],
+                actions: vec![
+                    Action {
+                        id: "run",
+                        kind: ActionKind::Run,
+                        label: format!("Run '{name}'"),
+                    },
+                    Action {
+                        id: "debug",
+                        kind: ActionKind::Debug,
+                        label: format!("Debug '{name}'"),
+                    },
+                ],
                 ..Node::default()
             })
             .collect();
@@ -230,11 +237,9 @@ impl Project for NpmProject {
     }
 
     fn launch(&self, _: &Choices, node: &str, action: &str) -> Option<Launch> {
-        // web pack merge: a script's Debug (lane `debug`). With the Node
-        // adapter in the language table, give a script's row a Debug
-        // action in `package_node`, answer it here and set `Launch::debug`
-        // here and in `places`.
-        if action != "run" {
+        // Run and Debug start the same row: the debugger debugs what it
+        // runs.
+        if action != "run" && action != "debug" {
             return None;
         }
         let (rel, script) = node.strip_prefix("script:")?.split_once('\t')?;
@@ -249,7 +254,7 @@ impl Project for NpmProject {
         // workspace's root is, and the row must run in the package.
         Some(Launch {
             row: script_row(&name, script, &package.file(), Path::new("")),
-            debug: false,
+            debug: true,
         })
     }
 
@@ -284,7 +289,7 @@ pub fn places(manifest: &Path, root: &Path, text: &str) -> Vec<Place> {
         .map(|s| Place {
             launch: Launch {
                 row: script_row(&s.name, &s.name, manifest, root),
-                debug: false,
+                debug: true,
             },
             name: s.name_range,
         })
@@ -565,7 +570,7 @@ mod tests {
         assert_eq!(app.children.len(), 1);
         assert_eq!(app.children[0].label, "dev");
         assert!(top.children[3].children.is_empty());
-        // No check boxes, no presets, no settings, no debugging here.
+        // No check boxes, no presets, no settings.
         assert!(project.presets().is_empty() && project.settings(&Value::Null).is_empty());
         assert!(project.toggle(&mut Value::Null, &top.id).is_err());
         let build = find(&tree, "script:.\tbuild").unwrap();
@@ -573,14 +578,20 @@ mod tests {
             build.primary().map(|a| a.label.as_str()),
             Some("Run 'build'")
         );
-        assert!(build.action(ActionKind::Debug).is_none());
+        assert_eq!(
+            build.action(ActionKind::Debug).map(|a| a.label.as_str()),
+            Some("Debug 'build'")
+        );
         assert!(project.notes(&Value::Null).is_empty());
 
         // A script starts as Fleet's `npm` row, in its own package.
         let launch = project
             .launch(&Value::Null, "script:.\tbuild", "run")
             .unwrap();
-        assert!(!launch.debug);
+        // The debugger debugs the row's command line as it is.
+        assert!(launch.debug);
+        let debug = project.launch(&Value::Null, "script:.\tbuild", "debug");
+        assert_eq!(debug.map(|l| l.row), Some(launch.row.clone()));
         assert_eq!(launch.row["type"], "npm");
         assert_eq!(launch.row["name"], "build");
         assert_eq!(launch.row["scripts"], "build");
@@ -594,7 +605,7 @@ mod tests {
         assert_eq!(command.display, "npm run dev");
         for (node, action) in [
             ("script:.\tnone", "run"),
-            ("script:.\tbuild", "debug"),
+            ("script:.\tbuild", "test"),
             ("package:.", "run"),
             ("script:elsewhere\tdev", "run"),
         ] {

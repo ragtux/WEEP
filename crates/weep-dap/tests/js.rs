@@ -725,6 +725,104 @@ fn a_command_line_is_debugged_through_its_node_children() {
     assert!(!root.join(".home/npm").join("_cacache").exists());
 }
 
+/// 0-based line of the runners' tests' `const sum`.
+const TEST_SUM_LINE: usize = 3;
+
+const VITEST_TEST: &str = r#"import { test, expect } from 'vitest'
+test('adds', () => {
+  const a = 1
+  const sum = a + 2
+  expect(sum).toBe(3)
+})
+"#;
+
+const JEST_TEST: &str = r#"const add = (a, b) => a + b
+test('adds', () => {
+  const a = 1
+  const sum = add(a, 2)
+  expect(sum).toBe(3)
+})
+"#;
+
+/// The real runners, installed once into a scratch folder whose
+/// `node_modules` `WEEP_TEST_NODE_MODULES` names (`docs/web/tests.md`,
+/// "Hand-over"); nothing is installed here.
+fn runner_modules(package: &str) -> Option<PathBuf> {
+    let Some(modules) = std::env::var_os("WEEP_TEST_NODE_MODULES").map(PathBuf::from) else {
+        eprintln!("skipped: WEEP_TEST_NODE_MODULES names no node_modules with the runners");
+        return None;
+    };
+    if !modules.join(package).is_dir() {
+        eprintln!("skipped: no {package} in {}", modules.display());
+        return None;
+    }
+    Some(modules)
+}
+
+/// The web pack's merge: a test runner's row is debugged as the command
+/// its run starts (`node <runner> <its options> <file>`, the app's
+/// `js_debug::start`), and the test stops in whichever process the runner
+/// runs it in (Vitest's pool of forks: a child session).
+fn a_runners_test_stops(package: &str, entry: &str, manifest: &str, test: &str, args: &[&str]) {
+    let Some(adapter) = adapter() else { return };
+    let Some(modules) = runner_modules(package) else {
+        return;
+    };
+    let (_dir, root) = fixture(&[("package.json", manifest), ("sum.test.js", test)]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
+    let source = root.join("sum.test.js");
+    let mut line = vec![root.join("node_modules").join(entry).display().to_string()];
+    line.extend(args.iter().map(|a| a.to_string()));
+    line.push(source.display().to_string());
+    let node = js::node(&root).unwrap();
+    let start = js::command_under_node(
+        "adds",
+        &node,
+        &line,
+        &root,
+        &scratch_env(&root),
+        &[js::NODE_INTERNALS.to_string()],
+    );
+    let mut s = Session::start(
+        &adapter,
+        start,
+        vec![(source.clone(), vec![at(TEST_SUM_LINE)])],
+    );
+    let (reason, thread, _) = s.stopped();
+    assert_eq!(reason, "breakpoint", "{:?}", s.seen.last());
+    let (frame, _, path, line) = s.top_frame(thread);
+    assert_eq!(
+        (path.as_deref(), line),
+        (Some(source.as_path()), TEST_SUM_LINE)
+    );
+    assert_eq!(s.evaluate("a", frame, EvalContext::Watch), "1");
+    s.client.stop();
+    s.terminated();
+}
+
+#[test]
+fn a_vitest_test_stops_in_the_runners_fork() {
+    a_runners_test_stops(
+        "vitest",
+        "vitest/vitest.mjs",
+        r#"{"private": true, "type": "module"}"#,
+        VITEST_TEST,
+        &["--run", "--testNamePattern=^ ?adds$"],
+    );
+}
+
+#[test]
+fn a_jest_test_stops() {
+    a_runners_test_stops(
+        "jest",
+        "jest/bin/jest.js",
+        r#"{"private": true, "jest": {"testEnvironment": "node"}}"#,
+        JEST_TEST,
+        &["--testNamePattern=^adds$", "--runTestsByPath"],
+    );
+}
+
 #[test]
 fn a_frame_is_restarted() {
     let Some(adapter) = adapter() else { return };

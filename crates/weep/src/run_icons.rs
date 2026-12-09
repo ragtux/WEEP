@@ -357,8 +357,8 @@ pub fn source_rows(
             let config = config?;
             let name = buffer.byte_to_char(call.name_range.start)
                 ..buffer.byte_to_char(call.name_range.end);
-            // web pack merge: lane `debug` gives these types an adapter;
-            // until then the icon's menu has no Debug row.
+            // The runners' types are the web languages', debugged as the
+            // row's command line under js-debug (`js_debug::start`).
             let debug = crate::run_popup::debuggable(&config.kind);
             Some((name, call.group, Generated { config, debug }))
         })
@@ -487,7 +487,8 @@ mod tests {
             (dev.config.kind.as_str(), dev.config.name.as_str()),
             ("npm", "dev")
         );
-        assert!(!dev.debug);
+        // Debugged as the command line it runs (`js_debug`).
+        assert!(dev.debug);
         let command = dev.config.command(root, None).unwrap();
         assert_eq!(command.display, "npm run dev");
         // A line put above moves both; a name edited loses its icon until

@@ -837,11 +837,11 @@ fn from_source(
 
 /// [`Runner::debug_one`] of `kind`: the row that runs the one test, of
 /// the same type as the run it came from.
-// web pack merge: lane `debug` starts this row under vscode-js-debug. The
-// command to debug is the row's own ([`row_command`]): node, the
-// project's runner, the anchored name pattern, the file; the runners
-// start their tests in child processes (Vitest's pool, Jest's workers),
-// which the adapter's child sessions follow.
+// The debugger starts this row's own command ([`row_command`]: node, the
+// project's runner, the anchored name pattern, the file) under
+// vscode-js-debug (the app's `js_debug::start`); the runners start their
+// tests in child processes (Vitest's pool, Jest's workers), which the
+// adapter's child sessions follow.
 fn debug_one(kind: Kind, origin: &Command, test: &TestId) -> Option<RunConfig> {
     let file = file_of(&test.suite, &origin.cwd)?;
     let leaf = test.name.rsplit(SEPARATOR).next().unwrap_or(&test.name);
