@@ -198,6 +198,27 @@ const LESS: &str = r#"// Variables.
 @media (min-width: 40em) { .card { display: grid; } }
 "#;
 
+/// The Svelte lane's (step 7): blocks, tags, directives and the `{…}`
+/// expressions that are layers of their own. Its script has no `lang`, as
+/// HTML's has none: tree-sitter-highlight, the reference, opens a layer
+/// for each of two patterns naming one range.
+const SVELTE: &str = r#"<script>
+  let { items = [] } = $props();
+  let count = $state(0);
+</script>
+{#each items as item, i (item)}
+  <li class:on={i === count} on:click={() => count++} {...rest}>{item} {@html item}</li>
+{:else}
+  <p>none</p>
+{/each}
+{#await load() then v}{v}{:catch e}{e.message}{/await}
+{#if count > 1}<b title="a {count} b">x</b>{:else if count}y{:else}z{/if}
+{#key count}k{/key}
+{#snippet row(a)}<td>{a}</td>{/snippet}
+{@render row(1)}{@const x = count * 2}{@debug count}
+<style>li { color: red; }</style>
+"#;
+
 const PIECES: &[&str] = &[
     "",
     "a",
@@ -263,6 +284,26 @@ const HTML_PIECES: &[&str] = &[
     ">",
 ];
 
+/// Svelte's own: the braces and sigils that open and close a block, a tag
+/// or an expression, so the expressions' layers come, go, split and join.
+const SVELTE_PIECES: &[&str] = &[
+    "{",
+    "}",
+    "{#if a}",
+    "{/if}",
+    "{:else}",
+    "{#each xs as x}",
+    "{/each}",
+    "{@html h}",
+    "{a + 1}",
+    "on:click={f}",
+    "{...r}",
+    "<script>",
+    "</script>",
+    "<",
+    ">",
+];
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -272,6 +313,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
     match language {
         Language::Sql => pieces.extend_from_slice(SQL_PIECES),
         Language::Html => pieces.extend_from_slice(HTML_PIECES),
+        Language::Svelte => pieces.extend_from_slice(SVELTE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         _ => {}
     }
@@ -430,6 +472,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Css, CSS),
         (Language::Scss, SCSS),
         (Language::Less, LESS),
+        (Language::Svelte, SVELTE),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -492,6 +535,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::Css, CSS),
         (Language::Scss, SCSS),
         (Language::Less, LESS),
+        (Language::Svelte, SVELTE),
     ] {
         let mut rng = Rng(0x5eed_0000_0000_0001 ^ text.len() as u64);
         let mut text = text.repeat(3);

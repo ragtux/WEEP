@@ -867,7 +867,9 @@ impl SyntaxTree {
         let mut out = Self::symbols_in(self.language(), self.tree().root_node(), text);
         // An embedded range's symbols stand inside the host's symbol
         // around it (a `<style>`'s rules under the `style` row).
-        for layer in self.layers() {
+        // A quiet layer (Svelte's `{…}`) declares nothing of the file's:
+        // an arrow function in `on:click={() => …}` is no symbol.
+        for layer in self.layers().iter().filter(|l| !l.quiet) {
             let at = layer.ranges()[0].start;
             let around = out
                 .iter()
@@ -910,9 +912,10 @@ impl SyntaxTree {
                 crate::script::walk(root, text, &mut out)
             }
             Language::Sql => crate::sql::walk(root, text, true, &mut out),
-            Language::Html | Language::Vue | Language::Svelte | Language::Astro => {
+            Language::Html | Language::Vue | Language::Astro => {
                 crate::markup::walk_html(root, text, 0, &mut out)
             }
+            Language::Svelte => crate::svelte::walk(root, text, 0, &mut out),
             Language::Css | Language::Scss | Language::Less => {
                 crate::markup::walk_css(root, text, 0, None, &mut out)
             }

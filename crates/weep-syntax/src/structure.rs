@@ -239,9 +239,14 @@ impl SyntaxTree {
 
     /// The grammar `byte` is written in: an embedded range's (a
     /// `<style>`'s CSS inside HTML), else the file's. What a comment
-    /// toggle at `byte` takes its marks from.
+    /// toggle at `byte` takes its marks from. A quiet layer (Svelte's
+    /// `{…}`) is part of a line of markup: the host's.
     pub fn language_at(&self, byte: usize) -> Language {
-        self.layer_at(byte).map_or(self.language, Layer::language)
+        self.layers
+            .iter()
+            .rev()
+            .find(|l| !l.quiet && l.holds(byte))
+            .map_or(self.language, Layer::language)
     }
 
     /// The underlying tree, for callers that want to walk it themselves.
@@ -510,7 +515,8 @@ impl SyntaxTree {
     pub fn errors(&self) -> Vec<Range<usize>> {
         let mut errors = Self::errors_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            // A quiet layer's errors are no one's (Svelte's `{…}`).
+            for layer in self.layers.iter().filter(|l| !l.quiet) {
                 errors.extend(Self::errors_in(layer.language, &layer.tree));
             }
             errors.sort_by_key(|r| (r.start, r.end));
@@ -534,7 +540,7 @@ impl SyntaxTree {
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let mut problems = Self::problems_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            for layer in self.layers.iter().filter(|l| !l.quiet) {
                 problems.extend(Self::problems_in(layer.language, &layer.tree));
             }
             problems.sort_by_key(|p| (p.range.start, p.range.end));
@@ -615,6 +621,8 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
         (Language::Html | Language::Vue | Language::Svelte | Language::Astro, "comment") => {
             delimited_fold(node, text, "<!--", "-->")
         }
+        // Svelte's blocks and their branches (`{#if}`, `{:else}`).
+        (Language::Svelte, _) => crate::svelte::fold(node),
         (Language::Markdown, "section") => {
             let heading = node.named_child(0)?;
             if !matches!(heading.kind(), "atx_heading" | "setext_heading") {
