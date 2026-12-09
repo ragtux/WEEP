@@ -802,8 +802,9 @@ pub const DIALECT: Dialect = Dialect {
     ..Dialect::PLAIN
 };
 
-/// A row of `kind`'s type in memory, for `file` in project `dir`.
-fn generated(
+/// A row of `kind`'s type in memory, for `file` in project `dir`,
+/// narrowed by a name pattern when one is given.
+pub fn generated(
     kind: Kind,
     name: String,
     file: &Path,
@@ -846,13 +847,21 @@ fn generated(
     }
 }
 
+/// [`Runner::claims_source`] of `kind`: the file's project, when `kind`
+/// is the runner it has.
+fn claims_source(kind: Kind, file: &SourceFile) -> Option<PathBuf> {
+    (detect(file.path, file.root, file.imports) == Some(kind))
+        .then(|| project_dir(file.path, file.root))
+}
+
 /// [`Runner::from_source`] of `kind`: a row for each test the tree found,
-/// when `kind` is the runner the file's project has.
-fn from_source(kind: Kind, file: &SourceFile, tests: &[SourceTest]) -> Vec<Option<RunConfig>> {
-    if detect(file.path, file.root, file.imports) != Some(kind) {
-        return Vec::new();
-    }
-    let dir = project_dir(file.path, file.root);
+/// narrowed to it by an anchored name pattern.
+fn from_source(
+    kind: Kind,
+    file: &SourceFile,
+    dir: &Path,
+    tests: &[SourceTest],
+) -> Vec<Option<RunConfig>> {
     tests
         .iter()
         .map(|test| {
@@ -867,7 +876,7 @@ fn from_source(kind: Kind, file: &SourceFile, tests: &[SourceTest]) -> Vec<Optio
                 kind,
                 own.text.clone(),
                 file.path,
-                &dir,
+                dir,
                 Some(pattern(kind, &parts, end)),
             ))
         })
@@ -930,7 +939,8 @@ macro_rules! runner {
                 )?))
             },
             debug_one: |origin, test| debug_one($kind, origin, test),
-            from_source: |file, tests| from_source($kind, file, tests),
+            claims_source: |file| claims_source($kind, file),
+            from_source: |file, dir, tests| from_source($kind, file, dir, tests),
         };
     };
 }
@@ -943,6 +953,123 @@ runner!(
     Kind::Node,
     "Node's own test runner, on `node` rows that pass `--test`."
 );
+
+/// The row that runs every test of the project in `dir`, by the runner
+/// its files name ([`detect::detect_dir`], looked for up to `root`);
+/// `None` when they name none.
+pub fn whole_project(dir: &Path, root: &Path) -> Option<RunConfig> {
+    let kind = detect::detect_dir(dir, root)?;
+    let mut rest = serde_json::Map::new();
+    if kind == Kind::Node {
+        rest.insert("nodeOptions".into(), serde_json::json!(["--test"]));
+    }
+    Some(RunConfig {
+        rest,
+        ..generated(kind, "tests".into(), dir, dir, None)
+    })
+}
+
+/// A test run under coverage: what to start, where its lcov report will
+/// be, and what the run is called.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Covered {
+    pub command: Command,
+    pub lcov: PathBuf,
+    pub through: String,
+}
+
+/// `source` (a command one of the four runners takes) with coverage
+/// measured into `out` as lcov: each runner's own flags (Vitest's
+/// `--coverage`, which needs the project's `@vitest/coverage-v8` or
+/// `-istanbul`; Jest's; Node's `--experimental-test-coverage`), and for
+/// Mocha, which measures nothing itself, the project's `c8` or `nyc`
+/// around it. A package that is missing is the runner's to say (or, for
+/// Mocha, said here); nothing is installed.
+pub fn covered(source: &Command, out: &Path) -> Result<Covered, String> {
+    let kind = Kind::ALL
+        .into_iter()
+        .find(|kind| is_test(*kind, source))
+        .ok_or_else(|| format!("'{}' runs no tests", source.display))?;
+    let at = entry_at(kind, &source.args).ok_or("no runner")?;
+    let dir = out.to_string_lossy();
+    let mut command = source.clone();
+    let through;
+    match kind {
+        Kind::Vitest => {
+            let flags = [
+                "--coverage.enabled".to_string(),
+                "--coverage.reporter=lcov".to_string(),
+                format!("--coverage.reportsDirectory={dir}"),
+            ];
+            command.args.splice(at + 1..at + 1, flags);
+            through = "vitest --coverage";
+        }
+        Kind::Jest => {
+            let flags = [
+                "--coverage".to_string(),
+                "--coverageReporters=lcov".to_string(),
+                format!("--coverageDirectory={dir}"),
+            ];
+            command.args.splice(at + 1..at + 1, flags);
+            through = "jest --coverage";
+        }
+        Kind::Node => {
+            let flags = [
+                "--experimental-test-coverage".to_string(),
+                "--test-reporter=lcov".to_string(),
+                format!(
+                    "--test-reporter-destination={}",
+                    out.join("lcov.info").display()
+                ),
+            ];
+            command.args.splice(at + 1..at + 1, flags);
+            through = "node --experimental-test-coverage";
+        }
+        Kind::Mocha => {
+            let tools = [
+                ("c8", "bin/c8.js", "--reports-dir"),
+                ("nyc", "bin/nyc.js", "--report-dir"),
+            ];
+            let found = tools.iter().find_map(|(package, entry, flag)| {
+                let entry = source
+                    .cwd
+                    .ancestors()
+                    .map(|d| d.join("node_modules").join(package).join(entry))
+                    .find(|p| p.is_file())?;
+                Some((*package, entry, *flag))
+            });
+            let Some((package, entry, flag)) = found else {
+                return Err(format!(
+                    "Mocha measures no coverage itself: it needs c8 or nyc, and neither is \
+                     installed in {} (no node_modules/c8 or node_modules/nyc there or above it)",
+                    source.cwd.display()
+                ));
+            };
+            let mut args = vec![
+                entry.to_string_lossy().into_owned(),
+                "--reporter=lcov".to_string(),
+                format!("{flag}={dir}"),
+                source.program.clone(),
+            ];
+            args.append(&mut command.args);
+            command.args = args;
+            through = if package == "c8" {
+                "c8 mocha"
+            } else {
+                "nyc mocha"
+            };
+        }
+    }
+    command.display = std::iter::once(command.program.as_str())
+        .chain(command.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(Covered {
+        command,
+        lcov: out.join("lcov.info"),
+        through: through.to_string(),
+    })
+}
 
 #[cfg(test)]
 mod tests;

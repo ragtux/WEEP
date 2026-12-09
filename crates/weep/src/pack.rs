@@ -453,7 +453,8 @@ mod tests {
         Present::of(&entries)
     }
 
-    /// A row with nothing above rung 1: what the web languages are today.
+    /// A row with test runners (the web pack) and no build tool, checker,
+    /// toolchain or adapter yet.
     fn web() -> &'static Language {
         weep_lang::language("typescript").unwrap()
     }
@@ -525,15 +526,20 @@ mod tests {
 
     #[test]
     fn a_row_without_a_rung_yields_nothing_of_it() {
-        assert!(test_runners(web()).next().is_none());
-        assert!(test_runner_of_run_type("jest").is_none());
+        let sql = weep_lang::language("sql").unwrap();
+        assert!(test_runners(sql).next().is_none());
+        assert!(test_runner_of_run_type("gradle").is_none());
         assert!(test_runner_of_run_type(COMMAND).is_none());
+        // The web rows have a runner for each of their test types.
+        let runners: Vec<&str> = test_runners(web()).map(|r| r.id).collect();
+        assert_eq!(runners, ["vitest", "jest", "mocha", "node-test"]);
+        assert_eq!(test_runner_of_run_type("jest").map(|r| r.id), Some("jest"));
         assert!(build_tool(web()).is_none());
         assert!(checker(web()).is_none());
         assert!(manifest_help(Path::new("/w/package.json")).is_none());
         assert!(manifest_help(Path::new("/w/Cargo.lock")).is_none());
         // A type no row has is no language's: not debugged, nothing built.
-        for kind in ["npm", "jest", "gradle", ""] {
+        for kind in ["npm", "gulp", "gradle", ""] {
             assert_eq!(adapter_name(kind), None, "{kind}");
             assert!(!debuggable(kind));
             assert!(debug_build(kind).is_none());
@@ -562,6 +568,15 @@ mod tests {
             [("cargo", "cargo test"), ("nextest", "cargo nextest")]
         );
         assert!(test_runner_for(COMMAND, &command("npm", &["test"])).is_none());
+        // A language with several: each type's rows go to its own runner,
+        // which says whether the command is a test run.
+        let vitest = command("node", &["node_modules/vitest/vitest.mjs", "--run"]);
+        let by = |kind: &str, command: &Command| test_runner_for(kind, command).map(|r| r.id);
+        assert_eq!(by("vitest", &vitest), Some("vitest"));
+        assert_eq!(by("jest", &vitest), None);
+        assert_eq!(by(COMMAND, &vitest), Some("vitest"));
+        assert_eq!(by("node", &command("node", &["--test"])), Some("node-test"));
+        assert_eq!(by("node", &command("node", &["main.js"])), None);
         assert_eq!(test_runner_of(&test).map(|r| r.id), Some("libtest"));
         assert!(test_runner_of(&build).is_none());
     }
@@ -657,15 +672,20 @@ mod tests {
     #[test]
     fn a_tool_on_a_rung_waits_for_a_language_that_has_it() {
         let gated = [Tool::Tests, Tool::Coverage, Tool::Cargo];
-        // No file of Rust: none of its tools, every other one.
-        for here in [
-            present(&[]),
-            present(&["README.md", "web/app.ts", "package.json"]),
+        // No file of a language with these rungs: none of the tools on
+        // them, every other one. A web file brings the Tests tool alone
+        // (the web pack: its rows have test runners, no build tool yet).
+        for (here, tests) in [
+            (present(&[]), false),
+            (present(&["README.md", "data.sql"]), false),
+            (present(&["README.md", "web/app.ts", "package.json"]), true),
         ] {
             for tool in Tool::ALL {
-                assert_eq!(here.offers(tool), !gated.contains(&tool), "{tool:?}");
+                let offered = !gated.contains(&tool) || (tests && tool == Tool::Tests);
+                assert_eq!(here.offers(tool), offered, "{tool:?}");
             }
-            assert!(!here.has(Rung::TestRunner) && !here.has(Rung::BuildTool));
+            assert_eq!(here.has(Rung::TestRunner), tests);
+            assert!(!here.has(Rung::BuildTool));
             assert!(!here.has(Rung::Coverage));
             assert_eq!(
                 here.hidden_actions(),

@@ -318,7 +318,8 @@ pub const LINES: Runner = Runner {
             line: None,
         })
     },
-    from_source: |_, _| Vec::new(),
+    claims_source: |_| None,
+    from_source: |_, _, _| Vec::new(),
 };
 
 #[cfg(all(test, unix))]

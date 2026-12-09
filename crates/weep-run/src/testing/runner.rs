@@ -23,7 +23,7 @@ use super::failure::{Comparison, Failure, Location};
 use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A test's name in parts, for its row.
@@ -237,12 +237,17 @@ pub struct Runner {
     /// The configuration that debugs one test of the run whose own
     /// command is the given one; `None` where nothing is left to launch.
     pub debug_one: fn(&Command, &TestId) -> Option<RunConfig>,
-    /// The configurations that run the tests the syntax tree found in a
-    /// source file, one for each of them in order (`None`: not run by
-    /// itself); empty when the file's tests are not this runner's, or it
-    /// leaves the gutter to a language server. Reads the project's files
-    /// (its manifest, the runner's configuration); starts nothing.
-    pub from_source: fn(&SourceFile, &[SourceTest]) -> Vec<Option<RunConfig>>,
+    /// Whether the tests the syntax tree finds in a source file are this
+    /// runner's, and then the folder of the file's project. Reads the
+    /// project's files (its manifest, the runner's configuration) and
+    /// starts nothing; asked when a file opens or is saved, not at every
+    /// edit. `None` also where the runner leaves the gutter to a
+    /// language server.
+    pub claims_source: fn(&SourceFile) -> Option<PathBuf>,
+    /// The configurations that run tests found in a source file this
+    /// runner claimed, in the project folder it gave: one for each of
+    /// them in order (`None`: not run by itself). Reads nothing.
+    pub from_source: fn(&SourceFile, &Path, &[SourceTest]) -> Vec<Option<RunConfig>>,
 }
 
 /// Every test runner WEEP knows.

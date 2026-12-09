@@ -857,7 +857,8 @@ pub const LIBTEST: Runner = Runner {
     },
     debug_one: |origin, test| debug_one(origin, &FailedTest::of(test)),
     // rust-analyzer names a file's tests (its runnables).
-    from_source: |_, _| Vec::new(),
+    claims_source: |_| None,
+    from_source: |_, _, _| Vec::new(),
 };
 
 /// `command` with the tests' output captured: without `--nocapture` among

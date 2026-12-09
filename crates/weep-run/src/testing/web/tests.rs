@@ -501,12 +501,12 @@ fn from_the_gutter(kind: Kind) {
             }],
         },
     ];
-    // Only the project's runner makes rows of them.
+    // Only the project's runner claims the file.
     for other in Kind::ALL {
-        let made = (crate::testing::runner(other.id()).unwrap().from_source)(&source, &tests);
-        assert_eq!(made.is_empty(), other != kind, "{other:?}");
+        let claimed = (crate::testing::runner(other.id()).unwrap().claims_source)(&source);
+        assert_eq!(claimed, (other == kind).then(|| dir.clone()), "{other:?}");
     }
-    let made = (runner.from_source)(&source, &tests);
+    let made = (runner.from_source)(&source, &dir, &tests);
     assert_eq!(made.len(), 3);
     let expect: [&[&str]; 3] = [
         &["math > adds"],

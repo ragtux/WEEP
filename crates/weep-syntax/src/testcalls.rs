@@ -47,15 +47,21 @@ pub struct TestCall {
 const GROUPS: [&str; 5] = ["describe", "suite", "context", "xdescribe", "fdescribe"];
 const TESTS: [&str; 6] = ["it", "test", "specify", "xit", "xtest", "fit"];
 
+/// Whether a grammar's files declare tests by such calls: the others
+/// have none to look for.
+pub fn reads(language: Language) -> bool {
+    matches!(
+        language,
+        Language::JavaScript | Language::TypeScript | Language::Tsx
+    )
+}
+
 impl SyntaxTree {
     /// The test calls of `text`, in source order, a group before what is
     /// in it.
     pub fn test_calls(&self, text: &str) -> Vec<TestCall> {
         let mut out = Vec::new();
-        if matches!(
-            self.language(),
-            Language::JavaScript | Language::TypeScript | Language::Tsx
-        ) {
+        if reads(self.language()) {
             walk(self.tree().root_node(), text, None, &mut out);
         }
         out
@@ -65,10 +71,7 @@ impl SyntaxTree {
     /// `export ... from 'x'` and `require('x')`, in source order.
     pub fn imports(&self, text: &str) -> Vec<String> {
         let mut out = Vec::new();
-        if matches!(
-            self.language(),
-            Language::JavaScript | Language::TypeScript | Language::Tsx
-        ) {
+        if reads(self.language()) {
             imports(self.tree().root_node(), text, &mut out);
         }
         out
@@ -512,12 +515,16 @@ it<number>('typed', () => {})
             ]
         );
         // JSX in the callbacks.
-        let jsx = "describe('App', () => {\n  it('renders', () => { render(<App a={1}>x</App>) })\n})\n";
+        let jsx =
+            "describe('App', () => {\n  it('renders', () => { render(<App a={1}>x</App>) })\n})\n";
         assert_eq!(
             seen(Language::JavaScript, jsx),
             ["group App", "test App > renders"]
         );
-        assert_eq!(seen(Language::Tsx, jsx), ["group App", "test App > renders"]);
+        assert_eq!(
+            seen(Language::Tsx, jsx),
+            ["group App", "test App > renders"]
+        );
         // Another grammar has none.
         assert!(seen(Language::Rust, "fn main() { test(\"a\", || {}); }").is_empty());
         assert!(seen(Language::Json, "{}").is_empty());
