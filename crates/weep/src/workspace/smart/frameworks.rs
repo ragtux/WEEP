@@ -40,6 +40,83 @@ pub(in crate::workspace) struct FrameworkState {
     /// The servers' messages said in WEEP's words (`Server::messages`),
     /// each once a session: by row and the message's start.
     reworded: HashSet<(&'static str, &'static str)>,
+    /// Servers (their row's id and root) not started for want of a
+    /// TypeScript server that loads their plugin (decision 7): tried again
+    /// once one starts ([`FrameworkState::host_started`]), unlike a server
+    /// that is missing (`SmartMode::absent`).
+    waiting: HashSet<(&'static str, PathBuf)>,
+}
+
+impl FrameworkState {
+    /// `row`'s server at `root` refused (`waits`: for a plugin host);
+    /// whether to say why, once a session per row.
+    fn refused(&mut self, row: &'static str, root: PathBuf, waits: bool) -> bool {
+        if waits {
+            self.waiting.insert((row, root));
+        }
+        self.said.insert(row)
+    }
+
+    /// Whether `row`'s server at `root` waits for a plugin host.
+    pub(super) fn waits(&self, row: &'static str, root: &Path) -> bool {
+        self.waiting.contains(&(row, root.to_path_buf()))
+    }
+
+    /// A TypeScript server that loads plugins started: the servers that
+    /// waited for it may start. Whether any did.
+    fn host_started(&mut self) -> bool {
+        let any = !self.waiting.is_empty();
+        self.waiting.clear();
+        any
+    }
+
+    /// Smart Mode turned on again or the servers restarted: nothing waits.
+    pub(super) fn forget_waiting(&mut self) {
+        self.waiting.clear();
+    }
+}
+
+/// The request a relayed `tsserver/request` is passed on as.
+const EXECUTE: &str = "workspace/executeCommand";
+
+/// What becomes of one request a server relays ([`relay_steps`]).
+#[derive(Debug, PartialEq)]
+enum RelayStep {
+    /// Answered at once with these `tsserver/response` params.
+    Answer(Value),
+    /// Asked of the TypeScript server with these `workspace/executeCommand`
+    /// params; its answer goes back under `id`.
+    Ask { id: Value, params: Value },
+}
+
+/// The requests of a `tsserver/request` notification: each asked of the
+/// TypeScript server when one runs with plugins (`host`), else answered
+/// `null` at once, so the relaying server waits for nothing.
+fn relay_steps(params: &Value, host: bool) -> Vec<RelayStep> {
+    relay::requests(params)
+        .into_iter()
+        .map(|request| {
+            if host {
+                RelayStep::Ask {
+                    params: relay::execute_params(&request),
+                    id: request.id,
+                }
+            } else {
+                RelayStep::Answer(relay::response_params(&request.id, Err(())))
+            }
+        })
+        .collect()
+}
+
+/// A TypeScript server's settings `config` (as `trusted` made them, the
+/// user's own plugins in them) with the plugins WEEP gave it at its start
+/// (`plugins`: where they go, and the list) added again.
+fn plugins_kept(plugins: Option<&(&'static str, Value)>, config: &mut Value) {
+    if let Some((at, plugins)) = plugins {
+        if plugins.as_array().is_some_and(|p| !p.is_empty()) {
+            weep_lsp::servers::set_plugins(config, at, plugins.clone());
+        }
+    }
 }
 
 /// The workspace's index and disk, as a marker reads them.
@@ -208,7 +285,10 @@ impl Workspace {
     }
 
     /// A server's start was refused by [`Workspace::prepare_start`]: said
-    /// once a session, not tried again until Smart Mode is toggled.
+    /// once a session. One that relays waits for a TypeScript server that
+    /// loads plugins and starts with the next ([`Workspace::host_started`]);
+    /// any other is not tried again until Smart Mode is toggled or an
+    /// install brings what it lacked (`SmartMode::absent`).
     pub(super) fn start_refused(
         &mut self,
         row: &'static weep_lang::Server,
@@ -216,10 +296,33 @@ impl Workspace {
         why: String,
         cx: &mut Context<Self>,
     ) {
-        self.smart.absent.insert((row.id, root));
-        if self.smart.frameworks.said.insert(row.id) {
+        let waits = row.type_server_relay && self.plugin_host().is_none();
+        if !waits {
+            self.smart.absent.insert((row.id, root.clone()));
+        }
+        if self.smart.frameworks.refused(row.id, root, waits) {
             self.notify(Level::Info, "Smart Mode", Some(why), cx);
         }
+    }
+
+    /// The server at `ix` started; when it loads plugins, the servers that
+    /// waited for one are offered the open documents again (after this
+    /// start's own document is opened on it).
+    pub(super) fn host_started(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let hosts = self.smart.servers[ix].plugins.is_some();
+        if !hosts || !self.smart.frameworks.host_started() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.smart.enabled {
+                    for doc in this.documents.clone() {
+                        this.smart_document_opened(&doc, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// A server's `window/showMessage`: the text to say, `None` to say
@@ -270,19 +373,23 @@ impl Workspace {
 
     /// Passes the requests of the server at `from` to the TypeScript
     /// server and its answers back; with none running, each is answered
-    /// `null` at once.
+    /// `null` at once. A request in flight when the TypeScript server
+    /// exits is answered `null` then (`Pending::relayed`).
     fn relay(&mut self, from: usize, params: &Value) {
         let host = self.plugin_host();
-        for request in relay::requests(params) {
+        for step in relay_steps(params, host.is_some()) {
+            let (id, asked) = match step {
+                RelayStep::Answer(back) => {
+                    self.smart.servers[from]
+                        .client
+                        .notify_raw(relay::RESPONSE, back);
+                    continue;
+                }
+                RelayStep::Ask { id, params } => (id, params),
+            };
             let Some(host) = host else {
-                let back = relay::response_params(&request.id, Err(()));
-                self.smart.servers[from]
-                    .client
-                    .notify_raw(relay::RESPONSE, back);
                 continue;
             };
-            let asked = relay::execute_params(&request);
-            let id = request.id.clone();
             let reply: Reply = Box::new(move |this, result, _cx| {
                 let back = relay::response_params(&id, result.as_ref().map_err(|_| ()));
                 if let Some(server) = this.smart.servers.get_mut(from).filter(|s| !s.exited) {
@@ -290,8 +397,8 @@ impl Workspace {
                 }
             });
             let server = &mut self.smart.servers[host];
-            let pending = Pending::new("workspace/executeCommand", &asked, reply);
-            let id = server.client.request_raw("workspace/executeCommand", asked);
+            let pending = Pending::relayed(EXECUTE, &asked, reply);
+            let id = server.client.request_raw(EXECUTE, asked);
             server.pending.insert(id, pending);
         }
     }
@@ -299,11 +406,7 @@ impl Workspace {
     /// The plugins again in a TypeScript server's settings after a change
     /// (they are no user's key): `config` as `trusted` made it.
     pub(super) fn keep_plugins(server: &Server, config: &mut Value) {
-        if let Some((at, plugins)) = &server.plugins {
-            if plugins.as_array().is_some_and(|p| !p.is_empty()) {
-                weep_lsp::servers::set_plugins(config, at, plugins.clone());
-            }
-        }
+        plugins_kept(server.plugins.as_ref(), config);
     }
 
     /// A file edited and not saved: the servers told of its language get
@@ -466,5 +569,90 @@ impl Workspace {
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// With no TypeScript server running with plugins, every request a
+    /// server relays is answered `null` at once, under its own id; with
+    /// one, each is asked of it.
+    #[test]
+    fn a_relay_without_a_host_is_answered_null_at_once() {
+        let params = json!([
+            [7, "_vue:projectInfo", {"file": "/p/App.vue"}],
+            [8, "_vue:getComponentNames", {"file": "/p/App.vue"}]
+        ]);
+        assert_eq!(
+            relay_steps(&params, false),
+            [
+                RelayStep::Answer(json!([[7, null]])),
+                RelayStep::Answer(json!([[8, null]]))
+            ]
+        );
+        let asked = relay_steps(&params, true);
+        assert_eq!(asked.len(), 2);
+        let RelayStep::Ask { id, params } = &asked[1] else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(id, &json!(8));
+        assert_eq!(params["command"], json!(relay::COMMAND));
+        assert_eq!(params["arguments"][0], json!("_vue:getComponentNames"));
+        // Nothing to relay, nothing done.
+        assert!(relay_steps(&json!(null), false).is_empty());
+    }
+
+    /// Decision 7's refusal waits for a TypeScript server that loads
+    /// plugins: once one starts, the server may start (the review's vtsls
+    /// installed on a click). Said once a row, however often refused.
+    #[test]
+    fn a_relaying_server_refused_starts_with_the_next_plugin_host() {
+        let mut state = FrameworkState::default();
+        let root = PathBuf::from("/p");
+        assert!(state.refused("vue", root.clone(), true));
+        assert!(state.waits("vue", &root));
+        assert!(!state.waits("vue", Path::new("/q")));
+        // Refused again (another component opened): not said again.
+        assert!(!state.refused("vue", root.clone(), true));
+        assert!(state.host_started());
+        assert!(!state.waits("vue", &root));
+        // A host starting with nothing waiting changes nothing.
+        assert!(!state.host_started());
+        // A refusal for another reason (no TypeScript beside the server)
+        // does not wait here: it is `SmartMode::absent`'s.
+        assert!(state.refused("astro", root.clone(), false));
+        assert!(!state.waits("astro", &root));
+        // Smart Mode turned on again forgets what waited.
+        state.refused("vue", root.clone(), true);
+        state.forget_waiting();
+        assert!(!state.waits("vue", &root));
+    }
+
+    /// The plugins WEEP gave a TypeScript server go back into its settings
+    /// after a change, beside the user's own; none given, none added.
+    #[test]
+    fn the_plugins_are_kept_beside_the_users_own_after_a_change() {
+        let at = "/tsserver/globalPlugins";
+        let given = (
+            at,
+            json!([{"name": "@vue/typescript-plugin", "location": "/own/vue"}]),
+        );
+        let mut config =
+            json!({"tsserver": {"globalPlugins": [{"name": "mine", "location": "/home/me"}]}});
+        plugins_kept(Some(&given), &mut config);
+        assert_eq!(
+            config.pointer(at),
+            Some(&json!([
+                {"name": "mine", "location": "/home/me"},
+                {"name": "@vue/typescript-plugin", "location": "/own/vue"}
+            ]))
+        );
+        let mut config = json!({"experimental": {}});
+        plugins_kept(Some(&(at, json!([]))), &mut config);
+        plugins_kept(None, &mut config);
+        assert_eq!(config, json!({"experimental": {}}));
     }
 }
