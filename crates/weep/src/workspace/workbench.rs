@@ -182,10 +182,13 @@ impl Workspace {
         let exclude = crate::settings::for_root(cx, &root).files_exclude(); // M10
         cx.spawn(async move |this, cx| {
             let index = cx
-                .background_spawn(async move { FileIndex::build(&root, &exclude) })
+                .background_spawn(async move { FileIndex::build_stamped(&root, &exclude) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let (index, stamps) = index;
                 this.file_index = Arc::new(index);
+                // Its folders are looked at for files other programs make.
+                this.folders_walked(stamps);
                 // M11: the languages present, for the tools that wait for one.
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // Web pack: what only a native debugger has is not listed
@@ -1553,6 +1556,8 @@ impl Workspace {
 
     /// A file changed under an open document: reloaded when the document is
     /// clean, else the editor shows Fleet's banner with Overwrite and Reload.
+    /// Files created, deleted or renamed by another program show in the tree
+    /// and Goto (`watch_folders`).
     fn check_disk(&mut self, cx: &mut Context<Self>) {
         self.disk_ticks = self.disk_ticks.wrapping_add(1);
         // A poll that finds the last refresh still reading skips its turn.
@@ -1560,6 +1565,7 @@ impl Workspace {
             self.refresh_git(cx);
         }
         self.auto_fetch(cx);
+        self.watch_folders(cx);
         self.refresh_authors(cx); // M12
         let mut changed = false;
         for doc in self.documents.clone() {
