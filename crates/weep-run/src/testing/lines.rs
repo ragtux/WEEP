@@ -318,6 +318,8 @@ pub const LINES: Runner = Runner {
             line: None,
         })
     },
+    claims_source: |_| None,
+    from_source: |_, _, _| Vec::new(),
 };
 
 #[cfg(all(test, unix))]
@@ -477,7 +479,7 @@ exit $failed
     #[test]
     fn both_runners_are_found_by_name_and_each_takes_its_own_commands() {
         let ids: Vec<&str> = runners().iter().map(|r| r.id).collect();
-        assert_eq!(ids, ["libtest", "lines"]);
+        assert_eq!(&ids[..2], ["libtest", "lines"]);
         let dir = fixture();
         let checks = command(dir.path());
         let cargo = Command {

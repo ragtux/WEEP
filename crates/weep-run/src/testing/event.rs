@@ -24,7 +24,7 @@
 //!
 //! Every other line is passed on as [`TestEvent::Text`].
 
-use super::failure::Location;
+use super::failure::{Failure, Location};
 use crate::cargo::{self, Artifact, Message};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -221,6 +221,15 @@ pub enum TestEvent {
         suite: usize,
         name: String,
         text: String,
+    },
+    /// Why a failed test failed, from a runner that says so itself (a
+    /// reporter's message, place and the two sides of a comparison) and
+    /// not only in the output, where the [`super::Dialect`] would look.
+    /// After the test's [`TestEvent::Finished`].
+    Failure {
+        suite: usize,
+        name: String,
+        failure: Failure,
     },
     /// The test runs longer than the runner thinks right (libtest: 60
     /// seconds); it goes on.

@@ -129,6 +129,9 @@ pub struct TestData {
     /// name says ([`super::TestPath::location`]).
     pub location: Option<Location>,
     pub bench: Option<BenchResult>,
+    /// Why it failed, where the runner said so itself
+    /// ([`TestEvent::Failure`]); else the dialect reads the output.
+    pub failure: Option<Failure>,
     /// Running longer than the runner thinks right ([`TestEvent::Timeout`]).
     pub slow: bool,
     /// Reset for this run and not heard of since.
@@ -396,7 +399,9 @@ impl TestTree {
         if node.state != State::Failed {
             return None;
         }
-        (self.dialect.failure)(&test.output, test.message.as_deref())
+        test.failure
+            .clone()
+            .or_else(|| (self.dialect.failure)(&test.output, test.message.as_deref()))
     }
 
     /// The file and 1-based line and column to open for a test: where it
@@ -629,6 +634,17 @@ impl TestTree {
                 }
                 true
             }
+            TestEvent::Failure {
+                suite,
+                name,
+                failure,
+            } => {
+                let id = self.test(*suite, name);
+                if let Some(test) = &mut self.node_mut(id).test {
+                    test.failure = Some(failure.clone());
+                }
+                true
+            }
             TestEvent::Timeout { suite, name } => {
                 let id = self.test(*suite, name);
                 if let Some(test) = &mut self.node_mut(id).test {
@@ -665,6 +681,7 @@ impl TestTree {
         if let Some(test) = &mut node.test {
             test.output.clear();
             test.bench = None;
+            test.failure = None;
             test.slow = false;
             test.stale = false;
             // An ignored test's reason is all it has; a listing or the

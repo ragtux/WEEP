@@ -139,6 +139,17 @@ const WEB: Language = Language {
     line_comment: Some("// "),
     block_comment: Some(("/*", "*/")),
     servers: &["typescript", "eslint"],
+    // The web pack's tests lane: Fleet's three test types, each its
+    // runner's, and Fleet's `node` type, whose rows are Node's own test
+    // runner's when they pass `--test`.
+    // web pack merge: lane `package` adds `npm` (and owns `node`) here.
+    test_runners: &[
+        ("vitest", "vitest"),
+        ("jest", "jest"),
+        ("mocha", "mocha"),
+        ("node", "node-test"),
+    ],
+    run_types: &["vitest", "jest", "mocha", "node"],
     ..TEXT
 };
 

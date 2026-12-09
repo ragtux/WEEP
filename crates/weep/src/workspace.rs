@@ -42,6 +42,7 @@ mod structure; // M12: the Symbols in File tool // the databases pack: completio
 mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
+mod test_icons; // the web pack: run icons from the syntax tree
 mod tests; // M9: the tests lane
 mod todo; // M12: the TODO tool
 mod toolchains; // M10: Fleet's `toolchains` and `select-toolchain`
@@ -1093,6 +1094,8 @@ pub struct Workspace {
     smart: smart::SmartMode,
     /// The source files' run icons (M7): the requests, what they last ran.
     run_icons: smart::runnables::State,
+    /// The web pack: the documents whose tests the syntax tree names.
+    test_icons: test_icons::State,
     /// M8: the debug sessions this workspace started, the last one debugged.
     debug: debug::DebugState,
     /// M8: the Debug, Breakpoints and Debugger Console tools' views.
@@ -1370,6 +1373,7 @@ impl Workspace {
             recent_runs: layout.recent_runs.clone(),
             smart: smart::SmartMode::new(layout.smart_mode),
             run_icons: Default::default(),
+            test_icons: Default::default(),
             debug: debug::DebugState::default(),
             debug_views,
             debug_panel: cx.new(crate::debug_panel::DebugPanel::new), // M8 (agent E)
@@ -1552,6 +1556,8 @@ impl Workspace {
         self.sql_document_opened(&doc, cx);
         // M12: the TODO tool follows its edits.
         self.todo_document_opened(&doc, cx);
+        // The web pack: run icons on the tests the syntax tree shows.
+        self.test_icons_document_opened(&doc, cx);
         Some(doc)
     }
 

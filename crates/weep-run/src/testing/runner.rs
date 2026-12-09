@@ -13,16 +13,17 @@
 //! - [`Dialect`]: a test's name in parts for the tree's rows, why a
 //!   failed test failed, what the two sides of a comparison are called.
 //!
-//! libtest's ([`super::command`], [`super::event`]) is the one the app
-//! has; the tests' line protocol (`lines.rs`) is the second, which keeps
-//! the seam honest.
+//! libtest's ([`super::command`], [`super::event`]) was the first; the
+//! tests' line protocol (`lines.rs`) keeps the seam honest; the web
+//! pack's four ([`super::web`]: Vitest, Jest, Mocha and Node's own) hang
+//! on the `vitest`, `jest`, `mocha` and `node` rows.
 
 use super::event::{Stream, Suite, TestEvent};
 use super::failure::{Comparison, Failure, Location};
 use super::tree::TestTree;
 use crate::config::{Command, RunConfig};
 use std::any::Any;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A test's name in parts, for its row.
@@ -125,6 +126,47 @@ impl std::fmt::Debug for Prepared {
     }
 }
 
+/// A test, or a group of tests, as a source file's syntax tree shows it
+/// (`describe` and `it` calls): what a run icon in the gutter stands for,
+/// where no language server names the file's tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTest {
+    /// A group of tests (`describe`), not one test.
+    pub group: bool,
+    /// Its titles, outermost first; the last is its own.
+    pub titles: Vec<SourceTitle>,
+}
+
+/// One title of a [`SourceTest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTitle {
+    /// As written in the source.
+    pub text: String,
+    /// A regular expression for the titles it has when run, where the
+    /// source does not say them all (a template's values, a table's rows).
+    pub pattern: Option<String>,
+}
+
+impl SourceTitle {
+    /// A title that is the text written.
+    pub fn exact(text: &str) -> SourceTitle {
+        SourceTitle {
+            text: text.to_string(),
+            pattern: None,
+        }
+    }
+}
+
+/// The file a [`SourceTest`] was found in.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceFile<'a> {
+    pub path: &'a Path,
+    /// The workspace's root.
+    pub root: &'a Path,
+    /// What the file imports (module names), which may name its runner.
+    pub imports: &'a [String],
+}
+
 /// Reads the lines of one run.
 pub trait Reader {
     /// The events of one line (without its newline).
@@ -195,14 +237,33 @@ pub struct Runner {
     /// The configuration that debugs one test of the run whose own
     /// command is the given one; `None` where nothing is left to launch.
     pub debug_one: fn(&Command, &TestId) -> Option<RunConfig>,
+    /// Whether the tests the syntax tree finds in a source file are this
+    /// runner's, and then the folder of the file's project. Reads the
+    /// project's files (its manifest, the runner's configuration) and
+    /// starts nothing; asked when a file opens or is saved, not at every
+    /// edit. `None` also where the runner leaves the gutter to a
+    /// language server.
+    pub claims_source: fn(&SourceFile) -> Option<PathBuf>,
+    /// The configurations that run tests found in a source file this
+    /// runner claimed, in the project folder it gave: one for each of
+    /// them in order (`None`: not run by itself). Reads nothing.
+    pub from_source: fn(&SourceFile, &Path, &[SourceTest]) -> Vec<Option<RunConfig>>,
 }
 
 /// Every test runner WEEP knows.
 pub fn runners() -> &'static [Runner] {
+    use super::web::{JEST, MOCHA, NODE_TEST, VITEST};
     #[cfg(not(test))]
-    static RUNNERS: [Runner; 1] = [super::command::LIBTEST];
+    static RUNNERS: [Runner; 5] = [super::command::LIBTEST, VITEST, JEST, MOCHA, NODE_TEST];
     #[cfg(test)]
-    static RUNNERS: [Runner; 2] = [super::command::LIBTEST, super::lines::LINES];
+    static RUNNERS: [Runner; 6] = [
+        super::command::LIBTEST,
+        super::lines::LINES,
+        VITEST,
+        JEST,
+        MOCHA,
+        NODE_TEST,
+    ];
     &RUNNERS
 }
 

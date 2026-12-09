@@ -235,6 +235,9 @@ pub struct Document {
     inlay_generation: u64,
     /// The server's runnables (M7).
     run_icons: Option<RunIcons>,
+    /// The run icons of the tests the syntax tree shows, where no server
+    /// names them (`workspace/test_icons.rs`); the server's win.
+    source_icons: Option<RunIcons>,
     /// M9: what other lanes hand the editor to draw (`annotations.rs`): the
     /// labels on related spans and the gutter marks.
     annotations: Annotations,
@@ -331,6 +334,7 @@ impl Document {
             inlay_hints: Vec::new(),
             inlay_generation: 0,
             run_icons: None,
+            source_icons: None,
             indent_source: None,
             disk_modified: None,
             conflict: false,
@@ -1595,18 +1599,31 @@ impl Document {
         }
     }
 
-    /// The rows of the current text with a run icon of the server's, each
-    /// with the index [`Document::run_icon`] takes.
+    /// The tests the syntax tree shows, as this file's run icons; `None`
+    /// when it shows none a runner takes.
+    pub fn set_source_icons(&mut self, icons: Option<RunIcons>, cx: &mut Context<Self>) {
+        if self.source_icons != icons {
+            self.source_icons = icons;
+            cx.notify();
+        }
+    }
+
+    /// The file's run icons: the server's, else the syntax tree's.
+    fn shown_run_icons(&self) -> Option<&RunIcons> {
+        self.run_icons.as_ref().or(self.source_icons.as_ref())
+    }
+
+    /// The rows of the current text with a run icon of a source file,
+    /// each with the index [`Document::run_icon`] takes.
     pub fn run_icon_rows(&self) -> Vec<(usize, usize)> {
-        self.run_icons
-            .as_ref()
+        self.shown_run_icons()
             .map(|icons| icons.rows(self.path.as_deref(), &self.buffer))
             .unwrap_or_default()
     }
 
     /// What run icon `ix` starts.
     pub fn run_icon(&self, ix: usize) -> Option<&Generated> {
-        self.run_icons.as_ref()?.get(ix)
+        self.shown_run_icons()?.get(ix)
     }
 
     /// Moves the diagnostics' ranges through the edits since their version.

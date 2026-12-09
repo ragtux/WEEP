@@ -306,6 +306,8 @@ impl RunConfig {
         home: Option<&Path>,
     ) -> Result<Command, String> {
         let x = |text: &str| expand_variables(text, root, home);
+        // Where a row runs that names no `workingDir`, when not the root.
+        let mut default_cwd: Option<PathBuf> = None;
         let (program, args) = match self.kind.as_str() {
             "command" => {
                 let program = self
@@ -325,6 +327,13 @@ impl RunConfig {
             "" => {
                 return Err(format!("'{}' has no type", self.name));
             }
+            // The web pack's test rows (`vitest`, `jest`, `mocha`, and
+            // `node` for Node's own runner).
+            kind if crate::testing::web::is_row(kind) => {
+                let row = crate::testing::web::row_command(self, root, &x)?;
+                default_cwd = row.cwd;
+                (row.program, row.args)
+            }
             other => {
                 return Err(format!(
                     "WEEP cannot run '{}' configurations ('{}')",
@@ -342,7 +351,7 @@ impl RunConfig {
                     root.join(p)
                 }
             }
-            _ => root.to_path_buf(),
+            _ => default_cwd.unwrap_or_else(|| root.to_path_buf()),
         };
         let mut env = Vec::new();
         let env_file = self

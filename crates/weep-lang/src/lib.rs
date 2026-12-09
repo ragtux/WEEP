@@ -461,18 +461,26 @@ mod tests {
         // A runner hangs on a run type of its own language, one a type.
         assert_eq!(test_runner_of_run_type("cargo"), Some("libtest"));
         assert_eq!(test_runner_of_run_type("command"), None);
-        assert_eq!(test_runner_of_run_type("jest"), None);
+        // A language may have several, each on a type of its own.
+        assert_eq!(test_runner_of_run_type("jest"), Some("jest"));
+        assert_eq!(test_runner_of_run_type("vitest"), Some("vitest"));
+        assert_eq!(test_runner_of_run_type("node"), Some("node-test"));
+        assert_eq!(test_runner_of_run_type("gradle"), None);
         for l in LANGUAGES {
             for (i, (kind, _)) in l.test_runners.iter().enumerate() {
                 assert!(l.run_types.contains(kind), "{}: {kind}", l.id);
                 assert!(l.test_runners[..i].iter().all(|(k, _)| k != kind), "{kind}");
             }
         }
-        // No run type is two languages'.
-        let mut seen = std::collections::HashSet::new();
+        // A run type is one language's, or of languages that are one
+        // family with the same tools (the four the web's rows are).
+        let mut seen: std::collections::HashMap<&str, &Language> = Default::default();
         for l in LANGUAGES {
             for t in l.run_types {
-                assert!(seen.insert(*t), "{t}");
+                let first = seen.entry(*t).or_insert(l);
+                assert_eq!(first.run_types, l.run_types, "{t}");
+                assert_eq!(first.test_runners, l.test_runners, "{t}");
+                assert_eq!(first.build_tool, l.build_tool, "{t}");
             }
         }
     }

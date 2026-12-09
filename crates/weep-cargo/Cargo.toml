@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # The toolchain chosen for the workspace (M10): every process of the language's tools starts through it.
 weep-toolchain.workspace = true
+# The web pack: the test runners whose own coverage the coverer in `runner_cover` runs.
+weep-run.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

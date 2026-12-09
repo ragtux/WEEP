@@ -856,6 +856,9 @@ pub const LIBTEST: Runner = Runner {
         Some(Box::new(plan))
     },
     debug_one: |origin, test| debug_one(origin, &FailedTest::of(test)),
+    // rust-analyzer names a file's tests (its runnables).
+    claims_source: |_| None,
+    from_source: |_, _, _| Vec::new(),
 };
 
 /// `command` with the tests' output captured: without `--nocapture` among
@@ -1171,7 +1174,7 @@ mod tests {
     #[test]
     fn a_runner_is_found_by_the_tables_name() {
         assert_eq!(runner("libtest").map(|r| r.id), Some("libtest"));
-        assert!(runner("jest").is_none());
+        assert!(runner("pytest").is_none());
         let libtest = runner("libtest").unwrap();
         assert!((libtest.is_test)(&cargo(&["test", "-p", "x"])));
         assert!(!(libtest.is_test)(&cargo(&["build"])));
