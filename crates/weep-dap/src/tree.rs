@@ -66,7 +66,8 @@ pub fn session_of(id: i64) -> usize {
 }
 
 /// An id of the owner's as its session knows it: what the adapter calls
-/// the thread, for showing (a child session's ids carry its number).
+/// the thread, for showing (a child session's ids carry its number; one
+/// that did not fit beside it shows its alias, [`ALIAS`] and up).
 pub fn own_id(id: i64) -> i64 {
     split(id).1
 }
@@ -90,11 +91,65 @@ fn split(id: i64) -> (usize, i64) {
 }
 
 /// A variables reference: zero stays "no children".
+#[cfg(test)]
 fn reference(session: usize, inner: i64) -> i64 {
     if inner == 0 {
         0
     } else {
         outer(session, inner)
+    }
+}
+
+/// A child's own ids at or above this, and its negative ones, do not fit
+/// beside the session's number: each gets an alias from here up, in a
+/// table ([`Ids`]), so that it still names its session. (js-debug 1.117's
+/// ids are small counters; an adapter's need not be.)
+const ALIAS: i64 = 1 << (SHIFT - 1);
+
+/// The owner's ids of every session: [`outer`] and [`split`] where a
+/// child's id fits, an alias where it does not. The first session's ids
+/// are untouched, as ever.
+#[derive(Default)]
+struct Ids {
+    /// Each alias's session and own id, by `alias - ALIAS` ...
+    real: std::cell::RefCell<Vec<(usize, i64)>>,
+    /// ... and each aliased id's alias.
+    alias: std::cell::RefCell<HashMap<(usize, i64), i64>>,
+}
+
+impl Ids {
+    /// A session's id as the owner's.
+    fn outer(&self, session: usize, inner: i64) -> i64 {
+        if session == 0 || (0..ALIAS).contains(&inner) {
+            return outer(session, inner);
+        }
+        let mut alias = self.alias.borrow_mut();
+        let given = *alias.entry((session, inner)).or_insert_with(|| {
+            let mut real = self.real.borrow_mut();
+            real.push((session, inner));
+            ALIAS + real.len() as i64 - 1
+        });
+        outer(session, given)
+    }
+
+    /// The owner's id as a session and its own id.
+    fn split(&self, id: i64) -> (usize, i64) {
+        let (session, inner) = split(id);
+        if session != 0 && inner >= ALIAS {
+            if let Some(found) = self.real.borrow().get((inner - ALIAS) as usize) {
+                return *found;
+            }
+        }
+        (session, inner)
+    }
+
+    /// A variables reference: zero stays "no children".
+    fn reference(&self, session: usize, inner: i64) -> i64 {
+        if inner == 0 {
+            0
+        } else {
+            self.outer(session, inner)
+        }
     }
 }
 
@@ -142,6 +197,8 @@ pub struct Prepared {
 pub struct Client {
     adapter: AdapterCommand,
     nodes: Vec<Node>,
+    /// The owner's ids of every session's.
+    ids: Ids,
     /// A server adapter's process (none for an adapter on its pipes).
     server: Option<Server>,
     wake: Wake,
@@ -227,6 +284,7 @@ impl Client {
         let mut client = Client {
             adapter: adapter.clone(),
             nodes: Vec::new(),
+            ids: Ids::default(),
             server: None,
             wake: wake.clone(),
             breakpoints: BTreeMap::new(),
@@ -296,7 +354,7 @@ impl Client {
 
     /// The session an id names, when it lives.
     fn route(&mut self, id: i64) -> Option<(&mut Connection, usize, i64)> {
-        let (session, inner) = split(id);
+        let (session, inner) = self.ids.split(id);
         if !self.live(session) {
             return None;
         }
@@ -309,7 +367,7 @@ impl Client {
     /// have the threads (an owner that knew none says thread 0) is the
     /// focused session's first.
     fn route_thread(&mut self, thread_id: i64) -> Option<(&mut Connection, usize, i64)> {
-        let (session, _) = split(thread_id);
+        let (session, _) = self.ids.split(thread_id);
         if session == 0 && self.nodes.len() > 1 {
             let focus = self.focus();
             if focus != 0 {
@@ -335,7 +393,7 @@ impl Client {
         match self.route_thread(thread_id) {
             Some((conn, session, inner)) => {
                 let id = send(conn, inner);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -349,7 +407,7 @@ impl Client {
         match self.route(id) {
             Some((conn, session, inner)) => {
                 let id = send(conn, inner);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -360,7 +418,7 @@ impl Client {
         match self.nodes[session].conn.as_mut() {
             Some(conn) => {
                 let id = send(conn);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -377,7 +435,7 @@ impl Client {
             let Some(conn) = self.nodes[session].conn.as_mut() else {
                 continue;
             };
-            let id = RequestId(outer(session, send(conn).0));
+            let id = RequestId(self.ids.outer(session, send(conn).0));
             if session == 0 {
                 first = Some(id);
             } else {
@@ -513,7 +571,7 @@ impl Client {
     /// The memory reference of the variable `name` in the container
     /// `variables_reference`, as its `variables` answer gave it.
     pub fn memory_reference(&self, variables_reference: i64, name: &str) -> Option<&str> {
-        let (session, inner) = split(variables_reference);
+        let (session, inner) = self.ids.split(variables_reference);
         self.nodes
             .get(session)?
             .conn
@@ -523,7 +581,7 @@ impl Client {
 
     /// The frame's instruction pointer, as its `stackTrace` answer gave it.
     pub fn instruction_pointer(&self, frame_id: i64) -> Option<&str> {
-        let (session, inner) = split(frame_id);
+        let (session, inner) = self.ids.split(frame_id);
         self.nodes
             .get(session)?
             .conn
@@ -597,7 +655,7 @@ impl Client {
     /// Answers the adapter's `runInTerminal` ([`Event::RunInTerminal`] with
     /// this `id`): the started process's id, or why it could not start.
     pub fn answer_run_in_terminal(&mut self, id: i64, result: Result<u32, String>) {
-        let (session, inner) = split(id);
+        let (session, inner) = self.ids.split(id);
         if let Some(conn) = self.nodes.get_mut(session).and_then(|n| n.conn.as_mut()) {
             conn.answer_run_in_terminal(inner, result);
         }
@@ -632,7 +690,7 @@ impl Client {
             let Some(conn) = self.nodes[session].conn.as_mut() else {
                 continue;
             };
-            let id = RequestId(outer(session, ask(conn).0));
+            let id = RequestId(self.ids.outer(session, ask(conn).0));
             owner.get_or_insert(id);
             waiting.insert(id);
         }
@@ -706,7 +764,7 @@ impl Client {
         send: impl FnOnce(&mut Connection, i64) -> RequestId,
     ) -> RequestId {
         let id = self.by_thread(thread_id, send);
-        let (session, _) = split(id.0);
+        let (session, _) = self.ids.split(id.0);
         if let Some(node) = self.nodes.get_mut(session) {
             if node.stopped.take().is_some() {
                 let mut events = Vec::new();
@@ -827,7 +885,7 @@ impl Client {
         let many = self.nodes.len() > 1;
         match event {
             Event::Response { id, result } => {
-                let id = RequestId(outer(session, id.0));
+                let id = RequestId(self.ids.outer(session, id.0));
                 self.answered(session, id, result, events);
             }
             Event::Running | Event::ExceptionFilters(_) | Event::Exited(_) if session != 0 => {}
@@ -857,7 +915,7 @@ impl Client {
                 };
                 let event = Event::Stopped {
                     reason,
-                    thread_id: thread_id.map(|t| outer(session, t)),
+                    thread_id: thread_id.map(|t| self.ids.outer(session, t)),
                     all_threads: all_threads && !many,
                     description,
                     hit_breakpoint_ids,
@@ -877,7 +935,7 @@ impl Client {
                     known => known,
                 };
                 events.push(Event::Continued {
-                    thread_id: thread_id.map(|t| outer(session, t)),
+                    thread_id: thread_id.map(|t| self.ids.outer(session, t)),
                     all_threads: all_threads && !many,
                 });
                 if was_stopped {
@@ -888,7 +946,7 @@ impl Client {
                 self.breakpoint_changed(session, path, breakpoint, events);
             }
             Event::RunInTerminal(mut request) => {
-                request.id = outer(session, request.id);
+                request.id = self.ids.outer(session, request.id);
                 events.push(Event::RunInTerminal(request));
             }
             Event::ThreadStarted(id) => {
@@ -896,11 +954,11 @@ impl Client {
                 if !node.threads.contains(&id) {
                     node.threads.push(id);
                 }
-                events.push(Event::ThreadStarted(outer(session, id)));
+                events.push(Event::ThreadStarted(self.ids.outer(session, id)));
             }
             Event::ThreadExited(id) => {
                 self.nodes[session].threads.retain(|t| *t != id);
-                events.push(Event::ThreadExited(outer(session, id)));
+                events.push(Event::ThreadExited(self.ids.outer(session, id)));
             }
             Event::Terminated if session != 0 => self.child_ended(session, events),
             Event::Terminated => {
@@ -927,24 +985,24 @@ impl Client {
         let threads = std::mem::take(&mut node.threads);
         if node.stopped.take().is_some() {
             events.push(Event::Continued {
-                thread_id: threads.first().map(|t| outer(session, *t)),
+                thread_id: threads.first().map(|t| self.ids.outer(session, *t)),
                 all_threads: false,
             });
         }
         for thread in threads {
-            events.push(Event::ThreadExited(outer(session, thread)));
+            events.push(Event::ThreadExited(self.ids.outer(session, thread)));
         }
         // Its answers will not come: the joins waiting for them go on.
         let parts: Vec<RequestId> = self
             .part_of
             .keys()
-            .filter(|id| split(id.0).0 == session)
+            .filter(|id| self.ids.split(id.0).0 == session)
             .copied()
             .collect();
         for part in parts {
             self.joined(session, part, Err(String::new()), events);
         }
-        self.own.retain(|id| split(id.0).0 != session);
+        self.own.retain(|id| self.ids.split(id.0).0 != session);
         self.next_stop(events);
     }
 
@@ -1012,11 +1070,11 @@ impl Client {
         // Queued by the connection into its configuration.
         if let Some(function) = &self.function {
             let id = conn.set_function_breakpoints(function);
-            self.own.insert(RequestId(outer(session, id.0)));
+            self.own.insert(RequestId(self.ids.outer(session, id.0)));
         }
         if let Some(filters) = &self.exceptions {
             let id = conn.set_exception_breakpoints(filters);
-            self.own.insert(RequestId(outer(session, id.0)));
+            self.own.insert(RequestId(self.ids.outer(session, id.0)));
         }
         self.nodes.push(Node::new(conn));
     }
@@ -1029,7 +1087,7 @@ impl Client {
         result: Result<Response, String>,
         events: &mut Vec<Event>,
     ) {
-        let result = result.map(|r| translate(session, r));
+        let result = result.map(|r| translate(&self.ids, session, r));
         if self.part_of.contains_key(&id) {
             return self.joined(session, id, result, events);
         }
@@ -1058,7 +1116,7 @@ impl Client {
     }
 
     fn note_threads(&mut self, session: usize, threads: &[Thread]) {
-        self.nodes[session].threads = threads.iter().map(|t| split(t.id).1).collect();
+        self.nodes[session].threads = threads.iter().map(|t| self.ids.split(t.id).1).collect();
     }
 
     /// A part of a join arrived; the last one answers the owner.
@@ -1229,30 +1287,30 @@ fn run_before(command: &[String]) -> Result<(), String> {
 }
 
 /// A session's answer with the owner's ids.
-fn translate(session: usize, response: Response) -> Response {
+fn translate(ids: &Ids, session: usize, response: Response) -> Response {
     if session == 0 {
         return response;
     }
     let thread = |t: Thread| Thread {
-        id: outer(session, t.id),
+        id: ids.outer(session, t.id),
         ..t
     };
     let frame = |f: crate::StackFrame| crate::StackFrame {
-        id: outer(session, f.id),
+        id: ids.outer(session, f.id),
         ..f
     };
     match response {
         Response::Threads(threads) => Response::Threads(threads.into_iter().map(thread).collect()),
         Response::StackTrace { thread_id, frames } => Response::StackTrace {
-            thread_id: outer(session, thread_id),
+            thread_id: ids.outer(session, thread_id),
             frames: frames.into_iter().map(frame).collect(),
         },
         Response::Scopes { frame_id, scopes } => Response::Scopes {
-            frame_id: outer(session, frame_id),
+            frame_id: ids.outer(session, frame_id),
             scopes: scopes
                 .into_iter()
                 .map(|s| crate::Scope {
-                    variables_reference: reference(session, s.variables_reference),
+                    variables_reference: ids.reference(session, s.variables_reference),
                     ..s
                 })
                 .collect(),
@@ -1261,11 +1319,11 @@ fn translate(session: usize, response: Response) -> Response {
             reference: container,
             variables,
         } => Response::Variables {
-            reference: reference(session, container),
+            reference: ids.reference(session, container),
             variables: variables
                 .into_iter()
                 .map(|v| crate::Variable {
-                    variables_reference: reference(session, v.variables_reference),
+                    variables_reference: ids.reference(session, v.variables_reference),
                     ..v
                 })
                 .collect(),
@@ -1277,7 +1335,7 @@ fn translate(session: usize, response: Response) -> Response {
         } => Response::Evaluate {
             result,
             type_name,
-            variables_reference: reference(session, variables_reference),
+            variables_reference: ids.reference(session, variables_reference),
         },
         Response::AllStacks(stacks) => Response::AllStacks(
             stacks
@@ -1331,9 +1389,29 @@ mod tests {
         assert_eq!((session_of(thread), own_id(thread)), (2, 0));
         assert_eq!(own_id(3212558), 3212558);
         assert_eq!(split(outer(3, 2_017_626_721)), (3, 2_017_626_721));
-        // An id that does not fit is left alone rather than cut.
+        // The bare encoding leaves an id that does not fit alone rather than
+        // cut it; `Ids` gives it an alias.
         assert_eq!(outer(1, 1 << SHIFT), 1 << SHIFT);
         assert_eq!(outer(1, -5), -5);
+    }
+
+    #[test]
+    fn a_childs_id_that_does_not_fit_is_aliased_in_its_session() {
+        let ids = Ids::default();
+        for (session, inner) in [(1, 1 << SHIFT), (2, -5), (3, i64::MAX), (1, ALIAS)] {
+            let id = ids.outer(session, inner);
+            assert_eq!(ids.split(id), (session, inner), "{session} {inner}");
+            assert_eq!(session_of(id), session);
+            // The same id is given the same alias again.
+            assert_eq!(ids.outer(session, inner), id);
+        }
+        // An id that fits is as it was, and the first session's untouched.
+        assert_eq!(ids.outer(2, 7), outer(2, 7));
+        assert_eq!(ids.split(outer(2, 7)), (2, 7));
+        assert_eq!(ids.outer(0, 1 << SHIFT), 1 << SHIFT);
+        assert_eq!(ids.outer(0, -1), -1);
+        assert_eq!(ids.split(-1), (0, -1));
+        assert_eq!(ids.reference(2, 0), 0);
     }
 
     #[test]
@@ -1353,6 +1431,7 @@ mod tests {
             presentation_hint: None,
         }];
         let got = translate(
+            &Ids::default(),
             1,
             Response::StackTrace {
                 thread_id: 0,
@@ -1370,8 +1449,9 @@ mod tests {
             thread_id: 0,
             frames,
         };
-        assert_eq!(translate(0, same.clone()), same);
+        assert_eq!(translate(&Ids::default(), 0, same.clone()), same);
         let leaf = translate(
+            &Ids::default(),
             2,
             Response::Variables {
                 reference: 5,
