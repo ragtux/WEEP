@@ -6162,6 +6162,24 @@ measures Fleet (`docs/web/frameworks.md`).
 | Volar's dead proxy | `http://127.0.0.1:9` | `weep-lang/src/table.rs`'s `HTTP_SECTION` (decision 3) |
 | A relaying server without vtsls, a server without a TypeScript | "Vue needs vtsls as the TypeScript server, which loads its plugin; it was not started", "Astro needs TypeScript 6 or older: …", information once a session | WEEP's words, `workspace/smart/frameworks.rs` |
 
+### The Vue lane: a component's colours measured (Linux, `xprobe.py` display 240, scale 2, 2026-12-09)
+
+Fleet 1.48 offline in Preview, its dark theme, a component with every kind of directive
+(`docs/web/vue.md`, "Colours against Fleet"); WEEP the same component with no server. Each
+token's most common glyph colour sampled in both shots (30 boxes) and read back to the
+theme's keys.
+
+| What | Fleet | WEEP | Where |
+|---|---|---|---|
+| A tag, a component's tag (`MyButton`) | `tagName.html` | the same | `markup.rs` (HTML's) |
+| A directive's name, argument, `@`, `#`, modifiers (`v-if`, `:label`'s `label`, `@click.stop`, `#footer`, `v-model.trim`, `[attr]`) | `attributeName.html` | the same | `weep-syntax/src/vue.rs` |
+| `:` of a directive | text (`punctuation`'s colour) | `punctuation` | `vue.rs` |
+| A directive's quotes | `attributeValue.html` | the same | `markup.rs` |
+| A directive's value | script colours (`identifier.function.call` for a call, `number`, `keyword` for `in`, identifiers as text) | the same, a TypeScript layer | `vue.rs`'s injection |
+| `{{ }}` and the text inside | text | `punctuation`, the text unpainted | `vue.rs` |
+| `v-bind` of `v-bind:[attr]` | `metadata` (green) | `attributeName.html` | not followed: one sample, its rule unknown |
+| `&amp;` in the template | `entityReference.html` | text | the grammar has no entity node in a template |
+
 ## Keyboard navigation (M13; Linux, `xprobe.py` display 87, scale 2, 2026-12-09)
 
 Fleet 1.48 offline in Preview (Smart Mode off), on the fixture and a scratch `kbd.txt`; each

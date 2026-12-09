@@ -15,7 +15,7 @@ lane's own record goes in `docs/web/<lane>.md` (`vue.md`, `tailwind.md`, `svelte
 | Part | State |
 |---|---|
 | Base lane (S1–S5) | Built 2026-12-09 on `keyboard`. Each framework has a working minimum: its files open with HTML's colours and script and style layers, its server starts under its rule with its arguments, tsdk and plugins, Vue's relay works, Tailwind starts only by decision 2. Seen on screen ("What was seen") |
-| Vue lane | Not started. Seams below |
+| Vue lane | Built 2026-12-09 (`docs/web/vue.md`): the template's colours measured against Fleet, decision 9 (a TypeScript layer per directive value, none for `{{ }}`), the hybrid mode tested against the real servers, the Vue server's pulled diagnostics (registered, not advertised), find usages laid together from every server. Seen in both skins |
 | Tailwind lane | Not started |
 | Svelte lane | Not started |
 | Astro lane | Not started |
@@ -334,8 +334,9 @@ plugin: held as plain functions (`weep_lang`'s `tailwind_starts_where_the_projec
   changes, completion of several servers waiting as the code actions do (1.5 s), the
   components' names in the status bar ("Vue", "Svelte", "Astro", not measured in Fleet), their
   colours as HTML's, the icons: estimates in `docs/fleet-probe.md`, "The web pack, step 7".
-- **Several servers**: references, rename, links and inlay hints still go to the first server
-  that answers the method; the lanes take what they need.
+- **Several servers**: rename, links and inlay hints still go to the first server that answers
+  the method; references are every server's laid together (the Vue lane); the lanes take what
+  they need.
 - `version 3`'s `@tailwind …;` is read as the at-rule `@tailwind` followed by a char that is no
   part of a name (no regular expression in the table).
 
