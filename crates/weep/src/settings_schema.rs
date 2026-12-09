@@ -84,6 +84,12 @@ const fn link(label: &'static str, key: &'static str) -> Item {
     item(label, key, Kind::Link, "null")
 }
 
+/// `editor.guides`' link row: its default `[]` as Fleet's reset tooltip
+/// names it ("Reset to default: []", Linux probe 2026-12-09).
+const fn guides() -> Item {
+    item("Visual guides position", "editor.guides", Kind::Link, "[]")
+}
+
 const SKINS: &[(&str, &str)] = &[("\"fleet\"", "Fleet"), ("\"tui\"", "Terminal (TUI)")];
 // M9, WEEP's own (`weep.tests.runner`).
 const TEST_RUNNERS: &[(&str, &str)] = &[
@@ -332,7 +338,7 @@ pub const SECTIONS: &[Section] = &[
                     check("Show coverage in the gutter", "weep.coverage.showInGutter", "true"),
                     item("Line numbers", "editor.lineNumbers", Kind::Dropdown(LINE_NUMBERS), "\"On\""),
                     check("Show visual guides", "editor.showVisualGuides", "true"),
-                    link("Visual guides position", "editor.guides"),
+                    guides(),
                     check(
                         "Show problems and documentation tooltip on hover",
                         "editor.showTooltipOnHover",
@@ -647,7 +653,7 @@ const WORKSPACE_FIXED: &[Section] = &[
         groups: &[
             Group {
                 title: Some("Appearance"),
-                items: &[link("Visual guides position", "editor.guides")],
+                items: &[guides()],
             },
             Group {
                 title: Some("Code"),

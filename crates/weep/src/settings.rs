@@ -316,6 +316,15 @@ pub fn set_value(key: &str, value: serde_json::Value, cx: &mut App) {
     apply(cx);
 }
 
+/// The Settings tool's reset of a key whose default WEEP cannot write
+/// (`weep_settings::reset::Reset::Remove`): taken out of WEEP's file, so
+/// Fleet's file's value, else the default, applies again.
+pub fn unset_value(key: &str, cx: &mut App) {
+    cx.global_mut::<AppSettings>().settings.unset(key);
+    save(cx);
+    apply(cx);
+}
+
 /// `zoom-in`, `zoom-out`, `reset-zoom`: one step of `zoomLevel`, written to
 /// WEEP's settings file as Fleet writes it to its own.
 pub fn set_zoom(zoom: f32, cx: &mut App) {

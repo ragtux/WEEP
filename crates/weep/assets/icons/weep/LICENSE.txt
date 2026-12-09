@@ -10,7 +10,7 @@ hierarchy's tree, cargo's crate, the coverage stripe, the memory chip, the
 disassembly's rows, the parallel stacks' boxes) and gutter marks (an arrow down from a ring, an
 arrow up from one, a loop), and M10's outlined sliders and folder of the Search
 tool and the Notifications popup's crossed bell, and the Database tool's marks (a
-database's cylinder, a table, a column, a key), and the data grid's last-page chevron with its bar), and the web pack's mark for npm's kind of project (a six-sided box with a gate in it). Drawn on the same 16-unit grid with 1 px strokes as the
+database's cylinder, a table, a column, a key), and the data grid's last-page chevron with its bar), and the web pack's mark for npm's kind of project (a six-sided box with a gate in it), and the Settings tool's reset arrow (a ring turning back, its head a corner). Drawn on the same 16-unit grid with 1 px strokes as the
 expui set beside them, so the two mix in one toolbar.
 
 Not WEEP's own: `weep.ico`, `weep.icns` and `weep.png`, the application icons, are

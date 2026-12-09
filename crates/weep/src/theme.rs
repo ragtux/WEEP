@@ -1652,6 +1652,13 @@ pub mod metrics {
     /// 3.33 under it, 4.67 padding, rows 26.67 apart with a 24 px wash.
     pub const SETTINGS_MODIFIED_WIDTH: f32 = 2.;
     pub const SETTINGS_MODIFIED_HEIGHT: f32 = 24.;
+    /// "Reset to default" (Linux probe 2026-12-09, "Reset to default"): a
+    /// 16 px ghost button left of the card, its right edge 6 before the
+    /// card's (the modified bar's) left edge, centred on the row's control
+    /// line; the hovered fill's corners about 2.
+    pub const SETTINGS_RESET_BOX: f32 = 16.;
+    pub const SETTINGS_RESET_GAP: f32 = 6.;
+    pub const SETTINGS_RESET_RADIUS: f32 = 2.;
     pub const SETTINGS_OPTIONS_OVERHANG: f32 = 2.33;
     pub const SETTINGS_OPTIONS_GAP: f32 = 0.67;
     pub const SETTINGS_OPTIONS_PAD: f32 = 1.;
@@ -2585,6 +2592,9 @@ scaled_metrics!(
     settings_card_gap = SETTINGS_CARD_GAP,
     settings_modified_width = SETTINGS_MODIFIED_WIDTH,
     settings_modified_height = SETTINGS_MODIFIED_HEIGHT,
+    settings_reset_box = SETTINGS_RESET_BOX,
+    settings_reset_gap = SETTINGS_RESET_GAP,
+    settings_reset_radius = SETTINGS_RESET_RADIUS,
     settings_options_overhang = SETTINGS_OPTIONS_OVERHANG,
     settings_options_gap = SETTINGS_OPTIONS_GAP,
     settings_options_pad = SETTINGS_OPTIONS_PAD,

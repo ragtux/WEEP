@@ -54,6 +54,7 @@ bundle!(
     "icons/weep/console.svg",
     "icons/weep/diff.svg",
     "icons/weep/revert-change.svg",
+    "icons/weep/reset.svg",
     "icons/weep/snapshot.svg",
     "icons/weep/preview.svg",
     "icons/weep/check.svg",
