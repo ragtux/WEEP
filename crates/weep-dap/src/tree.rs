@@ -66,7 +66,8 @@ pub fn session_of(id: i64) -> usize {
 }
 
 /// An id of the owner's as its session knows it: what the adapter calls
-/// the thread, for showing (a child session's ids carry its number).
+/// the thread, for showing (a child session's ids carry its number; one
+/// that did not fit beside it shows its alias, [`ALIAS`] and up).
 pub fn own_id(id: i64) -> i64 {
     split(id).1
 }
@@ -90,11 +91,65 @@ fn split(id: i64) -> (usize, i64) {
 }
 
 /// A variables reference: zero stays "no children".
+#[cfg(test)]
 fn reference(session: usize, inner: i64) -> i64 {
     if inner == 0 {
         0
     } else {
         outer(session, inner)
+    }
+}
+
+/// A child's own ids at or above this, and its negative ones, do not fit
+/// beside the session's number: each gets an alias from here up, in a
+/// table ([`Ids`]), so that it still names its session. (js-debug 1.117's
+/// ids are small counters; an adapter's need not be.)
+const ALIAS: i64 = 1 << (SHIFT - 1);
+
+/// The owner's ids of every session: [`outer`] and [`split`] where a
+/// child's id fits, an alias where it does not. The first session's ids
+/// are untouched, as ever.
+#[derive(Default)]
+struct Ids {
+    /// Each alias's session and own id, by `alias - ALIAS` ...
+    real: std::cell::RefCell<Vec<(usize, i64)>>,
+    /// ... and each aliased id's alias.
+    alias: std::cell::RefCell<HashMap<(usize, i64), i64>>,
+}
+
+impl Ids {
+    /// A session's id as the owner's.
+    fn outer(&self, session: usize, inner: i64) -> i64 {
+        if session == 0 || (0..ALIAS).contains(&inner) {
+            return outer(session, inner);
+        }
+        let mut alias = self.alias.borrow_mut();
+        let given = *alias.entry((session, inner)).or_insert_with(|| {
+            let mut real = self.real.borrow_mut();
+            real.push((session, inner));
+            ALIAS + real.len() as i64 - 1
+        });
+        outer(session, given)
+    }
+
+    /// The owner's id as a session and its own id.
+    fn split(&self, id: i64) -> (usize, i64) {
+        let (session, inner) = split(id);
+        if session != 0 && inner >= ALIAS {
+            if let Some(found) = self.real.borrow().get((inner - ALIAS) as usize) {
+                return *found;
+            }
+        }
+        (session, inner)
+    }
+
+    /// A variables reference: zero stays "no children".
+    fn reference(&self, session: usize, inner: i64) -> i64 {
+        if inner == 0 {
+            0
+        } else {
+            self.outer(session, inner)
+        }
     }
 }
 
@@ -105,20 +160,32 @@ struct Node {
     threads: Vec<i64>,
     /// The stop the session is in, as it was reported.
     stopped: Option<Event>,
-    /// The session's breakpoint ids: the file and the place in its list.
-    breakpoint_ids: HashMap<i64, (PathBuf, usize)>,
+    /// The session's breakpoint ids: the file, the place in its list and
+    /// the owner's id, as of the list the session last answered.
+    breakpoint_ids: HashMap<i64, (PathBuf, usize, i64)>,
     /// The session's verdict on each file's breakpoints, in the order sent.
     verdicts: HashMap<PathBuf, Vec<Breakpoint>>,
+    /// The last `setBreakpoints` of each file sent to the session (its
+    /// request id) and whether it was answered: until it is, the maps
+    /// above are the list before; an answer to an earlier request is an
+    /// old one, never the list's verdicts.
+    sent: HashMap<PathBuf, (i64, bool)>,
 }
 
 impl Node {
     fn new(conn: Connection) -> Node {
+        // The lists the connection sends as it starts.
+        let sent = conn
+            .initial_breakpoint_requests()
+            .map(|(path, id)| (path.to_path_buf(), (id, false)))
+            .collect();
         Node {
             conn: Some(conn),
             threads: Vec::new(),
             stopped: None,
             breakpoint_ids: HashMap::new(),
             verdicts: HashMap::new(),
+            sent,
         }
     }
 }
@@ -131,10 +198,19 @@ struct Join {
     all: BTreeMap<usize, Vec<ThreadStack>>,
 }
 
+/// What [`Client::prepare`] made, for [`Client::open`]: a server adapter
+/// listening and its first connection. Dropping it kills the server.
+pub struct Prepared {
+    wake: Wake,
+    server: Option<(Server, crate::server::Stream, Receiver<String>)>,
+}
+
 /// One debug session: the adapter, and every session it asked for.
 pub struct Client {
     adapter: AdapterCommand,
     nodes: Vec<Node>,
+    /// The owner's ids of every session's.
+    ids: Ids,
     /// A server adapter's process (none for an adapter on its pipes).
     server: Option<Server>,
     wake: Wake,
@@ -176,10 +252,51 @@ impl Client {
         breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Client, String> {
+        let prepared = Client::prepare(adapter, &start, wake)?;
+        Client::open(adapter, prepared, start, breakpoints)
+    }
+
+    /// The part of [`Client::start`] that waits: a configuration's `before`
+    /// command run to its end, a server adapter started and its
+    /// announcement waited for (up to [`crate::server`]'s timeout), the
+    /// first connection made. It blocks, so an owner with a window calls
+    /// it off its main thread, then [`Client::open`] with what it gave.
+    /// Dropping the [`Prepared`] kills the server.
+    pub fn prepare(
+        adapter: &AdapterCommand,
+        start: &Start,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Prepared, String> {
         let wake: Wake = Arc::new(wake);
+        if let Start::Configured(configuration) = start {
+            run_before(&configuration.before)?;
+        }
+        let server = if adapter.server {
+            let (err_tx, err_rx) = channel::<String>();
+            let tcp = std::env::var_os("WEEP_DAP_TCP").is_some();
+            let server = Server::start(adapter, start.cwd(), err_tx, wake.clone(), tcp)?;
+            let stream = server.connect()?;
+            Some((server, stream, err_rx))
+        } else {
+            None
+        };
+        Ok(Prepared { wake, server })
+    }
+
+    /// The rest of [`Client::start`], quick: the first session opened on
+    /// what [`Client::prepare`] made (an adapter on its pipes is started
+    /// here), `initialize` and the start sent.
+    pub fn open(
+        adapter: &AdapterCommand,
+        prepared: Prepared,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    ) -> Result<Client, String> {
+        let Prepared { wake, server } = prepared;
         let mut client = Client {
             adapter: adapter.clone(),
             nodes: Vec::new(),
+            ids: Ids::default(),
             server: None,
             wake: wake.clone(),
             breakpoints: BTreeMap::new(),
@@ -194,22 +311,22 @@ impl Client {
             over: false,
             stopping: false,
         };
-        if let Start::Configured(configuration) = &start {
-            run_before(&configuration.before)?;
-        }
-        let root = if adapter.server {
-            let (err_tx, err_rx) = channel::<String>();
-            let tcp = std::env::var_os("WEEP_DAP_TCP").is_some();
-            let server = Server::start(adapter, start.cwd(), err_tx, wake.clone(), tcp)?;
-            let stream = server.connect()?;
-            for (path, rows) in &breakpoints {
-                client.remember_breakpoints(path, rows);
+        let root = match (adapter.server, server) {
+            (true, Some((server, stream, err_rx))) => {
+                for (path, rows) in &breakpoints {
+                    client.remember_breakpoints(path, rows);
+                }
+                let pid = server.pid();
+                client.server = Some(server);
+                Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
             }
-            let pid = server.pid();
-            client.server = Some(server);
-            Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
-        } else {
-            Connection::start(adapter, start, breakpoints, wake)?
+            (false, None) => Connection::start(adapter, start, breakpoints, wake)?,
+            _ => {
+                return Err(format!(
+                    "{}: prepared for another kind of adapter",
+                    adapter.name
+                ))
+            }
         };
         client.nodes.push(Node::new(root));
         Ok(client)
@@ -249,7 +366,7 @@ impl Client {
 
     /// The session an id names, when it lives.
     fn route(&mut self, id: i64) -> Option<(&mut Connection, usize, i64)> {
-        let (session, inner) = split(id);
+        let (session, inner) = self.ids.split(id);
         if !self.live(session) {
             return None;
         }
@@ -262,7 +379,7 @@ impl Client {
     /// have the threads (an owner that knew none says thread 0) is the
     /// focused session's first.
     fn route_thread(&mut self, thread_id: i64) -> Option<(&mut Connection, usize, i64)> {
-        let (session, _) = split(thread_id);
+        let (session, _) = self.ids.split(thread_id);
         if session == 0 && self.nodes.len() > 1 {
             let focus = self.focus();
             if focus != 0 {
@@ -288,7 +405,7 @@ impl Client {
         match self.route_thread(thread_id) {
             Some((conn, session, inner)) => {
                 let id = send(conn, inner);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -302,7 +419,7 @@ impl Client {
         match self.route(id) {
             Some((conn, session, inner)) => {
                 let id = send(conn, inner);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -313,7 +430,7 @@ impl Client {
         match self.nodes[session].conn.as_mut() {
             Some(conn) => {
                 let id = send(conn);
-                RequestId(outer(session, id.0))
+                RequestId(self.ids.outer(session, id.0))
             }
             None => self.refuse(),
         }
@@ -330,7 +447,7 @@ impl Client {
             let Some(conn) = self.nodes[session].conn.as_mut() else {
                 continue;
             };
-            let id = RequestId(outer(session, send(conn).0));
+            let id = RequestId(self.ids.outer(session, send(conn).0));
             if session == 0 {
                 first = Some(id);
             } else {
@@ -403,21 +520,38 @@ impl Client {
                 self.next_breakpoint
             })
             .collect();
+        // Each session's maps of the list before stay until it answers the
+        // new one: a stop meanwhile still names the breakpoint it hit.
         self.breakpoints
             .insert(path.to_path_buf(), (rows.to_vec(), ids));
-        for node in &mut self.nodes {
-            node.verdicts.remove(path);
-            node.breakpoint_ids.retain(|_, (p, _)| p != path);
-        }
     }
 
     /// Replaces the breakpoints of one file (an empty list clears them),
     /// in every session.
     pub fn set_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) -> RequestId {
-        if self.server.is_some() {
-            self.remember_breakpoints(path, breakpoints);
+        if self.server.is_none() {
+            return self.broadcast(|c| c.set_breakpoints(path, breakpoints));
         }
-        self.broadcast(|c| c.set_breakpoints(path, breakpoints))
+        self.remember_breakpoints(path, breakpoints);
+        let mut first = None;
+        for session in 0..self.nodes.len() {
+            if !self.live(session) {
+                continue;
+            }
+            let node = &mut self.nodes[session];
+            let Some(conn) = node.conn.as_mut() else {
+                continue;
+            };
+            let inner = conn.set_breakpoints(path, breakpoints).0;
+            node.sent.insert(path.to_path_buf(), (inner, false));
+            let id = RequestId(self.ids.outer(session, inner));
+            if session == 0 {
+                first = Some(id);
+            } else {
+                self.own.insert(id);
+            }
+        }
+        first.unwrap_or_else(|| self.refuse())
     }
 
     /// Replaces every function breakpoint (an empty list clears them),
@@ -466,7 +600,7 @@ impl Client {
     /// The memory reference of the variable `name` in the container
     /// `variables_reference`, as its `variables` answer gave it.
     pub fn memory_reference(&self, variables_reference: i64, name: &str) -> Option<&str> {
-        let (session, inner) = split(variables_reference);
+        let (session, inner) = self.ids.split(variables_reference);
         self.nodes
             .get(session)?
             .conn
@@ -476,7 +610,7 @@ impl Client {
 
     /// The frame's instruction pointer, as its `stackTrace` answer gave it.
     pub fn instruction_pointer(&self, frame_id: i64) -> Option<&str> {
-        let (session, inner) = split(frame_id);
+        let (session, inner) = self.ids.split(frame_id);
         self.nodes
             .get(session)?
             .conn
@@ -550,7 +684,7 @@ impl Client {
     /// Answers the adapter's `runInTerminal` ([`Event::RunInTerminal`] with
     /// this `id`): the started process's id, or why it could not start.
     pub fn answer_run_in_terminal(&mut self, id: i64, result: Result<u32, String>) {
-        let (session, inner) = split(id);
+        let (session, inner) = self.ids.split(id);
         if let Some(conn) = self.nodes.get_mut(session).and_then(|n| n.conn.as_mut()) {
             conn.answer_run_in_terminal(inner, result);
         }
@@ -585,7 +719,7 @@ impl Client {
             let Some(conn) = self.nodes[session].conn.as_mut() else {
                 continue;
             };
-            let id = RequestId(outer(session, ask(conn).0));
+            let id = RequestId(self.ids.outer(session, ask(conn).0));
             owner.get_or_insert(id);
             waiting.insert(id);
         }
@@ -659,7 +793,7 @@ impl Client {
         send: impl FnOnce(&mut Connection, i64) -> RequestId,
     ) -> RequestId {
         let id = self.by_thread(thread_id, send);
-        let (session, _) = split(id.0);
+        let (session, _) = self.ids.split(id.0);
         if let Some(node) = self.nodes.get_mut(session) {
             if node.stopped.take().is_some() {
                 let mut events = Vec::new();
@@ -780,7 +914,7 @@ impl Client {
         let many = self.nodes.len() > 1;
         match event {
             Event::Response { id, result } => {
-                let id = RequestId(outer(session, id.0));
+                let id = RequestId(self.ids.outer(session, id.0));
                 self.answered(session, id, result, events);
             }
             Event::Running | Event::ExceptionFilters(_) | Event::Exited(_) if session != 0 => {}
@@ -800,17 +934,14 @@ impl Client {
                 let hit_breakpoint_ids = if self.server.is_some() {
                     hit_breakpoint_ids
                         .iter()
-                        .filter_map(|id| {
-                            let (path, slot) = node.breakpoint_ids.get(id)?;
-                            self.breakpoints.get(path)?.1.get(*slot).copied()
-                        })
+                        .filter_map(|id| node.breakpoint_ids.get(id).map(|(_, _, own)| *own))
                         .collect()
                 } else {
                     hit_breakpoint_ids
                 };
                 let event = Event::Stopped {
                     reason,
-                    thread_id: thread_id.map(|t| outer(session, t)),
+                    thread_id: thread_id.map(|t| self.ids.outer(session, t)),
                     all_threads: all_threads && !many,
                     description,
                     hit_breakpoint_ids,
@@ -830,7 +961,7 @@ impl Client {
                     known => known,
                 };
                 events.push(Event::Continued {
-                    thread_id: thread_id.map(|t| outer(session, t)),
+                    thread_id: thread_id.map(|t| self.ids.outer(session, t)),
                     all_threads: all_threads && !many,
                 });
                 if was_stopped {
@@ -841,7 +972,7 @@ impl Client {
                 self.breakpoint_changed(session, path, breakpoint, events);
             }
             Event::RunInTerminal(mut request) => {
-                request.id = outer(session, request.id);
+                request.id = self.ids.outer(session, request.id);
                 events.push(Event::RunInTerminal(request));
             }
             Event::ThreadStarted(id) => {
@@ -849,11 +980,11 @@ impl Client {
                 if !node.threads.contains(&id) {
                     node.threads.push(id);
                 }
-                events.push(Event::ThreadStarted(outer(session, id)));
+                events.push(Event::ThreadStarted(self.ids.outer(session, id)));
             }
             Event::ThreadExited(id) => {
                 self.nodes[session].threads.retain(|t| *t != id);
-                events.push(Event::ThreadExited(outer(session, id)));
+                events.push(Event::ThreadExited(self.ids.outer(session, id)));
             }
             Event::Terminated if session != 0 => self.child_ended(session, events),
             Event::Terminated => {
@@ -880,24 +1011,24 @@ impl Client {
         let threads = std::mem::take(&mut node.threads);
         if node.stopped.take().is_some() {
             events.push(Event::Continued {
-                thread_id: threads.first().map(|t| outer(session, *t)),
+                thread_id: threads.first().map(|t| self.ids.outer(session, *t)),
                 all_threads: false,
             });
         }
         for thread in threads {
-            events.push(Event::ThreadExited(outer(session, thread)));
+            events.push(Event::ThreadExited(self.ids.outer(session, thread)));
         }
         // Its answers will not come: the joins waiting for them go on.
         let parts: Vec<RequestId> = self
             .part_of
             .keys()
-            .filter(|id| split(id.0).0 == session)
+            .filter(|id| self.ids.split(id.0).0 == session)
             .copied()
             .collect();
         for part in parts {
             self.joined(session, part, Err(String::new()), events);
         }
-        self.own.retain(|id| split(id.0).0 != session);
+        self.own.retain(|id| self.ids.split(id.0).0 != session);
         self.next_stop(events);
     }
 
@@ -965,11 +1096,11 @@ impl Client {
         // Queued by the connection into its configuration.
         if let Some(function) = &self.function {
             let id = conn.set_function_breakpoints(function);
-            self.own.insert(RequestId(outer(session, id.0)));
+            self.own.insert(RequestId(self.ids.outer(session, id.0)));
         }
         if let Some(filters) = &self.exceptions {
             let id = conn.set_exception_breakpoints(filters);
-            self.own.insert(RequestId(outer(session, id.0)));
+            self.own.insert(RequestId(self.ids.outer(session, id.0)));
         }
         self.nodes.push(Node::new(conn));
     }
@@ -982,7 +1113,7 @@ impl Client {
         result: Result<Response, String>,
         events: &mut Vec<Event>,
     ) {
-        let result = result.map(|r| translate(session, r));
+        let result = result.map(|r| translate(&self.ids, session, r));
         if self.part_of.contains_key(&id) {
             return self.joined(session, id, result, events);
         }
@@ -992,7 +1123,15 @@ impl Client {
         // A file's breakpoints: this session's verdicts, the owner's ids.
         let result = match result {
             Ok(Response::SetBreakpoints { path, breakpoints }) if self.server.is_some() => {
-                let merged = self.breakpoints_answered(session, &path, breakpoints, events);
+                let request = self.ids.split(id.0).1;
+                let answered =
+                    self.breakpoints_answered(session, request, &path, breakpoints, events);
+                // An old list's answer: nobody's (the owner has the new
+                // list's answer to wait for).
+                let Some(merged) = answered else {
+                    self.own.remove(&id);
+                    return;
+                };
                 Ok(Response::SetBreakpoints {
                     path,
                     breakpoints: merged,
@@ -1011,7 +1150,7 @@ impl Client {
     }
 
     fn note_threads(&mut self, session: usize, threads: &[Thread]) {
-        self.nodes[session].threads = threads.iter().map(|t| split(t.id).1).collect();
+        self.nodes[session].threads = threads.iter().map(|t| self.ids.split(t.id).1).collect();
     }
 
     /// A part of a join arrived; the last one answers the owner.
@@ -1062,23 +1201,34 @@ impl Client {
     /// A session's verdicts on a file's breakpoints, kept, and the list as
     /// the owner sees it: its ids, each verified once any session said so.
     /// A child's verdicts reach the owner as [`Event::BreakpointChanged`].
+    /// `request` is the answered request's id as the session knows it: an
+    /// answer to an older `setBreakpoints` than the one last sent is not
+    /// the list's verdicts, whatever its length (`None`).
     fn breakpoints_answered(
         &mut self,
         session: usize,
+        request: i64,
         path: &Path,
         breakpoints: Vec<Breakpoint>,
         events: &mut Vec<Event>,
-    ) -> Vec<Breakpoint> {
+    ) -> Option<Vec<Breakpoint>> {
+        let node = &mut self.nodes[session];
+        match node.sent.get_mut(path) {
+            Some((sent, answered)) if *sent == request => *answered = true,
+            // Not the last list sent: an old answer.
+            _ => return None,
+        }
         let ids = match self.breakpoints.get(path) {
             Some((rows, ids)) if rows.len() == breakpoints.len() => ids.clone(),
-            // An answer to a list replaced since: nothing to place.
-            _ => return breakpoints,
+            // An answer that does not match the list: nothing to place.
+            _ => return Some(breakpoints),
         };
         let node = &mut self.nodes[session];
-        node.breakpoint_ids.retain(|_, (p, _)| p != path);
+        node.breakpoint_ids.retain(|_, (p, _, _)| p != path);
         for (slot, b) in breakpoints.iter().enumerate() {
             if let Some(id) = b.id {
-                node.breakpoint_ids.insert(id, (path.to_path_buf(), slot));
+                node.breakpoint_ids
+                    .insert(id, (path.to_path_buf(), slot, ids[slot]));
             }
         }
         node.verdicts.insert(path.to_path_buf(), breakpoints);
@@ -1095,16 +1245,17 @@ impl Client {
                 });
             }
         }
-        merged
+        Some(merged)
     }
 
     /// One breakpoint over every session: verified where any verified it
     /// (that session's line and message), else the first session's word.
+    /// A session still to answer the file's new list has no say.
     fn merged(&self, path: &Path, slot: usize, id: i64) -> Breakpoint {
         let verdicts = self
             .nodes
             .iter()
-            .filter(|n| n.conn.is_some())
+            .filter(|n| n.conn.is_some() && !waiting(n, path))
             .filter_map(|n| n.verdicts.get(path)?.get(slot));
         let mut first = None;
         for b in verdicts {
@@ -1132,7 +1283,7 @@ impl Client {
         events: &mut Vec<Event>,
     ) {
         let node = &mut self.nodes[session];
-        let Some((file, slot)) = breakpoint
+        let Some((file, slot, id)) = breakpoint
             .id
             .and_then(|id| node.breakpoint_ids.get(&id).cloned())
         else {
@@ -1143,19 +1294,21 @@ impl Client {
         if let Some(b) = node.verdicts.get_mut(&file).and_then(|v| v.get_mut(slot)) {
             *b = breakpoint;
         }
-        let Some(id) = self
-            .breakpoints
-            .get(&file)
-            .and_then(|(_, ids)| ids.get(slot))
-        else {
+        // A list replaced since: the answer to the new one will say.
+        if waiting(node, &file) {
             return;
-        };
-        let merged = self.merged(&file, slot, *id);
+        }
+        let merged = self.merged(&file, slot, id);
         events.push(Event::BreakpointChanged {
             path: Some(file),
             breakpoint: merged,
         });
     }
+}
+
+/// Whether a session has a file's new list to answer still.
+fn waiting(node: &Node, path: &Path) -> bool {
+    node.sent.get(path).is_some_and(|(_, answered)| !answered)
 }
 
 /// Runs a configuration's `before` command to its end.
@@ -1182,30 +1335,30 @@ fn run_before(command: &[String]) -> Result<(), String> {
 }
 
 /// A session's answer with the owner's ids.
-fn translate(session: usize, response: Response) -> Response {
+fn translate(ids: &Ids, session: usize, response: Response) -> Response {
     if session == 0 {
         return response;
     }
     let thread = |t: Thread| Thread {
-        id: outer(session, t.id),
+        id: ids.outer(session, t.id),
         ..t
     };
     let frame = |f: crate::StackFrame| crate::StackFrame {
-        id: outer(session, f.id),
+        id: ids.outer(session, f.id),
         ..f
     };
     match response {
         Response::Threads(threads) => Response::Threads(threads.into_iter().map(thread).collect()),
         Response::StackTrace { thread_id, frames } => Response::StackTrace {
-            thread_id: outer(session, thread_id),
+            thread_id: ids.outer(session, thread_id),
             frames: frames.into_iter().map(frame).collect(),
         },
         Response::Scopes { frame_id, scopes } => Response::Scopes {
-            frame_id: outer(session, frame_id),
+            frame_id: ids.outer(session, frame_id),
             scopes: scopes
                 .into_iter()
                 .map(|s| crate::Scope {
-                    variables_reference: reference(session, s.variables_reference),
+                    variables_reference: ids.reference(session, s.variables_reference),
                     ..s
                 })
                 .collect(),
@@ -1214,11 +1367,11 @@ fn translate(session: usize, response: Response) -> Response {
             reference: container,
             variables,
         } => Response::Variables {
-            reference: reference(session, container),
+            reference: ids.reference(session, container),
             variables: variables
                 .into_iter()
                 .map(|v| crate::Variable {
-                    variables_reference: reference(session, v.variables_reference),
+                    variables_reference: ids.reference(session, v.variables_reference),
                     ..v
                 })
                 .collect(),
@@ -1230,7 +1383,7 @@ fn translate(session: usize, response: Response) -> Response {
         } => Response::Evaluate {
             result,
             type_name,
-            variables_reference: reference(session, variables_reference),
+            variables_reference: ids.reference(session, variables_reference),
         },
         Response::AllStacks(stacks) => Response::AllStacks(
             stacks
@@ -1260,6 +1413,7 @@ impl Drop for Client {
 fn _assert_send() {
     fn is_send<T: Send>() {}
     is_send::<Client>();
+    is_send::<Prepared>();
 }
 
 #[cfg(test)]
@@ -1283,9 +1437,237 @@ mod tests {
         assert_eq!((session_of(thread), own_id(thread)), (2, 0));
         assert_eq!(own_id(3212558), 3212558);
         assert_eq!(split(outer(3, 2_017_626_721)), (3, 2_017_626_721));
-        // An id that does not fit is left alone rather than cut.
+        // The bare encoding leaves an id that does not fit alone rather than
+        // cut it; `Ids` gives it an alias.
         assert_eq!(outer(1, 1 << SHIFT), 1 << SHIFT);
         assert_eq!(outer(1, -5), -5);
+    }
+
+    #[test]
+    fn a_childs_id_that_does_not_fit_is_aliased_in_its_session() {
+        let ids = Ids::default();
+        for (session, inner) in [(1, 1 << SHIFT), (2, -5), (3, i64::MAX), (1, ALIAS)] {
+            let id = ids.outer(session, inner);
+            assert_eq!(ids.split(id), (session, inner), "{session} {inner}");
+            assert_eq!(session_of(id), session);
+            // The same id is given the same alias again.
+            assert_eq!(ids.outer(session, inner), id);
+        }
+        // An id that fits is as it was, and the first session's untouched.
+        assert_eq!(ids.outer(2, 7), outer(2, 7));
+        assert_eq!(ids.split(outer(2, 7)), (2, 7));
+        assert_eq!(ids.outer(0, 1 << SHIFT), 1 << SHIFT);
+        assert_eq!(ids.outer(0, -1), -1);
+        assert_eq!(ids.split(-1), (0, -1));
+        assert_eq!(ids.reference(2, 0), 0);
+    }
+
+    /// A server adapter's first session played by the test: `answer` is
+    /// told each `setBreakpoints` (its count from 1 and its seq) and writes
+    /// what the adapter says; every other request is answered with an
+    /// empty success, `initialize` with `initialized` after it.
+    #[cfg(unix)]
+    fn played(
+        mut answer: impl FnMut(usize, i64, &mut dyn FnMut(Value)) + Send + 'static,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    ) -> Client {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::CommandExt;
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(theirs.try_clone().unwrap());
+            let mut writer = theirs;
+            let mut send = move |body: Value| {
+                let _ = writer.write_all(&crate::transport::frame(&body.to_string()));
+            };
+            let mut sets = 0;
+            while let Ok(Some(text)) = crate::transport::read_message(&mut reader) {
+                let m: Value = serde_json::from_str(&text).unwrap();
+                let seq = m["seq"].as_i64().unwrap();
+                let command = m["command"].as_str().unwrap_or("").to_string();
+                if command == "setBreakpoints" {
+                    sets += 1;
+                    answer(sets, seq, &mut send);
+                    continue;
+                }
+                let body = match command.as_str() {
+                    "initialize" => serde_json::json!({"supportsConfigurationDoneRequest": true}),
+                    _ => serde_json::json!({}),
+                };
+                send(
+                    serde_json::json!({"seq": 0, "type": "response", "request_seq": seq,
+                    "success": true, "command": command, "body": body}),
+                );
+                if command == "initialize" {
+                    send(serde_json::json!({"seq": 0, "type": "event", "event": "initialized"}));
+                }
+            }
+        });
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let stream = crate::server::Stream {
+            reader: Box::new(ours.try_clone().unwrap()),
+            writer: Box::new(ours.try_clone().unwrap()),
+            closer: crate::server::Closer::Unix(ours),
+        };
+        let adapter = AdapterCommand {
+            name: "played".into(),
+            program: PathBuf::from("played"),
+            args: Vec::new(),
+            server: true,
+        };
+        let start = Start::Configured(Configuration {
+            attach: false,
+            arguments: serde_json::json!({"type": "played", "request": "launch"}),
+            cwd: PathBuf::new(),
+            before: Vec::new(),
+        });
+        let (_, stderr) = channel();
+        let prepared = Prepared {
+            wake: Arc::new(|| {}),
+            server: Some((Server::stand_in(child), stream, stderr)),
+        };
+        Client::open(&adapter, prepared, start, breakpoints).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn answer_breakpoints(seq: i64, id: i64, line: usize) -> Value {
+        serde_json::json!({"seq": 0, "type": "response", "request_seq": seq, "success": true,
+            "command": "setBreakpoints",
+            "body": {"breakpoints": [{"id": id, "verified": true, "line": line}]}})
+    }
+
+    #[cfg(unix)]
+    fn stop_at(id: i64) -> Value {
+        serde_json::json!({"seq": 0, "type": "event", "event": "stopped",
+            "body": {"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [id]}})
+    }
+
+    /// Polls until `count` events of the kinds `keep` takes arrived.
+    #[cfg(unix)]
+    fn events(client: &mut Client, count: usize, keep: impl Fn(&Event) -> bool) -> Vec<Event> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < count {
+            assert!(std::time::Instant::now() < deadline, "{got:#?}");
+            got.extend(client.poll().into_iter().filter(|e| keep(e)));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        got
+    }
+
+    #[cfg(unix)]
+    fn answered_or_stopped(e: &Event) -> bool {
+        matches!(
+            e,
+            Event::Stopped { .. }
+                | Event::Response {
+                    result: Ok(Response::SetBreakpoints { .. }),
+                    ..
+                }
+        )
+    }
+
+    fn at(line: usize) -> SourceBreakpoint {
+        SourceBreakpoint {
+            line,
+            ..SourceBreakpoint::default()
+        }
+    }
+
+    /// A stop between a file's new list going out and its answer names
+    /// the breakpoint of the list before; the answer then names the new.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_before_the_new_lists_answer_names_the_old_breakpoint() {
+        let path = PathBuf::from("/w/main.js");
+        let mut client = played(
+            |n, seq, send| {
+                if n == 1 {
+                    send(answer_breakpoints(seq, 11, 3));
+                } else {
+                    send(stop_at(11));
+                    send(answer_breakpoints(seq, 21, 5));
+                    send(stop_at(21));
+                }
+            },
+            vec![(path.clone(), vec![at(2)])],
+        );
+        let first = events(&mut client, 1, answered_or_stopped);
+        let old = match &first[0] {
+            Event::Response {
+                result: Ok(Response::SetBreakpoints { breakpoints, .. }),
+                ..
+            } => breakpoints[0].id.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let request = client.set_breakpoints(&path, &[at(4)]);
+        let got = events(&mut client, 3, answered_or_stopped);
+        let hit = |e: &Event| match e {
+            Event::Stopped {
+                hit_breakpoint_ids, ..
+            } => hit_breakpoint_ids.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(hit(&got[0]), vec![old]);
+        let new = match &got[1] {
+            Event::Response {
+                id,
+                result: Ok(Response::SetBreakpoints { breakpoints, .. }),
+            } if *id == request => breakpoints[0].id.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(new, old);
+        assert_eq!(hit(&got[2]), vec![new]);
+    }
+
+    /// An answer to an older `setBreakpoints` that comes after the new
+    /// list's (the same length) is not taken as the new list's verdicts.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_lists_late_answer_is_not_the_new_lists() {
+        let path = PathBuf::from("/w/main.js");
+        let first = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let mut client = played(
+            move |n, seq, send| {
+                if n == 1 {
+                    // Held back until the second list arrives.
+                    *first.lock().unwrap() = Some(seq);
+                    return;
+                }
+                send(answer_breakpoints(seq, 21, 5));
+                let old = first.lock().unwrap().take().unwrap();
+                let mut late = answer_breakpoints(old, 11, 3);
+                late["body"]["breakpoints"][0]["verified"] = Value::Bool(false);
+                send(late);
+                send(stop_at(21));
+            },
+            vec![(path.clone(), vec![at(2)])],
+        );
+        let request = client.set_breakpoints(&path, &[at(4)]);
+        let got = events(&mut client, 2, answered_or_stopped);
+        let new = match &got[0] {
+            Event::Response {
+                id,
+                result: Ok(Response::SetBreakpoints { breakpoints, .. }),
+            } if *id == request => {
+                assert!(breakpoints[0].verified);
+                breakpoints[0].id.unwrap()
+            }
+            other => panic!("{other:?}"),
+        };
+        // The late answer said nothing: the next is the stop, on the new list.
+        match &got[1] {
+            Event::Stopped {
+                hit_breakpoint_ids, ..
+            } => assert_eq!(hit_breakpoint_ids, &vec![new]),
+            other => panic!("{other:?}"),
+        }
+        assert!(client.merged(&path, 0, new).verified);
     }
 
     #[test]
@@ -1305,6 +1687,7 @@ mod tests {
             presentation_hint: None,
         }];
         let got = translate(
+            &Ids::default(),
             1,
             Response::StackTrace {
                 thread_id: 0,
@@ -1322,8 +1705,9 @@ mod tests {
             thread_id: 0,
             frames,
         };
-        assert_eq!(translate(0, same.clone()), same);
+        assert_eq!(translate(&Ids::default(), 0, same.clone()), same);
         let leaf = translate(
+            &Ids::default(),
             2,
             Response::Variables {
                 reference: 5,

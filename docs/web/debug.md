@@ -13,18 +13,18 @@ below); where that differs from the probe's reports, the adapter wins.
 
 | File | What it owns |
 |---|---|
-| `crates/weep-dap/src/server.rs` | An adapter that is a server: started with the address to listen on, a connection per session. A Unix socket in a folder only the user can enter (TCP on 127.0.0.1 where there are none or the path is too long); its process group, killed whole on drop; the watchdog that kills the group when WEEP is gone |
-| `crates/weep-dap/src/tree.rs` | `Client`: one debug session as its owner sees it, over every session the adapter asks for with `startDebugging`. Ids, joins, breakpoints for every session, stops one at a time, the end |
+| `crates/weep-dap/src/server.rs` | An adapter that is a server: started with the address to listen on, a connection per session. A Unix socket in a folder only the user can enter (under `/tmp` when the usual folders' paths are too long; TCP on 127.0.0.1 only on Windows or with `WEEP_DAP_TCP`); its process group, killed whole on drop; the watchdog that kills the group when WEEP is gone |
+| `crates/weep-dap/src/tree.rs` | `Client`: one debug session as its owner sees it, over every session the adapter asks for with `startDebugging`. Ids (with aliases for a child's ids that do not fit), joins, breakpoints for every session, stops one at a time, the end. `Client::prepare` (what waits, off the owner's thread) and `Client::open` |
 | `crates/weep-dap/src/client.rs` | `Connection` (the former `Client`): one session on one link, the adapter's own process or a server's connection. `startDebugging` is handed to the tree; `Start::Configured` sends an adapter's own arguments |
 | `crates/weep-dap/src/js.rs` | js-debug's `launch` and `attach` for Node and Chrome/Edge as `Start`s, "debug this command line under Node", where a browser is, the `node` stand-in |
 | `crates/weep-dap/src/adapters.rs` | `js-debug` beside `lldb-dap`: found on `PATH` or in WEEP's `adapters` folder, the words for a missing one, `attach_to` (which running processes are an adapter's own) |
-| `crates/weep-dap/src/install.rs` | The pinned release archive: download on the user's click, size and SHA-256 checked, unpacked beside its final folder and moved into place |
+| `crates/weep-dap/src/install.rs` | The pinned release archive: download on the user's click, size and SHA-256 checked, unpacked beside its final folder (a name of its own, one unpack at a time in the process) and moved into place |
 | `crates/weep-dap/tests/js.rs` | The client against the real js-debug (14 tests, below) |
 | `crates/weep-lang/src/table.rs` | `adapter: Some("js-debug")` on the four web rows; the run types `node`, `nodeAttach`, `browser` on JavaScript's row |
 | `crates/weep/src/js_debug.rs` | A run.json row of the three types as js-debug's start, by Fleet's field names; the browser's profile folder; `debug_command` for the other lanes' rows |
 | `crates/weep/src/pack.rs` | `debug_start` (the adapter's module by its name), `adapters_dir`, `adapter_to_install`, `attach_start`, the rung `NativeDebug` |
 | `crates/weep/src/workspace/debug.rs` | A row its adapter's module reads is started without a command; the missing adapter's notification with its install link; the attach dialog's choice handed to the language's adapter when the process is its own |
-| `crates/weep/src/debugger.rs` | An end without an exit code is a failure only when a code was due or the user stopped; the console's first lines for an adapter of its own |
+| `crates/weep/src/debugger.rs` | An end without an exit code is a failure only when a code was due or the user stopped; the console's first lines for an adapter of its own; the adapter started off the main thread (`DebugSession::start` then `opened`), the session reading "Starting…" meanwhile |
 | `crates/weep/src/breakpoints_tool.rs`, `workspace/workbench.rs`, `workspace.rs` | The Rust panic's exception breakpoint is listed only where native programs are debugged |
 
 `weep-dap` gained four dependencies, all in the tree already through gpui or `weep-crates`:
@@ -42,7 +42,11 @@ Nothing in those forms knows of sessions, and nothing had to learn:
   and sees one session. A child session's threads, frames, variable references and request
   ids are the owner's with the session's number above bit 40; the first session's are
   untouched, so lldb-dap's single session is exactly what it was (its 19 tests pass
-  unchanged).
+  unchanged). A child's id that does not fit below bit 39 (one at or above 2^39, or
+  negative) gets an alias from 2^39 up in a table of the tree's, still under the session's
+  number, so it reaches its own session; the Debug tool then shows the alias as the
+  thread's number. js-debug 1.117's ids are small counters: the table stays empty with it.
+  The first session's ids are not aliased (lldb-dap's are 32-bit).
 - **A process is a thread of the one session.** js-debug gives each Node process one thread
   named `<script> [<pid>]`, so the thread list reads as the process list, and Parallel Stacks
   shows every process's stack. No new drawing, in either skin.
@@ -54,6 +58,12 @@ Nothing in those forms knows of sessions, and nothing had to learn:
   sees one id per breakpoint, the tree's own, whatever each session calls it; a breakpoint is
   verified once any session verified it. (js-debug's first session answers every breakpoint
   "unverified"; the child that loads the script verifies it with a `breakpoint` event.)
+  Each session's map of its breakpoint ids is the list it last answered: while a file's new
+  list is on its way, a stop still names the breakpoint of the list before, which the owner
+  still knows. Only the answer to the last `setBreakpoints` sent for a file (matched by its
+  request id, the ones a connection sends as it starts included) is taken as that list's
+  verdicts; an older one arriving late is dropped, and a session still to answer has no say
+  in the merged verdict.
 - **Stops are shown one at a time.** A stop names its thread; `allThreadsStopped` is believed
   only while one session lives. A second process stopping takes the view, as a second stop
   always did. When the session shown runs on (resume, a step, its end) and another is still
@@ -71,17 +81,35 @@ Nothing in those forms knows of sessions, and nothing had to learn:
 js-debug's `dapDebugServer.js` takes `[port|socket path] [host]` and prints `Debug server
 listening at <address>`. WEEP gives it a **Unix socket** in a fresh folder with mode 0700 under
 `XDG_RUNTIME_DIR` (else the temporary folder): a TCP port on localhost can be connected to by
-any local user, and a debug adapter runs code. Where there are no Unix sockets (Windows) or the
-path would not fit a socket's name, it asks for port 0 on 127.0.0.1 and reads the port from the
+any local user, and a debug adapter runs code. Where that path would not fit a socket's name
+(a long `XDG_RUNTIME_DIR` or `TMPDIR`), the folder is made under `/tmp` instead, the same way
+(mode 0700, a `create` that fails on a folder already there, as `mkdtemp`). Only where there
+are no Unix sockets (Windows) does it ask for port 0 on 127.0.0.1 and read the port from the
 announcement. `WEEP_DAP_TCP` in the environment forces TCP (a way out, not a setting).
+
+**On Windows the server is a TCP port any local user can connect to** while a session runs:
+left, not closed. What would close it: js-debug's `dapDebugServer.js` takes any non-numeric
+first argument as a path for Node's `net.Server.listen({path})` (read in 1.117.0's
+`dapDebugServer.js`), which on Windows is a named pipe (`\\.\pipe\<name>`), and it announces
+the pipe's name. The client would then need a named-pipe connection with overlapped I/O (a
+synchronous pipe handle serialises the reader thread's `ReadFile` and the writer's
+`WriteFile`, so a blocked read stops every write) through `windows-sys`, and a pipe name no
+other user can guess or claim first. None of it can be built or checked on this Linux
+machine (no Windows target installed), so none was written.
 
 **Leftovers.** The server and all it starts run in a process group of their own
 (`process_group(0)`), killed with SIGKILL when the `Client` is dropped. For WEEP itself being
 killed there is a watchdog: a `/bin/sh` in a group of its own that reads a pipe only WEEP
 holds and kills the server's group when the pipe ends. Tested: stop, drop, and SIGKILL of the
 owning process each leave no node and no server (`tests/js.rs`). **Windows has neither** (no
-process groups in the standard library; a job object is the way): there the server is
-terminated on drop and its debuggees are left to js-debug. Not built, not tested.
+process groups in the standard library): there the server is terminated on drop and its
+debuggees are left to js-debug. Left, not built: what would close it is a Job Object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, the server assigned to it right after its spawn
+(`windows-sys` 0.52, 0.59 and 0.61 are already in `Cargo.lock`, so no new crate), the job's
+handle held by the `Server` and closed on drop; the kernel then ends the job when WEEP ends
+however it ends, which also stands for the watchdog. It cannot be compiled here (`cargo check
+--target x86_64-pc-windows-gnu` needs the Windows standard library, which this machine does
+not have and which would have to be downloaded), so it was not written.
 
 ### Installing the adapter
 
@@ -90,7 +118,17 @@ folder" (the servers' words). On the click only, `weep_dap::install` fetches
 `js-debug-dap-v1.117.0.tar.gz` from the project's GitHub release, checks its size (1 216 795
 bytes) and SHA-256 (`ad8d04ed…0772`, of the archive as downloaded on 2026-12-08) and unpacks it
 into `adapters/js-debug/1.117.0/` in WEEP's config folder, moved into place only when whole.
-WEEP then runs `node <folder>/js-debug/src/dapDebugServer.js`.
+WEEP then runs `node <folder>/js-debug/src/dapDebugServer.js`, on the node of the
+debuggee's folder (the workspace's Node.js toolchain, its `bin` first on `PATH`); the
+release counts as found by its entry file alone, since the lookup is made outside any
+workspace and would see only `PATH`'s node. A start with no node anywhere fails with the
+spawn's error and "js-debug runs on Node.js: install it, or choose a Node.js toolchain".
+
+Two installs at once (two windows' links) both end installed: the unpack holds a lock of
+the process's, finds the release installed when the other got there first, and unpacks into
+a partial folder named by the process, a count and the clock. Partial folders of the
+version older than ten minutes (an unpack cut short by a crash) are removed first; a younger
+one may be another WEEP's unpack under way and is left.
 
 - **What is sent, where:** one HTTPS GET to `github.com` (redirected to GitHub's release
   storage) with the user agent `weep/<version>`. Nothing else, and never without the click.
@@ -115,7 +153,7 @@ reads a list or a string.
 | type | Fleet's fields | to js-debug |
 |---|---|---|
 | `node` | `file`, `nodeOptions`, `appOptions`, `nodeExecutablePath` | `pwa-node` launch: `program`, `runtimeArgs`, `args`, `runtimeExecutable` |
-| `nodeAttach` | `pid`, `kind` (`node`) | `node -e "process._debugProcess(<pid>)"` run first, then `pwa-node` attach to 127.0.0.1:9229 |
+| `nodeAttach` | `pid`, `kind` (`node`) | `node -e <the attach check>` run first (below), then `pwa-node` attach to 127.0.0.1:9229 |
 | `browser` | `url`, `commandLineOptions`, `browserKind` (`chrome`), `browserExecutablePath` | `pwa-chrome` launch: `url`, `runtimeArgs`, `runtimeExecutable` |
 
 with `workingDir`, `environment` and `environmentFile` as on every row. `nodeOptions`,
@@ -150,6 +188,19 @@ Unix), run by `node` before the session starts (`Configuration::before`), then t
 attached to. The port is Node's fixed default, so one process at a time, and a process started
 with `--inspect-port` needs a `weep.port` row.
 
+Since the port is fixed, the process that answers on it is checked first
+(`js::ATTACH_CHECK`, a script `node -e` runs as the `before` command). It asks whoever
+listens on 127.0.0.1:9229 (that address only) for its process id through the inspector's
+own protocol: `/json/list`, then `Runtime.evaluate` of `process.pid` on the listed
+WebSocket (Node's own `WebSocket` client, Node 22 and later). The asked process already
+listening is attached to as it is; another process listening is refused ("port 9229 is
+taken by process <a>, not <b>") before anything is signalled; nobody listening, the
+inspector is turned on, waited for (5 s) and asked the same, and a different answer is
+refused. A Node older than 22 cannot ask: it goes on when the port was free before the
+signal. Tested: the attach, a second attach to the same process (its inspector already
+open), and the refusal with the port held by another Node process
+(`attaching_by_id_refuses_a_port_another_process_holds`).
+
 **Source maps.** js-debug's defaults (`outFiles`, `resolveSourceMapLocations`, `rootPath`)
 say `${workspaceFolder}`, which VS Code fills in through the adapter's internal
 `__workspaceFolder` argument. Without it a breakpoint in a compiled file's source never bound
@@ -157,8 +208,21 @@ say `${workspaceFolder}`, which VS Code fills in through the adapter's internal
 sends the workspace's root (the web root for a browser). It is an internal name: the first
 thing to check when a js-debug bump breaks `compiled_typescript_stops_in_its_source_through_the_map`.
 
+### Starting off the main thread
+
+What waits in a start runs on gpui's background executor: the configuration's `before`
+command (the attach check above), the server's start and its announcement (up to 20 s), the
+first connection (`weep_dap::Client::prepare`, whose `Prepared` is `Send`). The session is
+"Starting…" in the Debug tool meanwhile; back on the main thread `Client::open` makes the
+first session and the session goes on as before. Restart goes the same way. Stop while it
+starts ends the session at once and drops the start; whatever it had started is killed when
+its `Prepared` is dropped. A breakpoint changed meanwhile is sent once the session runs. An
+adapter on its pipes (lldb-dap) takes the same path; it only spawns, so it is ready at once.
+
 ### What an adapter declares
 
+- **Launch or attach** is the start's own word (`Start::is_attach`): a js-debug launch shows
+  as a launch in the Debug tool, an attach (`nodeAttach`, the dialog) as attached.
 - **Exception breakpoints.** The list was already the adapters' own: the store adds the
   filters a session's adapter reports, and the client sends each adapter only its own. js-debug
   reports `all` ("Caught Exceptions") and `uncaught` ("Uncaught Exceptions"). WEEP's own entry
@@ -230,10 +294,13 @@ M9's, with one more meaning).
 | How long a server may take to say where it listens | 20 s | `server.rs`, `ANNOUNCE_TIMEOUT` |
 | The longest socket path asked for | 100 bytes | `server.rs`, `SOCKET_PATH_LIMIT` |
 | The bits a session's own id keeps | 40 | `tree.rs`, `SHIFT` |
+| The first alias of a child's id that does not fit | 2^39 | `tree.rs`, `ALIAS` |
+| How long the attach check waits for an inspector and its answer | 5 s | `js.rs`, `ATTACH_CHECK` |
+| How old a partial install folder is before it is removed | 10 min | `install.rs`, `STALE_PARTIAL` |
 | The tree's first breakpoint id | 2^20 | `tree.rs`, `BREAKPOINT_BASE` |
 | The largest archive read | 16 MiB | `install.rs`, `SIZE_LIMIT` |
 | The download's timeout | 120 s | `install.rs` |
-| The words of the missing-adapter text, the install link and its toasts, the refusals of `js_debug.rs` | | `adapters.rs`, `workspace/debug.rs`, `js_debug.rs` |
+| The words of the missing-adapter text, the install link and its toasts, the refusals of `js_debug.rs`, the attach check's refusals, the missing node's | | `adapters.rs`, `workspace/debug.rs`, `js_debug.rs`, `js.rs`, `server.rs` |
 
 ## Drawing, and the tui skin
 
@@ -254,19 +321,48 @@ without js-debug or node; two more need `tsc` and a Chromium):
 | `compiled_typescript_stops_in_its_source_through_the_map` | `tsc --sourceMap`, the breakpoint in the `.ts` (needs `tsc`) |
 | `a_command_line_is_debugged_through_its_node_children` | `npm run start`, scratch npm cache |
 | `a_frame_is_restarted` | `restartFrame` |
-| `a_running_process_is_attached_to_by_its_port`, `…_by_its_id` | `--inspect-brk` on a free port; a plain process by pid (skipped when port 9229 is taken); a stop detaches and the process runs on |
+| `a_running_process_is_attached_to_by_its_port`, `…_by_its_id` | `--inspect-brk` on a free port; a plain process by pid (skipped when port 9229 is taken); a stop detaches and the process runs on; attached to again with its inspector already open |
+| `attaching_by_id_refuses_a_port_another_process_holds` | the attach check: port 9229 held by one Node process, an attach to another refused with both pids named, neither signalled |
 | `stopping_leaves_no_process_behind`, `dropping_the_client_…`, `killing_the_client_process_…` | no node and no server after Stop, after a drop, and after SIGKILL of the owning process (the test binary run again as a helper) |
 | `a_page_stops_in_a_headless_browser` | Chromium `--headless=new`, a page served by the test on 127.0.0.1, scratch home and profile, no network: the stop in the served script's file under the web root, DOM evaluation, the browser gone after Stop |
 
-Plus `server.rs` (js-debug reached over TCP), `install.rs` (a checked archive unpacked; a
-wrong hash, size or content refused whole), `js.rs`, `adapters.rs`, `tree.rs` (ids), and in the
-app `js_debug.rs` (the three rows), `pack.rs` (the rows' adapter, the rung, the attach choice).
+Every process a test starts outside the session (a debuggee, the helper owning a session, an
+lldb test's loop) is held by a guard that kills and reaps it when the test ends, a failed
+assertion included: a debuggee left behind would keep Node's inspector port open. The two
+tests on port 9229 take a lock, so they never run at once.
+
+Plus `server.rs` (js-debug reached over TCP; the socket's folder, `/tmp` when the base is too
+long), `install.rs` (a checked archive unpacked; a wrong hash, size or content refused whole;
+two unpacks at once, a stale partial folder removed and a young one left), `js.rs`,
+`adapters.rs` (an installed release found without a node on `PATH`), `tree.rs` (ids, aliases;
+against a first session the test plays itself over a socket pair: a stop between a file's
+new list and its answer names the old breakpoint, an old list's late answer is dropped), and
+in the app `js_debug.rs` (the three rows), `pack.rs` (the rows' adapter, the rung, the attach
+choice).
 
 Results on 2026-12-08: js tests 14 passed (with tsc and chromium); `cargo test -p weep` 682
 passed; `cargo test --workspace --exclude weep` all passed, lldb-dap's 19 among them (run
 with `nix-shell -p lldb vscode-js-debug`).
 
+After the review's fixes (2026-12-08): `weep-dap`'s unit tests 58 passed (inside
+`nix-shell -p vscode-js-debug nodejs`); `tests/js.rs` 17, all passed alone, and 16 of 17 with
+four threads (the flake under "Left"), with `WEEP_TEST_NODE_MODULES` naming a scratch
+`vitest` and `jest`, `tsc` and Chromium; lldb-dap's 19 passed (the attach one skips itself:
+`ptrace_scope` 1); `cargo test -p weep` 695 passed.
+
 ## Seen on a screen
+
+After the review's fixes (2026-12-08, `xprobe.py`, display 187, Fleet skin only, js-debug
+1.117.0 and Node 24.22.3 from nixpkgs on `PATH`, scratch `HOME` and a short `TMPDIR`; a
+folder with `main.js` and a `node` row): F9 on line 2, Alt+Shift+R on the row. 120 ms after
+the key the window had painted again: the run tab "main" with the adapter's command line,
+the Debug tool open (its rows hidden under two Smart Mode toasts, so "Starting…" itself was
+not read). After 8 s: stopped on line 2, the thread `main.js [<pid>]`, frames from
+`global.add`, the scopes "Local: add", "Closure", "Global", "Debugger attached." in the run
+tab. Shift+F5: the Debug tool back to its empty state, the run tab's badge red. No node or
+js-debug process was left. The thread row still reads `1: tid=0 "main.js [<pid>]"`.
+
+Before:
 
 Through `xprobe.py` (Xvfb, scale 2), **Fleet skin only**, a folder with `main.js` (which forks
 itself) and a `node` row in `.fleet/run.json`, js-debug from nixpkgs on `PATH`:
@@ -292,10 +388,13 @@ read `tid=<owner's id>`; that was changed afterwards and is covered by a unit te
 
 ## Left, and out
 
-- **Windows**: no process group and no watchdog for the server (a job object is the way);
-  nothing of this lane was run on Windows or macOS.
-- `Server::start` waits for the server's announcement on the caller's thread: the window
-  stalls for as long as node takes to start.
+- **Windows**: no process group and no watchdog for the server (the Job Object above), and the
+  server on a TCP port any local user can reach (the named pipe above); both left because
+  they cannot be compiled here. Nothing of this lane was run on Windows or macOS.
+- `a_running_process_is_attached_to_by_its_id` timed out twice in three runs of the whole file
+  with four test threads (once before any change of the review's fixes, with only the test
+  guards in), waiting for an answer from js-debug after the pause; alone it passed every time
+  (five runs). Not looked into further.
 - Set variable: no client call (M8 has none for LLDB either). js-debug supports it.
 - js-debug's rich `output` (objects with a `variablesReference`) is shown as its text.
 - `skipFiles` is not toggled in a live session; breakpoints in `.html` and `.vue`.

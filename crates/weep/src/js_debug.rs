@@ -308,10 +308,8 @@ mod tests {
         let root = Path::new("/w");
         let config = row(r#"{"type": "nodeAttach", "name": "a", "pid": 4242}"#);
         let by_pid = start(&config, &cx(root)).unwrap();
-        assert!(
-            matches!(&by_pid, Start::Configured(c) if c.before.last().map(String::as_str)
-                == Some("process._debugProcess(4242)"))
-        );
+        assert!(matches!(&by_pid, Start::Configured(c) if c.before.last()
+                .is_some_and(|script| script.contains("const pid = 4242,"))));
         let (attach, a) = arguments(by_pid);
         assert!(attach);
         assert_eq!(a["port"], json!(9229));

@@ -172,6 +172,11 @@ pub const INSPECTOR_PORT: u16 = 9229;
 /// `node` before the session starts; then the port is attached to. One
 /// process at a time can be attached this way: the port is Node's fixed
 /// default.
+///
+/// The port being fixed, the process that answers on it is checked
+/// ([`ATTACH_CHECK`]): a port another process holds is refused before
+/// anything is signalled, and the inspector that opens is asked its
+/// process id; any other than `pid` is refused.
 pub fn node_attach_pid(name: &str, pid: u32, cwd: &Path, skip_files: &[String]) -> Start {
     let start = node_attach_port(name, "127.0.0.1", INSPECTOR_PORT, cwd, skip_files);
     let node = node(cwd).unwrap_or_else(|| PathBuf::from("node"));
@@ -180,12 +185,84 @@ pub fn node_attach_pid(name: &str, pid: u32, cwd: &Path, skip_files: &[String]) 
             configuration.before = vec![
                 node.display().to_string(),
                 "-e".into(),
-                format!("process._debugProcess({pid})"),
+                attach_check(pid, INSPECTOR_PORT),
             ];
             Start::Configured(configuration)
         }
         other => other,
     }
+}
+
+/// What `node -e` runs before an attach by process id: asks whoever
+/// listens on 127.0.0.1:`__PORT__` (only there, never another host) for
+/// its process id through the inspector's own protocol (`/json/list`,
+/// then `Runtime.evaluate` of `process.pid` on its WebSocket). The asked
+/// process already listening is attached to as it is; another process
+/// listening is refused; nobody listening, the process's inspector is
+/// turned on (`process._debugProcess`), waited for and asked the same.
+/// It ends 0 to go on, else 1 with the reason on stderr (the first line
+/// is the session's failure). A Node without a WebSocket client (before
+/// 22) cannot ask: it goes on with the port's having been free.
+/// (estimate: the 5 s wait for the inspector and its answer; the words.)
+const ATTACH_CHECK: &str = r#"
+const net = require('net'), http = require('http');
+const pid = __PID__, port = __PORT__, host = '127.0.0.1';
+const fail = (m) => { process.stderr.write(m + '\n'); process.exit(1); };
+const deadline = Date.now() + 5000;
+function list(then, none) {
+  const req = http.get({ host, port, path: '/json/list', timeout: 2000 }, (res) => {
+    let body = '';
+    res.on('data', (d) => (body += d));
+    res.on('end', () => {
+      let url;
+      try { url = (JSON.parse(body)[0] || {}).webSocketDebuggerUrl; } catch (e) {}
+      if (!url || !url.startsWith('ws://' + host + ':' + port + '/')) {
+        fail('port ' + port + ' is taken by something other than a Node inspector');
+      }
+      then(url);
+    });
+  });
+  req.on('timeout', () => req.destroy());
+  req.on('error', none);
+}
+function owner(url, then) {
+  if (typeof WebSocket !== 'function') return then(undefined);
+  const ws = new WebSocket(url);
+  const timer = setTimeout(() => fail('the inspector on port ' + port + ' did not answer'), Math.max(deadline - Date.now(), 1000));
+  ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: 'process.pid' } }));
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id !== 1) return;
+    clearTimeout(timer);
+    ws.close();
+    then(m.result && m.result.result && m.result.result.value);
+  };
+  ws.onerror = () => fail('the inspector on port ' + port + ' could not be asked');
+}
+function check(url, signalled) {
+  owner(url, (got) => {
+    if (got === undefined && signalled) process.exit(0);
+    if (got === pid) process.exit(0);
+    fail('port ' + port + ' is taken by ' + (got === undefined ? 'another process' : 'process ' + got) + ', not ' + pid);
+  });
+}
+function wait() {
+  list((url) => check(url, true), () => {
+    if (Date.now() > deadline) fail('process ' + pid + ' did not open its inspector on port ' + port);
+    setTimeout(wait, 100);
+  });
+}
+list((url) => check(url, false), () => {
+  try { process._debugProcess(pid); } catch (e) { fail('process ' + pid + ': ' + e.message); }
+  wait();
+});
+"#;
+
+/// [`ATTACH_CHECK`] for one process and port.
+fn attach_check(pid: u32, port: u16) -> String {
+    ATTACH_CHECK
+        .replace("__PID__", &pid.to_string())
+        .replace("__PORT__", &port.to_string())
 }
 
 /// Whether a process's program is Node itself, by its name ("node",
@@ -450,7 +527,10 @@ mod tests {
         assert!(start.is_attach());
         match &start {
             Start::Configured(c) => {
-                assert_eq!(c.before[1..], ["-e", "process._debugProcess(4242)"]);
+                assert_eq!(c.before[1], "-e");
+                assert!(c.before[2].contains("const pid = 4242, port = 9229,"));
+                assert!(c.before[2].contains("process._debugProcess(pid)"));
+                assert!(!c.before[2].contains("__"));
                 assert!(c.before[0].contains("node"));
             }
             other => panic!("{other:?}"),

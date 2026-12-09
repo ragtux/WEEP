@@ -51,6 +51,14 @@ pub const USER_AGENT: &str = concat!("weep/", env!("CARGO_PKG_VERSION"));
 /// The most an archive may be (estimate: ten times js-debug's).
 const SIZE_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// How old a partial folder must be before it counts as left by an
+/// unpack that never finished (estimate: an unpack takes under a second).
+const STALE_PARTIAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// One unpack at a time in this process: two clicks (two windows) on the
+/// same release would otherwise move folders under each other.
+static UNPACKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Release {
     /// Where the release is unpacked in WEEP's adapters folder `own`.
     pub fn folder(&self, own: &Path) -> PathBuf {
@@ -119,15 +127,16 @@ pub fn unpack(release: &Release, bytes: &[u8], own: &Path) -> Result<PathBuf, St
             release.adapter, release.version, release.sha256
         ));
     }
+    let _one = UNPACKING.lock().unwrap_or_else(|e| e.into_inner());
+    // Another click got there first.
+    if let Some(entry) = release.installed(own) {
+        return Ok(entry);
+    }
     let folder = release.folder(own);
     let parent = folder.parent().unwrap_or(own);
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let partial = parent.join(format!(
-        "{}.partial-{}",
-        release.version,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&partial);
+    remove_stale_partials(parent, release.version);
+    let partial = parent.join(partial_name(release.version));
     let unpacked = (|| -> Result<(), String> {
         std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
@@ -149,6 +158,42 @@ pub fn unpack(release: &Release, bytes: &[u8], own: &Path) -> Result<PathBuf, St
     release
         .installed(own)
         .ok_or_else(|| format!("the archive has no {}", release.entry))
+}
+
+/// A partial folder's name no other unpack has: the version, this
+/// process, a count and the clock.
+fn partial_name(version: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    format!("{version}.partial-{}-{n}-{nanos:x}", std::process::id())
+}
+
+/// Removes the partial folders of `version` an unpack left (a crash, a
+/// kill) once they are [`STALE_PARTIAL`] old; a younger one may be
+/// another WEEP's unpack under way.
+fn remove_stale_partials(parent: &Path, version: &str) {
+    let prefix = format!("{version}.partial-");
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= STALE_PARTIAL);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +267,40 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| std::fs::read_dir(e.path()).unwrap().next().is_none()));
+    }
+
+    #[test]
+    fn two_unpacks_at_once_both_end_installed() {
+        let bytes = archive(&[("x/src/server.js", "// server")]);
+        let hash: &'static str = Box::leak(sha256_hex(&bytes).into_boxed_str());
+        let release = pinned(&bytes, hash);
+        let own = tempfile::tempdir().unwrap();
+        // An old partial left by a crash, and a young one (another WEEP's).
+        let parent = own.path().join("x-debug");
+        let old = parent.join("1.0.0.partial-1");
+        let young = parent.join("1.0.0.partial-2");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&young).unwrap();
+        // (A folder's time is set through a handle Windows does not open.)
+        #[cfg(unix)]
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - STALE_PARTIAL * 2)
+            .unwrap();
+        let entries: Vec<PathBuf> = std::thread::scope(|s| {
+            let a = s.spawn(|| unpack(&release, &bytes, own.path()));
+            let b = s.spawn(|| unpack(&release, &bytes, own.path()));
+            [a.join().unwrap(), b.join().unwrap()]
+                .into_iter()
+                .map(Result::unwrap)
+                .collect()
+        });
+        assert_eq!(entries[0], entries[1]);
+        assert!(entries[0].is_file());
+        assert!(young.exists());
+        #[cfg(unix)]
+        assert!(!old.exists());
+        assert_ne!(partial_name("1.0.0"), partial_name("1.0.0"));
     }
 
     #[test]

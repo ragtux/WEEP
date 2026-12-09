@@ -65,7 +65,11 @@ pub fn known(name: &str) -> bool {
 
 /// js-debug: `js-debug` on `PATH` (nixpkgs' `vscode-js-debug`: a wrapper
 /// that runs the DAP server on its own node), else the release unpacked
-/// into WEEP's own folder, run by the `node` on this machine.
+/// into WEEP's own folder, run by `node`. The release is found by its
+/// entry file alone: the `node` that runs it is the debuggee folder's
+/// (the workspace's Node.js toolchain, `server.rs`), which a lookup made
+/// here, outside any workspace, cannot see; the bare name stands where
+/// this folder knows no node, and a start without one says so.
 fn find_js_debug(own: Option<&Path>) -> Option<AdapterCommand> {
     if let Some(program) = find_on_path("js-debug") {
         return Some(AdapterCommand {
@@ -76,7 +80,7 @@ fn find_js_debug(own: Option<&Path>) -> Option<AdapterCommand> {
         });
     }
     let entry = crate::install::JS_DEBUG_RELEASE.installed(own?)?;
-    let node = crate::js::node(own?)?;
+    let node = crate::js::node(own?).unwrap_or_else(|| PathBuf::from("node"));
     Some(AdapterCommand {
         name: JS_DEBUG.into(),
         program: node,
@@ -385,7 +389,9 @@ mod tests {
             .join(crate::install::JS_DEBUG_RELEASE.entry);
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, "").unwrap();
-        if find_on_path("js-debug").is_none() && find_on_path("node").is_some() {
+        // Found by its entry file, whether or not a node is on PATH (the
+        // workspace's toolchain may be the only one).
+        if find_on_path("js-debug").is_none() {
             let adapter = find_in(JS_DEBUG, Some(own.path())).unwrap();
             assert_eq!(adapter.args, vec![entry.display().to_string()]);
             assert_eq!(adapter.program.file_stem().unwrap(), "node");

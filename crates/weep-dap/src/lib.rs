@@ -44,7 +44,7 @@ pub use adapters::{
 };
 pub use eval::{clean_error, rust_path};
 pub use protocol::exception_filters;
-pub use tree::{own_id, session_of, Client};
+pub use tree::{own_id, session_of, Client, Prepared};
 
 use std::path::PathBuf;
 

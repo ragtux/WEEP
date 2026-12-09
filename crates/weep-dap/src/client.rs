@@ -1188,6 +1188,14 @@ impl Connection {
         }
     }
 
+    /// The `setBreakpoints` the connection sends by itself as it starts
+    /// (each file's and its request id), until `initialized` sends them.
+    pub(crate) fn initial_breakpoint_requests(&self) -> impl Iterator<Item = (&Path, i64)> {
+        self.initial_breakpoints
+            .iter()
+            .map(|(id, path, _)| (path.as_path(), id.0))
+    }
+
     /// Replaces the breakpoints of one file (an empty list clears them).
     pub fn set_breakpoints(&mut self, path: &Path, breakpoints: &[SourceBreakpoint]) -> RequestId {
         let args = protocol::set_breakpoints_arguments(path, breakpoints);

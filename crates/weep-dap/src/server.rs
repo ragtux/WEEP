@@ -7,8 +7,10 @@
 //!
 //! Where the address is: a Unix socket in a folder of its own that only
 //! the user can enter (so no other user of the machine can drive the
-//! debugger), where the platform has them and the path fits a socket's
-//! name; else a TCP port the system picks on 127.0.0.1.
+//! debugger), where the platform has them (under `/tmp` when the usual
+//! folders' paths are too long for a socket's name); else, on Windows or
+//! with `WEEP_DAP_TCP`, a TCP port the system picks on 127.0.0.1, which
+//! any local user could connect to (`docs/web/debug.md`, "Left").
 //!
 //! The server and everything it starts (the debuggees, their children, a
 //! browser) run in a process group of their own, killed as a whole when
@@ -151,7 +153,16 @@ impl Server {
         }
         let mut child = cmd.spawn().map_err(|e| {
             remove_folder(&folder);
-            format!("cannot start {}: {e}", adapter.program.display())
+            // estimate: the words. An installed release is found without
+            // a node (`adapters.rs`): its absence shows here.
+            let node = match crate::js::is_node(&adapter.program.to_string_lossy()) {
+                true => format!(
+                    "; {} runs on Node.js: install it, or choose a Node.js toolchain",
+                    adapter.name
+                ),
+                false => String::new(),
+            };
+            format!("cannot start {}: {e}{node}", adapter.program.display())
         })?;
         let watchdog = watchdog(child.id());
         let stdout = child.stdout.take();
@@ -193,6 +204,18 @@ impl Server {
     #[cfg(test)]
     pub fn address(&self) -> &Address {
         &self.address
+    }
+
+    /// A server that is only `child` (in a process group of its own), for
+    /// tests that speak for the adapter themselves.
+    #[cfg(test)]
+    pub fn stand_in(child: Child) -> Server {
+        Server {
+            child,
+            address: Address::Tcp(String::new(), 0),
+            folder: None,
+            watchdog: None,
+        }
     }
 
     /// One more connection: a session of its own.
@@ -273,16 +296,28 @@ fn remove_folder(folder: &Option<PathBuf>) {
 }
 
 /// A fresh folder only the user can enter, for the socket: under the
-/// user's runtime folder (`XDG_RUNTIME_DIR`), else the temporary one.
-/// `None` where there are no Unix sockets or the path would not fit.
+/// user's runtime folder (`XDG_RUNTIME_DIR`), else the temporary one,
+/// else (where those paths are too long for a socket's name) `/tmp`.
+/// `None` where there are no Unix sockets or no folder could be made:
+/// only then does the server listen on TCP.
 #[cfg(unix)]
 fn socket_folder() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    let bases = runtime
+        .into_iter()
+        .chain([std::env::temp_dir(), PathBuf::from("/tmp")]);
+    bases.into_iter().find_map(|base| socket_folder_in(&base))
+}
+
+/// [`socket_folder`] under one base folder: made with mode 0700 by a
+/// `create` that fails on a folder already there (as `mkdtemp` does), so
+/// nobody else made it first and nobody else can enter it.
+#[cfg(unix)]
+fn socket_folder_in(base: &std::path::Path) -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -293,7 +328,6 @@ fn socket_folder() -> Option<PathBuf> {
         if folder.join("dap").as_os_str().len() > SOCKET_PATH_LIMIT {
             return None;
         }
-        // `create` fails on a folder that is there: nobody made it first.
         if std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&folder)
@@ -408,13 +442,19 @@ mod tests {
     #[test]
     fn the_sockets_folder_is_the_users_alone() {
         use std::os::unix::fs::PermissionsExt;
-        let Some(folder) = socket_folder() else {
-            // A temporary folder with a path too long for a socket.
-            return;
-        };
+        // `/tmp` stands where the usual folders' paths are too long.
+        let folder = socket_folder().expect("a folder for the socket");
         let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         assert!(folder.join("dap").as_os_str().len() <= SOCKET_PATH_LIMIT);
         std::fs::remove_dir_all(folder).unwrap();
+        // A base too long for a socket's name gives no folder there.
+        let long = tempfile::tempdir().unwrap();
+        let deep = long.path().join("x".repeat(SOCKET_PATH_LIMIT));
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(socket_folder_in(&deep), None);
+        let short = socket_folder_in(std::path::Path::new("/tmp")).unwrap();
+        assert!(short.starts_with("/tmp"));
+        std::fs::remove_dir_all(short).unwrap();
     }
 }
