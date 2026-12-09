@@ -775,6 +775,8 @@ pub struct DebugSession {
     exit_code_due: bool,
     _pump: Option<Task<()>>,
     _build_pump: Option<Task<()>>,
+    /// The adapter being started off the main thread ([`DebugSession::start`]).
+    _starting: Option<Task<()>>,
     _breakpoints: Option<Subscription>,
     // ---- M9 ----
     /// The data breakpoints, in the order added.
@@ -854,6 +856,7 @@ impl DebugSession {
             exit_code_due: true,
             _pump: None,
             _build_pump: None,
+            _starting: None,
             _breakpoints: None,
             data_breakpoints: Vec::new(),
             next_data_breakpoint: 1,
@@ -982,10 +985,46 @@ impl DebugSession {
         }
         // Whatever changes from here on is sent once the configuration is done.
         self.unsent.clear();
-        let (tx, mut rx) = unbounded::<()>();
-        match Client::start(adapter, start, breakpoints, move || {
-            let _ = tx.unbounded_send(());
-        }) {
+        let (tx, rx) = unbounded::<()>();
+        // What may wait (a server adapter's start, its announcement, a
+        // command run first) runs off the main thread; the session shows
+        // as starting meanwhile, and the client is opened back here.
+        let prepare = {
+            let adapter = adapter.clone();
+            let start = start.clone();
+            cx.background_spawn(async move {
+                Client::prepare(&adapter, &start, move || {
+                    let _ = tx.unbounded_send(());
+                })
+            })
+        };
+        let adapter = adapter.clone();
+        self._starting = Some(cx.spawn(async move |this, cx| {
+            let prepared = prepare.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opened(&adapter, prepared, start, breakpoints, rx, cx)
+            });
+        }));
+        cx.emit(DebugSessionEvent::Changed);
+        cx.notify();
+    }
+
+    /// [`DebugSession::start`]'s second half, on the main thread: the
+    /// client opened on what was prepared, unless the session ended (or
+    /// started again) meanwhile, when the prepared server is dropped.
+    fn opened(
+        &mut self,
+        adapter: &AdapterCommand,
+        prepared: Result<weep_dap::Prepared, String>,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<()>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.is_over() || self.client.is_some() {
+            return;
+        }
+        match prepared.and_then(|p| Client::open(adapter, p, start, breakpoints)) {
             Ok(client) => {
                 self.exit_code_due = client.gives_exit_code();
                 self.client = Some(client);
@@ -1163,10 +1202,14 @@ impl DebugSession {
         if self.state.is_over() {
             return;
         }
-        // No client yet (a build runs): `start` reads the store. The client
-        // queues a `setBreakpoints` made before `initialized` and sends it
-        // ahead of `configurationDone`.
+        // No client yet: a build runs (`start` reads the store), or the
+        // adapter is starting off the main thread (sent once it runs). The
+        // client queues a `setBreakpoints` made before `initialized` and
+        // sends it ahead of `configurationDone`.
         if self.client.is_none() {
+            if self._starting.is_some() {
+                self.unsent.insert(path);
+            }
             return;
         }
         self.send_breakpoints(&path, cx);
@@ -2156,6 +2199,8 @@ impl DebugSession {
             // The adapter's `terminated` (or its closed pipes) ends the session.
             Some(client) => client.stop(),
             None => {
+                // An adapter still starting is dropped with what it started.
+                self._starting = None;
                 self.state = SessionState::Exited(None);
                 let effects = self.finish();
                 self.apply(effects, cx);
@@ -2235,6 +2280,7 @@ impl DebugSession {
         self.stop_asked = false;
         self._pump = None;
         self._build_pump = None;
+        self._starting = None;
         // M9: the data breakpoints are the old process's addresses.
         self.data_breakpoints.clear();
         self.hit_data_breakpoint = None;

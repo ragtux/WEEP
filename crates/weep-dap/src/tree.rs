@@ -131,6 +131,13 @@ struct Join {
     all: BTreeMap<usize, Vec<ThreadStack>>,
 }
 
+/// What [`Client::prepare`] made, for [`Client::open`]: a server adapter
+/// listening and its first connection. Dropping it kills the server.
+pub struct Prepared {
+    wake: Wake,
+    server: Option<(Server, crate::server::Stream, Receiver<String>)>,
+}
+
 /// One debug session: the adapter, and every session it asked for.
 pub struct Client {
     adapter: AdapterCommand,
@@ -176,7 +183,47 @@ impl Client {
         breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Client, String> {
+        let prepared = Client::prepare(adapter, &start, wake)?;
+        Client::open(adapter, prepared, start, breakpoints)
+    }
+
+    /// The part of [`Client::start`] that waits: a configuration's `before`
+    /// command run to its end, a server adapter started and its
+    /// announcement waited for (up to [`crate::server`]'s timeout), the
+    /// first connection made. It blocks, so an owner with a window calls
+    /// it off its main thread, then [`Client::open`] with what it gave.
+    /// Dropping the [`Prepared`] kills the server.
+    pub fn prepare(
+        adapter: &AdapterCommand,
+        start: &Start,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Prepared, String> {
         let wake: Wake = Arc::new(wake);
+        if let Start::Configured(configuration) = start {
+            run_before(&configuration.before)?;
+        }
+        let server = if adapter.server {
+            let (err_tx, err_rx) = channel::<String>();
+            let tcp = std::env::var_os("WEEP_DAP_TCP").is_some();
+            let server = Server::start(adapter, start.cwd(), err_tx, wake.clone(), tcp)?;
+            let stream = server.connect()?;
+            Some((server, stream, err_rx))
+        } else {
+            None
+        };
+        Ok(Prepared { wake, server })
+    }
+
+    /// The rest of [`Client::start`], quick: the first session opened on
+    /// what [`Client::prepare`] made (an adapter on its pipes is started
+    /// here), `initialize` and the start sent.
+    pub fn open(
+        adapter: &AdapterCommand,
+        prepared: Prepared,
+        start: Start,
+        breakpoints: Vec<(PathBuf, Vec<SourceBreakpoint>)>,
+    ) -> Result<Client, String> {
+        let Prepared { wake, server } = prepared;
         let mut client = Client {
             adapter: adapter.clone(),
             nodes: Vec::new(),
@@ -194,22 +241,22 @@ impl Client {
             over: false,
             stopping: false,
         };
-        if let Start::Configured(configuration) = &start {
-            run_before(&configuration.before)?;
-        }
-        let root = if adapter.server {
-            let (err_tx, err_rx) = channel::<String>();
-            let tcp = std::env::var_os("WEEP_DAP_TCP").is_some();
-            let server = Server::start(adapter, start.cwd(), err_tx, wake.clone(), tcp)?;
-            let stream = server.connect()?;
-            for (path, rows) in &breakpoints {
-                client.remember_breakpoints(path, rows);
+        let root = match (adapter.server, server) {
+            (true, Some((server, stream, err_rx))) => {
+                for (path, rows) in &breakpoints {
+                    client.remember_breakpoints(path, rows);
+                }
+                let pid = server.pid();
+                client.server = Some(server);
+                Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
             }
-            let pid = server.pid();
-            client.server = Some(server);
-            Connection::connect(adapter, stream, pid, err_rx, start, breakpoints, wake)
-        } else {
-            Connection::start(adapter, start, breakpoints, wake)?
+            (false, None) => Connection::start(adapter, start, breakpoints, wake)?,
+            _ => {
+                return Err(format!(
+                    "{}: prepared for another kind of adapter",
+                    adapter.name
+                ))
+            }
         };
         client.nodes.push(Node::new(root));
         Ok(client)
@@ -1260,6 +1307,7 @@ impl Drop for Client {
 fn _assert_send() {
     fn is_send<T: Send>() {}
     is_send::<Client>();
+    is_send::<Prepared>();
 }
 
 #[cfg(test)]
