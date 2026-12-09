@@ -176,19 +176,35 @@ impl Workspace {
         self.reindex(cx);
     }
 
-    /// Rebuilds the file list for `goto/file` on the background executor.
+    /// Rebuilds the file list for `goto/file` on the background executor;
+    /// one walk at a time, one asked for meanwhile running after it
+    /// (`folders.rs`, `Walks`).
     pub(super) fn reindex(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.folders.walks.start() else {
+            return;
+        };
         let root = self.root.clone();
         let exclude = crate::settings::for_root(cx, &root).files_exclude(); // M10
         cx.spawn(async move |this, cx| {
-            let index = cx
-                .background_spawn(async move { FileIndex::build_stamped(&root, &exclude) })
+            let (index, stamps, took) = cx
+                .background_spawn(async move {
+                    let start = std::time::Instant::now();
+                    let (index, stamps) = FileIndex::build_stamped(&root, &exclude);
+                    (index, stamps, start.elapsed())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let (index, stamps) = index;
+                let (take, again) = this.folders.walks.end(generation);
+                if again {
+                    this.reindex(cx);
+                }
+                if !take {
+                    return;
+                }
                 let before = std::mem::replace(&mut this.file_index, Arc::new(index));
-                // Its folders are looked at for files other programs make.
-                this.folders_walked(stamps);
+                // Its folders are looked at for files other programs make,
+                // the next look waiting by the walk's time too.
+                this.folders_walked(stamps, took);
                 // M11: the languages present, for the tools that wait for one.
                 this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
                 // Web pack: what only a native debugger has is not listed

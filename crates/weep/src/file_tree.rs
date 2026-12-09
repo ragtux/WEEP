@@ -174,8 +174,18 @@ impl Node {
     }
 
     /// The stamps of the folders read at and below this node, for the disk
-    /// poll: the ones whose children are loaded, and the compact chains'.
+    /// poll: the ones whose children are loaded, and the compact chains';
+    /// not a folder holding a `CACHEDIR.TAG` nor any below it.
     fn stamps(&self, out: &mut Vec<(PathBuf, DirStamp)>) {
+        let cache = self.children.as_ref().is_some_and(|children| {
+            children
+                .iter()
+                .any(|c| !c.is_dir && c.names[0] == weep_search::watch::CACHE_TAG)
+        });
+        if cache {
+            out.extend(self.chain.iter().filter(|(p, _)| *p != self.path).cloned());
+            return;
+        }
         out.extend(self.chain.iter().cloned());
         let Some(children) = &self.children else {
             return;
@@ -2177,6 +2187,50 @@ mod tests {
             mark_runs(4, &[0], None),
             [(0..1, true, false), (1..4, false, false)]
         );
+    }
+
+    #[test]
+    fn a_cache_folder_and_its_insides_are_not_watched() {
+        let dir = std::env::temp_dir().join(format!("weep-tree-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.as_path();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("target/CACHEDIR.TAG"), "").unwrap();
+        let options = Options {
+            compact: false,
+            exclude: Vec::new(),
+            open_mode: ClickMode::Single,
+            toggle_mode: ClickMode::Single,
+            preview: false,
+            select_opened: false,
+            navigation: weep_settings::KeyboardNavigation::Select,
+            show_hidden: false,
+        };
+        let mut node = Node {
+            path: root.to_path_buf(),
+            names: vec!["w".into()],
+            is_dir: true,
+            expanded: true,
+            children: None,
+            stamp: None,
+            chain: Vec::new(),
+        };
+        node.load(&options);
+        for child in node.children.as_mut().unwrap() {
+            child.load(&options);
+            if let Some(inner) = child.children.as_mut() {
+                for c in inner {
+                    c.load(&options);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        node.stamps(&mut out);
+        let mut paths: Vec<PathBuf> = out.into_iter().map(|(p, _)| p).collect();
+        paths.sort();
+        assert_eq!(paths, [root.to_path_buf(), root.join("src")]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

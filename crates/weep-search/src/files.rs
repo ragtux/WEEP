@@ -31,6 +31,12 @@ pub fn excluded_by(patterns: &[String], name: &str) -> bool {
 /// A walk over the workspace honouring `.gitignore`, skipping `.git` and
 /// anything `exclude` names (`files.exclude`); hidden files are included,
 /// as the Files tool shows them when the hidden toggle is on.
+///
+/// `.gitignore` is honoured outside a git repository too, as the local
+/// history's walk does (`weep-history`): a folder that is not a repository
+/// yet, or whose `.git` lies above the workspace, still names its build
+/// output there, and Goto, Search and the folders watched for other
+/// programs' files leave it out.
 pub fn walk(root: &Path, exclude: &[String]) -> ignore::Walk {
     let exclude: Vec<String> = exclude.to_vec();
     WalkBuilder::new(root)
@@ -38,6 +44,7 @@ pub fn walk(root: &Path, exclude: &[String]) -> ignore::Walk {
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .require_git(false)
         .follow_links(false)
         .filter_entry(move |entry| {
             let name = entry.file_name().to_string_lossy();
@@ -55,7 +62,9 @@ impl FileIndex {
     /// [`build`](Self::build), with a stamp of every folder walked, each
     /// taken as the walk reaches it, for the disk poll to look at
     /// (`watch`): a file another program creates, deletes or renames in
-    /// one of them is noticed, and the index built again.
+    /// one of them is noticed, and the index built again. A folder holding
+    /// a [`CACHE_TAG`](crate::watch::CACHE_TAG) is indexed but not stamped,
+    /// nor is anything below it.
     pub fn build_stamped(root: &Path, exclude: &[String]) -> (FileIndex, Stamps) {
         let mut stamps = Stamps::default();
         let index = Self::walk(root, exclude, Some(&mut stamps));
@@ -64,11 +73,19 @@ impl FileIndex {
 
     fn walk(root: &Path, exclude: &[String], mut stamps: Option<&mut Stamps>) -> FileIndex {
         let mut entries = Vec::new();
+        // The cache folders met, whose insides are not stamped.
+        let mut caches: Vec<PathBuf> = Vec::new();
         for entry in walk(root, exclude).flatten() {
             if let Some(stamps) = stamps.as_deref_mut() {
-                if entry.file_type().is_some_and(|t| t.is_dir()) {
-                    if let Some(stamp) = DirStamp::read(entry.path()) {
-                        stamps.insert(entry.path().to_path_buf(), stamp);
+                if entry.file_type().is_some_and(|t| t.is_dir())
+                    && !caches.iter().any(|c| entry.path().starts_with(c))
+                {
+                    match DirStamp::read_tagged(entry.path()) {
+                        Some((_, true)) => caches.push(entry.path().to_path_buf()),
+                        Some((stamp, false)) => {
+                            stamps.insert(entry.path().to_path_buf(), stamp);
+                        }
+                        None => {}
                     }
                 }
             }
@@ -152,8 +169,8 @@ mod tests {
         let entries = index.entries();
         assert!(entries.contains(&"src/main.rs".to_string()));
         assert!(entries.contains(&".hidden".to_string()));
-        // `.gitignore` applies only inside a git repository; without one the
-        // walk keeps target/, so only the exclude list is asserted here.
+        // `.gitignore` applies outside a git repository too.
+        assert!(!entries.iter().any(|e| e.starts_with("target")));
         assert!(!entries.iter().any(|e| e.starts_with("node_modules")));
         let m = index.matches("main", 5);
         assert_eq!(m[0].0, "src/main.rs");
@@ -177,5 +194,21 @@ mod tests {
         fs::write(root.join(".hidden/new.txt"), "").unwrap();
         fs::write(root.join("node_modules/pkg/x.js"), "").unwrap();
         assert_eq!(stamps.check(), vec![root.join(".hidden")]);
+    }
+
+    #[test]
+    fn a_cache_folder_is_indexed_but_not_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("out/debug/deps")).unwrap();
+        fs::write(root.join("out").join(crate::watch::CACHE_TAG), "").unwrap();
+        fs::write(root.join("out/debug/deps/a.o"), "").unwrap();
+        let (index, mut stamps) = FileIndex::build_stamped(root, &[]);
+        assert!(index.entries().contains(&"out/debug/deps/a.o".to_string()));
+        // The root alone: not `out/` nor anything below it.
+        assert_eq!(stamps.len(), 1);
+        fs::write(root.join("out/debug/deps/b.o"), "").unwrap();
+        fs::write(root.join("out/new.o"), "").unwrap();
+        assert!(stamps.check().is_empty());
     }
 }

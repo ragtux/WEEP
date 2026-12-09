@@ -26,6 +26,12 @@ use std::time::{Duration, SystemTime};
 /// carry every entry made in that tick of the file system's clock.
 pub const SETTLE: Duration = Duration::from_secs(2);
 
+/// The file that marks a folder as a cache (the Cache Directory Tagging
+/// specification; cargo's `target/` has one): such a folder and what is
+/// below it are not watched, as a build writing into it would otherwise
+/// have the workspace read again on every look.
+pub const CACHE_TAG: &str = "CACHEDIR.TAG";
+
 /// What a folder looked like: its modification time, and its entries'
 /// names as an order-free hash and a count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,15 +69,18 @@ impl DirStamp {
     /// `dir` read now: its time first, then its names. None when it cannot
     /// be listed (gone, or no longer a folder).
     pub fn read(dir: &Path) -> Option<DirStamp> {
+        Self::read_tagged(dir).map(|(stamp, _)| stamp)
+    }
+
+    /// [`read`](Self::read), and whether the folder holds a [`CACHE_TAG`].
+    pub fn read_tagged(dir: &Path) -> Option<(DirStamp, bool)> {
         let taken = SystemTime::now();
         let mtime = modified(dir);
         let read = std::fs::read_dir(dir).ok()?;
         let names: Vec<_> = read.flatten().map(|e| e.file_name()).collect();
-        Some(DirStamp::of(
-            mtime,
-            names.iter().map(|n| n.as_os_str()),
-            taken,
-        ))
+        let cache = names.iter().any(|n| n == CACHE_TAG);
+        let stamp = DirStamp::of(mtime, names.iter().map(|n| n.as_os_str()), taken);
+        Some((stamp, cache))
     }
 
     /// Whether the names are the same as `other`'s.
@@ -210,8 +219,10 @@ impl IntoIterator for Stamps {
 }
 
 /// How long the poll waits before the next look, given what the last one
-/// took: at least a second, and never more than a tenth of the time spent
-/// looking, so a workspace of many folders on a slow disk is not kept busy.
+/// took (the look, and the walk or the tree's reload it led to): at least a
+/// second, and never more than a tenth of the time spent, so a workspace of
+/// many folders on a slow disk, or one a build keeps writing into, is not
+/// kept busy.
 pub fn next_look(took: Duration) -> Duration {
     (took * 10).max(Duration::from_secs(1))
 }
@@ -347,5 +358,70 @@ mod tests {
         assert_eq!(stamps.check(), vec![root.clone(), sub.clone()]);
         assert_eq!(stamps.len(), 1);
         assert!(stamps.check().is_empty());
+    }
+
+    /// Sets a folder's modification time `secs` seconds back, so a stamp of
+    /// it is settled at once.
+    fn set_back(dir: &Path, secs: u64) {
+        #[cfg(not(windows))]
+        let file = fs::File::open(dir).unwrap();
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES; FILE_FLAG_BACKUP_SEMANTICS opens a folder.
+            fs::OpenOptions::new()
+                .access_mode(0x100)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        file.set_modified(SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    #[test]
+    fn check_on_settled_folders_lists_only_the_one_whose_time_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("x.txt"), "").unwrap();
+        fs::write(b.join("y.txt"), "").unwrap();
+        for d in [&root, &a, &b] {
+            set_back(d, 60);
+        }
+        let mut stamps = Stamps::default();
+        for d in [&root, &a, &b] {
+            stamps.insert(d.clone(), DirStamp::read(d).unwrap());
+        }
+        assert!(stamps.dirs.values().all(DirStamp::settled));
+        let before = stamps.dirs.clone();
+        // Settled and untouched: a `stat` each and no listing, which would
+        // have taken a new stamp.
+        assert!(stamps.check().is_empty());
+        assert_eq!(stamps.dirs, before);
+        // A file's content written moves no folder's time.
+        fs::write(a.join("x.txt"), "text").unwrap();
+        assert!(stamps.check().is_empty());
+        assert_eq!(stamps.dirs, before);
+        // A file created in a settled folder moves its time: listed and
+        // reported; the untouched settled folders are neither.
+        fs::write(a.join("new.txt"), "").unwrap();
+        assert_eq!(stamps.check(), vec![a.clone()]);
+        assert_ne!(stamps.dirs[&a], before[&a]);
+        assert_eq!(stamps.dirs[&b], before[&b]);
+        assert_eq!(stamps.dirs[&root], before[&root]);
+        // Reported once: listed again while its time is fresh, same names.
+        assert!(stamps.check().is_empty());
+        assert_eq!(stamps.dirs[&b], before[&b]);
+    }
+
+    #[test]
+    fn a_folder_holding_a_cache_tag_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!DirStamp::read_tagged(dir.path()).unwrap().1);
+        fs::write(dir.path().join(CACHE_TAG), "").unwrap();
+        assert!(DirStamp::read_tagged(dir.path()).unwrap().1);
     }
 }
