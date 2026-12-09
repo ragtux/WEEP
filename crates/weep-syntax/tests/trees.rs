@@ -181,6 +181,28 @@ $pad: 4px !default;
 @media (min-width: 40em) { .card { display: grid; } }
 "#;
 
+/// A Vue component (the Vue lane, `docs/web/vue.md`): no `lang`, so one
+/// pattern alone names each layer (the highlight reference's rule); the
+/// directive values are layers of their own.
+const VUE: &str = r#"<script setup>
+import MyButton from './MyButton.vue'
+const count = ref(1)
+</script>
+
+<template>
+  <div class="card" :class="{ active: count > 1 }">
+    <!-- a note -->
+    <MyButton :label="title" @click.stop="add(1)" />
+    <li v-for="(item, i) in items" :key="item.id">{{ item.name }}</li>
+    <input v-model.trim="title" v-bind:[attr]="value" #footer="{ close }" />
+  </div>
+</template>
+
+<style scoped>
+.card { padding: 4px; }
+</style>
+"#;
+
 const LESS: &str = r#"// Variables.
 @import "other";
 @main: #3366cc;
@@ -263,6 +285,21 @@ const HTML_PIECES: &[&str] = &[
     ">",
 ];
 
+/// A Vue template's own: directives and their values, interpolations.
+const VUE_PIECES: &[&str] = &[
+    " :a=\"b\"",
+    " @click=\"f(1)\"",
+    " v-if=\"x > 1\"",
+    "\"",
+    "{{ n }}",
+    "{{",
+    "}}",
+    "<template>",
+    "</template>",
+    "<script>",
+    "</script>",
+];
+
 /// The style sheets' own.
 const CSS_PIECES: &[&str] = &[";", "@media ", ".a { b: c }", "$v", "@v", "&", "--x: 1"];
 
@@ -272,6 +309,7 @@ fn pieces(language: Language) -> Vec<&'static str> {
     match language {
         Language::Sql => pieces.extend_from_slice(SQL_PIECES),
         Language::Html => pieces.extend_from_slice(HTML_PIECES),
+        Language::Vue => pieces.extend_from_slice(VUE_PIECES),
         Language::Css | Language::Scss | Language::Less => pieces.extend_from_slice(CSS_PIECES),
         _ => {}
     }
@@ -430,6 +468,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::Css, CSS),
         (Language::Scss, SCSS),
         (Language::Less, LESS),
+        (Language::Vue, VUE),
     ] {
         for seed in 1..=6u64 {
             check(
@@ -476,6 +515,11 @@ fn reference(
 
 /// The tree's spans over the whole text and over random ranges equal
 /// tree-sitter-highlight's, for texts edited at random (broken ones too).
+/// Not Vue's: where a host capture starts on the first byte of a layer (a
+/// directive's value is HTML's `attribute_value` and a layer of its own),
+/// tree-sitter-highlight paints the layer's first token in the host's
+/// colour and the gaps after it in the token's; the tree's spans lay the
+/// layer over the host there too (`tests/vue.rs` holds those colours).
 #[test]
 fn spans_from_the_tree_equal_tree_sitter_highlights() {
     let mut h = Highlighter::new();

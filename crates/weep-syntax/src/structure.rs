@@ -506,11 +506,12 @@ impl SyntaxTree {
             .or_else(|| Self::matching_bracket_in(&self.tree, byte))
     }
 
-    /// See `errors_in`. An embedded range's errors are its own grammar's.
+    /// See `errors_in`. An embedded range's errors are its own grammar's,
+    /// unless its injection says they are no problems (`weep.no-errors`).
     pub fn errors(&self) -> Vec<Range<usize>> {
         let mut errors = Self::errors_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            for layer in self.layers.iter().filter(|l| !l.quiet) {
                 errors.extend(Self::errors_in(layer.language, &layer.tree));
             }
             errors.sort_by_key(|r| (r.start, r.end));
@@ -534,7 +535,7 @@ impl SyntaxTree {
     pub fn problems(&self) -> Vec<SyntaxProblem> {
         let mut problems = Self::problems_in(self.language, &self.tree);
         if !self.layers.is_empty() {
-            for layer in &self.layers {
+            for layer in self.layers.iter().filter(|l| !l.quiet) {
                 problems.extend(Self::problems_in(layer.language, &layer.tree));
             }
             problems.sort_by_key(|p| (p.range.start, p.range.end));
