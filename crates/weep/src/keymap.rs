@@ -136,6 +136,15 @@ macro_rules! action_table {
 
         /// Every Fleet action id WEEP answers to, one spelling per action.
         pub const ACTION_IDS: &[&str] = &[ $( $first, )* ];
+
+        /// The other spellings of an id of [`ACTION_IDS`] (Fleet's
+        /// synonyms, WEEP's old ids), empty for the rest.
+        pub fn aliases_of(action: &str) -> &'static [&'static str] {
+            match action {
+                $( $first => &[ $( $alias ),* ], )*
+                _ => &[],
+            }
+        }
     };
 }
 
@@ -350,8 +359,10 @@ action_table! {
     "weep/debug/parallel-stacks/jump-to-tool" => DebugParallelStacksJumpToTool, WORKSPACE;
     "weep/debug/add-data-breakpoint" => DebugAddDataBreakpoint, WORKSPACE;
     "weep/debug/show-in-memory" => DebugShowInMemory, WORKSPACE;
-    "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
-    "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
+    // The build tool's tool, any build tool's; `weep/cargo/*` until
+    // 2026-12-09, kept as aliases so a user's keymap naming them binds.
+    "weep/build/jump-to-tool" | "weep/cargo/jump-to-tool" => CargoJumpToTool, WORKSPACE;
+    "weep/build/refresh" | "weep/cargo/refresh" => CargoRefresh, WORKSPACE;
     "weep/coverage/jump-to-tool" => CoverageJumpToTool, WORKSPACE;
     "weep/coverage/run" => CoverageRun, WORKSPACE;
     "weep/coverage/clear" => CoverageClear, WORKSPACE;
@@ -706,8 +717,8 @@ pub fn action_title(id: &str) -> String {
         "weep/debug/parallel-stacks/jump-to-tool" => Some("Jump to Parallel Stacks Tool"),
         "weep/debug/add-data-breakpoint" => Some("Add Data Breakpoint"),
         "weep/debug/show-in-memory" => Some("Show in Memory"),
-        "weep/cargo/jump-to-tool" => Some("Jump to Cargo Tool"),
-        "weep/cargo/refresh" => Some("Refresh Cargo Projects"),
+        "weep/build/jump-to-tool" => Some("Jump to Cargo Tool"),
+        "weep/build/refresh" => Some("Refresh Cargo Projects"),
         "weep/coverage/jump-to-tool" => Some("Jump to Coverage Tool"),
         "weep/coverage/run" => Some("Run with Coverage"),
         "weep/coverage/clear" => Some("Clear Coverage"),
@@ -1013,6 +1024,15 @@ impl Hints {
         // M10: Fleet's Go to Action shows `insert-snippet`'s shortcut as Tab
         // (the forms probe, `snippets-action-row-js.png`), not its Ctrl+N.
         map.insert("insert-snippet".to_string(), presentable("tab"));
+        // An id the keymap binds only by another spelling (a user's file
+        // naming `weep/cargo/refresh`) shows that chord under its own.
+        for id in ACTION_IDS {
+            if !map.contains_key(*id) {
+                if let Some(chord) = aliases_of(id).iter().find_map(|a| map.get(*a)).cloned() {
+                    map.insert(id.to_string(), chord);
+                }
+            }
+        }
         Hints(map)
     }
 
@@ -1120,7 +1140,7 @@ mod tests {
         assert!(is_editor_action("go-to-sub"));
         assert!(is_editor_action("go-to-super"));
         assert!(is_editor_action("weep/type-hierarchy"));
-        assert!(!is_editor_action("weep/cargo/jump-to-tool"));
+        assert!(!is_editor_action("weep/build/jump-to-tool"));
         assert!(is_editor_action("weep/toggle-bookmark"));
     }
 
@@ -1404,6 +1424,46 @@ mod tests {
         assert_eq!(bindings("f9", "debug/toggle-enabled-breakpoint").len(), 2);
         assert!(is_editor_action("debug/toggle-breakpoint"));
         assert!(bindings("f9", "ai/terminal-fix-command").is_empty());
+    }
+
+    /// 2026-12-09: the build tool's tool's ids are `weep/build/*`, Goto
+    /// lists them alone; a user's keymap naming the old `weep/cargo/*`
+    /// still binds the same action, its chord shown beside the new id.
+    #[test]
+    fn the_old_build_tool_ids_are_aliases() {
+        for (new, old) in [
+            ("weep/build/jump-to-tool", "weep/cargo/jump-to-tool"),
+            ("weep/build/refresh", "weep/cargo/refresh"),
+        ] {
+            assert!(ACTION_IDS.contains(&new), "{new}");
+            assert!(!ACTION_IDS.contains(&old), "{old}");
+            assert_eq!(aliases_of(new), [old]);
+            let (a, b) = (action_for(new).unwrap(), action_for(old).unwrap());
+            assert!(a.partial_eq(&*b), "{old}");
+            let bound = bindings("ctrl-alt-shift-9", old);
+            assert_eq!(bound.len(), 1);
+            assert!(bound[0].action().partial_eq(&*a), "{old}");
+            assert!(!is_editor_action(old));
+        }
+        assert_eq!(
+            action_title("weep/build/jump-to-tool"),
+            "Jump to Cargo Tool"
+        );
+        assert_eq!(action_title("weep/build/refresh"), "Refresh Cargo Projects");
+        let mut keymap = Keymap::parse(crate::assets::DEFAULT_KEYMAP).unwrap();
+        keymap.merge(
+            Keymap::parse(
+                r#"{"keymap": [{"key": "ctrl-alt-shift-9", "action": "weep/cargo/refresh"}]}"#,
+            )
+            .unwrap(),
+        );
+        let hints = Hints::from_keymap(&keymap);
+        assert_eq!(
+            hints.get("weep/build/refresh"),
+            hints.get("weep/cargo/refresh")
+        );
+        assert!(hints.get("weep/build/refresh").is_some());
+        assert!(hints.get("weep/build/jump-to-tool").is_none());
     }
 
     #[test]

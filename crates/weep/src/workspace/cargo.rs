@@ -15,7 +15,7 @@
 //!   than [`PROJECT_LIMIT`] a build tool). With cargo that is `cargo
 //!   metadata --no-deps` (it reads the manifests, builds nothing, writes
 //!   no lockfile). They are read when the workspace opens, when the index
-//!   finds other manifests than were read, on `weep/cargo/refresh`, and
+//!   finds other manifests than were read, on `weep/build/refresh`, and
 //!   when an open manifest is saved. A node's action runs through the same
 //!   in-memory `RunConfig` path as a source file's run icons
 //!   (`run_generated`, `debug_generated`), so the tests lane's
@@ -638,7 +638,7 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// `weep/cargo/jump-to-tool`.
+    /// `weep/build/jump-to-tool`.
     fn cargo_jump_to_tool(
         &mut self,
         _: &CargoJumpToTool,
@@ -650,7 +650,7 @@ impl Workspace {
         }
     }
 
-    /// `weep/cargo/refresh`: the manifests read again.
+    /// `weep/build/refresh`: the manifests read again.
     fn cargo_refresh(&mut self, _: &CargoRefresh, window: &mut Window, cx: &mut Context<Self>) {
         if self.rung_answers(Rung::BuildTool, cx) {
             self.jump_to_tool(Tool::Cargo, window, cx);

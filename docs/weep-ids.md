@@ -67,8 +67,9 @@ for vim, and WEEP adds none: the keys go to the engine (`weep-vim`) before the k
 | `weep/debug/parallel-stacks/jump-to-tool` | action | Shows the Parallel Stacks tool |
 | `weep/debug/add-data-breakpoint` | action | A data breakpoint on the variable selected in the Debug tool |
 | `weep/debug/show-in-memory` | action | The Memory tool at the selected variable's address |
-| `weep/cargo/jump-to-tool` | action | Shows the Cargo tool. Fleet has none. The web pack: the build tool's tool of any build tool present, titled in Goto by them ("Jump to npm Tool") |
-| `weep/cargo/refresh` | action | Reads the workspace's packages again (`cargo metadata`; the web pack: a `package.json`'s too, titled "Refresh npm Projects" where npm's is the build tool) |
+| `weep/build/jump-to-tool` | action | Shows the build tool's tool (M9's Cargo tool). Fleet has none. Titled in Goto by the build tools present ("Jump to Cargo Tool", "Jump to npm Tool"). `weep/cargo/jump-to-tool` until 2026-12-09, now its alias |
+| `weep/build/refresh` | action | Reads the workspace's packages again (`cargo metadata`, a `package.json`), titled as the one above ("Refresh npm Projects"). `weep/cargo/refresh` until 2026-12-09, now its alias |
+| `weep/cargo/jump-to-tool`, `weep/cargo/refresh` | actions, aliases (2026-12-09) | The old ids of the two above: a keymap naming them binds the same action, its chord shown beside the new id; Goto, menus and WEEP's own keymaps name only the new ids |
 | `weep/coverage/jump-to-tool` | action | Shows the Coverage tool. Fleet has no coverage |
 | `weep/coverage/run` | action | Runs the tests under coverage |
 | `weep/coverage/clear` | action | Forgets the last coverage run, the gutter's stripes with it |
@@ -94,15 +95,21 @@ M9's `weep/go-to-implementations` is gone (M12): Fleet has the id, `go-to-sub`
 direction (in six of its preset keymaps, with no chord in its own), and WEEP now binds both.
 
 M12 made the build tool's tool, Coverage, manifest help and the checker's status item common
-and added no id. Ids that now name cargo or a Rust command for something common, kept as they
-are until the owner decides: `weep/cargo/jump-to-tool` and `weep/cargo/refresh` (the build
-tool's tool, any build tool's), `weep.cargo.registryLookups` (cargo's registry alone; each
-manifest help names its own key, `weep_crates::Help::lookups_key`), `weep/linter/use-check` and
+and added no id. The ids that named cargo for something common were renamed on 2026-12-09 (the
+owner's decision: neutral ids, the old ones kept as aliases): `weep/cargo/jump-to-tool` and
+`weep/cargo/refresh` are `weep/build/jump-to-tool` and `weep/build/refresh` (the old ids an
+alias in `keymap.rs`'s action table, as Fleet's own synonyms are), and `layout.json`'s
+`cargoFeatures` is `buildChoices` (the build tool's choices; an entry with the old name is read
+and written back under the new). Kept, as Cargo's own: `weep.cargo.registryLookups`, which lets
+WEEP ask crates.io and nothing else, beside npm's `weep.npm.registryLookups` (each manifest help
+names its own key, `weep_crates::Help::lookups_key`, so a neutral key would have to mean every
+registry at once and the user would lose the choice per registry); `weep.tests.runner`'s value
+`"cargo"` (libtest's own); the icon `weep/cargo` (Cargo's). Still naming a Rust command for
+something common, and not containing `cargo`: `weep/linter/use-check` and
 `weep/linter/use-clippy` (the commands of rust-analyzer's check; a checker lists the actions
-that choose its commands), and `layout.json`'s `cargoFeatures` (a build tool's choices).
-`weep/cargo/*` and `weep/coverage/*` answer, in Goto and from the keymap, only where a language
-present has a build tool (for coverage, one that measures it), `weep/linter/*` only where one
-has a checker.
+that choose its commands). `weep/build/*` and `weep/coverage/*` answer, in Goto and from the
+keymap, only where a language present has a build tool (for coverage, one that measures it),
+`weep/linter/*` only where one has a checker; an alias answers where its new id does.
 
 The seven tool names (Tests, Hierarchy, which was Call Hierarchy until M12, Cargo, Coverage, Memory, Disassembly, Parallel
 Stacks) are WEEP's own as well; a tool has no id beyond its jump-to-tool action.
@@ -135,7 +142,7 @@ Fleet has the run.json types and their fields (`npm`, `node`, `nodeAttach`, `bro
 web pack"). Fleet has no key for the HTML, CSS or JSON servers' settings, schemas, the npm
 registry, a debug server or the test reporters: those below are WEEP's own. No action id was
 added: Fleet's `reformat-code`, `comment-line`, `comment-block`, `go-to-declaration`,
-`run/test/show-comparison-failure` and `debug/*` carry the pack, and `weep/cargo/*`,
+`run/test/show-comparison-failure` and `debug/*` carry the pack, and `weep/build/*` (then `weep/cargo/*`),
 `weep/tests/*` and `weep/coverage/*` (M9) now answer where a web language or a `package.json`
 is present.
 
