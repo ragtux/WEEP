@@ -6225,3 +6225,42 @@ carets' rule, the two Escapes, the Ctrl chords it takes) and Vim's behaviour whe
 does nothing or the wrong thing. Not found out: the light theme's look beyond its values,
 `gd` and `==` with a server, the command line's history, whether a `.ideavimrc` is read, the
 terminal and the Markdown preview under vim.
+
+### Vim mode in WEEP: what was taken and what is estimated
+
+| | WEEP | status |
+| --- | --- | --- |
+| The pill and the tag | 69 × 20 and 32 × 20 logical, the tag 2 left of the pill, its icon 12, padding 4; colours from the 21 `vim.*` keys, resolved from Fleet's extracted themes into the bundled ones | Fleet's measurements above |
+| The pill's radius and words | radius 4; 12 px, medium weight | estimates (the weight lightened from bold after a side-by-side with Fleet's shot) |
+| The gap before the pill or the tag | 7 | estimate |
+| The command line | its text 6 from the left, the mono face at 12; `:reg` and `:marks` in a small box over the status bar until the next key; one-line messages in place of the breadcrumbs | WEEP's own form, estimate |
+| The record icon | a ring round a dot in `text.dangerous` | WEEP's own drawing: the expui set has no record icon |
+| Ctrl+D and Ctrl+U in a list | half of the list's 10-row page | estimate |
+| Completion and Escape | the first Escape closes the popup, the second leaves insert | WEEP's own: Fleet's plugin does both with one |
+
+## The keyboard milestone's closing pass (Linux, `xprobe.py`, 2026-12-09)
+
+The quiet test, vim off: `quiet.py` on 46 scenes (all but `web-markup`), 335 shots a build, 1eeb885
+against the milestone's tip, under strace. `compare.py` gave both builds the same verdict on
+every shot, and both started the same programs (`rustup` showing at random in one or the other,
+as before). Of 75 shots whose pixels differ, every one was accounted for: Alt+1/2/3 focusing an
+open panel before hiding it (`panels`, `splitters`, `tab-drag`; Fleet's own `panels-left-min`
+now agrees), Git and History focusing their fields, the Settings rows for vim, the new "Close
+Tool Tab" in Actions, the editor tab kept drawn as focused under the inline usages (as Fleet's
+shot shows), and the harness's noise (paths, timings, toasts, the caret's blink).
+
+Seen on screen in both skins: completion's two Escapes with rust-analyzer; Enter between braces
+the same with vim on and off; the symbol moves on Fleet's line; key scrolling in Run output, the
+Markdown preview and Memory; `j`, `k`, Ctrl+D and Ctrl+U in an 80-file tree and the TODO tool;
+Tab in the Search tool with vim on; vim keys in Goto's field and in Search's results; the Escape
+chain; Ctrl+W `h` into the Files tree and `l` back. Fixed on the way: the selected row left one
+below the view in the TODO and Search tools (older than the milestone), and the Search tool's
+Tab in the tui skin.
+
+Left: the tui skin's Settings controls are no Tab stops; the first Alt+P after opening a file
+through Goto or Ctrl+O is lost; files created while WEEP runs did not show in the tree or Goto
+(not checked against the baseline); Memory's Home goes to the loaded range's top, not the
+address; the Git tool's list stop in the tui skin shows no cursor with nothing selected; with
+vim on, Ctrl+R is vim's redo (as in Fleet's plugin), so the Run & Debug popup has no chord from
+the editor; Parallel Stacks not scrolled (one thread fitted); Fleet's ringless Tab stops not
+copied; the new stops are not scrolled into view.
