@@ -41,6 +41,9 @@ pub(in crate::workspace) struct FrameworkState {
     /// (`weep_lang::Marker::in_index`), by row, from the last index; `None`
     /// before the first answer.
     indexed: Option<HashMap<&'static str, bool>>,
+    /// The languages of the index's files outside `node_modules`
+    /// ([`index_languages`]), read with the walk off the main thread.
+    languages: Vec<&'static weep_lang::Language>,
     /// The number of the last asking of `indexed`: an older answer that
     /// lands later is dropped.
     asked: u64,
@@ -178,6 +181,19 @@ impl weep_lang::Project for Indexed<'_> {
             .ok()?;
         Some(String::from_utf8_lossy(&head).into_owned())
     }
+}
+
+/// The languages of `files` outside `node_modules`: a dependency's own
+/// files say nothing of the project, and outside git the index holds them.
+/// Over the index it is a pass over every file, so the walk's thread runs
+/// it (`Workspace::reindex`).
+pub(in crate::workspace) fn index_languages(files: &[String]) -> Vec<&'static weep_lang::Language> {
+    weep_lang::present(
+        files
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !weep_lang::in_node_modules(p)),
+    )
 }
 
 /// The index part of every marker that reads the index, by row: what
@@ -438,12 +454,17 @@ impl Workspace {
             .iter()
             .filter_map(|d| d.read(cx).path.as_ref().map(|p| p.display().to_string()))
             .collect();
-        let entries = self.file_index.entries().iter().chain(&open);
-        weep_lang::present(
-            entries
-                .map(String::as_str)
-                .filter(|p| !weep_lang::in_node_modules(p)),
-        )
+        let open = index_languages(&open);
+        let indexed = &self.smart.frameworks.languages;
+        weep_lang::LANGUAGES
+            .iter()
+            .filter(|l| {
+                let is = |found: &Vec<&'static weep_lang::Language>| {
+                    found.iter().any(|f| std::ptr::eq(*f, *l))
+                };
+                is(indexed) || is(&open)
+            })
+            .collect()
     }
 
     /// Every running server that has no reason left ([`has_reason`])
@@ -885,8 +906,10 @@ impl Workspace {
     pub(in crate::workspace) fn frameworks_indexed(
         &mut self,
         before: &[String],
+        languages: Vec<&'static weep_lang::Language>,
         cx: &mut Context<Self>,
     ) {
+        self.smart.frameworks.languages = languages;
         self.smart.frameworks.beside.clear();
         // A framework's file came or went: the TypeScript server's plugins
         // follow, sent whole with its settings.

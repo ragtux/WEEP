@@ -273,6 +273,17 @@ fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
+/// The build tools' manifests among the files of the root folder itself
+/// and the index's `entries` (relative paths): a pass over every file.
+pub(super) fn build_manifests_at(
+    root: &Path,
+    entries: &[String],
+) -> Vec<crate::pack::Manifests<&'static BuildTool>> {
+    let top = crate::pack::root_files(root);
+    let files: Vec<&str> = top.iter().chain(entries).map(String::as_str).collect();
+    crate::pack::build_tools_among(&files)
+}
+
 impl Workspace {
     pub(super) fn init_cargo(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let tool = self.rust_tools.cargo.clone();
@@ -370,24 +381,20 @@ impl Workspace {
     /// The manifests of the build tools in the workspace: among the root
     /// folder's own files and the file index.
     fn build_manifests(&self) -> Vec<crate::pack::Manifests<&'static BuildTool>> {
-        let top = crate::pack::root_files(&self.root);
-        let files: Vec<&str> = top
-            .iter()
-            .chain(self.file_index.entries())
-            .map(String::as_str)
-            .collect();
-        crate::pack::build_tools_among(&files)
+        build_manifests_at(&self.root, self.file_index.entries())
     }
 
     /// The file index was rebuilt: the projects are read again when it
     /// holds other manifests than were read (a package in a folder below
-    /// the root is known only now).
-    pub(super) fn build_tools_indexed(&mut self, cx: &mut Context<Self>) {
-        let found: Vec<(&'static str, Vec<PathBuf>)> = self
-            .build_manifests()
-            .into_iter()
-            .map(|m| (m.tool.id, m.paths))
-            .collect();
+    /// the root is known only now). `found`: [`build_manifests_at`] of the
+    /// new index, read with the walk off the main thread.
+    pub(super) fn build_tools_indexed(
+        &mut self,
+        found: Vec<crate::pack::Manifests<&'static BuildTool>>,
+        cx: &mut Context<Self>,
+    ) {
+        let found: Vec<(&'static str, Vec<PathBuf>)> =
+            found.into_iter().map(|m| (m.tool.id, m.paths)).collect();
         if found != self.cargo.read {
             self.load_build_projects(cx);
         }

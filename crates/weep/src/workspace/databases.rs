@@ -46,8 +46,32 @@ pub(super) struct DatabasesState {
     pub(super) shown: bool,
     /// The workspace holds a file that shows as a table (CSV, TSV).
     tables: bool,
+    /// What the files of the last index hold, read off the main thread
+    /// with the walk ([`DatabaseFiles::among`]).
+    pub(super) files: DatabaseFiles,
     /// The password dialog that is up, and whose it is.
     asking: Option<(ConnectionId, Entity<ConfirmDialog>)>,
+}
+
+/// What a workspace's files hold for the database tools: a SQL or
+/// database file (rule 4), a file that shows as a table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DatabaseFiles {
+    database: bool,
+    tables: bool,
+}
+
+impl DatabaseFiles {
+    /// Among the files of the root folder itself and the index's `entries`
+    /// (a pass over every file: the walk's thread runs it).
+    pub(super) fn among(root: &Path, entries: &[String]) -> DatabaseFiles {
+        let top = top_files(root);
+        let names = top.iter().chain(entries).map(String::as_str);
+        DatabaseFiles {
+            database: shows(names.clone(), false),
+            tables: has_table_file(names),
+        }
+    }
 }
 
 impl DatabasesState {
@@ -63,6 +87,7 @@ impl DatabasesState {
             tool,
             shown: false,
             tables: false,
+            files: DatabaseFiles::default(),
             asking: None,
         }
     }
@@ -244,6 +269,7 @@ impl Workspace {
         // closed without an answer.
         cx.observe_self(|this, cx| this.database_dialog_gone(cx))
             .detach();
+        self.databases.files = DatabaseFiles::among(&self.root, self.file_index.entries());
         self.databases_indexed(cx);
     }
 
@@ -266,16 +292,9 @@ impl Workspace {
     /// Looks again at whether the workspace shows the database tools: with
     /// a new file index, and when the connection files change.
     pub(super) fn databases_indexed(&mut self, cx: &mut Context<Self>) {
-        let top = top_files(&self.root);
-        let names = top
-            .iter()
-            .chain(self.file_index.entries())
-            .map(String::as_str);
-        let shown = shows(
-            names.clone(),
-            self.databases.store.read(cx).has_workspace_file(),
-        );
-        let tables = has_table_file(names);
+        let files = self.databases.files;
+        let shown = files.database || self.databases.store.read(cx).has_workspace_file();
+        let tables = files.tables;
         if shown != self.databases.shown || tables != self.databases.tables {
             self.databases.shown = shown;
             self.databases.tables = tables;
