@@ -386,6 +386,12 @@ impl Settings {
         self.bool("weep.editor.showInlineProblems").unwrap_or(true)
     }
 
+    /// `weep.mouseWheelZoom`: Ctrl with the wheel (Cmd on macOS) zooms the
+    /// text under the pointer, with Alt too the window. On by default.
+    pub fn weep_mouse_wheel_zoom(&self) -> bool {
+        self.bool("weep.mouseWheelZoom").unwrap_or(true)
+    }
+
     /// `weep.editor.showGutterMarks`: the gutter's marks on implemented,
     /// implementing and recursive items. On by default.
     pub fn weep_editor_show_gutter_marks(&self) -> bool {

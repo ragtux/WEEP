@@ -564,6 +564,13 @@ pub const SECTIONS: &[Section] = &[
                         indent: true,
                     },
                     item("Scroll sensitivity", "scrollSensitivity", Kind::Number, "1.0"),
+                    // WEEP's own (`zoom.rs`): Fleet has no wheel zoom.
+                    described(
+                        "Zoom with Ctrl+mouse wheel",
+                        "weep.mouseWheelZoom",
+                        "true",
+                        "Cmd on macOS. The text under the pointer, a split's editors or a terminal; with Alt (Option) too, the whole window",
+                    ),
                     check("Show key combinations when using shortcuts", "showShortcuts", "false"),
                 ],
             },

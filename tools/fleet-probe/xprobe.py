@@ -722,9 +722,15 @@ def do(run, step, out_dir=".", prefix="shot"):
     elif op == "mouseup":
         x("xdotool", "mouseup", "1")
     elif op == "wheel":
-        # As winprobe: one notch per unit, positive scrolls up (X button 4, down is 5).
+        # As winprobe: one notch per unit, positive scrolls up (X button 4, down is 5);
+        # ["wheel", n, mods] holds mods such as "ctrl" or "ctrl+alt" meanwhile, as `click`.
         n = int(a[0])
+        mods = [XKEYS[m] for m in a[1].split("+")] if len(a) > 1 else []
+        for m in mods:
+            x("xdotool", "keydown", m)
         x("xdotool", "click", "--repeat", abs(n), "--delay", "50", "4" if n > 0 else "5")
+        for m in reversed(mods):
+            x("xdotool", "keyup", m)
     elif op == "weep-settings":
         config = run.state.get("weep_config")
         if not config:

@@ -337,3 +337,15 @@ no IDE probe.
 | Id | Kind | Does |
 |---|---|---|
 | `weep.smoothScrolling.duration` | setting, number, default `150` | The milliseconds in which a wheel notch's glide covers 99 % of its way under `smoothScrolling` (`smooth_scroll.rs`: a critically damped spring, so notches turned quickly run into one motion; kept within 20 to 1000). Read at every notch and frame, so a change in the settings file holds at once. On the Settings page's Application, Appearance group ("Smooth scrolling time, ms", under "Smooth scrolling") |
+
+### Zoom by the wheel
+
+Fleet 1.48 zooms only the whole window, by `zoomLevel` and its `zoom-in`, `zoom-out` and
+`reset-zoom` actions, with no wheel for them and no zoom of one split or terminal (nothing in
+`actions.txt` or `documentation.yaml` for either), so these are WEEP's own. No language, no IDE
+probe.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.mouseWheelZoom` | setting, bool, default `true` (the owner's ask, 2026-12-10) | Ctrl with the wheel (Cmd on macOS) over a split showing an editor zooms that split's editors' text (the font and its line; the gutter's icons, the tab row and the rest keep their size), over a terminal that terminal's text: 50 % to 300 % in steps of 10 %, a notch a step, a touchpad's scroll a step every 40 px. With Alt (Option) too it is `zoomLevel`, the whole window, in Fleet's bounds (70 % to 200 %) and written to the settings file as the `zoom-*` actions write it. Over anything else Ctrl with the wheel scrolls as it would without. Each change shows the indicator in the window's centre for 1.5 s, longer while the pointer is on it: what changed ("Editor", "Terminal", "Window"), its percentage between minus and plus, and "Reset all", which puts the window's zoom and every split's and terminal's in every window back to 100 % (`zoom.rs`). A new split starts at the zoom of the one it splits. None in the tui skin. On the Settings page's Application, Appearance group ("Zoom with Ctrl+mouse wheel") |
+| `editorZoom` in `layout.json` | key | The zoom of the text of the split that was active, left out at 100 %: splits are not kept, so the split a workspace opens with takes it. A terminal's zoom is not kept |

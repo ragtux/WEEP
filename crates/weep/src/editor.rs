@@ -459,8 +459,14 @@ impl ViewOptions {
 
 impl TextMetrics {
     pub fn current(cx: &App) -> TextMetrics {
+        TextMetrics::zoomed(cx, 1.)
+    }
+
+    /// `current` with a split's own zoom of the text (`zoom.rs`); the tui
+    /// skin's text is the grid's cell, whatever the zoom.
+    pub fn zoomed(cx: &App, zoom: f32) -> TextMetrics {
         let m = cx.global::<Metrics>();
-        let (font_size, line_height) = m.editor_text(&cx.global::<AppSettings>().settings);
+        let (font_size, line_height) = m.editor_text_at(&cx.global::<AppSettings>().settings, zoom);
         let tm = TextMetrics::fleet(m, font_size, line_height);
         if Skin::current(cx) == Skin::Tui {
             tm.on_grid(Cell::current(cx), 3)
@@ -1080,6 +1086,9 @@ pub struct EditorView {
     last_bounds: Bounds<Pixels>,
     /// The sizes the last frame painted with (zoom and settings).
     tm: TextMetrics,
+    /// The split's own zoom of the text (`zoom.rs`), 1 for none: the font
+    /// and its line, on top of the window's zoom.
+    text_zoom: f32,
     options: ViewOptions,
     focus_handle: FocusHandle,
     dragging: bool,
@@ -1306,6 +1315,7 @@ impl EditorView {
             scroll_x: px(0.),
             last_bounds: Bounds::default(),
             tm: TextMetrics::current(cx),
+            text_zoom: 1.,
             options,
             focus_handle: cx.focus_handle(),
             dragging: false,
@@ -2016,6 +2026,18 @@ impl EditorView {
 
     pub fn title(&self, cx: &App) -> String {
         self.document.read(cx).title()
+    }
+
+    pub fn text_zoom(&self) -> f32 {
+        self.text_zoom
+    }
+
+    /// The split's zoom of the text (`zoom.rs`), drawn from the next frame.
+    pub fn set_text_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.text_zoom != zoom {
+            self.text_zoom = zoom;
+            cx.notify();
+        }
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -6080,7 +6102,7 @@ impl Element for EditorElement {
         if embed.is_some() {
             embed::embed_options(&mut options);
         }
-        let mut tm = TextMetrics::current(cx);
+        let mut tm = TextMetrics::zoomed(cx, self.editor.read(cx).text_zoom);
         let lines = self.editor.read(cx).document.read(cx).buffer.line_count();
         if tm.cell.is_some() {
             // The tui gutter is sized by the line count's digits.

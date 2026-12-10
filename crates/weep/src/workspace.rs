@@ -811,6 +811,8 @@ struct Pane {
     /// The island and its tab row as last laid out, for a dragged tab.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     slots: Slots,
+    /// The split's own zoom of its editors' text (`zoom.rs`), 1 for none.
+    zoom: f32,
 }
 
 impl Pane {
@@ -835,6 +837,7 @@ impl Pane {
             tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
+            zoom: 1.,
         }
     }
 
@@ -1398,7 +1401,10 @@ impl Workspace {
         let todo = todo::TodoState::new(root.clone(), cx); // M12
                                                            // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
-        let first_pane = Pane::new(cx);
+        let mut first_pane = Pane::new(cx);
+        // The splits are not kept, so the one a workspace opens with takes
+        // the zoom of the split that was active (`zoom.rs`).
+        first_pane.zoom = layout.editor_zoom;
         let mut this = Workspace {
             branch: git_branch(&root).map(Into::into),
             repo,
@@ -1573,6 +1579,7 @@ impl Workspace {
             goto_preview_hidden: self.goto_preview_hidden,
             recent_runs: self.recent_runs.clone(),
             smart_mode: self.smart.enabled,
+            editor_zoom: self.panes.get(self.active_pane).map_or(1., |p| p.zoom),
         }
     }
 
@@ -2030,6 +2037,55 @@ impl Workspace {
         self.active_pane = active_after_removal(self.active_pane, p, self.panes.len());
     }
 
+    /// Over a split showing an editor, Ctrl with the wheel zooms the
+    /// split's text (`zoom.rs`).
+    fn zoom_canvas(&self, id: usize, cx: &Context<Self>) -> impl IntoElement {
+        let (get, set) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let target = crate::zoom::Target {
+            kind: crate::zoom::Kind::Editor,
+            get: Rc::new(move |cx| {
+                get.upgrade()
+                    .and_then(|w| {
+                        let w = w.read(cx);
+                        w.pane_index(id).map(|p| w.panes[p].zoom)
+                    })
+                    .unwrap_or(1.)
+            }),
+            set: Rc::new(move |zoom, cx| {
+                let _ = set.update(cx, |this, cx| this.set_pane_zoom(id, zoom, cx));
+            }),
+        };
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| crate::wheel::zoom_target(&hitbox, target, window, cx),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn set_pane_zoom(&mut self, id: usize, zoom: f32, cx: &mut Context<Self>) {
+        if let Some(p) = self.pane_index(id) {
+            self.panes[p].zoom = zoom;
+            self.save_layout();
+            cx.notify();
+        }
+    }
+
+    /// "Reset all" of the zoom indicator, in this window: every split's and
+    /// terminal's zoom back to 100 %.
+    fn reset_text_zoom(&mut self, cx: &mut Context<Self>) {
+        for pane in &mut self.panes {
+            pane.zoom = 1.;
+        }
+        for (_, view) in &self.terminals {
+            view.update(cx, |v, cx| v.set_zoom(1., cx));
+        }
+        self.save_layout();
+        cx.notify();
+    }
+
     fn pane_index(&self, id: usize) -> Option<usize> {
         self.panes.iter().position(|pane| pane.id == id)
     }
@@ -2043,7 +2099,9 @@ impl Workspace {
         edge: crate::tiling::Edge,
         cx: &mut Context<Self>,
     ) -> usize {
-        let pane = Pane::new(cx);
+        let mut pane = Pane::new(cx);
+        // A new split reads as large as the one it came from.
+        pane.zoom = self.panes[p].zoom;
         let id = pane.id;
         let active = self.panes[self.active_pane].id;
         self.splits.split(self.panes[p].id, edge, id);
@@ -3965,6 +4023,10 @@ impl Workspace {
             .flex_col()
             .relative()
             .child(drag::bounds_canvas(&pane.bounds))
+            .when(
+                matches!(pane.active_tab().map(|t| &t.view), Some(TabView::Editor(_))),
+                |d| d.child(self.zoom_canvas(pane.id, cx)),
+            )
             .when(show_tabs, |d| {
                 d.child(self.render_tab_row(p, theme, m, window, cx))
             })
@@ -6634,6 +6696,17 @@ impl Render for Workspace {
         {
             self.active_pane = p;
         }
+        // Each split's editors draw its zoom of the text.
+        for pane in &self.panes {
+            for tab in &pane.tabs {
+                if let Some(editor) = tab.editor() {
+                    if editor.read(cx).text_zoom() != pane.zoom {
+                        let zoom = pane.zoom;
+                        editor.update(cx, |e, cx| e.set_text_zoom(zoom, cx));
+                    }
+                }
+            }
+        }
         // Each split's find bar searches the split's active editor.
         for pane in &self.panes {
             let editor = pane.active_tab().and_then(|t| t.editor().cloned());
@@ -7000,6 +7073,7 @@ impl Render for Workspace {
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
+            .children(crate::zoom::render(window, cx))
             .children(frame_meter)
     }
 }
@@ -7029,6 +7103,16 @@ pub fn resolve_args(paths: &[PathBuf]) -> (PathBuf, Vec<PathBuf>) {
         }
     }
     (root.unwrap_or(cwd), files)
+}
+
+/// Every window's splits and terminals back to their unzoomed text
+/// (`zoom.rs`'s "Reset all").
+pub fn reset_text_zoom(cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(window) = window.downcast::<Workspace>() {
+            let _ = window.update(cx, |this, _, cx| this.reset_text_zoom(cx));
+        }
+    }
 }
 
 /// A settings change could not be written: told in the active window.

@@ -99,6 +99,7 @@ mod usages;
 mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
 mod workspace;
+mod zoom; // Ctrl+wheel: a split's or a terminal's text, with Alt the window; the indicator
 
 use gpui::{
     point, px, size, App, AppContext as _, Bounds, KeyBinding, Menu, MenuItem, SystemMenuType,

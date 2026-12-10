@@ -1703,6 +1703,13 @@ pub mod metrics {
     pub const SHORTCUT_OVERLAY_PAD_X: f32 = 23.;
     pub const SHORTCUT_OVERLAY_FONT: f32 = 18.;
     pub const SHORTCUT_OVERLAY_RADIUS: f32 = 8.;
+    /// The zoom indicator (`zoom.rs`, WEEP's own: Fleet has no wheel zoom),
+    /// every size an estimate: a popup card of the toolbar's 28 px ghost
+    /// buttons 4 apart, 4 of padding, the label and "Reset all" 8 in, the
+    /// percentage in a 44 wide box so the card keeps its width.
+    pub const ZOOM_INDICATOR_PAD: f32 = 4.;
+    pub const ZOOM_INDICATOR_LABEL_PAD: f32 = 8.;
+    pub const ZOOM_INDICATOR_PERCENT_WIDTH: f32 = 44.;
     /// The Notifications popup (batch 7): under the bell at the toolbar's
     /// right end, 318.67 wide with its right edge 6.67 from the window's, a
     /// 32 px header (the title 10.67 in, three 24 px icon buttons at the right)
@@ -2640,6 +2647,9 @@ scaled_metrics!(
     shortcut_overlay_pad_x = SHORTCUT_OVERLAY_PAD_X,
     shortcut_overlay_font = SHORTCUT_OVERLAY_FONT,
     shortcut_overlay_radius = SHORTCUT_OVERLAY_RADIUS,
+    zoom_indicator_pad = ZOOM_INDICATOR_PAD,
+    zoom_indicator_label_pad = ZOOM_INDICATOR_LABEL_PAD,
+    zoom_indicator_percent_width = ZOOM_INDICATOR_PERCENT_WIDTH,
     notifications_width = NOTIFICATIONS_WIDTH,
     notifications_top_gap = NOTIFICATIONS_TOP_GAP,
     notifications_right = NOTIFICATIONS_RIGHT,
@@ -2704,7 +2714,13 @@ impl Metrics {
     /// The editor's text metrics for the settings: `editor.fontSize` times the
     /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
-        let font_size = settings.editor_font_size() * self.zoom;
+        self.editor_text_at(settings, 1.)
+    }
+
+    /// `editor_text` with a split's own zoom on top (`zoom.rs`): the font
+    /// and the line it sets, never the rest of the editor's sizes.
+    pub fn editor_text_at(&self, settings: &weep_settings::Settings, zoom: f32) -> (f32, f32) {
+        let font_size = settings.editor_font_size() * self.zoom * zoom;
         let line_height = match settings.editor_line_spacing() {
             Some(spacing) => (font_size * spacing).round(),
             None => (font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE).round(),
@@ -2715,7 +2731,12 @@ impl Metrics {
     /// The terminal's text metrics: `terminal.fontSize` times the zoom, and
     /// `terminal.lineSpacing` times that (13 and 1.7 by default: 22 px lines).
     pub fn terminal_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
-        let font_size = settings.terminal_font_size() * self.zoom;
+        self.terminal_text_at(settings, 1.)
+    }
+
+    /// `terminal_text` with a terminal's own zoom on top (`zoom.rs`).
+    pub fn terminal_text_at(&self, settings: &weep_settings::Settings, zoom: f32) -> (f32, f32) {
+        let font_size = settings.terminal_font_size() * self.zoom * zoom;
         let line_height = (font_size * settings.terminal_line_spacing()).round();
         (font_size, line_height)
     }

@@ -77,6 +77,8 @@ bundle!(
     "icons/weep/run-outline.svg",
     // M8: the Debug tool's watch rows (Fleet's `debugger-nodes/watch`).
     "icons/weep/watch.svg",
+    // The zoom indicator's minus, beside expui's `add` (`zoom.rs`).
+    "icons/weep/minus.svg",
     // M9: the Rust tools' own marks (`rust_tools.rs`).
     "icons/weep/tests.svg",
     "icons/weep/hierarchy.svg",

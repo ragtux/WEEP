@@ -6581,3 +6581,22 @@ WEEP seen on `xprobe.py` (display 87, scale 2) at widths 1280 to 480 and heights
 the three panels open: the order above, and every column back at its size at 1280 x 800. The
 tui skin keeps its own order (`tui_geometry`: the right panel first, then the left, the editor
 at least 12 columns).
+
+## Zoom by the wheel (WEEP's own; Linux, `xprobe.py` display 88, scale 2, 2026-12-10)
+
+Fleet 1.48 has no wheel zoom and no zoom of one split or terminal, only `zoomLevel` and its
+`zoom-*` actions (`docs/weep-ids.md`, "Zoom by the wheel"), so nothing here is measured: every
+value is an estimate. The indicator is a popup card centred in the window (`popup.background`,
+`popup.border`, the tooltip's shadow): the toolbar's 28 px ghost buttons 4 apart for minus and
+plus, 4 of padding (`ZOOM_INDICATOR_PAD`), the label ("Editor", "Terminal", "Window") and
+"Reset all" 8 in (`ZOOM_INDICATOR_LABEL_PAD`), the percentage in a box 44 wide
+(`ZOOM_INDICATOR_PERCENT_WIDTH`) so the card keeps its width, the toolbar's separator before
+"Reset all". It stays 1.5 s after the last change (the `showShortcuts` hint's time), longer while
+the pointer is on it, and the wheel over it goes on zooming what it shows. A split's or a
+terminal's zoom runs 50 % to 300 % in steps of 10 %; the window's keeps Fleet's 70 % to 200 %. A
+notch is one step whatever lines gpui gives it (3 on Linux, one event a notch, seen in WEEP's log
+under Xvfb); a touchpad's lines short of one count by 3 a step, its pixels by 40. Seen: two notches over
+the editor with the card appearing under the pointer gave 120 %, one with Alt 110 % (`zoomLevel`
+1.1), minus and plus on the card, "Reset all" (`zoomLevel` 1.0, `editorZoom` gone from
+`layout.json`), a terminal at 130 % beside an editor at 120 %, the editor's 120 % kept across a
+restart (26 px lines), the plain wheel still scrolling.
