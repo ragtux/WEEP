@@ -3125,6 +3125,24 @@ impl Workspace {
                 m.panel_min_height,
             ),
         };
+        // Outward the panel stops where the editor is at its least size; a
+        // closed panel's bounds are last time's, so it opens as before.
+        let panel = self.panel(side);
+        let size = if panel.open && panel.shown >= 1. {
+            let (p, e) = (panel.bounds.get().size, self.editor_area.get().size);
+            let (laid, editor, editor_min) = match side {
+                Side::Bottom => (
+                    f32::from(p.height),
+                    f32::from(e.height),
+                    m.editor_min_height,
+                ),
+                _ => (f32::from(p.width), f32::from(e.width), m.editor_min_width),
+            };
+            let max = crate::tiling::panel_drag_max(laid, editor, editor_min, min);
+            size.min(max)
+        } else {
+            size
+        };
         self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
         cx.notify();
     }
@@ -4621,6 +4639,7 @@ impl Workspace {
         side: Side,
         h: usize,
         share: f32,
+        full: Option<f32>,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
@@ -4670,6 +4689,24 @@ impl Workspace {
                 )
                 .into_any_element();
         }
+        // A drawer on its way: the island is as big as the drawer has out,
+        // its corners round on every side, while what it holds keeps the
+        // panel's whole size against the island's inner edge (the one at
+        // the gap), the rest cut off at the island's outer edge.
+        let content: gpui::AnyElement = match full {
+            Some(size) => div()
+                .absolute()
+                .flex()
+                .flex_col()
+                .map(|d| match side {
+                    Side::Bottom => d.top_0().left_0().right_0().h(px(size)),
+                    Side::Left => d.top_0().bottom_0().right_0().w(px(size)),
+                    Side::Right => d.top_0().bottom_0().left_0().w(px(size)),
+                })
+                .child(content)
+                .into_any_element(),
+            None => content,
+        };
         let mut island = self
             .island(theme, m)
             .track_focus(&panel.focus_handle)
@@ -4694,6 +4731,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
+        let size = panel.size * m.zoom;
+        // While the drawer slides the islands are as big as it has out and
+        // their contents keep the panel's whole size (`render_half`).
+        let sliding = panel.shown < 1.;
+        let full = sliding.then_some(size);
         let shown: Vec<usize> = (0..panel.halves.len()).collect();
         let mut children: Vec<gpui::AnyElement> = Vec::new();
         for (n, h) in shown.iter().copied().enumerate() {
@@ -4728,44 +4770,35 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            children.push(self.render_half(side, h, share, theme, m, window, cx));
+            children.push(self.render_half(side, h, share, full, theme, m, window, cx));
         }
-        let size = panel.size * m.zoom;
-        if panel.shown < 1. {
-            // The drawer on its way: the panel at its whole size, as much
-            // of it showing as the drawer has out, its inner edge (the one
-            // at the gap) moving with the gap.
-            let inner = div()
-                .absolute()
-                .flex()
-                .map(|d| match side {
-                    Side::Bottom => d.top_0().left_0().right_0().h(px(size)),
-                    Side::Left => d.top_0().bottom_0().right_0().w(px(size)).flex_col(),
-                    Side::Right => d.top_0().bottom_0().left_0().w(px(size)).flex_col(),
-                })
-                .children(children);
-            let out = px((size * panel.shown).round());
-            return div()
-                .flex_shrink_0()
-                .relative()
-                .overflow_hidden()
-                .map(|d| match side {
-                    Side::Bottom => d.h(out).w_full(),
-                    _ => d.w(out).h_full(),
-                })
-                .child(drag::bounds_canvas(&panel.bounds))
-                .child(inner);
+        // The drawer on its way shows as much of the panel as it has out,
+        // its inner edge (the one at the gap) moving with the gap.
+        let extent = if sliding {
+            (size * panel.shown).round()
+        } else {
+            size
+        };
+        // The window too small for everything: the panel gives way down to
+        // its minimum once the editor is at its own (`render_fleet_area`).
+        let min = match side {
+            Side::Bottom => m.panel_min_height,
+            _ => m.panel_min_width,
         }
-        div()
-            .flex_shrink_0()
+        .min(extent);
+        let mut column = div()
+            .flex_shrink()
+            .flex_basis(px(extent))
             .relative()
             .flex()
             .map(|d| match side {
-                Side::Bottom => d.h(px(size)).w_full(),
-                _ => d.w(px(size)).h_full().flex_col(),
+                Side::Bottom => d.min_h(px(min)).w_full(),
+                _ => d.min_w(px(min)).h_full().flex_col(),
             })
             .child(drag::bounds_canvas(&panel.bounds))
-            .children(children)
+            .children(children);
+        column.style().flex_grow = Some(0.);
+        column
     }
 
     /// Each panel's drawer follows its `open` (whatever set it), once a
@@ -5440,7 +5473,7 @@ impl Workspace {
                 self.panel(side).halves[h]
                     .bounds
                     .set(hr.bounds(origin, cell));
-                let half = self.render_half(side, h, 1., theme, m, window, cx);
+                let half = self.render_half(side, h, 1., None, theme, m, window, cx);
                 children.push(island(hr, half).into_any_element());
             }
             if let [a, b] = rects[..] {
@@ -6490,15 +6523,29 @@ impl Workspace {
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
         // panel under them, then the right panel (batch 2).
+        //
+        // A window too small for them all gives way in Fleet's order (measured,
+        // `metrics::EDITOR_MIN_WIDTH`): the editor first, down to its least
+        // size; then the right panel down to its minimum, then pushed out past
+        // the window's edge; only once it is gone the left panel, down to its
+        // minimum; then the editor is cut at the window's edge. Below the
+        // editor the bottom panel likewise gives way once the editor is at its
+        // least height. Flex lays it: the editor grows from nothing and holds
+        // its least size, each panel shrinks from its own size to its minimum,
+        // and the editor with the right panel is one box, holding the editor's
+        // least size and the right gap. Only the row as a whole cuts off what
+        // overflows (at the window's edge and above the status bar), so a
+        // gap's line lit by a junction runs on into the crossing gap uncut
+        // (`resize_line.rs`, `junction_ends`).
         let centre = div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(m.editor_min_width))
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(m.editor_min_height))
                     .flex()
                     .relative()
                     .child(drag::bounds_canvas(&self.editor_area))
@@ -6508,26 +6555,41 @@ impl Workspace {
                 d.child(self.render_splitter(Side::Bottom, &theme, &m))
                     .child(self.render_panel(Side::Bottom, &theme, &m, window, cx))
             });
-        let middle = div()
+        // The right gap as `render_splitter` lays it, coming with the drawer.
+        let right_gap = if right {
+            (m.island_margin * self.panels[2].shown).round()
+        } else {
+            0.
+        };
+        // The window's right margin is the box's own padding, so what is cut
+        // off runs into it to the window's edge, as Fleet's does: no margin
+        // shows once the right panel or the editor is pushed past the edge.
+        let rest = div()
             .flex_1()
-            .min_h_0()
+            .min_w(px(m.editor_min_width + right_gap))
+            .pr(px(m.island_margin_right))
             .flex()
-            .when(left, |d| {
-                d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
-                    .child(self.render_splitter(Side::Left, &theme, &m))
-            })
             .child(centre)
             .when(right, |d| {
                 d.child(self.render_splitter(Side::Right, &theme, &m))
                     .child(self.render_panel(Side::Right, &theme, &m, window, cx))
             });
+        let middle = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .overflow_hidden()
+            .when(left, |d| {
+                d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
+                    .child(self.render_splitter(Side::Left, &theme, &m))
+            })
+            .child(rest);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .pl(px(m.island_margin))
-            .pr(px(m.island_margin_right))
             .relative()
             .child(middle)
             // A closed panel is pulled open from its edge of the window.

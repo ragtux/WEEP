@@ -5980,7 +5980,7 @@ with it, and how, was not measured: the time and the curve below are estimates.
 | --- | --- | --- |
 | the time | `drawer::DURATION_MS` 180 ms for a whole slide, a slide turned round half-way taking its share of that | estimate |
 | the curve | ease-out cubic, `1 - (1 - t)^3` (`drawer::ease_out`) | estimate |
-| what moves | the panel keeps its whole size and is cut off at the window's side (left, right) or foot (bottom), its edge at the gap moving with the gap; the 8 px gap grows from 0 with it; sizes rounded to whole logical px; the editor region is laid out again in each frame | WEEP's own form, estimate |
+| what moves | the panel's islands are as big as the drawer has out, their corners round on every side, and what they hold keeps the panel's whole size, cut off at the island's outer edge (the window's side or foot), its edge at the gap moving with the gap (until 2026-12-09 the whole panel was cut by a straight clip, which squared the two corners at the window's edge for the slide); the 8 px gap grows from 0 with it; sizes rounded to whole logical px; the editor region is laid out again in each frame | WEEP's own form, estimate |
 | when not | `animationEnabled` false (read in every frame, so it takes effect at once, a slide under way ending there); the `tui` skin; a window's first frame (a restored session); while a tab or a gap is dragged and in the frame after the drag (the held layout, a panel a drag opened or closed) | |
 
 Seen under lavapipe (a frame about 50 ms, so three or four frames a slide), the 16 device px gap
@@ -6541,3 +6541,28 @@ from the search field reached `Default profile`'s mark and Enter took `terminal.
 out of WEEP's file. Left: in a pane too narrow for the page list (`list_shown` false) the
 button sits in the column's 6 px inset and is cut off by the pane; the button's pressed colour
 is `ghostButton.off.background.pressed`, not seen in Fleet.
+
+## A window too small for its islands (Linux, a screencast of Fleet 1.48, scale 2, 2026-12-09)
+
+The owner's screencast: Fleet's window with the left, bottom and right panels open (empty), its
+bottom-right corner dragged in until the window would go no smaller; the frames read at 8 a
+second, a row and a column of each run-length coded (device px; logical = half).
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| narrowing, first | the editor region shrinks (686 → 387) while both panels keep their widths | the same (`render_fleet_area`: the editor grows from nothing and holds its least size) |
+| the editor's least width | **194** (the island held at 387 device px from then on) | `EDITOR_MIN_WIDTH` 194 (measured) |
+| then | the right panel shrinks, its text wrapping again, to about its minimum (between 168 and 245: the text stopped wrapping again there; WEEP takes `PANEL_MIN_WIDTH` 200), then is cut off at the window's edge, keeping its width, until it is gone | the same: the editor and the right panel are one box that holds the editor's least width and the right gap, and cuts off the rest |
+| then | only once the right panel is gone, the left panel shrinks, to **200** (433 → 200: `PANEL_MIN_WIDTH`, as its gap's hold) | the same |
+| then | the editor, held at its least width, is cut at the window's edge, **with no right margin**: what is cut runs to the window's edge (the owner's screenshot of Fleet at its least width); the window stopped at **352** wide | the same: the window's right margin is the editor-and-right-panel box's own padding, so what overflows runs into it; `WINDOW_MIN_WIDTH` 352 (was 480, never measured), or more when the toolbar's kept buttons and right group need it at the zoom the window opens with (`toolbar::least_window_width`; gpui sets a window's least size only at its creation, and on X11 passes it as device pixels, so at scale 2 the window manager is told half of it: seen on `xprobe.py`, gpui's, not changed); `WINDOW_MIN_HEIGHT` 320 kept |
+| lowering | the editor region shrinks (441 → 274 device px) while the bottom panel keeps its height, then the editor holds at **137** and the bottom panel gives way (shrinks, then is cut off at the status bar) | `EDITOR_MIN_HEIGHT` 137 (measured); the same order |
+| widening again | not in the screencast | each column back to its own size in the reverse order (the panels' sizes are not changed by a squeeze) |
+| a panel's gap dragged outward | not measured | stops where the editor reaches its least size and never pushes the other panel out (`tiling::panel_drag_max`; WEEP's own rule, estimate) |
+| the toolbar's title | stays centred on the window and is truncated with an ellipsis ("Fleet demoing window resizi…", "Fleet demo…", "F…"), then dropped; it never overlaps the buttons, which keep their places, the rightmost cut off at the window's edge once the window is narrower than both groups | the title gets the room symmetric about the window's centre: twice the lesser distance from the centre to the left group's end or the right group's start, less `TOOLBAR_GAP` (4) before each group and the name button's `WORKSPACE_NAME_PAD` (6) at each end (`toolbar.rs`, `title_room`); the groups' extents come from the metrics |
+| the left group | a second screencast (the toolbar alone, the window narrowed to its least): once the title is gone, the room between the last left button and Smart Mode shrinks freely to 50 icon to icon (38 box to box); below that the last button and the room shrink together, half each, the button sliding left until its icon nearly touches the one before (pressed in by 12: its 28 box down to its 16 icon), then it goes: Collaborate, then Tools, the separator going with it, then the right panel's toggle presses in (7 at the window's least width) | the same (`toolbar.rs`, `left_fit`; `TOOLBAR_GROUPS_GAP` 38, measured): the pressed button's box moves left over the gap before it; the right group never moves. Only Tools, Collaborate and the separator go: the logo, the main menu and the panel toggles always show and are never pressed in, and the right group always shows whole (the owner's ask, 2026-12-10, a deviation from Fleet, which presses the right panel's toggle in): the window's least width is what they need, `least_window_width` (324 at zoom 1 on Linux, so Fleet's 352 holds; on Windows with the caption buttons more), and should a zoom raised later need more, the left group's box is cut, never the right group |
+| the title with a branch | Fleet's branch name truncated before the name went (`weep ⤵ …n`, `we… ⤵ …`, `⤵…`, then the icon alone) | estimate (`fit_title`): the name truncates first, down to one character and "…", then the branch label likewise, then the tag is dropped and the name takes the room again; below one character and "…" no title is drawn |
+
+WEEP seen on `xprobe.py` (display 87, scale 2) at widths 1280 to 480 and heights 800 to 320 with
+the three panels open: the order above, and every column back at its size at 1280 x 800. The
+tui skin keeps its own order (`tui_geometry`: the right panel first, then the left, the editor
+at least 12 columns).

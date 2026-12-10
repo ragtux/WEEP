@@ -190,7 +190,12 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
                 }),
             }),
             app_id: Some("weep".into()),
-            window_min_size: Some(size(px(480.), px(320.))),
+            window_min_size: Some(size(
+                px(crate::toolbar::least_window_width(
+                    cx.global::<crate::theme::Metrics>(),
+                )),
+                px(crate::theme::metrics::WINDOW_MIN_HEIGHT),
+            )),
             ..Default::default()
         },
         |window, cx| {

@@ -200,7 +200,12 @@ pub fn open_workspace_window_at(
             }),
             // KWin ties an activation token to an application through this id.
             app_id: Some("weep".into()),
-            window_min_size: Some(size(px(480.), px(320.))),
+            window_min_size: Some(size(
+                px(crate::toolbar::least_window_width(
+                    cx.global::<crate::theme::Metrics>(),
+                )),
+                px(theme::metrics::WINDOW_MIN_HEIGHT),
+            )),
             ..Default::default()
         },
         |window, cx| {

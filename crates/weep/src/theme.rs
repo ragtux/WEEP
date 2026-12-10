@@ -30,6 +30,19 @@ pub mod metrics {
     pub const TOOLBAR_GAP: f32 = 4.;
     /// Window edge to the logo's button-sized box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
+    /// The least room between the toolbar's left and right groups (box to
+    /// box) before the left group gives way: below it the last left button
+    /// and the room shrink together, the button down to its icon (a press
+    /// of `TOOLBAR_BUTTON - ICON_SIZE`), then it goes (Collaborate, then
+    /// Tools with the separator, then the panel toggles). Measured on Linux
+    /// at scale 2, 2026-12-09: Fleet's icons 50 apart when the squeeze
+    /// began, so 38 between the boxes (`docs/fleet-probe.md`, "A window
+    /// too small for its islands").
+    pub const TOOLBAR_GROUPS_GAP: f32 = 38.;
+    /// The window's least size: Fleet's window stopped at 352 wide (Linux,
+    /// scale 2, 2026-12-09, both screencasts); the height is WEEP's own.
+    pub const WINDOW_MIN_WIDTH: f32 = 352.;
+    pub const WINDOW_MIN_HEIGHT: f32 = 320.;
     /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
     pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
     /// The separator's height: 20, 8 to 28 in the 36 px bar (Linux probe, 2026-12-09).
@@ -165,6 +178,15 @@ pub mod metrics {
     /// The bottom panel's least height, held as the side panels' width is
     /// (measured on Linux, 2026-12-09: the island stopped at 572-772).
     pub const PANEL_MIN_HEIGHT: f32 = 200.;
+    /// The editor region's least size while the window narrows or lowers:
+    /// it gives way first, down to this, then the right panel (to its
+    /// minimum, then pushed out past the window's edge), then the left
+    /// panel; the bottom panel likewise gives way below it. Measured on
+    /// Linux at scale 2, 2026-12-09 (a screencast of Fleet's window
+    /// dragged in from its corner: the editor island held at 387 x 274
+    /// device px while the panels went on).
+    pub const EDITOR_MIN_WIDTH: f32 = 194.;
+    pub const EDITOR_MIN_HEIGHT: f32 = 137.;
     /// A panel held at its minimum collapses once the pointer asks for less
     /// than this, and a collapsed one dragged back out opens at its minimum
     /// once the pointer asks for this much: the left, right and bottom panels
@@ -1858,6 +1880,7 @@ scaled_metrics!(
     toolbar_height = TOOLBAR_HEIGHT,
     toolbar_button = TOOLBAR_BUTTON,
     toolbar_gap = TOOLBAR_GAP,
+    toolbar_groups_gap = TOOLBAR_GROUPS_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
     toolbar_separator_height = TOOLBAR_SEPARATOR_HEIGHT,
@@ -1911,6 +1934,8 @@ scaled_metrics!(
     bottom_panel_height = BOTTOM_PANEL_HEIGHT,
     panel_min_width = PANEL_MIN_WIDTH,
     panel_min_height = PANEL_MIN_HEIGHT,
+    editor_min_width = EDITOR_MIN_WIDTH,
+    editor_min_height = EDITOR_MIN_HEIGHT,
     panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,

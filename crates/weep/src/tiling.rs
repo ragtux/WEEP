@@ -615,6 +615,14 @@ pub fn panel_drag(size: f32, min: f32, collapse: f32) -> Option<f32> {
     (size >= collapse.min(min)).then_some(size.max(min))
 }
 
+/// The most a panel's gap dragged outward gives the panel: what it is laid
+/// at now and whatever the editor has over its least size, so a drag stops
+/// where the editor does (`metrics::EDITOR_MIN_WIDTH`) and never pushes the
+/// other panels out of the window; never less than the panel's `min`.
+pub fn panel_drag_max(laid: f32, editor: f32, editor_min: f32, min: f32) -> f32 {
+    (laid + (editor - editor_min).max(0.)).max(min)
+}
+
 // ---- the panels' halves -------------------------------------------------------
 
 /// A panel's two halves in `r`, `gap` apart: top and bottom for a side
@@ -1325,6 +1333,17 @@ mod tests {
         assert_eq!(panel_drag(100., 200., 100.), Some(200.));
         assert_eq!(panel_drag(99.5, 200., 100.), None);
         assert_eq!(panel_drag(-40., 200., 100.), None);
+    }
+
+    #[test]
+    fn a_panel_dragged_outward_stops_where_the_editor_does() {
+        // The editor at 600 with a least size of 194: the panel may take 406 more.
+        assert_eq!(panel_drag_max(360., 600., 194., 200.), 766.);
+        // The editor at its least size already: the panel stays as it is laid.
+        assert_eq!(panel_drag_max(300., 194., 194., 200.), 300.);
+        // Squeezed under it (the window too small): no more, and no less than the minimum.
+        assert_eq!(panel_drag_max(150., 194., 194., 200.), 200.);
+        assert_eq!(panel_drag_max(360., 120., 194., 200.), 360.);
     }
 
     #[test]
