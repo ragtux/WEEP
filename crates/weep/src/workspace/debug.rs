@@ -194,7 +194,8 @@ impl Workspace {
                     cwd: command.cwd.clone(),
                     env: command.env.clone(),
                     stop_on_entry: false,
-                    rust_formatters: false,
+                    // No language's row: the formatters of one present.
+                    rust_formatters: crate::pack::command_formatters(&self.present),
                     // Fleet's run.json has no key for it.
                     run_in_terminal: false,
                 });

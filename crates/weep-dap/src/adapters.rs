@@ -58,6 +58,15 @@ pub fn attach_to(name: &str, process: &str, pid: u32, cwd: &Path) -> Option<crat
     }
 }
 
+/// Whether the adapter `adapter` has formatters of its own for the programs
+/// of the toolchain kind `toolchain` (`weep_toolchain::kind`'s id), as a
+/// language's row names the two: LLDB has the Rust toolchain's
+/// ([`rust_init_commands`]), which a launch asks for with
+/// `LaunchRequest::rust_formatters`.
+pub fn has_formatters(adapter: &str, toolchain: &str) -> bool {
+    adapter == LLDB_DAP && toolchain == weep_toolchain::rust::KIND.id
+}
+
 /// Whether `name` is an adapter WEEP knows how to look for.
 pub fn known(name: &str) -> bool {
     name == LLDB_DAP || name == JS_DEBUG
@@ -351,6 +360,13 @@ mod tests {
             AdapterCommand::find_lldb().map(|a| a.name)
         );
         assert!(find("debugpy").is_none());
+    }
+
+    #[test]
+    fn only_lldb_has_formatters_and_only_rusts() {
+        assert!(has_formatters(LLDB_DAP, "rust"));
+        assert!(!has_formatters(LLDB_DAP, "node"));
+        assert!(!has_formatters(JS_DEBUG, "rust"));
         assert!(known(LLDB_DAP) && known(JS_DEBUG) && !known("debugpy"));
         assert!(missing(LLDB_DAP)
             .starts_with("Debugging needs lldb-dap (or lldb-vscode) on PATH. It comes with "));
