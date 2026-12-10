@@ -68,6 +68,7 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Some LLVM builds link against a specific Python DLL. Search an optional
 /// runtime beside WEEP last, without adding the workspace to the search path.
+/// The path is lldb-dap's own, which the programs it launches inherit.
 #[cfg(windows)]
 fn lldb_path(exe: &Path, path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     let runtime = exe.parent()?.join("lldb-python");
