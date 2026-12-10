@@ -1166,6 +1166,7 @@ impl DebugSession {
                     cwd,
                     env,
                     stop_on_entry: false,
+                    rust_formatters: true,
                     run_in_terminal: false,
                 });
                 self.start(adapter, start, cx);
@@ -3789,6 +3790,7 @@ note: run with `RUST_BACKTRACE=1`
             cwd: PathBuf::from("/w"),
             env: Vec::new(),
             stop_on_entry: false,
+            rust_formatters: true,
             run_in_terminal: false,
         });
         assert_eq!(

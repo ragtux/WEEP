@@ -182,8 +182,8 @@ impl Connection {
     ///
     /// The answers to these first `setBreakpoints` arrive as
     /// [`Response::SetBreakpoints`] with ids the owner never saw: match
-    /// them by their path. Rust's formatters
-    /// ([`crate::rust_init_commands`]) go with the `launch`/`attach`.
+    /// them by their path. Rust's formatters ([`crate::rust_init_commands`])
+    /// go with Rust launches and LLDB attaches.
     pub fn start(
         adapter: &AdapterCommand,
         start: Start,
@@ -899,26 +899,12 @@ impl Connection {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
-                    // M10: the formatters of the toolchain chosen for the
-                    // folder the debuggee starts in (an attach: WEEP's own).
-                    // LLDB's alone: another adapter runs no `rustc` for them.
-                    let mut init = match &self.start {
-                        _ if !self.is_lldb() => Vec::new(),
-                        Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
-                        _ => crate::rust_init_commands(),
+                    let init = match &self.start {
+                        Some(start) if self.is_lldb() => {
+                            lldb_init_commands(start, crate::rust_init_commands_in)
+                        }
+                        _ => Vec::new(),
                     };
-                    if self.is_lldb() {
-                        // lldb-dap gives a frame its file only when LLDB's
-                        // setting would not show disassembly at the frame's
-                        // pc. The default (`no-debuginfo`) looks the line up
-                        // at the return address, which after a call that
-                        // never returns (`panic!` at a function's end, on
-                        // x86-64) lies past the function's lines: the
-                        // panicking frame lost its file. `never` takes the
-                        // frame's own line entry; frames without debug info
-                        // still have no file.
-                        init.push("settings set stop-disassembly-display never".to_string());
-                    }
                     match self.start.take() {
                         Some(Start::Launch(launch)) => self.write(
                             None,
@@ -1851,6 +1837,26 @@ impl Connection {
     }
 }
 
+/// A Rust launch uses the toolchain of the debuggee's folder. An attach
+/// has no launch folder and keeps using WEEP's own toolchain.
+fn lldb_init_commands(
+    start: &Start,
+    rust_init_in: impl FnOnce(&Path) -> Vec<String>,
+) -> Vec<String> {
+    let mut init = match start {
+        Start::Launch(launch) if launch.rust_formatters => rust_init_in(&launch.cwd),
+        Start::Launch(_) | Start::Configured(_) => Vec::new(),
+        _ => crate::rust_init_commands(),
+    };
+    // lldb-dap gives a frame its file only when LLDB's setting would not
+    // show disassembly at the frame's pc. The default (`no-debuginfo`)
+    // looks the line up at the return address, which after a call that
+    // never returns (`panic!` at a function's end, on x86-64) lies past
+    // the function's lines. `never` takes the frame's own line entry.
+    init.push("settings set stop-disassembly-display never".to_string());
+    init
+}
+
 /// Whether a `setFunctionBreakpoints`'s arguments name [`RUST_PANIC`].
 fn names_panic(arguments: &Value) -> bool {
     arguments
@@ -1901,6 +1907,33 @@ fn _assert_send() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_launch_keeps_lldb_settings_without_looking_up_rust() {
+        let start = Start::Launch(crate::LaunchRequest::default());
+        let init = lldb_init_commands(&start, |_| panic!("unexpected Rust toolchain lookup"));
+        assert_eq!(init, ["settings set stop-disassembly-display never"]);
+    }
+
+    #[test]
+    fn rust_launch_loads_the_debuggees_formatters_before_the_common_settings() {
+        let start = Start::Launch(crate::LaunchRequest {
+            cwd: "/work".into(),
+            rust_formatters: true,
+            ..Default::default()
+        });
+        let init = lldb_init_commands(&start, |dir| {
+            assert_eq!(dir, Path::new("/work"));
+            vec!["command script import lldb_lookup.py".into()]
+        });
+        assert_eq!(
+            init,
+            [
+                "command script import lldb_lookup.py",
+                "settings set stop-disassembly-display never",
+            ]
+        );
+    }
 
     #[test]
     fn only_lldb_gets_the_command_escape() {

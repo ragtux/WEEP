@@ -89,6 +89,9 @@ pub struct LaunchRequest {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub stop_on_entry: bool,
+    /// Load the Rust toolchain's LLDB formatters for a known Rust target.
+    /// They can also match C++ types, so plain native launches leave them off.
+    pub rust_formatters: bool,
     /// lldb-dap's `runInTerminal`: the debuggee runs in a terminal the
     /// client opens ([`Event::RunInTerminal`]) instead of on the adapter's
     /// pty. Off unless asked (Fleet's run.json has no key for it).

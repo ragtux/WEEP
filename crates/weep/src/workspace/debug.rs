@@ -194,6 +194,7 @@ impl Workspace {
                     cwd: command.cwd.clone(),
                     env: command.env.clone(),
                     stop_on_entry: false,
+                    rust_formatters: false,
                     // Fleet's run.json has no key for it.
                     run_in_terminal: false,
                 });

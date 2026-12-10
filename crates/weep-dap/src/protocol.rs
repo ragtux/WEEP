@@ -114,7 +114,7 @@ pub(crate) fn initialize_arguments(adapter: &str) -> Value {
 
 /// lldb-dap's `launch` arguments: the program, its arguments, folder and
 /// environment (`K=V` strings), `stopOnEntry`, and the LLDB commands to
-/// run before the target is created (the Rust formatters).
+/// run before the target is created (including any Rust formatters).
 pub fn launch_arguments(launch: &LaunchRequest, init_commands: &[String]) -> Value {
     let mut args = json!({
         "program": launch.program,
@@ -927,6 +927,7 @@ mod tests {
             cwd: "/work".into(),
             env: vec![("RUST_LOG".into(), "debug".into())],
             stop_on_entry: true,
+            rust_formatters: true,
             run_in_terminal: false,
         };
         let args = launch_arguments(&launch, &["command script import x.py".into()]);
