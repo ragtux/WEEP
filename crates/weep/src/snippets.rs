@@ -6,8 +6,7 @@
 //! the user's from `snippets/` in WEEP's config folder
 //! (`weep_settings::read_user_snippets`; Fleet has no user snippet file,
 //! so this folder is WEEP's own). Language ids are
-//! VS Code's, which Fleet's bundles use (`weep_settings::language_id`), and
-//! for an extension that list does not know the language table's id. A
+//! VS Code's, which Fleet's bundles use (`weep_settings::language_id`); a
 //! file of no known language gets the user's snippets for `plaintext` and
 //! those with no scope.
 
@@ -28,20 +27,9 @@ pub fn bundled(language: &str) -> Vec<SnippetDef> {
         .collect()
 }
 
-/// The language id a file's snippets are kept under. VS Code's id for the
-/// extension comes first, as it always did, so a snippet file a user wrote
-/// stays found (`tsconfig.json` is `jsonc` in the language table and
-/// `json` here); the table names what that list does not know (C++'s
-/// rarer extensions).
-fn language_of(path: Option<&Path>) -> &'static str {
-    path.and_then(language_id)
-        .or_else(|| path.and_then(weep_lang::of_path).map(|row| row.id))
-        .unwrap_or("plaintext")
-}
-
 /// Every snippet for the file at `path`: the bundled ones, then the user's.
 pub fn for_file(path: Option<&Path>) -> Vec<SnippetDef> {
-    let language = language_of(path);
+    let language = path.and_then(language_id).unwrap_or("plaintext");
     let mut out = bundled(language);
     if let Some(dir) = weep_settings::user_snippets_dir() {
         let (user, errors) = read_user_snippets(&dir, language);
@@ -92,24 +80,17 @@ mod tests {
         assert!(bundled("go").is_empty());
     }
 
+    /// A C or C++ file's snippets go by the language table's id, which is
+    /// VS Code's: every extension of the two rows is in
+    /// `weep_settings::language_id`'s list under it.
     #[test]
-    fn a_files_snippets_keep_the_id_they_were_written_under() {
-        for (file, id) in [
-            ("src/lib.rs", "rust"),
-            ("tsconfig.json", "json"),
-            ("data.json", "json"),
-            ("app.py", "python"),
-            ("main.c", "c"),
-            ("api.h", "c"),
-            ("lib.cpp", "cpp"),
-            // Extensions only the language table knows.
-            ("lib.c++", "cpp"),
-            ("vector.tcc", "cpp"),
-            ("module.ixx", "cpp"),
-            ("notes.txt", "plaintext"),
-        ] {
-            assert_eq!(language_of(Some(Path::new(file))), id, "{file}");
+    fn c_and_cpp_files_get_their_own_snippets() {
+        for id in ["c", "cpp"] {
+            let row = weep_lang::language(id).unwrap();
+            for ext in row.extensions {
+                let file = format!("file.{ext}");
+                assert_eq!(language_id(Path::new(&file)), Some(id), "{file}");
+            }
         }
-        assert_eq!(language_of(None), "plaintext");
     }
 }
