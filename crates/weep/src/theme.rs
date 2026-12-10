@@ -294,6 +294,13 @@ pub mod metrics {
     /// within 1 px (`f-bottom-*.png`, `f-recent*.png`).
     pub const EMPTY_PANE_TOP: f32 = 10.;
     pub const EMPTY_PANE_TOP_SHARE: f32 = 0.3;
+    /// An island too narrow for the 620 keeps the column 16 from either
+    /// side, the three tiles sharing the rest alike (10 apart): 168 of an
+    /// island of 200 and 256 of 288, tiles 49.3 and 78.7 wide (the user's
+    /// shots of Fleet, scale 2). Each tile's lines are cut with "...", and
+    /// a line where not even its first character and the "..." fit goes
+    /// blank; a recent row's path is cut in its middle down to "...".
+    pub const EMPTY_PANE_SIDE: f32 = 16.;
     /// "No recent files" (semibold on a 20 line) 47 under the tiles, 3.5
     /// over the 13 px hint on a 16 line (ink 341-353 and 363.5-374), both
     /// at the tiles' text inset. 15 px, not the empty panel's 16: its "N"
@@ -2379,6 +2386,7 @@ scaled_metrics!(
     tile_line_gap = TILE_LINE_GAP,
     tiles_width = TILES_WIDTH,
     empty_pane_top = EMPTY_PANE_TOP,
+    empty_pane_side = EMPTY_PANE_SIDE,
     empty_pane_title_size = EMPTY_PANE_TITLE_SIZE,
     empty_pane_title_gap = EMPTY_PANE_TITLE_GAP,
     empty_pane_hint_gap = EMPTY_PANE_HINT_GAP,

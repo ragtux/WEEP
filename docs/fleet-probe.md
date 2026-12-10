@@ -2967,6 +2967,20 @@ Both skins and the light theme looked at (`w-light-*.png`, `w-sp-tui-light.png` 
 scratch); the tui startup page is a box (`docs/tui-skin.md`), the tui scope row has both scopes.
 
 
+
+**The empty pane in a narrow island** (two shots of Fleet 1.48 from the user, scale 2, dark
+theme; WEEP's `narrow` scene at windows of 1280, 800, 640, 520, 420 and 352). An island too
+narrow for the 620 keeps the column 16 from either side (an island of 200: tiles from 16 to 184,
+three of 49.3 at 10 apart; of 288: 16 to 272, three of 78.7), the tiles 76 tall still; the recent
+rows take the same width (`EMPTY_PANE_SIDE`). A tile's chord and label are each cut at the end
+with "..." ("Ctrl+...", "Go T...", "Actio...", "New ...") and go blank once not even the first
+character and the "..." fit (the 49.3 tiles show nothing: `label::Fitted::vanishing`). A recent
+row's name keeps its width while the path is cut in its middle, its start and end kept equally
+wide around a tight "..." ("~/bstore2/r...rc/client.rs", "~/b....rs", "~...n", "~/...d":
+`Fitted::middle`); WEEP's earlier cut, two halves each truncated in a box of its own, left a gap
+beside the "..." where whole characters had gone. Estimates: the name cut at its end only once the
+path is down to nothing (Fleet's names all fitted), and "No recent files" and its hint cut the
+tiles' way (not seen narrow in Fleet); the startup page's tiles share the tile's cut.
 ## M10 forms: search-forms (the Search tool, the notification cards, the confirm check box; Linux, 2026-12-02)
 
 `xprobe.py` on displays 93 and 193, scale 2, Fleet 1.48.261 in its sandbox. Built from the
@@ -3553,7 +3567,7 @@ not write the base shown in the result pane. *Settled: WEEP now does the same
 
 **Seen but not looked at further.** In a narrow pane the empty pane's "Go To... / Actions... /
 New File..." cards are centred and cut on the left as Settings was (`w16.png`); not compared with
-Fleet. The mute button's tooltip still says "Mute All Notifications" while hovered after the
+Fleet. *Settled: "The empty pane in a narrow island" below.* The mute button's tooltip still says "Mute All Notifications" while hovered after the
 click (it reads the state when the tooltip opens). Fleet's Settings wraps a label that does not
 fit ("Them / e"); WEEP clips it.
 
