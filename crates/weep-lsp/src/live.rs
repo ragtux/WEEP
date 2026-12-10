@@ -242,7 +242,16 @@ fn clangd_serves_c_and_cpp_in_one_project() {
     use lsp_types::{CompletionParams, GotoDefinitionParams};
 
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    // The folder as clangd names it: macOS's temporary folder is a link
+    // (`/var` into `/private/var`), and clangd answers with real paths.
+    // Windows keeps the folder as given, where the real path would be a
+    // verbatim one (`\\?\C:\...`).
+    let root = if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        std::fs::canonicalize(dir.path()).unwrap()
+    };
+    let root = root.as_path();
     let row = weep_lang::server("clangd").unwrap();
     let settings = serde_json::Map::from_iter([("lsp.clangd.arguments".into(), json!(["-j=1"]))]);
     let command = match crate::servers::find_for_user(row, root, None, &settings) {
