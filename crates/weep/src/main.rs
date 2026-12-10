@@ -145,7 +145,7 @@ fn parse_args() -> Args {
                 #[cfg(all(windows, not(debug_assertions)))]
                 let _console = ParentConsole::attach();
                 println!(
-                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--skin fleet|tui] [--size WxH] [--scratch]"
+                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..3.0] [--skin fleet|tui] [--size WxH] [--scratch]"
                 );
                 std::process::exit(0);
             }

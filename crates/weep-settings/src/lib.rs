@@ -582,7 +582,8 @@ impl Settings {
     }
 
     /// `zoomLevel`: "Apply zoom to all Fleet panels. The value is a number
-    /// between 0.7 and 2.0." Default 1.0; out-of-range values are clamped.
+    /// between 0.7 and 2.0." Default 1.0; out-of-range values are clamped,
+    /// to WEEP's wider range (`ZOOM_MAX`).
     pub fn zoom_level(&self) -> f32 {
         self.f64("zoomLevel")
             .map(|z| z as f32)
@@ -1169,9 +1170,11 @@ impl Settings {
     }
 }
 
-/// Fleet's documented range for `zoomLevel`.
+/// The range of `zoomLevel`: Fleet's documented 0.7 at the bottom, and 3.0
+/// at the top where Fleet documents 2.0 (the owner's ask, 2026-12-10; a
+/// Fleet reading the same file clamps what is past its 2.0).
 pub const ZOOM_MIN: f32 = 0.7;
-pub const ZOOM_MAX: f32 = 2.0;
+pub const ZOOM_MAX: f32 = 3.0;
 /// One `zoom-in` or `zoom-out` step. Estimate: Fleet's step is not documented
 /// and the probe has not measured it yet (`docs/fleet-probe.md`).
 pub const ZOOM_STEP: f32 = 0.1;

@@ -111,7 +111,8 @@ const THEMES: &[(&str, &str)] = &[
     ("\"dark_purple\"", "Fleet Dark Purple"),
 ];
 /// Fleet's zoom steps are not documented; these are the values the probe
-/// has seen it accept (estimate).
+/// has seen it accept (estimate), and past Fleet's 2.0 WEEP's own up to its
+/// 3.0 (`weep_settings::ZOOM_MAX`).
 const ZOOMS: &[(&str, &str)] = &[
     ("0.7", "70%"),
     ("0.8", "80%"),
@@ -122,6 +123,8 @@ const ZOOMS: &[(&str, &str)] = &[
     ("1.5", "150%"),
     ("1.75", "175%"),
     ("2.0", "200%"),
+    ("2.5", "250%"),
+    ("3.0", "300%"),
 ];
 const KEYMAPS: &[(&str, &str)] = &[
     ("\"fleet\"", "Fleet"),

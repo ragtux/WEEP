@@ -6593,7 +6593,8 @@ plus, 4 of padding (`ZOOM_INDICATOR_PAD`), the label ("Editor", "Terminal", "Win
 (`ZOOM_INDICATOR_PERCENT_WIDTH`) so the card keeps its width, the toolbar's separator before
 "Reset all". It stays 1.5 s after the last change (the `showShortcuts` hint's time), longer while
 the pointer is on it, and the wheel over it goes on zooming what it shows. A split's or a
-terminal's zoom runs 50 % to 300 % in steps of 10 %; the window's keeps Fleet's 70 % to 200 %. A
+terminal's zoom runs 50 % to 800 % in steps of 10 %; the window's 70 % to 300 % (Fleet documents
+2.0 as `zoomLevel`'s top; raised to 3.0 at the owner's ask, 2026-12-10). A
 notch is one step whatever lines gpui gives it (3 on Linux, one event a notch, seen in WEEP's log
 under Xvfb); a touchpad's lines short of one count by 3 a step, its pixels by 40. Seen: two notches over
 the editor with the card appearing under the pointer gave 120 %, one with Alt 110 % (`zoomLevel`

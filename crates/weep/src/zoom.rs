@@ -21,9 +21,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// A split's or a terminal's own zoom: 50 % to 300 % in steps of 10 %.
+/// A split's or a terminal's own zoom: 50 % to 800 % in steps of 10 %.
 pub const LOCAL_MIN: i32 = 50;
-pub const LOCAL_MAX: i32 = 300;
+pub const LOCAL_MAX: i32 = 800;
 pub const STEP: i32 = 10;
 
 /// The pixels of a touchpad's scroll that make one step (estimate).
@@ -129,7 +129,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// The window's zoom, Fleet's `zoomLevel` (its own bounds, 70 % to 200 %).
+    /// The window's zoom, Fleet's `zoomLevel` (70 % to 300 %, `ZOOM_MAX`).
     pub fn window() -> Target {
         Target {
             kind: Kind::Window,
@@ -447,7 +447,8 @@ mod tests {
         assert_eq!(stepped(1., 1, LOCAL_MIN, LOCAL_MAX), 1.1);
         assert_eq!(stepped(1.1, 2, LOCAL_MIN, LOCAL_MAX), 1.3);
         assert_eq!(stepped(0.6, -3, LOCAL_MIN, LOCAL_MAX), 0.5);
-        assert_eq!(stepped(2.9, 5, LOCAL_MIN, LOCAL_MAX), 3.);
+        assert_eq!(stepped(2.9, 5, LOCAL_MIN, LOCAL_MAX), 3.4);
+        assert_eq!(stepped(7.9, 5, LOCAL_MIN, LOCAL_MAX), 8.);
         // Ten steps in and ten out land where they began.
         let mut z = 1.;
         for _ in 0..10 {
@@ -457,7 +458,7 @@ mod tests {
             z = stepped(z, -1, LOCAL_MIN, LOCAL_MAX);
         }
         assert_eq!(z, 1.);
-        assert_eq!(stepped(2., 1, 70, 200), 2.);
+        assert_eq!(stepped(3., 1, 70, 300), 3.);
     }
 
     #[test]
