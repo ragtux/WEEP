@@ -898,11 +898,15 @@ fn render_fleet(
         .enumerate()
         .map(|(i, (_, element))| {
             if i + 1 == shown && press > 0. {
-                // Pressed in: its box moves left over the gap before it.
+                // Pressed in: its box ends `press` short, the button inside
+                // drawn that far left, over the gap before it. Not as a
+                // negative margin: the left box, free to shrink, then came
+                // out far narrower than its items and cut them all.
                 div()
                     .flex_shrink_0()
-                    .ml(px(-press))
-                    .child(element)
+                    .w(px(boxes[i].1 - press))
+                    .h(px(m.toolbar_button))
+                    .child(div().relative().left(px(-press)).child(element))
                     .into_any_element()
             } else {
                 element
