@@ -9,8 +9,11 @@
 #
 #   weep-<version>-linux-<arch>/
 #     weep                  icons, fonts, themes and keymap are compiled in
-#     weep.desktop          the menu entry, for ~/.local/share/applications
-#     weep.png              its icon, for ~/.local/share/icons/hicolor/256x256/apps
+#     install-desktop.sh    installs the entry and the icons for the current user, Exec=
+#                           this folder's weep (`--uninstall` removes them); without them
+#                           Plasma shows a generic icon for WEEP's windows
+#     weep.desktop          the entry as the script writes it, with Exec=weep (on PATH)
+#     icons/                weep.svg, weep-small.svg and weep.png, the script's icons
 #     LICENSE.txt           WEEP (MIT)
 #     licenses/             what the binary bundles: Inter and JetBrains Mono (OFL),
 #                           JetBrains' expui icons and the Noto Emoji logo (Apache-2.0)
@@ -66,20 +69,13 @@ rm -rf "$stage"
 mkdir -p "$stage/licenses"
 
 install -m 755 "$bin" "$stage/weep"
-install -m 644 crates/weep/assets/icons/weep/weep.png "$stage/weep.png"
-cat > "$stage/weep.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=WEEP
-GenericName=Code Editor
-Comment=A native code editor in the shape of JetBrains Fleet
-Exec=weep %F
-Icon=weep
-Terminal=false
-Categories=Development;IDE;TextEditor;
-MimeType=text/plain;text/x-rust;application/json;text/x-toml;text/markdown;inode/directory;
-StartupWMClass=weep
-DESKTOP
+install -m 755 tools/linux/install-desktop.sh "$stage/install-desktop.sh"
+tools/linux/install-desktop.sh --print-entry weep > "$stage/weep.desktop"
+chmod 644 "$stage/weep.desktop"
+mkdir -p "$stage/icons"
+install -m 644 crates/weep/assets/icons/noto/emoji_u1f972.svg "$stage/icons/weep.svg"
+install -m 644 crates/weep/assets/icons/noto/logo-small.svg "$stage/icons/weep-small.svg"
+install -m 644 crates/weep/assets/icons/weep/weep.png "$stage/icons/weep.png"
 
 install -m 644 LICENSE "$stage/LICENSE.txt"
 assets=crates/weep/assets

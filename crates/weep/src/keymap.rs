@@ -265,6 +265,8 @@ action_table! {
     "weep/next-tool-tab" => NextToolTab, WORKSPACE;
     "weep/prev-tool-tab" => PrevToolTab, WORKSPACE;
     "weep/close-tool-tab" => CloseToolTab, WORKSPACE;
+    "weep/install-desktop-entry" => InstallDesktopEntry, WORKSPACE;
+    "weep/uninstall-desktop-entry" => UninstallDesktopEntry, WORKSPACE;
     "run-and-debug" => RunAndDebug, WORKSPACE;
     "run/run-in-context" => RunInContext, WORKSPACE;
     "run/rerun" => Rerun, WORKSPACE;
@@ -607,6 +609,8 @@ pub fn action_title(id: &str) -> String {
         "weep/next-tool-tab" => Some("Next Tool Tab"),
         "weep/prev-tool-tab" => Some("Previous Tool Tab"),
         "weep/close-tool-tab" => Some("Close Tool Tab"),
+        "weep/install-desktop-entry" => Some("Install Desktop Entry"),
+        "weep/uninstall-desktop-entry" => Some("Uninstall Desktop Entry"),
         "git/commit/jump-to-tool" => Some("Commit"),
         "git/commit/new-tool" => Some("New Commit Tool"),
         "git/history/jump-to-tool" => Some("History"),
@@ -1122,8 +1126,9 @@ mod tests {
         // `weep/problems/jump-to-tool`, `weep/goto/git`, the TODO tool's 2,
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
         // bookmarks' 4; the frame rate counter's toggle; the keyboard's 5
-        // (the lightning, the workspace menu, a panel's tool tabs).
-        assert_eq!(own.len(), 77);
+        // (the lightning, the workspace menu, a panel's tool tabs); Linux's
+        // desktop entry, installed and removed.
+        assert_eq!(own.len(), 79);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

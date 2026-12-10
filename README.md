@@ -260,7 +260,7 @@ the licenses of what it bundles:
 
 | Platform | Command | Archive |
 | --- | --- | --- |
-| Linux | `tools/linux/package.sh` (`just package-linux`) | `weep-<version>-linux-x64.tar.gz`, with the `.desktop` entry and its icon |
+| Linux | `tools/linux/package.sh` (`just package-linux`) | `weep-<version>-linux-x64.tar.gz`, with the `.desktop` entry, its icons and `install-desktop.sh` |
 | macOS | `tools/macos/package.sh` (`just package-macos`) | `weep-<version>-macos-universal.zip`, a `WEEP.app` for both arches |
 | Windows | `pwsh tools/windows/package.ps1` (`just package-windows`) | `weep-<version>-windows-x64.zip` |
 
@@ -268,6 +268,12 @@ the licenses of what it bundles:
 with their `.sha256` files, to the release; Linux is built on Ubuntu 22.04, so the tarball
 needs that glibc or newer. Nothing is signed or notarized: on macOS the first launch needs
 right-click > Open.
+
+On Linux the window's icon comes from a desktop entry named after WEEP's app id, `weep`:
+without one Plasma and GNOME show a generic icon. `./install-desktop.sh` in the unpacked
+tarball (or `tools/linux/install-desktop.sh path/to/weep` from a checkout) installs it with the
+logo for the current user, `--uninstall` removes it; the action "Install Desktop Entry"
+(`weep/install-desktop-entry`) does the same from a running WEEP.
 
 On Windows a release build is a GUI program with its icon and version resource
 (`crates/weep/build.rs`) and a static C runtime (`.cargo/config.toml`), so it needs no

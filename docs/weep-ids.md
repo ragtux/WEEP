@@ -34,6 +34,8 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `weep/next-tool-tab` | action | The next tool tab, around the ends, in the panel holding the focus. Fleet's `next-tab` and `prev-tab` are the editor's tabs; the keyboard probe found no chord that walks a panel's tab row |
 | `weep/prev-tool-tab` | action | The tool tab before, likewise |
 | `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |
+| `weep/install-desktop-entry` | action | Linux only ("Install Desktop Entry"): writes `applications/weep.desktop` (Exec= the running binary) and the logo into hicolor (16, 22 and 24 px the small SVG, `scalable` the full one, the 256 px PNG) under `$XDG_DATA_HOME`, the files `tools/linux/install-desktop.sh` writes, then refreshes KDE's sycoca; a notification says what and where (`desktop_entry.rs`). On Wayland the window's icon comes from the entry named after the app id `weep`. Fleet has no action for it. At start, when no data folder holds `weep.desktop`, a notification offers it once on the machine (a marker in WEEP's config folder), never under `WEEP_CONFIG_DIR` (the probes) |
+| `weep/uninstall-desktop-entry` | action | Linux only ("Uninstall Desktop Entry"): removes exactly those six files, no folder, as `install-desktop.sh --uninstall` does |
 
 ## Vim mode
 
