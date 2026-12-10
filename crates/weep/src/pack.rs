@@ -275,9 +275,9 @@ pub fn adapter(kind: &str, name: &str, present: &Present) -> Result<AdapterComma
         .ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter(adapter)))
 }
 
-/// Whether a `command` row's program is launched with the formatters its
-/// adapter has for a language's programs ([`weep_dap::has_formatters`]):
-/// the row names no language, so a language present whose own adapter is
+/// Whether a `command` row's program is launched, or a running process
+/// attached to, with the formatters its adapter has for a language's
+/// programs ([`weep_dap::has_formatters`]): neither names a language, so a language present whose own adapter is
 /// the row's and whose toolchain has formatters for it stands in (a Rust
 /// file in the workspace: Rust's for LLDB), and a workspace without one
 /// gets none (rule 4 of admission; they can match another language's

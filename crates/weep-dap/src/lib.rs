@@ -102,13 +102,19 @@ pub struct LaunchRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Start {
     Launch(LaunchRequest),
+    /// Each attach's `rust_formatters`: the Rust toolchain's LLDB formatters
+    /// are loaded, those of the toolchain chosen for this folder (the
+    /// workspace's root: an attach has no launch folder); `None` loads none,
+    /// as a launch's flag left off does.
     Attach {
         pid: u32,
+        rust_formatters: Option<PathBuf>,
     },
     /// lldb-dap's `waitFor`: attach to the next process started from
     /// `program` (matched by its name), RustRover's "unstarted process".
     AttachWait {
         program: PathBuf,
+        rust_formatters: Option<PathBuf>,
     },
     /// A process under a gdb-remote server (`lldb-server gdbserver
     /// host:port prog`, `gdbserver`, qemu's `-g`): lldb-dap's
@@ -118,6 +124,7 @@ pub enum Start {
         program: Option<PathBuf>,
         host: String,
         port: u16,
+        rust_formatters: Option<PathBuf>,
     },
     /// What the adapter's own module made ([`js`]).
     Configured(Configuration),

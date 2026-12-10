@@ -193,8 +193,8 @@ impl Connection {
     ///
     /// The answers to these first `setBreakpoints` arrive as
     /// [`Response::SetBreakpoints`] with ids the owner never saw: match
-    /// them by their path. Rust's formatters ([`crate::rust_init_commands`])
-    /// go with Rust launches and LLDB attaches.
+    /// them by their path. Rust's formatters ([`crate::rust_init_commands_in`])
+    /// go with the launches and attaches that ask for them.
     pub fn start(
         adapter: &AdapterCommand,
         start: Start,
@@ -930,13 +930,13 @@ impl Connection {
                             protocol::launch_arguments(&launch, &init),
                             Pending::Launch,
                         ),
-                        Some(Start::Attach { pid }) => self.write(
+                        Some(Start::Attach { pid, .. }) => self.write(
                             None,
                             "attach",
                             protocol::attach_arguments(pid, &init),
                             Pending::Attach,
                         ),
-                        Some(Start::AttachWait { program }) => self.write(
+                        Some(Start::AttachWait { program, .. }) => self.write(
                             None,
                             "attach",
                             protocol::attach_wait_arguments(&program, &init),
@@ -946,6 +946,7 @@ impl Connection {
                             program,
                             host,
                             port,
+                            ..
                         }) => self.write(
                             None,
                             "attach",
@@ -1855,17 +1856,27 @@ impl Connection {
     }
 }
 
-/// A Rust launch uses the toolchain of the debuggee's folder. An attach
-/// has no launch folder and keeps using WEEP's own toolchain.
+/// Rust's formatters only for a start that asks for them: a launch's are
+/// those of the toolchain of the debuggee's folder, an attach's (which has
+/// no launch folder) of the folder it names. No start loads any unasked.
 fn lldb_init_commands(
     start: &Start,
     rust_init_in: impl FnOnce(&Path) -> Vec<String>,
 ) -> Vec<String> {
-    let mut init = match start {
-        Start::Launch(launch) if launch.rust_formatters => rust_init_in(&launch.cwd),
-        Start::Launch(_) | Start::Configured(_) => Vec::new(),
-        _ => crate::rust_init_commands(),
+    let rust_in = match start {
+        Start::Launch(launch) => launch.rust_formatters.then_some(launch.cwd.as_path()),
+        Start::Attach {
+            rust_formatters, ..
+        }
+        | Start::AttachWait {
+            rust_formatters, ..
+        }
+        | Start::Remote {
+            rust_formatters, ..
+        } => rust_formatters.as_deref(),
+        Start::Configured(_) => None,
     };
+    let mut init = rust_in.map(rust_init_in).unwrap_or_default();
     // lldb-dap gives a frame its file only when LLDB's setting would not
     // show disassembly at the frame's pc. The default (`no-debuginfo`)
     // looks the line up at the return address, which after a call that
@@ -1949,6 +1960,55 @@ mod tests {
         let start = Start::Launch(crate::LaunchRequest::default());
         let init = lldb_init_commands(&start, |_| panic!("unexpected Rust toolchain lookup"));
         assert_eq!(init, ["settings set stop-disassembly-display never"]);
+    }
+
+    #[test]
+    fn an_attach_loads_formatters_only_when_asked_and_for_its_folder() {
+        let common = ["settings set stop-disassembly-display never"];
+        let plain = [
+            Start::Attach {
+                pid: 7,
+                rust_formatters: None,
+            },
+            Start::AttachWait {
+                program: "/bin/prog".into(),
+                rust_formatters: None,
+            },
+            Start::Remote {
+                program: None,
+                host: "localhost".into(),
+                port: 1234,
+                rust_formatters: None,
+            },
+        ];
+        for start in &plain {
+            let init = lldb_init_commands(start, |_| panic!("unexpected Rust toolchain lookup"));
+            assert_eq!(init, common);
+        }
+        let asked = [
+            Start::Attach {
+                pid: 7,
+                rust_formatters: Some("/work".into()),
+            },
+            Start::AttachWait {
+                program: "/bin/prog".into(),
+                rust_formatters: Some("/work".into()),
+            },
+            Start::Remote {
+                program: None,
+                host: "localhost".into(),
+                port: 1234,
+                rust_formatters: Some("/work".into()),
+            },
+        ];
+        for start in &asked {
+            let init = lldb_init_commands(start, |dir| {
+                assert_eq!(dir, Path::new("/work"));
+                vec!["command script import lldb_lookup.py".into()]
+            });
+            assert_eq!(init[0], "command script import lldb_lookup.py");
+            assert_eq!(init[1..], common);
+        }
     }
 
     #[test]

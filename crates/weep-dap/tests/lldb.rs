@@ -517,7 +517,14 @@ fn attach_to_a_running_process() {
             .unwrap(),
     );
     std::thread::sleep(Duration::from_millis(300));
-    let mut s = Session::start(&adapter, Start::Attach { pid: child.id() }, Vec::new());
+    let mut s = Session::start(
+        &adapter,
+        Start::Attach {
+            pid: child.id(),
+            rust_formatters: None,
+        },
+        Vec::new(),
+    );
     let outcome = s.wait("running or an error", |e| match e {
         Event::Running => Some(Ok(())),
         Event::Error(m) if !m.starts_with("lldb-dap:") => Some(Err(m.clone())),
@@ -1656,6 +1663,7 @@ fn attach_to_a_gdb_remote_server() {
             program: Some(program.clone()),
             host: "127.0.0.1".into(),
             port,
+            rust_formatters: None,
         },
         vec![(source.clone(), vec![line(C_CALL_LINE)])],
     );
