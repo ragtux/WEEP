@@ -46,7 +46,9 @@ use crate::actions::{
 use crate::assets::icon;
 use crate::breakpoints_tool::BreakpointsTool;
 use crate::debug_console::DebugConsole;
-use crate::debugger::{DebugSession, DebugSessionEvent, Debugger, SessionState, Variable, Watch};
+use crate::debugger::{
+    expandable_reference, DebugSession, DebugSessionEvent, Debugger, SessionState, Variable, Watch,
+};
 use crate::empty_state::{EmptyButton, EmptyState};
 use crate::git_tool::tui_list;
 use crate::input::{InputEvent, TextInput};
@@ -580,7 +582,7 @@ pub fn tree_rows(src: &TreeSource, editing: Option<Editing>) -> Vec<TreeRow> {
                 Some(single_line(&v.value)),
                 v.type_name.clone(),
                 false,
-                v.variables_reference,
+                expandable_reference(v.variables_reference, src.children),
             ),
             Some(Err(e)) => (Some(single_line(e)), None, true, 0),
         };
@@ -613,7 +615,7 @@ pub fn tree_rows(src: &TreeSource, editing: Option<Editing>) -> Vec<TreeRow> {
         rows.push(input_row(None));
     }
     for scope in src.scopes {
-        let reference = scope.variables_reference;
+        let reference = expandable_reference(scope.variables_reference, src.children);
         let expanded = reference != 0 && src.expanded.contains(&reference);
         rows.push(TreeRow {
             depth: 0,
@@ -678,7 +680,7 @@ fn push_children(
             .evaluate_name
             .clone()
             .unwrap_or_else(|| child_expression(parent, &v.name));
-        let r = v.variables_reference;
+        let r = expandable_reference(v.variables_reference, src.children);
         let expanded = r != 0 && src.expanded.contains(&r);
         rows.push(TreeRow {
             depth,
@@ -2618,6 +2620,22 @@ mod tests {
         assert!(!rows[3].expandable());
         assert!(rows[1].error);
         assert_eq!(rows[4].expression.as_deref(), Some("point"));
+    }
+
+    #[test]
+    fn an_empty_response_removes_the_arrow_for_this_stop() {
+        let mut s = fake_session();
+        s.expanded.insert(10);
+        s.children.insert(10, Vec::new());
+        let rows = tree_rows(&TreeSource::of(&s), None);
+        let point = rows.iter().find(|row| row.name == "point").unwrap();
+        assert!(!point.expandable() && !point.expanded);
+        assert!(!rows.iter().any(|row| row.kind == NodeKind::Loading));
+        s.children.remove(&10);
+        let rows = tree_rows(&TreeSource::of(&s), None);
+        assert!(rows
+            .iter()
+            .any(|row| row.name == "point" && row.expandable()));
     }
 
     #[test]

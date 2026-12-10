@@ -27,7 +27,7 @@
 //! `text.*` for the row, `link.text.default` for the link.
 
 use super::*;
-use crate::debugger::{DebugSession, EvalContext, SessionState, Variable};
+use crate::debugger::{expandable_reference, DebugSession, EvalContext, SessionState, Variable};
 use gpui::{AnyElement, FocusHandle, Focusable, Subscription, WeakEntity};
 use std::collections::{HashMap, HashSet};
 
@@ -162,11 +162,14 @@ pub fn eval_rows(
         path: &mut Vec<i64>,
         out: &mut Vec<EvalRow>,
     ) {
-        let r = var.variables_reference;
+        let r = expandable_reference(var.variables_reference, children);
         let open = r != 0 && expanded.contains(&r) && !path.contains(&r);
         out.push(EvalRow::Value {
             depth,
-            var: var.clone(),
+            var: Variable {
+                variables_reference: r,
+                ..var.clone()
+            },
             expanded: open,
         });
         if !open {
@@ -1144,6 +1147,21 @@ mod tests {
             variables_reference: reference,
             evaluate_name: None,
         }
+    }
+
+    #[test]
+    fn empty_evaluation_has_no_disclosure_arrow() {
+        let root = var("drink", 1);
+        let children = HashMap::from([(1, Vec::new())]);
+        let rows = eval_rows(&root, &children, &HashSet::from([1]));
+        assert_eq!(
+            rows,
+            [EvalRow::Value {
+                depth: 0,
+                var: var("drink", 0),
+                expanded: false,
+            }]
+        );
     }
 
     #[test]

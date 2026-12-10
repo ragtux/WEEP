@@ -281,6 +281,16 @@ pub enum DebugSessionEvent {
     RunInTerminal(RunInTerminalRequest),
 }
 
+/// A DAP reference can turn out to have no children. Keep the arrow
+/// until the adapter answers, then hide it for the rest of this stop.
+pub fn expandable_reference(reference: i64, children: &HashMap<i64, Vec<Variable>>) -> i64 {
+    if reference != 0 && children.get(&reference).is_some_and(Vec::is_empty) {
+        0
+    } else {
+        reference
+    }
+}
+
 /// A node of the variables tree by the names leading to it: the frame's
 /// function, the scope, then each variable down (a watch: [`WATCH_ROOT`]
 /// and its expression).
