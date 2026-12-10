@@ -1371,6 +1371,25 @@ pub mod metrics {
     pub const GOTO_CODE_ROW_PITCH: f32 = 20.;
     pub const GOTO_PREVIEW_BOTTOM_PAD: f32 = 6.67;
     pub const GOTO_BOTTOM_PAD: f32 = 2.;
+    /// Ctrl+Tab's "Switch Files" (the owner's screencast of Fleet 1.48 at
+    /// scale 2, 2026-12-10): the Goto frame's colours and rows (26 apart,
+    /// 8 to the icon, 4 to the text); inside its 1 px border the semibold
+    /// title 15 in with its middle 20 below the top (a 38 tall header),
+    /// the first row's box 46.5 below the top, the rows 4.5 in with a 24
+    /// tall highlight in their 26, 2.5 under the last. Its radius and
+    /// shadow are the popups'. Fleet hangs it 28 below the editor's island,
+    /// as wide as that; WEEP centres it in the window, as wide as its
+    /// longest name (the owner's ask): at least 280 wide, 40 from the
+    /// window's edges, 16 between a name and its row's × (estimates).
+    pub const SWITCHER_MIN_WIDTH: f32 = 280.;
+    pub const SWITCHER_MARGIN: f32 = 40.;
+    pub const SWITCHER_CLOSE_GAP: f32 = 16.;
+    pub const SWITCHER_TITLE_PAD_X: f32 = 15.;
+    pub const SWITCHER_HEADER_HEIGHT: f32 = 38.;
+    pub const SWITCHER_LIST_TOP: f32 = 7.5;
+    pub const SWITCHER_LIST_PAD_X: f32 = 4.5;
+    pub const SWITCHER_ROW_HIGHLIGHT: f32 = 24.;
+    pub const SWITCHER_BOTTOM_PAD: f32 = 2.5;
     pub const GOTO_ICON_BUTTON: f32 = 24.;
     /// The Tools list: 8 above its separator, 4 below it (batch 6).
     pub const GOTO_SEPARATOR_ABOVE: f32 = 8.;
@@ -2474,6 +2493,15 @@ scaled_metrics!(
     goto_list_field_gap = GOTO_LIST_FIELD_GAP,
     goto_header_height = GOTO_HEADER_HEIGHT,
     goto_row_pitch = GOTO_ROW_PITCH,
+    switcher_min_width = SWITCHER_MIN_WIDTH,
+    switcher_margin = SWITCHER_MARGIN,
+    switcher_close_gap = SWITCHER_CLOSE_GAP,
+    switcher_title_pad_x = SWITCHER_TITLE_PAD_X,
+    switcher_header_height = SWITCHER_HEADER_HEIGHT,
+    switcher_list_top = SWITCHER_LIST_TOP,
+    switcher_list_pad_x = SWITCHER_LIST_PAD_X,
+    switcher_row_highlight = SWITCHER_ROW_HIGHLIGHT,
+    switcher_bottom_pad = SWITCHER_BOTTOM_PAD,
     goto_code_row_pitch = GOTO_CODE_ROW_PITCH,
     goto_preview_bottom_pad = GOTO_PREVIEW_BOTTOM_PAD,
     goto_bottom_pad = GOTO_BOTTOM_PAD,

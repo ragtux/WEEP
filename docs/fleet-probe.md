@@ -6271,7 +6271,8 @@ that moves an id moves it everywhere.
 
 Not settled: some Tab stops show no ring in Fleet (one each in the Delete dialog, the empty pane
 and the Git tool, two in Settings); Ctrl+Tab's "Switch Files" stayed open after a synthetic Ctrl
-release (perhaps xdotool's timing); PageUp/PageDown on a tree taller than its view.
+release (perhaps xdotool's timing; WEEP's closes on `xprobe.py`'s `keyup ctrl`, "Ctrl+Tab's Switch
+Files" below); PageUp/PageDown on a tree taller than its view.
 
 Tab orders seen (each wraps):
 
@@ -6601,3 +6602,40 @@ the editor with the card appearing under the pointer gave 120 %, one with Alt 11
 1.1), minus and plus on the card, "Reset all" (`zoomLevel` 1.0, `editorZoom` gone from
 `layout.json`), a terminal at 130 % beside an editor at 120 %, the editor's 120 % kept across a
 restart (26 px lines), the plain wheel still scrolling.
+
+## Ctrl+Tab's "Switch Files" (the owner's screencast of Fleet 1.48, Linux, scale 2, 2026-12-10)
+
+Fleet's `switch-to-next-file` (Ctrl+Tab) and `switch-to-previous-file` (Ctrl+Shift+Tab), with
+three untitled files. Held Ctrl and Tab opens a card titled "Switch Files" listing the open
+files in the order they were last shown, the current one first and the second row selected;
+each Tab with Ctrl still held moves the selection down, and letting go of Ctrl shows the
+selected file. A file never shown since it opened keeps its tab's place: the first list was the
+tab row's (1, 2, 3 with 1 shown); after 2 was shown, 2, 1, 3; after 3, 3, 2, 1.
+
+| What | Fleet (device px / 2) | WEEP |
+|---|---|---|
+| place | its top 28 below the top of the editor's island, covering the tab row's lower part; its sides 3 inside the island's, as wide as it | **WEEP's own** (the owner's ask, 2026-12-10): centred in the window, so always in the same place, and as wide as its longest row, at least `SWITCHER_MIN_WIDTH` 280, `SWITCHER_MARGIN` 40 from the window's edges, its rows scrolling past that (estimates) |
+| frame | `popup.background` `#252629` (read 38,37,40 in the video), a 1 px `popup.border`, a shadow under it | the Goto frame's (`popup.goto.background`, the same colour), radius and shadow the popups' (estimate) |
+| title | "Switch Files", semibold, 13 px (cap 9.5–10), 16 from the card's outer edge, its middle 19.75 below the top | 15 inside the border in a 38 tall header (middle at 20): `SWITCHER_TITLE_PAD_X`, `SWITCHER_HEADER_HEIGHT` |
+| rows | 26 apart; the first row's box 46.5 below the card's top; the highlight 24 tall in its 26, 5.5 in from either outer edge, `list.background.focused`-blue; icon 16 with its box 13.5 in, the text's ink 35 in, 13 px | `GOTO_ROW_PITCH` 26, `SWITCHER_LIST_TOP` 7.5, `SWITCHER_ROW_HIGHLIGHT` 24, `SWITCHER_LIST_PAD_X` 4.5 (inside the border), the popup rows' 8 and 4 |
+| bottom | 3.5 under the last row's box to the outer edge | `SWITCHER_BOTTOM_PAD` 2.5 inside the border |
+
+WEEP's own besides (the owner's ask, 2026-12-10; Fleet's rows have no ×): each row ends in the
+editor tab's × (`expui/general/closeSmall`, `tabs.closeIcon` colours, `SWITCHER_CLOSE_GAP` 16
+after the longest name), and Delete or Backspace, Ctrl held or not, closes the selected row's
+file: every tab of it, the row going and the list staying with the focus; a file with unsaved
+changes is asked about as any closed tab is, the list making way for the question.
+
+Estimates (not in the screencast): Ctrl+Shift+Tab opening on the last row; only editor tabs
+listed (not Settings, a diff or a tool), a file in two splits once, opened in the active split's
+tab when it has one; Escape, a click outside, Enter and a click on a row; the list opened from
+Goto's Actions (no key held) staying until Enter, a click or Escape; the card following a window
+resized while it shows (drawn again once the island has its new size). WEEP on `xprobe.py`: the
+card's place and rows as above, Tab moving the selection, letting go of Ctrl (`keyup ctrl`)
+opening the selected file, Enter likewise, the order following it, Escape keeping the file, the
+card centred and fitted to its names at 1280 and 820 wide while it showed, Delete (Ctrl held)
+and a click on a row's × each closing that file's tab with the list staying, then Ctrl let go
+opening the selected one. gpui hands a modifier
+change only along the focused element's path, so the release is heard on the card itself (its
+`on_modifiers_changed`); a listener painted elsewhere (WEEP's first try) never hears it. A Ctrl
+let go before the card's first frame is looked for once, then.

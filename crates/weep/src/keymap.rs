@@ -157,8 +157,11 @@ action_table! {
     "tabs/close-saved-tabs" => CloseSavedTabs, WORKSPACE;
     "tabs/reopen-closed-tab" => ReopenClosedTab, WORKSPACE;
     "close-window" => CloseWindow, WORKSPACE;
-    "goto/go-to-next-tab" | "next-tab" | "tabs/next-tab" | "switch-to-next-file" => NextTab, WORKSPACE;
-    "goto/go-to-previous-tab" | "prev-tab" | "tabs/previous-tab" | "switch-to-previous-file" => PrevTab, WORKSPACE;
+    "goto/go-to-next-tab" | "next-tab" | "tabs/next-tab" => NextTab, WORKSPACE;
+    "goto/go-to-previous-tab" | "prev-tab" | "tabs/previous-tab" => PrevTab, WORKSPACE;
+    // Ctrl+Tab's "Switch Files" (`switcher.rs`).
+    "switch-to-next-file" => SwitchToNextFile, WORKSPACE;
+    "switch-to-previous-file" => SwitchToPreviousFile, WORKSPACE;
     "toggle-left-panel" => ToggleLeftPanel, WORKSPACE;
     "toggle-bottom-panel" => ToggleBottomPanel, WORKSPACE;
     "toggle-right-panel" => ToggleRightPanel, WORKSPACE;

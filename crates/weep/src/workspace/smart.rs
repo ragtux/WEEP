@@ -3089,6 +3089,8 @@ impl Workspace {
                     this.smart.list = None;
                     this.focus_active_editor(cx);
                 }
+                // Only the switcher form has a ×.
+                ListPopupEvent::Close(_) => {}
             }
             cx.notify();
         })

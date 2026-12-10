@@ -261,6 +261,9 @@ as UI), tmux and vim (status line, command line), Neovide (a grid editor on a GP
   in `line_number` (the place's own line in `line_number_current`), a cell, the code in the
   theme's syntax colours cut to the list's columns. The preview on the right as Goto's. The
   bottom edge's hints ` ⏎ open  del remove  esc close `.
+- Ctrl+Tab's "Switch Files" (`switcher.rs`) is this box with the title ` Switch Files ` and no
+  count; letting go of Ctrl opens the selected row as in the Fleet skin, and Delete closes the
+  selected row's file (the Fleet skin's rows also have a ×; these have none).
 
 ### Jump to (`goto/line`)
 - A Goto box, ` Jump to ` in the top edge and `› 29:5▏` on row 1. After Enter on a bad value the box adds a rule and a

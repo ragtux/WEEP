@@ -86,6 +86,7 @@ mod snippets; // M10: the snippets `insert-snippet` lists
 mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
 mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod structure_tool; // M12: the Symbols in File tool
+mod switcher; // Ctrl+Tab's "Switch Files": the order of use, the selection, the release (plain)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
@@ -564,6 +565,12 @@ fn main() {
                 KeyBinding::new("enter", actions::PopupConfirm, Some("Popup")),
                 KeyBinding::new("escape", actions::PopupCancel, Some("Popup")),
                 KeyBinding::new("backspace", actions::PopupBackspace, Some("Popup")),
+                // Ctrl+Tab's "Switch Files": Delete or Backspace closes the
+                // selected row's file, Ctrl held or not (WEEP's own).
+                KeyBinding::new("delete", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("ctrl-delete", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("backspace", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("ctrl-backspace", actions::PopupDelete, Some("Switcher")),
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
                 // M10: the empty pane's recent files.

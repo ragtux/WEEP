@@ -665,7 +665,7 @@ def xkey(chord):
 
 
 INPUT_STEPS = ("key", "keyheld", "type", "move", "click", "drag", "hover", "mousedown", "mouseup",
-               "wheel")
+               "wheel", "keydown", "keyup")
 
 
 def do(run, step, out_dir=".", prefix="shot"):
@@ -686,6 +686,11 @@ def do(run, step, out_dir=".", prefix="shot"):
             for stroke in chord.split():
                 x("xdotool", "key", xkey(stroke))
                 time.sleep(0.05)
+    elif op in ("keydown", "keyup"):
+        # ["keydown", "ctrl"]: a key held across later steps (Ctrl through Ctrl+Tab's
+        # Tabs), let go by ["keyup", "ctrl"].
+        for name in a:
+            x("xdotool", op, XKEYS.get(name, name))
     elif op == "type":
         x("xdotool", "type", "--delay", "25", a[0])
     elif op in ("move", "hover"):

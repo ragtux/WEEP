@@ -42,6 +42,7 @@ mod snapshots; // M10: the history lane (local history, the Gallery tool)
 mod snippets;
 mod sql_complete;
 mod structure; // M12: the Symbols in File tool // the databases pack: completion in a .sql file from the catalog
+mod switch_files; // Ctrl+Tab's "Switch Files" (`switcher.rs`)
 mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
@@ -1078,6 +1079,11 @@ pub struct Workspace {
     /// a moment; the counter tells a stale timer from a fresh one.
     shortcut_hint: Option<SharedString>,
     shortcut_generation: u64,
+    /// The files' documents in the order they were last shown, the latest
+    /// first (`switcher.rs`).
+    switch_used: Vec<EntityId>,
+    /// Ctrl+Tab's "Switch Files" while it shows.
+    switcher: Option<switch_files::SwitchFiles>,
     /// The git repository above the root, when git finds one (M4).
     repo: Option<weep_git::Repo>,
     /// Disk-poll ticks, for the slower git status refresh.
@@ -1409,6 +1415,8 @@ impl Workspace {
             branch: git_branch(&root).map(Into::into),
             repo,
             shortcut_hint: None,
+            switch_used: Vec::new(),
+            switcher: None,
             shortcut_generation: 0,
             disk_ticks: 0,
             git_refreshing: false,
@@ -6714,6 +6722,8 @@ impl Render for Workspace {
         }
         // M12: the Symbols in File tool follows the active editor.
         self.follow_structure(cx);
+        // Ctrl+Tab's order of use follows it too.
+        self.follow_switch_order(cx);
         let root_name = self.file_tree.read(cx).root_name();
         let title = match self.active_editor() {
             Some(e) => format!("{} — {}", e.read(cx).title(cx), root_name),
@@ -6809,6 +6819,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::switch_to_next_file))
+            .on_action(cx.listener(Self::switch_to_previous_file))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_left))
             .on_action(cx.listener(Self::toggle_bottom))
@@ -7073,6 +7085,11 @@ impl Render for Workspace {
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
+            .children(
+                self.switcher
+                    .as_ref()
+                    .map(|s| s.popup.clone().into_any_element()),
+            )
             .children(crate::zoom::render(window, cx))
             .children(frame_meter)
     }

@@ -37,6 +37,8 @@ actions!(
         CloseWindow,
         NextTab,
         PrevTab,
+        SwitchToNextFile,
+        SwitchToPreviousFile,
         ToggleLeftPanel,
         ToggleBottomPanel,
         ToggleRightPanel,
@@ -288,6 +290,8 @@ actions!(
         PopupConfirm,
         PopupCancel,
         PopupBackspace,
+        /// Ctrl+Tab's "Switch Files": close the selected row's file.
+        PopupDelete,
         PopupLeft,
         PopupRight,
         PopupTab,
