@@ -1003,6 +1003,33 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
                 }
             }
         }
+        // C++'s raw string runs to its own closer, whatever quotes it
+        // holds, and over lines: one left open is nothing to close.
+        if language == Language::Cpp && b == b'"' {
+            if let Some(close) = cpp_raw_closer(line, i) {
+                match rest[1..].find(&close) {
+                    Some(e) => {
+                        i += 1 + e + close.len();
+                        prev_ident = false;
+                        continue;
+                    }
+                    None => {
+                        out.multiline = true;
+                        code_end = line.len();
+                        break;
+                    }
+                }
+            }
+        }
+        // A `'` between the digits of a number (C++14's and C23's digit
+        // separator, `1'000`) is no quote.
+        if matches!(language, Language::C | Language::Cpp)
+            && b == b'\''
+            && digit_separator(bytes, i)
+        {
+            i += 1;
+            continue;
+        }
         // Strings: Rust's raw ones, TOML's multi-line and literal ones.
         let string = match (language, b) {
             (Language::Rust, b'r') if !prev_ident => {
@@ -1085,6 +1112,38 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
     }
     out.code_end = line[..code_end].trim_end().len();
     out
+}
+
+/// The closer of the C++ raw string whose opening quote is at byte `quote`
+/// of `line` (`R"delim(` ends at `)delim"`), `None` when the quote opens
+/// an ordinary string: `R` stands right before it, alone or after an
+/// encoding prefix (`u8`, `u`, `U`, `L`), and is no identifier's end.
+fn cpp_raw_closer(line: &str, quote: usize) -> Option<String> {
+    let bytes = line.as_bytes();
+    let word = bytes[..quote]
+        .iter()
+        .rev()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
+    if !matches!(&line[quote - word..quote], "R" | "u8R" | "uR" | "UR" | "LR") {
+        return None;
+    }
+    let after = &line[quote + 1..];
+    let delimiter = &after[..after.find('(')?];
+    let plain = |c: char| !c.is_whitespace() && !matches!(c, ')' | '\\' | '"');
+    (delimiter.len() <= 16 && delimiter.chars().all(plain)).then(|| format!("){delimiter}\""))
+}
+
+/// Whether the `'` at `at` separates digits of a number: a digit (a hex
+/// one too) on both sides, in a word that starts with a digit (`1'000`,
+/// `0xFF'FF`; `u8'a'` and `L'a'` start with a letter).
+fn digit_separator(bytes: &[u8], at: usize) -> bool {
+    let part = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'\'');
+    let before = bytes[..at].iter().rev().take_while(|b| part(b)).count();
+    before > 0
+        && bytes[at - before].is_ascii_digit()
+        && bytes[at - 1].is_ascii_hexdigit()
+        && bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit)
 }
 
 const RAW_CLOSERS: [&str; 4] = ["\"", "\"#", "\"##", "\"###"];
@@ -1207,6 +1266,60 @@ mod tests {
         // A tuple struct and a module declaration end with `;`.
         assert_eq!(rust("struct P(u8, u8|\n"), "struct P(u8, u8);|\n");
         assert_eq!(rust("mod tests|\n"), "mod tests;|\n");
+    }
+
+    #[test]
+    fn c_and_cpp_close_strings_and_brackets_but_no_number_or_raw_string() {
+        let (c, cpp) = (Language::C, Language::Cpp);
+        for (language, text, done) in [
+            // Ordinary strings, characters and brackets, as before.
+            (c, "    puts(\"hi|\n", "    puts(\"hi\")|\n"),
+            (cpp, "    puts(\"hi|\n", "    puts(\"hi\")|\n"),
+            (c, "    char q = 'x|\n", "    char q = 'x'|\n"),
+            (
+                cpp,
+                "    f(')', L'a', u8'b'|\n",
+                "    f(')', L'a', u8'b')|\n",
+            ),
+            (
+                c,
+                "    f(\"a\\\"b\", '\\''|\n",
+                "    f(\"a\\\"b\", '\\'')|\n",
+            ),
+            (cpp, "    int v[] = {1, 2|\n", "    int v[] = {1, 2}|\n"),
+            // A digit separator is no quote.
+            (cpp, "    foo(1'000|\n", "    foo(1'000)|\n"),
+            (
+                c,
+                "    foo(0xFF'FF, 1'000'000|\n",
+                "    foo(0xFF'FF, 1'000'000)|\n",
+            ),
+            (cpp, "    g(1'0, 'a|\n", "    g(1'0, 'a')|\n"),
+            // A raw string keeps its quotes and brackets to itself.
+            (cpp, "    f(R\"(a\"b)\"|\n", "    f(R\"(a\"b)\")|\n"),
+            (
+                cpp,
+                "    f(u8R\"x(a)\"(b)x\"|\n",
+                "    f(u8R\"x(a)\"(b)x\")|\n",
+            ),
+            (cpp, "    f(LR\"(()\", \"s|\n", "    f(LR\"(()\", \"s\")|\n"),
+            // An identifier that ends in R opens an ordinary string.
+            (cpp, "    f(VAR\"(a|\n", "    f(VAR\"(a\")|\n"),
+        ] {
+            assert_eq!(run(language, text), done, "{language:?} {text}");
+        }
+        // Nothing is added to a finished line with either of them, nor to
+        // a raw string left open (it may go on over lines).
+        for (language, line) in [
+            (cpp, "    auto n = 1'000;"),
+            (c, "    long n = 0x1'F;"),
+            (cpp, "    auto s = R\"(a\"b)\";"),
+            (cpp, "    auto s = UR\"d(a)\" )d\";"),
+            (cpp, "    auto s = R\"(a\"b"),
+        ] {
+            let done = run(language, &format!("{line}|\n"));
+            assert_eq!(done.replace('|', "").trim_end(), line, "{language:?}");
+        }
     }
 
     #[test]
