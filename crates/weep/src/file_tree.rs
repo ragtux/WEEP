@@ -40,6 +40,7 @@ use gpui::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use weep_git::Status;
 use weep_search::watch::DirStamp;
 use weep_settings::{ClickMode, KeyboardNavigation};
@@ -300,7 +301,9 @@ pub struct FileTree {
     /// the row's own handler, which runs next, takes it.
     arrow_pressed: bool,
     /// Git status by path (M4): names coloured and badged as Fleet's.
-    statuses: HashMap<PathBuf, Status>,
+    /// Shared, so the refresh compares and frees a map off the main
+    /// thread (`Workspace::refresh_git`).
+    statuses: Arc<HashMap<PathBuf, Status>>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     /// The tui skin's grid as last laid out, columns by rows of cells.
@@ -536,7 +539,7 @@ impl FileTree {
             options,
             renaming: None,
             arrow_pressed: false,
-            statuses: HashMap::new(),
+            statuses: Arc::default(),
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             tui_grid: (0, 0),
@@ -1331,12 +1334,23 @@ impl FileTree {
         }
     }
 
-    /// The git statuses to colour by.
-    pub fn set_statuses(&mut self, statuses: HashMap<PathBuf, Status>, cx: &mut Context<Self>) {
-        if self.statuses != statuses {
-            self.statuses = statuses;
-            cx.notify();
-        }
+    /// The git statuses coloured by, for the refresh to compare its new
+    /// ones with.
+    pub fn statuses(&self) -> Arc<HashMap<PathBuf, Status>> {
+        self.statuses.clone()
+    }
+
+    /// The git statuses to colour by, already known to differ from the
+    /// ones shown; gives back the ones they replace, for the caller to free
+    /// off the main thread (with every file of an untracked build folder
+    /// listed, a map can hold hundreds of thousands of paths).
+    pub fn set_statuses(
+        &mut self,
+        statuses: Arc<HashMap<PathBuf, Status>>,
+        cx: &mut Context<Self>,
+    ) -> Arc<HashMap<PathBuf, Status>> {
+        cx.notify();
+        std::mem::replace(&mut self.statuses, statuses)
     }
 
     // ---- inline rename ------------------------------------------------------------

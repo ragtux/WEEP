@@ -6379,6 +6379,40 @@ the loop wrote into the tagged `target/` (no refreshes: the looks alone), and 5.
 the tag removed, the walks then paced about 6 s apart instead of each second; a file created at
 the root from outside showed in the tree and in Goto within 3 s.
 
+Found after the pass, the frame rate counter's regular dips (2026-12-09; the owner's shot of
+`weep.showFrameRate` on a build of this tip: yellow dips at a steady period, `max` 12 ms). Not
+the watcher. Measured under `xprobe.py` (displays 306–309) with main-thread timing on a
+generated copy of this checkout's shape: the sources, and every `target*` folder as empty files
+of the same names, `CACHEDIR.TAG` where it is (39,610 folders; the index 277,927 files, the
+looks 8,502 folders; `target-lane-a`, `-b` and `target-vim` have no tag and, like the tagged
+`target-*` folders, are not git-ignored: only `/target` is). The disk poll's fifth-second git
+refresh read `git status --untracked-files=all`, every file of the untracked build folders,
+277,123 entries (28.8 MB of output, 1.0 s, off the main thread), then compared the new map
+with the tree's and freed one on the main thread: 194–228 ms every 5 s, the frame gaps
+(198–233 ms) at the same instants, and the Git tool's own refresh 0.6 s later freed its old
+277,000 entries there too (24–30 ms). Frames themselves stayed short, so the dips were frames
+not drawn while the main thread was busy, as guessed. The owner's period reads as 5 s too: the
+owner's counter is 1.5 times this run's (its text's width), so its dips 147 px apart are
+about 19 samples. The rest stayed small: a look 20–27 ms on its thread and under 2 ms on the
+main one, reporting no change while nothing wrote; `check_disk`, the settings look and the
+database store's look under 2 ms each. Two more passes over every file were found on the way,
+run after each walk: the tools' reading of a new index (the languages present 607–618 ms, the
+build tools' manifests 96–100 ms, the database files 62–64 ms; 770–785 ms in all) and, with
+Smart Mode on, the frameworks' languages present when the markers' answer landed (650 ms, 1.4 s
+after the walk). A build writing into an untagged untracked folder made a look report a change
+every 13–14 s (the 1.2 s walk sets the pace), each such walk then holding the window 650 ms
+or more. Now the refresh compares the statuses with the tree's (shared, `Arc`) on its own
+thread and hands nothing over when they are the same; replaced maps, the Git tool's old entries
+and the old index are freed off the main thread; the walk's thread also reads the languages
+present, the manifests, the database files and the frameworks' languages; and
+`weep_lang::present` looks a path's language up once instead of once a row. After, on the same
+tree: no frame gap of 30 ms or more in 60 s still nor in 20 s of a loop writing into
+`target-lane-a` (each walk's main-thread part 2–3 ms; 55 ms the first, at startup), the graph
+level. A slow frame of 90–100 ms every 10.5 s in both builds is the probe's own shot
+(ImageMagick's `import` of the root window every 10 s): it did not come in a run without shots.
+No new constant. Left: the two `git status` runs every 5 s still cost about a second of CPU
+each on their threads in such a tree.
+
 Done after the pass (2026-12-09, seen in both skins under `xprobe.py`): the tui skin's Settings
 page walks by Tab in the Fleet skin's order (the search field, the page list, every check box,
 drop-down and field), the page scrolled by rows to the control reached, Shift+Tab from the

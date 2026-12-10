@@ -57,6 +57,7 @@ use weep_lsp::{Client, Encoding, Event, RequestId, ResponseError, Rewrite};
 
 mod format; // the web pack's step 2: a reformat's steps, before a save too
 mod frameworks; // the web pack's step 7: markers, plugins, the relay, files told of
+pub(in crate::workspace) use frameworks::index_languages;
 mod inlay;
 mod install; // M11: a missing server, and its install on a click
 mod markup; // the web pack: schemas, colours, links
