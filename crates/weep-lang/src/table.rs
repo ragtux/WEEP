@@ -59,12 +59,15 @@ pub static LANGUAGES: &[Language] = &[
         grammar: Some("c"),
         ..C_FAMILY
     },
+    // No `C` or `H`: extensions are matched without regard to case, so a
+    // `MAIN.C` or `FOO.H` (a Windows or FAT volume's spelling) is C, as
+    // `main.c` is.
     Language {
         id: "cpp",
         name: "C++",
         extensions: &[
-            "C", "H", "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp",
-            "tcc", "tpp", "cppm", "ccm", "cxxm", "c++m", "ixx",
+            "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc", "tpp",
+            "cppm", "ccm", "cxxm", "c++m", "ixx",
         ],
         grammar: Some("cpp"),
         ..C_FAMILY

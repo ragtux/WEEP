@@ -2,7 +2,9 @@
 
 WEEP uses separate tree-sitter grammars for C and C++. Highlighting, folding,
 comments and the Symbols tool work with Smart Mode off. WEEP reads `.h` as C
-and `.hpp`, `.hh` and `.hxx` as C++. The compiler flags clangd uses for a
+and `.hpp`, `.hh` and `.hxx` as C++. Extensions are matched without regard
+to case, so `.C` and `.H` are C too, as on Windows and on any volume that
+does not keep the case apart. The compiler flags clangd uses for a
 header can depend on the source file that includes it.
 
 ## Enable Smart Mode

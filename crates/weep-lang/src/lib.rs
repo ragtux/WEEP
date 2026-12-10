@@ -35,8 +35,7 @@ pub struct Language {
     pub id: &'static str,
     /// The name the status bar shows, Fleet's spelling.
     pub name: &'static str,
-    /// Extensions without the dot. An exact spelling wins, then the
-    /// lowercase spelling is used as a fallback.
+    /// Extensions without the dot, lower case.
     pub extensions: &'static [&'static str],
     /// Whole file names, which win over an extension.
     pub file_names: &'static [&'static str],
@@ -395,22 +394,17 @@ pub fn language(id: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|l| l.id == id)
 }
 
-/// The language a file is in: by its whole name, exact extension or
-/// lowercase extension, in that order.
+/// The language a file is in: by its whole name, else by its extension
+/// (without regard to case).
 pub fn of_path(path: &Path) -> Option<&'static Language> {
     let name = path.file_name()?.to_str()?;
     if let Some(by_name) = LANGUAGES.iter().find(|l| l.file_names.contains(&name)) {
         return Some(by_name);
     }
-    let ext = path.extension()?.to_str()?;
-    let by_extension = |ext: &str| LANGUAGES.iter().find(|l| l.extensions.contains(&ext));
-    by_extension(ext).or_else(|| {
-        if ext.bytes().any(|b| b.is_ascii_uppercase()) {
-            by_extension(&ext.to_ascii_lowercase())
-        } else {
-            None
-        }
-    })
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    LANGUAGES
+        .iter()
+        .find(|l| l.extensions.contains(&ext.as_str()))
 }
 
 /// The server with this id.
@@ -963,7 +957,7 @@ mod tests {
         let mut seen = std::collections::HashMap::new();
         for l in LANGUAGES {
             for e in l.extensions {
-                assert_eq!(of_path(Path::new(&format!("file.{e}"))), Some(l));
+                assert_eq!(e.to_ascii_lowercase(), *e);
                 assert_eq!(seen.insert(format!(".{e}"), l.id), None, "{e}");
             }
             for n in l.file_names {
@@ -1000,12 +994,16 @@ mod tests {
     #[test]
     fn c_and_cpp_extensions_determine_language_and_presence() {
         for (id, paths) in [
-            ("c", &["src/main.c", "api.h"][..]),
+            // Extensions are matched without regard to case, so `.C` and
+            // `.H` (C++ to GCC on a case-sensitive volume) are C here, as
+            // they are wherever a volume does not keep the case apart.
+            (
+                "c",
+                &["src/main.c", "api.h", "lib.C", "api.H", "MAIN.C"][..],
+            ),
             (
                 "cpp",
                 &[
-                    "lib.C",
-                    "api.H",
                     "lib.cc",
                     "lib.CPP",
                     "lib.cxx",
@@ -1385,7 +1383,7 @@ mod tests {
         for (file, root) in [
             ("/w/a/src/main.c", "/w/a"),
             ("/w/a/src/main.cpp", "/w/a"),
-            ("/w/b/main.C", "/w/b"),
+            ("/w/b/main.cc", "/w/b"),
             ("/w/c/main.h", "/w/c"),
             ("/w/d/main.cc", "/w/d"),
             ("/w/unmarked/main.c", "/w"),
