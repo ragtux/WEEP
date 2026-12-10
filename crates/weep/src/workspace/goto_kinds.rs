@@ -40,6 +40,9 @@ impl Workspace {
         if self.repo.is_none() {
             hidden.push("weep/goto/git");
         }
+        if !cfg!(target_os = "linux") {
+            hidden.extend(["weep/install-desktop-entry", "weep/uninstall-desktop-entry"]);
+        }
         hidden
     }
 

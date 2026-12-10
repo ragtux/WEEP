@@ -10,9 +10,24 @@ platform, each with the binary and a `.sha256`. Nothing is signed.
 
 | Platform | Archive | Notes |
 |---|---|---|
-| Linux | `weep-<version>-linux-x64.tar.gz` | Built on Ubuntu 22.04, so glibc 2.35 or newer. Holds `weep`, plus `weep.desktop` and `weep.png` for `~/.local/share/applications` and `~/.local/share/icons/hicolor/256x256/apps` |
+| Linux | `weep-<version>-linux-x64.tar.gz` | Built on Ubuntu 22.04, so glibc 2.35 or newer. Holds `weep` and `install-desktop.sh`, which installs the menu entry and the logo for the current user (see below) |
 | macOS | `weep-<version>-macos-universal.zip` | A `WEEP.app` for both arches. Unnotarized: the first launch needs right-click > Open |
 | Windows | `weep-<version>-windows-x64.zip` | One `weep.exe`, with a static C runtime — no Visual C++ Redistributable |
+
+## The icon on Linux
+
+On Linux the window takes its icon, in the title bar and the task manager, from a desktop
+entry named after WEEP's app id, `weep`. Without one the desktop shows a generic icon. Install
+it once, for the current user, into `~/.local/share` (or `$XDG_DATA_HOME`):
+
+```
+./install-desktop.sh                                 # in the unpacked tarball
+tools/linux/install-desktop.sh target/release/weep   # from a checkout
+./install-desktop.sh --uninstall                     # removes exactly those files
+```
+
+Or run "Install Desktop Entry" from Actions (Ctrl+Shift+K) in WEEP: it writes the same files,
+pointing at the binary that is running.
 
 ## From source
 
