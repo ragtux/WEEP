@@ -4,7 +4,7 @@
 //! Icons come from three places, all drawn on a 16-unit grid with 1 px
 //! strokes so they mix in one toolbar: JetBrains' Apache-licensed `expui`
 //! set (`assets/icons/expui`, each file with its own copyright header),
-//! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
+//! WEEP's own drawings (`assets/icons/weep`) and the logo from Noto
 //! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
 //! the current text colour, so every icon is monochrome; only the toolbar's
 //! logo is drawn as an image, in its own colours (`toolbar::logo`). The fonts are Inter

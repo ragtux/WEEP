@@ -126,10 +126,10 @@ pub fn icon_button(
         .child(icon(icon_path, m.icon_size, theme.icon_primary))
 }
 
-/// The logo at the bar's left end: Noto's face in its own colours, at the
-/// toolbar icons' 16 px and on their centre line (`LOGO_SIZE`). gpui's `svg`
-/// is a one-colour mask, so the logo goes through `img`, which renders the
-/// file in colour at twice its 16 px.
+/// The logo at the bar's left end: Noto's face as Noto draws it, in its own
+/// colours, at the toolbar icons' 16 px and on their centre line
+/// (`LOGO_SIZE`). gpui's `svg` is a one-colour mask, so the logo goes
+/// through `img`, which renders the file in colour at twice its 16 px.
 fn logo(m: &Metrics) -> Div {
     div()
         .size(px(m.toolbar_button))

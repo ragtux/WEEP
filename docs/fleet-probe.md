@@ -6452,8 +6452,9 @@ Ink of the toolbar's icons, logical px (x and y ranges at 2 device px each):
 | Lightning, run, bell, settings | 12 x 15, 12 x 14, 13 x 14, 13 x 15, each centred at 18 | 13 x 16 (on: WEEP's filled one), 11.5 x 14, 13 x 15 centred at 18.5, 14 x 14 | unchanged: the bell (expui `toolwindows/notifications`) sits 0.5 low, one device px; the settings gear is a different picture from Fleet's |
 
 The logo is Noto Emoji's U+1F972 (`crates/weep/assets/icons/noto`): `logo-toolbar.svg` is
-`logo-small.svg` (the face simplified for 16-24 px, in colour) with its view framed to the
-face, so it fills the 16 px box as Fleet's logo does. gpui's `svg` paints one colour, so the
+Noto's own drawing, unmodified (the owner's choice, 2026-12-10; it was `logo-small.svg`, the
+face simplified for 16-24 px, before), with its view framed to the face, so it fills the 16 px
+box as Fleet's logo does. gpui's `svg` paints one colour, so the
 logo goes through `img` (resvg at twice the file's 16 px). The upstream file was checked
 again against googlefonts/noto-emoji v2.034 (`svg/emoji_u1f972.svg` byte for byte, its
 `svg/LICENSE` Apache-2.0). The application icons were already that colour face (rendered by
