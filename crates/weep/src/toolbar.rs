@@ -606,6 +606,44 @@ fn left_fit(
     (stay, 0.)
 }
 
+/// Past the window's least width, whole buttons keep giving way, one at a
+/// time: the left group's from its end down to `left.1` (the logo and the
+/// main menu stay), then the right group's from its start, its last
+/// (Settings) always staying. Only a zoom raised after the window opened
+/// gets here, as gpui sets a window's least size only when it opens (the
+/// owner's order, 2026-12-10). `left` is the left buttons shown and the
+/// least of them, `right` the right group's buttons, `right_end` what
+/// follows them (`right_group_width`); the toolbar's gap is between every
+/// two of its children, the empty left box and the spacer included.
+/// Returns the left buttons shown and how many of the right group's are
+/// left out from its start.
+fn squeeze(
+    window_w: f32,
+    start: f32,
+    button: f32,
+    gap: f32,
+    left: (usize, usize),
+    right: usize,
+    right_end: f32,
+) -> (usize, usize) {
+    let row = |k: usize| match k {
+        0 => 0.,
+        k => k as f32 * button + (k - 1) as f32 * gap,
+    };
+    let width = |n: usize, out: usize| start + row(n) + 2. * gap + row(right - out) + right_end;
+    let (mut n, mut out) = (left.0, 0);
+    while width(n, out) > window_w + 0.01 {
+        if n > left.1 {
+            n -= 1;
+        } else if out + 1 < right {
+            out += 1;
+        } else {
+            break;
+        }
+    }
+    (n, out)
+}
+
 /// The window's least width: the left group's buttons that always show,
 /// the bar's gap and the right group whole, at the zoom and on the platform
 /// a window opens with (gpui sets a window's least size only then), and
@@ -875,6 +913,11 @@ fn render_fleet(
         })
         .collect();
     let right_start = window_w - right_group_width(m, state.caption);
+    // Everything before the separator stays (but see `squeeze`).
+    let stay = boxes
+        .iter()
+        .position(|b| b.0 == LeftItem::Separator)
+        .unwrap_or(boxes.len());
     let (shown, press) = left_fit(
         &boxes,
         start,
@@ -882,12 +925,28 @@ fn render_fleet(
         right_start,
         m.toolbar_groups_gap,
         m.toolbar_button - m.icon_size,
-        // Everything before the separator stays.
-        boxes
-            .iter()
-            .position(|b| b.0 == LeftItem::Separator)
-            .unwrap_or(boxes.len()),
+        stay,
     );
+    // Narrower than even those (a zoom raised after the window opened):
+    // the toggles go from the end, then the right group from its start.
+    let right_buttons = 5;
+    let right_end = right_group_width(m, state.caption)
+        - right_buttons as f32 * m.toolbar_button
+        - (right_buttons - 1) as f32 * m.toolbar_gap;
+    let (shown, hidden_right) = if shown <= stay && press == 0. {
+        squeeze(
+            window_w,
+            start,
+            m.toolbar_button,
+            m.toolbar_gap,
+            (shown, if mac { 0 } else { 2 }.min(shown)),
+            right_buttons,
+            right_end,
+        )
+    } else {
+        (shown, 0)
+    };
+    let shown = shown.min(boxes.len());
     let left_end = start
         + boxes[..shown].iter().map(|b| b.1).sum::<f32>()
         + shown.saturating_sub(1) as f32 * m.toolbar_gap
@@ -992,99 +1051,111 @@ fn render_fleet(
                 .children(left),
         )
         .child(div().flex_1().min_w_0())
-        .child({
-            // The lightning (M7): a click turns Smart Mode on or opens its card.
-            let on_smart = on_smart.clone();
-            let open = state.smart_card_open;
-            let tint = match state.smart {
-                SmartIndicator::Off => theme.icon_primary,
-                SmartIndicator::Starting | SmartIndicator::On => theme.smart_mode_enabled,
-                SmartIndicator::Error => theme.smart_mode_error,
-            };
-            let fill = match state.smart {
-                SmartIndicator::Off => theme.ghost_pressed,
-                _ => tint,
-            };
-            div()
-                .id("smart-mode")
-                .size(px(m.toolbar_button))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(m.smart_mode_radius))
-                .cursor_pointer()
-                .occlude()
-                .when(open, |d| d.bg(fill))
-                .when(!open, |d| {
-                    d.hover(|s| s.bg(theme.ghost_hovered))
-                        .active(|s| s.bg(theme.ghost_pressed))
-                })
-                .tooltip(Tooltip::text("Smart Mode"))
-                .on_click(move |event, window, cx| {
-                    if may_open(Button::SmartMode, cx) {
-                        on_smart(event.position(), window, cx)
-                    }
-                })
-                // Fleet's bolt is filled while Smart Mode is on (M10 pass,
-                // `smart-fleet-main.png`) and an outline while it is off.
-                .child(icon(
-                    match state.smart {
-                        SmartIndicator::Starting | SmartIndicator::On => "weep/lightning-filled",
-                        SmartIndicator::Off | SmartIndicator::Error => "expui/actions/lightning",
-                    },
-                    m.icon_size,
-                    if open && state.smart != SmartIndicator::Off {
-                        theme.text_bright
-                    } else {
-                        tint
-                    },
-                ))
+        .when(hidden_right < 1, |d| {
+            d.child({
+                // The lightning (M7): a click turns Smart Mode on or opens its card.
+                let on_smart = on_smart.clone();
+                let open = state.smart_card_open;
+                let tint = match state.smart {
+                    SmartIndicator::Off => theme.icon_primary,
+                    SmartIndicator::Starting | SmartIndicator::On => theme.smart_mode_enabled,
+                    SmartIndicator::Error => theme.smart_mode_error,
+                };
+                let fill = match state.smart {
+                    SmartIndicator::Off => theme.ghost_pressed,
+                    _ => tint,
+                };
+                div()
+                    .id("smart-mode")
+                    .size(px(m.toolbar_button))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(m.smart_mode_radius))
+                    .cursor_pointer()
+                    .occlude()
+                    .when(open, |d| d.bg(fill))
+                    .when(!open, |d| {
+                        d.hover(|s| s.bg(theme.ghost_hovered))
+                            .active(|s| s.bg(theme.ghost_pressed))
+                    })
+                    .tooltip(Tooltip::text("Smart Mode"))
+                    .on_click(move |event, window, cx| {
+                        if may_open(Button::SmartMode, cx) {
+                            on_smart(event.position(), window, cx)
+                        }
+                    })
+                    // Fleet's bolt is filled while Smart Mode is on (M10 pass,
+                    // `smart-fleet-main.png`) and an outline while it is off.
+                    .child(icon(
+                        match state.smart {
+                            SmartIndicator::Starting | SmartIndicator::On => {
+                                "weep/lightning-filled"
+                            }
+                            SmartIndicator::Off | SmartIndicator::Error => {
+                                "expui/actions/lightning"
+                            }
+                        },
+                        m.icon_size,
+                        if open && state.smart != SmartIndicator::Off {
+                            theme.text_bright
+                        } else {
+                            tint
+                        },
+                    ))
+            })
         })
         // Run & Debug: Fleet's outlined triangle, the same while a debug
         // session runs or is stopped (batch 13: the button never changed).
-        .child(
-            icon_button("run", "weep/run-outline", theme, m)
-                .tooltip(Tooltip::text("Run & Debug"))
-                .on_click(|_, window, cx| {
-                    if may_open(Button::Run, cx) {
-                        window.dispatch_action(Box::new(RunAndDebug), cx)
-                    }
-                }),
-        )
-        .child(
-            icon_button("search", "weep/search", theme, m)
-                .tooltip(Tooltip::text("Search Everywhere"))
-                .on_click(|_, window, cx| {
-                    if may_open(Button::Search, cx) {
-                        window.dispatch_action(Box::new(GotoEverything), cx)
-                    }
-                }),
-        )
-        .child(
-            icon_button(
-                "notifications",
-                if state.notifications_muted {
-                    "weep/notifications-off"
-                } else {
-                    "expui/toolwindows/notifications"
-                },
-                theme,
-                m,
+        .when(hidden_right < 2, |d| {
+            d.child(
+                icon_button("run", "weep/run-outline", theme, m)
+                    .tooltip(Tooltip::text("Run & Debug"))
+                    .on_click(|_, window, cx| {
+                        if may_open(Button::Run, cx) {
+                            window.dispatch_action(Box::new(RunAndDebug), cx)
+                        }
+                    }),
             )
-            .when(!state.notifications_open, |b| {
-                b.tooltip(Tooltip::text("Notifications"))
-            })
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleNotifications), cx))
-            .relative()
-            .when(state.unread_notifications > 0, |b| {
-                b.child(crate::notifications::bell_badge(
-                    state.unread_notifications,
+        })
+        .when(hidden_right < 3, |d| {
+            d.child(
+                icon_button("search", "weep/search", theme, m)
+                    .tooltip(Tooltip::text("Search Everywhere"))
+                    .on_click(|_, window, cx| {
+                        if may_open(Button::Search, cx) {
+                            window.dispatch_action(Box::new(GotoEverything), cx)
+                        }
+                    }),
+            )
+        })
+        .when(hidden_right < 4, |d| {
+            d.child(
+                icon_button(
+                    "notifications",
+                    if state.notifications_muted {
+                        "weep/notifications-off"
+                    } else {
+                        "expui/toolwindows/notifications"
+                    },
                     theme,
                     m,
-                ))
-            }),
-        )
+                )
+                .when(!state.notifications_open, |b| {
+                    b.tooltip(Tooltip::text("Notifications"))
+                })
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleNotifications), cx))
+                .relative()
+                .when(state.unread_notifications > 0, |b| {
+                    b.child(crate::notifications::bell_badge(
+                        state.unread_notifications,
+                        theme,
+                        m,
+                    ))
+                }),
+            )
+        })
         .child(
             icon_button("settings", "expui/general/settings", theme, m)
                 .tooltip(Tooltip::text("Settings"))
@@ -1710,6 +1781,30 @@ mod tests {
         assert_eq!(fit(0.), (5, 0.));
         // With nothing to keep, everything may go.
         assert_eq!(left_fit(&items, 4., 4., 0., 38., 12., 0), (0, 0.));
+    }
+
+    /// Past the least width (zoomed after the window opened): the toggles go
+    /// from the end down to the logo and the menu, then the right group from
+    /// its start, Settings always staying.
+    #[test]
+    fn past_the_least_width_whole_buttons_give_way() {
+        // Linux at zoom 1: 5 kept left buttons from 4, 5 right ones, the pad.
+        let fit = |w: f32| squeeze(w, 4., 28., 4., (5, 2), 5, 4.);
+        // Both whole: 4 + 156 + 8 + 156 + 4 = 328.
+        assert_eq!(fit(328.), (5, 0));
+        assert_eq!(fit(1000.), (5, 0));
+        // A pixel short: the right panel's toggle goes, then the others.
+        assert_eq!(fit(327.), (4, 0));
+        assert_eq!(fit(328. - 32.), (4, 0));
+        assert_eq!(fit(328. - 33.), (3, 0));
+        assert_eq!(fit(328. - 96.), (2, 0));
+        // Then Smart Mode, Run, Search and the bell.
+        assert_eq!(fit(328. - 97.), (2, 1));
+        assert_eq!(fit(328. - 96. - 128.), (2, 4));
+        // Settings, the logo and the menu always stay.
+        assert_eq!(fit(0.), (2, 4));
+        // macOS keeps no left button.
+        assert_eq!(squeeze(0., 78., 28., 4., (3, 0), 5, 4.), (0, 4));
     }
 
     /// The window's least width keeps the toggles and the right group: at
