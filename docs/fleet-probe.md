@@ -6541,3 +6541,39 @@ from the search field reached `Default profile`'s mark and Enter took `terminal.
 out of WEEP's file. Left: in a pane too narrow for the page list (`list_shown` false) the
 button sits in the column's 6 px inset and is cut off by the pane; the button's pressed colour
 is `ghostButton.off.background.pressed`, not seen in Fleet.
+
+## C and C++: the colours of a file (Linux, `xprobe.py` displays 237 and 238, scale 2, 2026-12-10)
+
+The review of the contribution that brought C and C++ (`docs/roadmap.md`, "C and C++, rungs
+0, 1 and 4"). No constant came with it; this is what Fleet 1.48 paints, Smart Mode off, on a
+C++ and a C file of some thirty lines each (a scratch scene and fixture, not kept: the
+`editor` scene's steps with Goto opening `shapes.cpp` and `list.c`), against WEEP on the
+grammars' stock queries. Colours read off the shots, the dark theme's key beside each.
+
+Alike in both: keywords the stock queries know (`keyword`, `#82D2CE`), the primitive types and
+type names (`identifier.type`, `#87C3FF`: Fleet paints `int` as a type too), strings and
+`<vector>` (`#E394DC`), numbers and a character (`#EBC88D`), calls (`max`, `printf`, a macro's
+call; `identifier.function.call`), a field where it is read (`this->width_`, `n.value`;
+`identifier.field`), `this` (`identifier.this`), enumerators (`#AF9CFF`), comments, operators
+and punctuation (the text's own colour, so the unpainted `;` and `{` do not show). The status
+bar's "C" and "C++".
+
+| Token | Fleet | WEEP |
+| --- | --- | --- |
+| `#include`, `#define` | `#A8CC7C` (`metadata`) | `keyword` |
+| a macro's name where it is defined (`LIMIT`, `MAX`) | the text's colour | `identifier.constant`, a function-like one as a call |
+| a macro's value (`10`) | `number` | unpainted |
+| an upper-case name where it is used (`LIMIT`), `NULL` | the text's colour | `identifier.constant` |
+| a function's or method's name where it is declared (`area`, `count`, `main`) | `#FFFFFF` (`identifier.function.declaration`) | as a call |
+| a constructor's and a destructor's name (`Shape(`, `~Shape`) | `identifier.type` | as a call; the destructor's unpainted |
+| a field where it is declared or initialised (`int width_`, `: width_(width)`, `*next`) | the text's colour | `identifier.field` |
+| a namespace's name (`app`, `std`) | `identifier.type` | unpainted |
+| `true`, `goto`, `operator`, `static_cast` | `keyword` | unpainted; `static_cast` as a call |
+| `nullptr` | `keyword` | `identifier.constant` |
+| a label (`done:`, `goto done`) | the text's colour | `identifier.constant` |
+| a template parameter where it is used (`Base<T>`, `std::vector<T>`) | the text's colour | `identifier.type` |
+| the file's icon in the tree and the tab | a `C` and a `C` with two pluses | the plain file's |
+
+Each row is a pattern to add after the stock queries (as `TYPESCRIPT_PARAMETERS` is laid over
+TypeScript's), not done here. Also seen in WEEP: with Smart Mode on and no clangd, the toast
+"Smart Mode / clangd was not found: no clangd on PATH" as information, once.
