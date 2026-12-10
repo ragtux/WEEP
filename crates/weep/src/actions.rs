@@ -47,6 +47,11 @@ actions!(
         FocusEditor,
         NewFile,
         SplitRight,
+        SplitDown,
+        // WEEP's own (`docs/weep-ids.md`): the active file's tab in a new
+        // window, as a torn tab, leaving this one or kept here too.
+        MoveTabIntoNewWindow,
+        CopyTabIntoNewWindow,
         Unsplit,
         FocusNextSplit,
         FocusPreviousSplit,

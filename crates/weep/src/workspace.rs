@@ -2894,12 +2894,28 @@ impl Workspace {
     /// second view on the active tab's document (same buffer, its own caret),
     /// which takes the focus.
     fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_active(crate::tiling::Edge::Right, window, cx);
+    }
+
+    /// `split-down`: the same, the new split below the active one.
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_active(crate::tiling::Edge::Bottom, window, cx);
+    }
+
+    /// A new split at `edge` of the active one, holding a second view of
+    /// its active file (`split-right`, `split-down`, Vim's `:sp` and `:vs`).
+    fn split_active(
+        &mut self,
+        edge: crate::tiling::Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let p = self.active_pane;
         let source = self.panes[p]
             .active_tab()
             .and_then(Tab::editor)
             .map(|e| e.read(cx).document.clone());
-        let new = self.insert_pane(p, crate::tiling::Edge::Right, cx);
+        let new = self.insert_pane(p, edge, cx);
         if let Some(document) = source {
             let editor = self.new_editor(document, cx);
             let pane = &mut self.panes[new];
@@ -3590,6 +3606,8 @@ impl Workspace {
                 middle.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
             })
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                // The tab's menu, not the row's behind it.
+                cx.stop_propagation();
                 let position = event.position;
                 right.update(cx, |this, cx| {
                     this.tab_context_menu(p, ix, position, window, cx)
@@ -3863,12 +3881,21 @@ impl Workspace {
                 })
                 .child(icon(path, m.icon_size, theme.text_tertiary))
         };
+        let row_menu = cx.entity();
         div()
+            .id(ElementId::NamedInteger("tab-row".into(), p as u64))
             .h(px(m.editor_tab_bar_height))
             .flex_shrink_0()
             .flex()
             .items_center()
             .px(px(m.panel_pad_x))
+            // Past the last tab: the row's own menu (a tab's stops here).
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let position = event.position;
+                row_menu.update(cx, |this, cx| {
+                    this.tab_row_context_menu(p, position, window, cx)
+                });
+            })
             .when(overflow, |d| {
                 d.child(arrow(
                     "tabs-left",
@@ -3986,6 +4013,16 @@ impl Workspace {
                 vec![div()
                     .id(ElementId::NamedInteger("tui-tabs".into(), p as u64))
                     .flex()
+                    // Past the last tab: the row's own menu, as Fleet's skin.
+                    .on_mouse_down(MouseButton::Right, {
+                        let row_menu = cx.entity();
+                        move |event, window, cx| {
+                            let position = event.position;
+                            row_menu.update(cx, |this, cx| {
+                                this.tab_row_context_menu(p, position, window, cx)
+                            });
+                        }
+                    })
                     .overflow_x_scroll()
                     .track_scroll(&pane.scroll)
                     // Each tab ends in its cell of line, so tabs sit one cell apart.
@@ -6860,6 +6897,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_editor))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::move_tab_into_new_window))
+            .on_action(cx.listener(Self::copy_tab_into_new_window))
             .on_action(cx.listener(Self::open_in_split))
             .on_action(cx.listener(Self::git_commit_jump_to_tool))
             .on_action(cx.listener(Self::git_file_history))

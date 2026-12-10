@@ -311,6 +311,9 @@ pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// A `.txt` file's icon (the scratch files' too), as Fleet's.
+pub const TEXT_FILE_ICON: &str = "expui/fileTypes/text";
+
 /// The icon a file row and a tab show for `name`. gpui paints an SVG as a
 /// single-colour mask, so only outline drawings survive: the expui
 /// file-type icons are filled shapes and would come out as blobs, hence
@@ -333,6 +336,10 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("svelte") => "weep/file-svelte",
         Some("astro") => "weep/file-astro",
         _ if extension(name) == "json5" => "weep/file-json",
+        // A plain text file, the scratch files New File makes among them:
+        // Fleet's text icon is the expui set's four lines, which as lines
+        // survive the single-colour mask.
+        _ if extension(name) == "txt" => TEXT_FILE_ICON,
         _ => "weep/file-text",
     }
 }
@@ -379,7 +386,8 @@ mod tests {
             ("App.vue", "weep/file-vue"),
             ("+page.svelte", "weep/file-svelte"),
             ("index.astro", "weep/file-astro"),
-            ("notes.txt", "weep/file-text"),
+            ("notes.txt", "expui/fileTypes/text"),
+            ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
         ] {
             assert_eq!(file_icon(name), icon, "{name}");
@@ -394,6 +402,7 @@ mod tests {
             "weep/file-vue",
             "weep/file-svelte",
             "weep/file-astro",
+            TEXT_FILE_ICON,
         ] {
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");

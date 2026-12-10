@@ -170,6 +170,11 @@ action_table! {
     "focus-editor" => FocusEditor, WORKSPACE;
     "new-file" => NewFile, WORKSPACE;
     "split-right" => SplitRight, WORKSPACE;
+    // Fleet's id (in its presets' keymaps, no chord in its own).
+    "split-down" => SplitDown, WORKSPACE;
+    // WEEP's own: the tab row's menu, at the owner's ask (VS Code's rows).
+    "weep/move-tab-into-new-window" => MoveTabIntoNewWindow, WORKSPACE;
+    "weep/copy-tab-into-new-window" => CopyTabIntoNewWindow, WORKSPACE;
     // WEEP's own id for Fleet's tree-menu row, which has none.
     "open-in-split" => OpenInSplit, WORKSPACE;
     "git/commit/jump-to-tool" | "git/commit/new-tool" => GitCommitJumpToTool, WORKSPACE;
@@ -572,6 +577,8 @@ pub fn action_title(id: &str) -> String {
     let special = match id {
         "goto/everything" => Some("Go to Everything"),
         "goto/file" => Some("Go to File"),
+        "weep/move-tab-into-new-window" => Some("Move into New Window"),
+        "weep/copy-tab-into-new-window" => Some("Copy into New Window"),
         "goto/symbol" => Some("Go to Symbol"),
         "goto/action" => Some("Go to Action"),
         "goto/tool" => Some("Go to Tool"),
@@ -1130,8 +1137,9 @@ mod tests {
         // `weep/recent-locations`, `weep/recent-changed-locations` and the
         // bookmarks' 4; the frame rate counter's toggle; the keyboard's 5
         // (the lightning, the workspace menu, a panel's tool tabs); Linux's
-        // desktop entry, installed and removed.
-        assert_eq!(own.len(), 79);
+        // desktop entry, installed and removed; the tab row's menu's move
+        // and copy into a new window.
+        assert_eq!(own.len(), 81);
         for id in &own {
             assert!(action_for(id).is_some(), "{id}");
             assert_ne!(action_title(id), "Jump to Tool", "{id}");

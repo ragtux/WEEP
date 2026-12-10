@@ -343,24 +343,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let p = self.active_pane;
-        let source = self.panes[p]
-            .active_tab()
-            .and_then(Tab::editor)
-            .map(|e| e.read(cx).document.clone());
-        let new = self.insert_pane(p, edge, cx);
-        if let Some(document) = source {
-            let editor = self.new_editor(document, cx);
-            let pane = &mut self.panes[new];
-            pane.tabs.push(Tab {
-                view: TabView::Editor(editor),
-                preview: false,
-            });
-            pane.active = Some(0);
-        }
-        self.active_pane = new;
-        self.focus_editor_now(window, cx);
-        cx.notify();
+        self.split_active(edge, window, cx);
     }
 
     /// Ctrl+W h/j/k/l: the split beside, else the open panel on that side;
