@@ -245,7 +245,8 @@ fn clangd_serves_c_and_cpp_in_one_project() {
     // The folder as clangd names it: macOS's temporary folder is a link
     // (`/var` into `/private/var`), and clangd answers with real paths.
     // Windows keeps the folder as given, where the real path would be a
-    // verbatim one (`\\?\C:\...`).
+    // verbatim one (`\\?\C:\...`); the definition below is compared by
+    // real paths on every platform.
     let root = if cfg!(windows) {
         dir.path().to_path_buf()
     } else {
@@ -307,7 +308,15 @@ fn clangd_serves_c_and_cpp_in_one_project() {
                 work_done_progress_params: no_progress(),
                 partial_result_params: Default::default(),
             },
-            |v| v[0]["uri"] == crate::uri(&header).unwrap().as_str(),
+            // The same file, however each side spells it: clangd answers
+            // with the real path, and on Windows the temporary folder may
+            // be given by a short name (`RUNNER~1`) or another drive case.
+            |v| {
+                let answered = v[0]["uri"].as_str().and_then(|uri| Url::parse(uri).ok());
+                let answered = answered.and_then(|uri| crate::path(&uri));
+                answered.and_then(|path| std::fs::canonicalize(path).ok())
+                    == std::fs::canonicalize(&header).ok()
+            },
         );
     }
 }
