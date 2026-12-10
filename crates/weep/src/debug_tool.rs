@@ -1514,8 +1514,12 @@ fn styled(text: String, runs: &[(Range<usize>, Tint)], theme: &Theme) -> StyledT
 
 /// A selectable row's wash in the Fleet skin: 24 tall in its 26 pitch,
 /// focused or selected or hovered.
-fn fleet_wash(selected: bool, focused: bool, theme: &Theme, m: &Metrics) -> Div {
+fn fleet_wash(selected: bool, focused: bool, theme: &Theme, m: &Metrics) -> gpui::Stateful<Div> {
     div()
+        // An id (one wash a row, under the row's own): gpui repaints a
+        // hover by itself only for an element with state, and the tool,
+        // cached by the workspace, is not drawn again with the window.
+        .id("wash")
         .size_full()
         .flex()
         .items_center()
