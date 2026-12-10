@@ -132,6 +132,9 @@ actions!(
         NextToolTab,
         PrevToolTab,
         CloseToolTab,
+        // Linux: the desktop entry and icon (`desktop_entry.rs`).
+        InstallDesktopEntry,
+        UninstallDesktopEntry,
         MakeSnapshot,
         CloseAllTabs,
         CopyRelativePath,

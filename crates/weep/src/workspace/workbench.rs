@@ -83,6 +83,26 @@ pub(super) fn tool_side(tool: Tool) -> Side {
     }
 }
 
+/// What the tools take from a new file index, read with the walk off the
+/// main thread: each is a pass over every file of the workspace.
+struct Indexed {
+    present: crate::pack::Present,
+    manifests: Vec<crate::pack::Manifests<&'static weep_cargo::BuildTool>>,
+    databases: super::databases::DatabaseFiles,
+    languages: Vec<&'static weep_lang::Language>,
+}
+
+impl Indexed {
+    fn of(root: &Path, entries: &[String]) -> Indexed {
+        Indexed {
+            present: crate::pack::Present::at(root, entries),
+            manifests: super::cargo::build_manifests_at(root, entries),
+            databases: super::databases::DatabaseFiles::among(root, entries),
+            languages: super::smart::index_languages(entries),
+        }
+    }
+}
+
 impl Workspace {
     // ---- setup ----------------------------------------------------------------------
 
@@ -186,11 +206,16 @@ impl Workspace {
         let root = self.root.clone();
         let exclude = crate::settings::for_root(cx, &root).files_exclude(); // M10
         cx.spawn(async move |this, cx| {
-            let (index, stamps, took) = cx
+            let (index, stamps, took, found) = cx
                 .background_spawn(async move {
                     let start = std::time::Instant::now();
                     let (index, stamps) = FileIndex::build_stamped(&root, &exclude);
-                    (index, stamps, start.elapsed())
+                    let took = start.elapsed();
+                    // What the tools read from every file, read here too:
+                    // over a tree of 277,000 files it took 770 ms, which on
+                    // the main thread held the window (`docs/fleet-probe.md`).
+                    let found = Indexed::of(&root, index.entries());
+                    (index, stamps, took, found)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -206,7 +231,7 @@ impl Workspace {
                 // the next look waiting by the walk's time too.
                 this.folders_walked(stamps, took);
                 // M11: the languages present, for the tools that wait for one.
-                this.present = crate::pack::Present::at(&this.root, this.file_index.entries());
+                this.present = found.present;
                 // Web pack: what only a native debugger has is not listed
                 // where the languages present are debugged by another.
                 let native = this.present.has(crate::pack::Rung::NativeDebug);
@@ -219,14 +244,17 @@ impl Workspace {
                 // M10: a language's toolchain shows once a file of it is here.
                 this.toolchains_indexed(cx);
                 // M12: the build tools' manifests below the root are known now.
-                this.build_tools_indexed(cx);
+                this.build_tools_indexed(found.manifests, cx);
                 // The databases pack: its tool shows once a file of it is here.
+                this.databases.files = found.databases;
                 this.databases_indexed(cx);
                 // The web pack's step 2: the "On reformat" settings rows.
                 this.formatting_indexed();
                 // The web pack's step 7: the markers, the plugins, the
                 // watched files (`smart/frameworks.rs`).
-                this.frameworks_indexed(before.entries(), cx);
+                this.frameworks_indexed(before.entries(), found.languages, cx);
+                // The index replaced is freed off the main thread too.
+                cx.background_spawn(async move { drop(before) }).detach();
                 cx.notify();
             });
         })
@@ -720,8 +748,14 @@ impl Workspace {
         }
         let doc_paths: Vec<PathBuf> = docs.iter().map(|(_, p)| p.clone()).collect();
         let blame_paths: Vec<PathBuf> = blames.iter().map(|(_, p)| p.clone()).collect();
+        // The statuses shown: the new ones are compared with them, and
+        // thrown away, off the main thread. With an untracked build folder
+        // git lists every file in it, and comparing and freeing a map of
+        // 277,000 paths on the main thread held the window 200 ms every
+        // five seconds (`docs/fleet-probe.md`).
+        let known = self.file_tree.read(cx).statuses();
         cx.spawn(async move |this, cx| {
-            let (branch, statuses, hunks, blame_lines) = cx
+            let (branch, statuses, conflicted, hunks, blame_lines) = cx
                 .background_spawn(async move {
                     // A stopped merge or rebase names the tag ("Merging",
                     // "Rebasing feature": the git probe's merge-01, rebase-01).
@@ -730,6 +764,18 @@ impl Workspace {
                         .map(|state| state.tag())
                         .or_else(|| repo.branch());
                     let statuses = repo.status();
+                    // M10: the files git holds unmerged draw their marker blocks.
+                    let conflicted: Vec<bool> = doc_paths
+                        .iter()
+                        .map(|path| {
+                            statuses
+                                .as_ref()
+                                .is_ok_and(|s| s.get(path) == Some(&weep_git::Status::Conflict))
+                        })
+                        .collect();
+                    // None: the same as shown.
+                    let statuses = statuses.map(|s| (s != *known).then(|| Arc::new(s)));
+                    drop(known);
                     let hunks: Vec<Vec<weep_git::Hunk>> = doc_paths
                         .iter()
                         .map(|path| {
@@ -744,28 +790,23 @@ impl Workspace {
                         .iter()
                         .map(|path| repo.blame(path).ok())
                         .collect();
-                    (branch, statuses, hunks, blame_lines)
+                    (branch, statuses, conflicted, hunks, blame_lines)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // M10: the files git holds unmerged draw their marker blocks.
-                let conflicted: Vec<bool> = docs
-                    .iter()
-                    .map(|(_, path)| {
-                        statuses
-                            .as_ref()
-                            .is_ok_and(|s| s.get(path) == Some(&weep_git::Status::Conflict))
-                    })
-                    .collect();
                 let branch = branch.map(SharedString::from);
                 if branch != this.branch {
                     this.branch = branch;
                     cx.notify();
                 }
                 match statuses {
-                    Ok(statuses) => this
-                        .file_tree
-                        .update(cx, |tree, cx| tree.set_statuses(statuses, cx)),
+                    Ok(Some(statuses)) => {
+                        let old = this
+                            .file_tree
+                            .update(cx, |tree, cx| tree.set_statuses(statuses, cx));
+                        cx.background_spawn(async move { drop(old) }).detach();
+                    }
+                    Ok(None) => {}
                     Err(e) => eprintln!("weep: {e:#}"),
                 }
                 for (((doc, _), hunks), conflicted) in docs.into_iter().zip(hunks).zip(conflicted) {

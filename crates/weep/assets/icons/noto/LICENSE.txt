@@ -10,7 +10,9 @@ The tag has no NOTICE file. WEEP is not affiliated with or endorsed by Google.
 
   emoji_u1f972.svg  the file as Google publishes it, unmodified
   logo-small.svg    modified by WEEP for 16-24 px: larger eyes and tear, a heavier
-                    mouth, no rim shading or eye highlights
+                    mouth, the eyes and mouth centred on the face (the eyes 12 px
+                    apart at 32 px, so both fall on the same pixels), no rim
+                    shading or eye highlights
   logo-toolbar.svg  logo-small.svg with its view framed to the face, drawn in colour
                     at 16 px in the toolbar
 

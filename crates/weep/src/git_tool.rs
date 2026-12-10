@@ -425,7 +425,10 @@ impl GitTool {
     }
 
     fn apply(&mut self, data: GitToolData, cx: &mut Context<Self>) {
-        self.entries = data.entries;
+        // The entries replaced are freed off the main thread: with an
+        // untracked build folder they are every file in it.
+        let old = std::mem::replace(&mut self.entries, data.entries);
+        cx.background_spawn(async move { drop(old) }).detach();
         self.branch = data.branch;
         self.upstream = data.upstream;
         self.unsynced = data.unsynced;

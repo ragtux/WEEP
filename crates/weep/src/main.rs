@@ -31,6 +31,7 @@ mod debug_console;
 mod debug_panel; // M8: the floating debug panel (agent E)
 mod debug_tool;
 mod debugger;
+mod desktop_entry; // Linux: the desktop entry and icon, on the user's word
 mod dialog;
 mod diff_view;
 mod disassembly_tool; // M9: the Disassembly tool (the dap lane)

@@ -442,9 +442,14 @@ pub fn of_manifest(path: &Path) -> Option<&'static Language> {
 pub fn present<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'static Language> {
     let mut seen = vec![false; LANGUAGES.len()];
     for path in paths {
+        // [`Language::owns`] and [`Language::is_manifest`] of every row,
+        // with the path's language looked up once rather than once a row:
+        // a workspace may hold hundreds of thousands of files.
         let path = Path::new(path);
+        let of = of_path(path).map(|l| l.id);
+        let name = path.file_name().and_then(|n| n.to_str());
         for (ix, l) in LANGUAGES.iter().enumerate() {
-            if !seen[ix] && (l.owns(path) || l.is_manifest(path)) {
+            if !seen[ix] && (of == Some(l.id) || name.is_some_and(|n| l.manifests.contains(&n))) {
                 seen[ix] = true;
             }
         }
@@ -1073,6 +1078,34 @@ mod tests {
             for t in l.run_types {
                 assert!(seen.insert(*t), "{t} is on two rows");
             }
+        }
+    }
+
+    #[test]
+    fn presence_is_each_rows_own_and_manifest_test() {
+        // `present` looks a path's language up once; each row's
+        // `owns` and `is_manifest` say the same, a path at a time.
+        let paths = [
+            "src/main.rs",
+            "Cargo.toml",
+            "web/app.tsx",
+            "a/b/package.json",
+            "tsconfig.json",
+            "data.sql",
+            "x.csv",
+            "style.scss",
+            "Makefile",
+            "noext",
+            "dir/",
+        ];
+        for path in paths {
+            let by_row: Vec<&str> = LANGUAGES
+                .iter()
+                .filter(|l| l.owns(Path::new(path)) || l.is_manifest(Path::new(path)))
+                .map(|l| l.id)
+                .collect();
+            let ids: Vec<&str> = present([path]).iter().map(|l| l.id).collect();
+            assert_eq!(ids, by_row, "{path}");
         }
     }
 

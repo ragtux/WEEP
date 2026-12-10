@@ -23,6 +23,7 @@ mod console; // the databases pack: the SQL console (a .sql file run on a connec
 mod databases; // the databases pack: the connections' store, the Database tool, its actions
 mod debug;
 mod debug_tools; // M9: the dap lane
+mod desktop; // Linux: the desktop entry's actions and its one offer
 mod drag; // tab dragging: the live gap, the drop zones, splits and halves, crossing
 pub(crate) mod empty_pane; // M10: the start-forms lane
 mod folders; // files other programs create, delete or rename: the tree and Goto follow
@@ -1524,6 +1525,8 @@ impl Workspace {
             this.set_native_menus(cx);
         }
         this.watch_disk(cx);
+        // Linux: the desktop entry offered once, when none is found.
+        this.offer_desktop_entry(cx);
         this.watch_shortcuts(cx);
         this.watch_vim_keys(cx);
         this.watch_drag_escape(cx);
@@ -6803,6 +6806,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowWorkspaceMenu, window, cx| {
                 this.show_workspace_menu(window, cx)
             }))
+            .when(cfg!(target_os = "linux"), |d| {
+                d.on_action(cx.listener(Self::install_desktop_entry))
+                    .on_action(cx.listener(Self::uninstall_desktop_entry))
+            })
             .on_action(cx.listener(Self::make_snapshot))
             .on_action(cx.listener(Self::close_all_tabs))
             .on_action(cx.listener(Self::copy_relative_path))

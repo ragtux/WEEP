@@ -63,7 +63,7 @@ docs/                fleet-probe.md (measurements and provenance), roadmap.md (t
 tools/fleet-probe    scripts: inventory Fleet's actions/settings/theme keys, coverage vs WEEP, extract themes, measure screenshots; xprobe.py (the Linux driver: Fleet and WEEP headless on Xvfb at scale 2, Fleet offline in a sandbox with a scratch home, `--trust` for Smart Mode; `docs/probe-plan.md`, "Linux, headless"), make-conflicts.py and fixture-tests.py (the git and the test fixtures)
 tools/icons          make_icons.py (weep.ico, weep.icns and weep.png from the logo in assets/icons/noto, through rsvg-convert)
 tools/site           make_mock.py (weep.cc's window mockup: its icon sprite and file excerpts cut from the repository, `just site-mock`; `site/README.md`, "The window mockup")
-tools/linux          package.sh (release build, checks, dist/ tar.gz with the .desktop entry)
+tools/linux          package.sh (release build, checks, dist/ tar.gz with the .desktop entry, its icons and install-desktop.sh), install-desktop.sh (the entry and hicolor icons into $XDG_DATA_HOME for the current user, `--uninstall`; the same files as `weep/install-desktop-entry`, `crates/weep/src/desktop_entry.rs`, whose test holds the two entries alike)
 tools/macos          package.sh (release build of both arches, WEEP.app, dist/ zip)
 tools/windows        package.ps1 (release build, checks, dist/ zip)
 .github/workflows    release.yml (a v* tag builds all three and attaches them to the release), ci.yml (every push to a branch and every pull request: rustfmt, then `cargo test --workspace` on all three)
