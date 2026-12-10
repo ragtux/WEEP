@@ -66,6 +66,17 @@ pub const COMMAND_ESCAPE: &str = "`";
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Some LLVM builds link against a specific Python DLL. Search an optional
+/// runtime beside WEEP last, without adding the workspace to the search path.
+#[cfg(windows)]
+fn lldb_path(exe: &Path, path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let runtime = exe.parent()?.join("lldb-python");
+    if !runtime.is_dir() || std::env::split_paths(path).any(|dir| dir == runtime) {
+        return None;
+    }
+    std::env::join_paths(std::env::split_paths(path).chain([runtime])).ok()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     /// `initialize` sent, not answered.
@@ -204,6 +215,13 @@ impl Connection {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
+            if adapter.is_lldb() {
+                if let (Ok(exe), Some(path)) = (std::env::current_exe(), std::env::var_os("PATH")) {
+                    if let Some(path) = lldb_path(&exe, &path) {
+                        cmd.env("PATH", path);
+                    }
+                }
+            }
         }
         let mut child = cmd
             .spawn()
@@ -1907,6 +1925,24 @@ fn _assert_send() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn lldb_uses_a_private_python_fallback_only_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("weep.exe");
+        let runtime = dir.path().join("lldb-python");
+        let llvm = dir.path().join("LLVM bin");
+        let path = std::env::join_paths([&llvm]).unwrap();
+        assert!(lldb_path(&exe, &path).is_none());
+        std::fs::create_dir(&runtime).unwrap();
+        let extended = lldb_path(&exe, &path).unwrap();
+        assert_eq!(
+            std::env::split_paths(&extended).collect::<Vec<_>>(),
+            [llvm, runtime]
+        );
+        assert!(lldb_path(&exe, &extended).is_none());
+    }
 
     #[test]
     fn native_launch_keeps_lldb_settings_without_looking_up_rust() {
