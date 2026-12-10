@@ -470,14 +470,21 @@ impl Present {
     }
 
     /// The run.json types debugged here, as a sentence names them: those
-    /// of every row whose adapter is a present language's (a TypeScript
-    /// file brings the JavaScript row's types, which share its adapter),
+    /// of each present language and those sharing its toolchain and
+    /// adapter (TypeScript brings JavaScript's types, C does not bring Cargo),
     /// in the table's order, then `command` ("'cargo' and 'command'").
     pub fn debug_types(&self) -> String {
-        let adapters: Vec<&str> = self.0.iter().filter_map(|row| row.adapter).collect();
         let mut types: Vec<&str> = LANGUAGES
             .iter()
-            .filter(|row| row.adapter.is_some_and(|a| adapters.contains(&a)))
+            .filter(|row| row.adapter.is_some() && !row.run_types.is_empty())
+            .filter(|row| {
+                self.0.iter().any(|here| {
+                    here.id == row.id
+                        || (here.adapter == row.adapter
+                            && here.toolchain.is_some()
+                            && here.toolchain == row.toolchain)
+                })
+            })
             .flat_map(|row| row.run_types.iter().copied())
             .collect();
         types.push(COMMAND);
@@ -896,6 +903,8 @@ mod tests {
         // one, and a TypeScript file brings the JavaScript row's types.
         for (files, types) in [
             (&["src/main.rs"][..], "'cargo' and 'command'"),
+            (&["main.c", "api.hpp"][..], "'command'"),
+            (&["main.cpp", "Cargo.toml"][..], "'cargo' and 'command'"),
             (&["README.md"][..], "'command'"),
             (
                 &["src/app.ts"][..],
@@ -1037,6 +1046,8 @@ mod tests {
     #[test]
     fn a_native_debuggers_tools_wait_for_a_natively_debugged_language() {
         let native = |files: &[&str]| present(files).has(Rung::NativeDebug);
+        assert!(native(&["app.ts", "lib.c"]));
+        assert!(native(&["app.ts", "lib.cpp"]));
         // No language with an adapter: a `command` row is debugged natively.
         assert!(native(&[]));
         assert!(native(&["notes.md", "data.json"]));

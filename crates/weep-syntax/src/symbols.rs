@@ -1,7 +1,8 @@
 //! The symbols a file declares, read off the tree-sitter tree without a
 //! language server: Rust items, JavaScript's and TypeScript's declarations
 //! (`crate::script`), JSON keys, TOML tables and keys, Markdown headings,
-//! the objects a SQL script creates (`crate::sql`).
+//! the objects a SQL script creates (`crate::sql`), and C and C++ declarations
+//! (`crate::cc`).
 //!
 //! One list serves several readers, and Fleet 1.48 does not show them the
 //! same things (seen, `docs/fleet-probe.md`, "The Symbols tool against
@@ -900,6 +901,7 @@ impl SyntaxTree {
                 };
                 walk_rust(root, text, place, &mut out)
             }
+            Language::C | Language::Cpp => crate::cc::walk(root, text, &mut out),
             Language::Json => {
                 let mut cursor = root.walk();
                 for value in root.named_children(&mut cursor) {

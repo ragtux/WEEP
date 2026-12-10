@@ -25,6 +25,14 @@ const TEXT: Language = Language {
     run_types: &[],
 };
 
+const C_FAMILY: Language = Language {
+    line_comment: Some("// "),
+    block_comment: Some(("/*", "*/")),
+    servers: &["clangd"],
+    adapter: Some("lldb-dap"),
+    ..TEXT
+};
+
 /// Every language WEEP knows.
 pub static LANGUAGES: &[Language] = &[
     Language {
@@ -43,6 +51,23 @@ pub static LANGUAGES: &[Language] = &[
         manifests: &["Cargo.toml"],
         run_types: &["cargo"],
         ..TEXT
+    },
+    Language {
+        id: "c",
+        name: "C",
+        extensions: &["c", "h"],
+        grammar: Some("c"),
+        ..C_FAMILY
+    },
+    Language {
+        id: "cpp",
+        name: "C++",
+        extensions: &[
+            "C", "H", "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp",
+            "tcc", "tpp", "cppm", "ccm", "cxxm", "c++m", "ixx",
+        ],
+        grammar: Some("cpp"),
+        ..C_FAMILY
     },
     // The web pack (`docs/web/markup.md`): the JSON server on a JSON file
     // that is opened. `jsonc` is JSON with comments, which the server
@@ -288,6 +313,22 @@ const WEB: Language = Language {
 /// Every language server WEEP knows.
 pub static SERVERS: &[Server] = &[
     RUST_ANALYZER,
+    Server {
+        id: "clangd",
+        name: "clangd",
+        programs: &[Program::new("clangd", &[])],
+        root_markers: &[
+            "compile_commands.json",
+            "compile_flags.txt",
+            ".clangd",
+            "CMakeLists.txt",
+        ],
+        roots: Roots::Marker,
+        section: "clangd",
+        optional: true,
+        arguments_key: Some("lsp.clangd.arguments"),
+        ..Server::BLANK
+    },
     // A TypeScript server, for JavaScript too. vtsls first (it wraps the
     // TypeScript extension's own server and reads its settings), else
     // typescript-language-server; both run the project's own TypeScript

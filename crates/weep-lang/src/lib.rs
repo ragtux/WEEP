@@ -35,7 +35,8 @@ pub struct Language {
     pub id: &'static str,
     /// The name the status bar shows, Fleet's spelling.
     pub name: &'static str,
-    /// Extensions without the dot, lower case.
+    /// Extensions without the dot. An exact spelling wins, then the
+    /// lowercase spelling is used as a fallback.
     pub extensions: &'static [&'static str],
     /// Whole file names, which win over an extension.
     pub file_names: &'static [&'static str],
@@ -310,7 +311,7 @@ pub struct Server {
     /// The prefix of the flat `settings.json` keys that are this server's:
     /// `<prefix>.a.b` is handed to it as `{"a": {"b": ...}}`. Fleet's own
     /// prefix where Fleet has keys for the server (`rust-analyzer`), else
-    /// one under `weep.`.
+    /// one under `weep.`. Empty if the server takes no protocol settings.
     pub settings: &'static str,
     /// The section of `workspace/configuration` the settings answer to;
     /// a request that names no section gets them too.
@@ -376,6 +377,9 @@ pub struct Server {
     /// the user's own settings only, never a workspace's (the owner's
     /// decision 6: a cloned repository must not name a program WEEP runs).
     pub program_key: Option<&'static str>,
+    /// A user settings key for extra process arguments, as an array of
+    /// strings. It belongs to the command line alone.
+    pub arguments_key: Option<&'static str>,
     /// The web pack's step 7: the server's own notifications after which
     /// the colours of its open files are asked again (Tailwind's
     /// `@/tailwindCSS/projectInitialized`: its project is built after the
@@ -391,17 +395,22 @@ pub fn language(id: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|l| l.id == id)
 }
 
-/// The language a file is in: by its whole name, else by its extension
-/// (without regard to case).
+/// The language a file is in: by its whole name, exact extension or
+/// lowercase extension, in that order.
 pub fn of_path(path: &Path) -> Option<&'static Language> {
     let name = path.file_name()?.to_str()?;
     if let Some(by_name) = LANGUAGES.iter().find(|l| l.file_names.contains(&name)) {
         return Some(by_name);
     }
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    LANGUAGES
-        .iter()
-        .find(|l| l.extensions.contains(&ext.as_str()))
+    let ext = path.extension()?.to_str()?;
+    let by_extension = |ext: &str| LANGUAGES.iter().find(|l| l.extensions.contains(&ext));
+    by_extension(ext).or_else(|| {
+        if ext.bytes().any(|b| b.is_ascii_uppercase()) {
+            by_extension(&ext.to_ascii_lowercase())
+        } else {
+            None
+        }
+    })
 }
 
 /// The server with this id.
@@ -581,6 +590,7 @@ impl Server {
         watched_files: false,
         settings_in_change: false,
         program_key: None,
+        arguments_key: None,
         colours_again: &[],
         messages: &[],
     };
@@ -953,7 +963,7 @@ mod tests {
         let mut seen = std::collections::HashMap::new();
         for l in LANGUAGES {
             for e in l.extensions {
-                assert_eq!(e.to_ascii_lowercase(), *e);
+                assert_eq!(of_path(Path::new(&format!("file.{e}"))), Some(l));
                 assert_eq!(seen.insert(format!(".{e}"), l.id), None, "{e}");
             }
             for n in l.file_names {
@@ -985,6 +995,44 @@ mod tests {
         // A database file is no text.
         assert_eq!(id("app.sqlite"), None);
         assert_eq!(id("app.db"), None);
+    }
+
+    #[test]
+    fn c_and_cpp_extensions_determine_language_and_presence() {
+        for (id, paths) in [
+            ("c", &["src/main.c", "api.h"][..]),
+            (
+                "cpp",
+                &[
+                    "lib.C",
+                    "api.H",
+                    "lib.cc",
+                    "lib.CPP",
+                    "lib.cxx",
+                    "lib.c++",
+                    "api.HPP",
+                    "api.hxx",
+                    "inline.inl",
+                    "module.cppm",
+                    "module.ixx",
+                ],
+            ),
+        ] {
+            let row = language(id).unwrap();
+            assert_eq!(row.grammar, Some(id));
+            assert_eq!(row.line_comment, Some("// "));
+            assert_eq!(row.block_comment, Some(("/*", "*/")));
+            assert_eq!(row.adapter, Some("lldb-dap"));
+            assert!(row.run_types.is_empty());
+            assert_eq!(row.servers().map(|s| s.id).collect::<Vec<_>>(), ["clangd"]);
+            for path in paths {
+                assert_eq!(of_path(Path::new(path)), Some(row), "{path}");
+                assert!(row.owns(Path::new(path)), "{path}");
+                assert_eq!(present([*path]), [row], "{path}");
+            }
+        }
+        assert_eq!(of_path(Path::new("src/MAIN.RS")).unwrap().id, "rust");
+        assert!(present(["CMakeLists.txt", ".clangd", "compile_flags.txt"]).is_empty());
     }
 
     /// The databases pack's language: comment marks for the toggle, the
@@ -1188,7 +1236,7 @@ mod tests {
         for s in SERVERS {
             let prefixes =
                 std::iter::once(s.settings).chain(s.more_sections.iter().map(|m| m.settings));
-            for prefix in prefixes {
+            for prefix in prefixes.filter(|prefix| !prefix.is_empty()) {
                 // Fleet's own: rust-analyzer's keys, and `editor.*`
                 // (Tailwind's `editor` section: `editor.tabSize`).
                 assert!(
@@ -1249,7 +1297,7 @@ mod tests {
         for s in SERVERS {
             assert_eq!(
                 s.optional,
-                ["html", "css", "json", "tailwind"].contains(&s.id),
+                ["clangd", "html", "css", "json", "tailwind"].contains(&s.id),
                 "{}",
                 s.id
             );
@@ -1316,6 +1364,37 @@ mod tests {
         assert_eq!(root(&["/w/z/go.mod", "/w/a/b/c/d/go.mod"]), w);
         // Above the workspace nothing is looked at.
         assert_eq!(root(&["/go.mod"]), w);
+    }
+
+    #[test]
+    fn clangd_uses_project_markers_with_workspace_fallback() {
+        let clangd = server("clangd").unwrap();
+        let w = Path::new("/w");
+        let markers = holds(&[
+            "/w/a/CMakeLists.txt",
+            "/w/a/src/.clangd",
+            "/w/b/compile_commands.json",
+            "/w/c/compile_flags.txt",
+            "/w/d/.clangd",
+        ]);
+        assert!(clangd.optional);
+        assert_eq!(
+            clangd.languages().map(|l| l.id).collect::<Vec<_>>(),
+            ["c", "cpp"]
+        );
+        for (file, root) in [
+            ("/w/a/src/main.c", "/w/a"),
+            ("/w/a/src/main.cpp", "/w/a"),
+            ("/w/b/main.C", "/w/b"),
+            ("/w/c/main.h", "/w/c"),
+            ("/w/d/main.cc", "/w/d"),
+            ("/w/unmarked/main.c", "/w"),
+            ("/w/unmarked/main.cpp", "/w"),
+        ] {
+            let file = Path::new(file);
+            assert!(clangd.wanted(w, file, &markers));
+            assert_eq!(clangd.root(w, file, &markers), Path::new(root));
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter as TsHighlighter};
 
+mod cc;
 pub mod complete;
 mod highlight;
 pub mod layers;
@@ -40,6 +41,8 @@ pub use tree_sitter::{InputEdit, Point, Tree};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,
+    C,
+    Cpp,
     Json,
     Toml,
     Markdown,
@@ -64,7 +67,7 @@ pub enum Language {
 }
 
 /// How many grammars there are ([`Language::all`]).
-pub(crate) const LANGUAGES: usize = 15;
+pub(crate) const LANGUAGES: usize = 17;
 
 impl Language {
     /// The grammar a file is parsed with: its language's in the language
@@ -83,6 +86,8 @@ impl Language {
     pub fn grammar(self) -> &'static str {
         match self {
             Language::Rust => "rust",
+            Language::C => "c",
+            Language::Cpp => "cpp",
             Language::Json => "json",
             Language::Toml => "toml",
             Language::Markdown => "markdown",
@@ -161,10 +166,16 @@ impl Language {
     /// Nor do the components' (the web pack's step 7): their markup is
     /// HTML's, read by grammars that lag their languages; their servers
     /// say what is wrong, and a script's layer reports its own.
+    ///
+    /// C and C++ are parsed without preprocessing, so macros and even
+    /// valid conditional declarations can look like errors. The language
+    /// server diagnoses them with the compilation settings.
     pub fn reports_syntax_errors(self) -> bool {
         !matches!(
             self,
             Language::Sql
+                | Language::C
+                | Language::Cpp
                 | Language::Html
                 | Language::Css
                 | Language::Scss
@@ -178,6 +189,8 @@ impl Language {
     pub fn all() -> [Language; LANGUAGES] {
         [
             Language::Rust,
+            Language::C,
+            Language::Cpp,
             Language::Json,
             Language::Toml,
             Language::Markdown,
@@ -327,6 +340,24 @@ fn compile(language: Language) -> Option<Compiled> {
             "rust",
             tree_sitter_rust::HIGHLIGHTS_QUERY,
             injections(language),
+            "",
+        ),
+        Language::C => HighlightConfiguration::new(
+            tree_sitter_c::LANGUAGE.into(),
+            "c",
+            tree_sitter_c::HIGHLIGHT_QUERY,
+            "",
+            "",
+        ),
+        Language::Cpp => HighlightConfiguration::new(
+            tree_sitter_cpp::LANGUAGE.into(),
+            "cpp",
+            &format!(
+                "{}\n{}",
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                tree_sitter_cpp::HIGHLIGHT_QUERY
+            ),
+            "",
             "",
         ),
         Language::Json => HighlightConfiguration::new(
@@ -572,6 +603,8 @@ fn injections(language: Language) -> &'static str {
             layers::embeds(language)
         }
         Language::Json
+        | Language::C
+        | Language::Cpp
         | Language::Toml
         | Language::Sql
         | Language::Css

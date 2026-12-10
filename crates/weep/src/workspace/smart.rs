@@ -1099,10 +1099,12 @@ impl Workspace {
         // row with `Roots::Marker` gets its project's `node_modules/.bin` and
         // the toolchain chosen for the deepest root holding it.
         let own = servers_dir();
-        // Step 7, decision 6: a program the user's own settings name.
-        let configured = weep_lsp::servers::configured(row, Self::settings(cx).values());
-        let found =
-            configured.map_or_else(|| weep_lsp::servers::find(row, &root, own.as_deref()), Ok);
+        let found = weep_lsp::servers::find_for_user(
+            row,
+            &root,
+            own.as_deref(),
+            Self::settings(cx).values(),
+        );
         let mut command = match found {
             Ok(command) => command,
             Err(missing) => {

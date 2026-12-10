@@ -54,6 +54,8 @@ impl std::fmt::Debug for SyntaxTree {
 pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
     match language {
         Language::Rust => tree_sitter_rust::LANGUAGE.into(),
+        Language::C => tree_sitter_c::LANGUAGE.into(),
+        Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         Language::Json => tree_sitter_json::LANGUAGE.into(),
         Language::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
         Language::Markdown => tree_sitter_md::LANGUAGE.into(),
@@ -595,6 +597,8 @@ fn region_fold(language: Language, node: Node<'_>, text: &str) -> Option<Fold> {
             Language::JavaScript
             | Language::TypeScript
             | Language::Tsx
+            | Language::C
+            | Language::Cpp
             | Language::Css
             | Language::Scss
             | Language::Less,

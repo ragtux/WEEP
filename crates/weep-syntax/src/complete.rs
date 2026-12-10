@@ -130,6 +130,12 @@ fn inside_string_or_comment(
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 matches!(kind, "string" | "template_string" | "regex")
             }
+            Language::C | Language::Cpp => {
+                matches!(
+                    kind,
+                    "string_literal" | "raw_string_literal" | "char_literal"
+                )
+            }
             Language::Sql => kind == "literal" && text[a..b].starts_with(['\'', '"']),
             Language::Markdown
             | Language::Html
@@ -258,7 +264,9 @@ fn container_around(language: Language, tree: &SyntaxTree, first: usize) -> Opti
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
             [WEB_LISTS, WEB_BLOCKS, WEB_ROOTS]
         }
-        Language::Json
+        Language::C
+        | Language::Cpp
+        | Language::Json
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -315,7 +323,9 @@ fn statement_start(
                 WEB_ROOTS.contains(&kind),
                 WEB_BLOCKS.contains(&kind) || WEB_LISTS.contains(&kind),
             ),
-            Language::Markdown
+            Language::C
+            | Language::Cpp
+            | Language::Markdown
             | Language::Html
             | Language::Css
             | Language::Scss
@@ -518,7 +528,9 @@ fn several_lines(
                 insert.push(',');
             }
         }
-        Language::Toml
+        Language::C
+        | Language::Cpp
+        | Language::Toml
         | Language::Markdown
         | Language::Html
         | Language::Css
@@ -680,7 +692,9 @@ fn complete_line(
                 insert.push(',');
             }
         }
-        Language::Toml
+        Language::C
+        | Language::Cpp
+        | Language::Toml
         | Language::Markdown
         | Language::Html
         | Language::Css
@@ -727,8 +741,12 @@ fn closer(open: char) -> &'static str {
 /// value, SQL's `(` (a table's columns, a function's arguments).
 fn is_block_opener(language: Language, open: char, code: &str) -> bool {
     match language {
-        Language::Rust => open == '{',
-        Language::JavaScript | Language::TypeScript | Language::Tsx => open == '{',
+        Language::Rust
+        | Language::C
+        | Language::Cpp
+        | Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx => open == '{',
         Language::Json => open == '{' || open == '[',
         Language::Toml => code.contains('='),
         Language::Sql => open == '(',
@@ -802,7 +820,9 @@ fn takes_body(language: Language, tree: Option<&SyntaxTree>, first: usize, code:
                 tree.and_then(|t| container_around(language, t, first)) == Some("class_body");
             is_web_head(code, in_class)
         }
-        Language::Json
+        Language::C
+        | Language::Cpp
+        | Language::Json
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -947,7 +967,9 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             | Language::Json
             | Language::JavaScript
             | Language::TypeScript
-            | Language::Tsx => rest.starts_with("//"),
+            | Language::Tsx
+            | Language::C
+            | Language::Cpp => rest.starts_with("//"),
             Language::Toml => b == b'#',
             Language::Sql => rest.starts_with("--"),
             Language::Markdown
@@ -963,7 +985,10 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             code_end = i;
             break;
         }
-        if (matches!(language, Language::Rust | Language::Sql) || is_web(language))
+        if (matches!(
+            language,
+            Language::Rust | Language::C | Language::Cpp | Language::Sql
+        ) || is_web(language))
             && rest.starts_with("/*")
         {
             match rest[2..].find("*/") {
@@ -1011,9 +1036,14 @@ fn scan_from(line: &str, language: Language, open: Vec<(char, usize)>, base: usi
             // SQL doubles a quote inside a string (`'it''s'`): two strings
             // here, which open and close alike.
             (Language::Toml | Language::Sql, b'\'') => Some((1, "'", false)),
-            (Language::JavaScript | Language::TypeScript | Language::Tsx, b'\'') => {
-                Some((1, "'", true))
-            }
+            (
+                Language::C
+                | Language::Cpp
+                | Language::JavaScript
+                | Language::TypeScript
+                | Language::Tsx,
+                b'\'',
+            ) => Some((1, "'", true)),
             (Language::JavaScript | Language::TypeScript | Language::Tsx, b'`') => {
                 Some((1, "`", true))
             }

@@ -6,7 +6,8 @@
 //! the user's from `snippets/` in WEEP's config folder
 //! (`weep_settings::read_user_snippets`; Fleet has no user snippet file,
 //! so this folder is WEEP's own). Language ids are
-//! VS Code's, which Fleet's bundles use (`weep_settings::language_id`); a
+//! VS Code's, which Fleet's bundles use. For languages outside the table
+//! we fall back to `weep_settings::language_id`. A
 //! file of no known language gets the user's snippets for `plaintext` and
 //! those with no scope.
 
@@ -29,7 +30,11 @@ pub fn bundled(language: &str) -> Vec<SnippetDef> {
 
 /// Every snippet for the file at `path`: the bundled ones, then the user's.
 pub fn for_file(path: Option<&Path>) -> Vec<SnippetDef> {
-    let language = path.and_then(language_id).unwrap_or("plaintext");
+    let language = path
+        .and_then(weep_lang::of_path)
+        .map(|row| row.id)
+        .or_else(|| path.and_then(language_id))
+        .unwrap_or("plaintext");
     let mut out = bundled(language);
     if let Some(dir) = weep_settings::user_snippets_dir() {
         let (user, errors) = read_user_snippets(&dir, language);

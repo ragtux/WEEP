@@ -227,9 +227,8 @@ mod tests {
             format!("{key}\nother\n")
         );
         let _ = std::fs::remove_dir_all(&dir);
-        // The three are optional, and Tailwind's (it only joins other
-        // languages' files); the type server and the linter are not.
         for (id, optional) in [
+            ("clangd", true),
             ("json", true),
             ("css", true),
             ("tailwind", true),

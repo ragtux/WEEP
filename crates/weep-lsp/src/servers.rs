@@ -298,6 +298,25 @@ pub fn find(
     Err(missing)
 }
 
+/// Finds the command to start with the user's own settings. Executable
+/// overrides and extra process arguments are read from this scope alone.
+pub fn find_for_user(
+    server: &'static weep_lang::Server,
+    root: &Path,
+    own: Option<&Path>,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> Result<ServerCommand, Missing> {
+    let mut command = configured(server, user).map_or_else(|| find(server, root, own), Ok)?;
+    if let Some(args) = server
+        .arguments_key
+        .and_then(|key| user.get(key))
+        .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok())
+    {
+        command.args.extend(args);
+    }
+    Ok(command)
+}
+
 /// The web pack's step 7 (the owner's decision 6): the program the
 /// user's own settings name for `server` under Fleet's key for it
 /// ([`weep_lang::Server::program_key`], `tailwindcss.languageServerPath`:
@@ -375,8 +394,12 @@ pub fn config(
 ) -> serde_json::Value {
     let mut config = serde_json::from_str(server.defaults)
         .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
-    let user = crate::client::config_from_settings(server.settings, settings);
-    merge(&mut config, user);
+    if !server.settings.is_empty() {
+        merge(
+            &mut config,
+            crate::client::config_from_settings(server.settings, settings),
+        );
+    }
     config
 }
 
@@ -821,6 +844,63 @@ mod tests {
     fn settings(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
         let pairs = pairs.iter().cloned();
         pairs.map(|(k, v)| (k.to_string(), v)).collect()
+    }
+
+    #[test]
+    fn launch_arguments_are_taken_from_the_user_as_an_ordered_string_array() {
+        use serde_json::{json, Map, Value};
+        static STAND_IN: weep_lang::Server = weep_lang::Server {
+            id: "stand-in",
+            programs: &[weep_lang::Program::new("cargo", &["--default"])],
+            arguments_key: Some("lsp.clangd.arguments"),
+            ..weep_lang::Server::BLANK
+        };
+        let key = STAND_IN.arguments_key.unwrap();
+        assert_eq!(
+            weep_lang::server("clangd").unwrap().arguments_key,
+            Some(key)
+        );
+
+        let root = Path::new("/");
+        let launch =
+            |user: &Map<String, Value>| find_for_user(&STAND_IN, root, None, user).unwrap();
+        let user = settings(&[(
+            key,
+            json!(["--log=verbose", "--compile-commands-dir=with spaces"]),
+        )]);
+        let command = launch(&user);
+        assert_eq!(Some(command.program), find_on_path("cargo"));
+        assert_eq!(
+            command.args,
+            [
+                "--default",
+                "--log=verbose",
+                "--compile-commands-dir=with spaces"
+            ]
+        );
+
+        for value in [
+            json!([]),
+            json!(null),
+            json!("--log=verbose"),
+            json!(["--log=verbose", 1]),
+        ] {
+            assert_eq!(launch(&settings(&[(key, value)])).args, ["--default"]);
+        }
+        assert_eq!(launch(&settings(&[])).args, ["--default"]);
+    }
+
+    #[test]
+    fn clangd_launch_arguments_are_never_part_of_its_protocol_configuration() {
+        use serde_json::json;
+        let row = weep_lang::server("clangd").unwrap();
+        let workspace = settings(&[("lsp.clangd.arguments", json!(["--log=verbose"]))]);
+        let user = settings(&[("lsp.clangd.arguments", json!(["--log=error"]))]);
+        for user in [&user, &settings(&[])] {
+            let (config, sections) = trusted(row, &workspace, user);
+            assert_eq!(config, json!({}));
+            assert!(sections.is_empty());
+        }
     }
 
     /// A cloned repository's `.fleet/settings.json` cannot turn on what

@@ -447,6 +447,8 @@ mod corpus {
             let silent = matches!(
                 language,
                 Language::Sql
+                    | Language::C
+                    | Language::Cpp
                     | Language::Html
                     | Language::Css
                     | Language::Scss
