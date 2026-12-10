@@ -1913,8 +1913,8 @@ that IDE was taken.
   `compile_flags.txt`, `.clangd`, `CMakeLists.txt`), else at the workspace.
   Optional, so a missing clangd is said once on a machine as information,
   with no install line: no package manager installs it into a folder and
-  WEEP downloads none. `lsp.clangd.arguments` (rule 1 names `lsp.clangd.*`
-  as Fleet's) adds process arguments, from the user's own settings alone
+  WEEP downloads none. `lsp.clangd.arguments`, Fleet's own key
+  (`tools/fleet-probe/out/settings.txt`), adds process arguments, from the user's own settings alone
   (rule 4: a cloned repository's `.fleet/settings.json` names nothing WEEP
   runs). Tested against clangd 21 on Linux (`live.rs`).
 - Rung 4: a `command` row is debugged by lldb-dap as before; the rows name
@@ -1930,7 +1930,9 @@ that IDE was taken.
   whatever the compilation database names), rung 3 (CTest, GoogleTest),
   rung 5 (CMake); clangd's own extensions (switch between source and
   header, the AST, inactive regions); a `.h` of a C++ project read as
-  C++; an install of clangd; macOS and Windows unseen but for CI's tests.
+  C++; an install of clangd. Seen on Linux alone: on macOS CI's tests ran
+  (the clangd test failed there and was mended, not run again), on
+  Windows nothing of this has compiled or run yet.
 
 ### When a phase 2 milestone ends
 
