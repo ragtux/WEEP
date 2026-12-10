@@ -434,6 +434,11 @@ pub mod metrics {
     /// A modified tab: a 4 px dot in an 8 px box between the title and the close box (batch 3).
     pub const EDITOR_TAB_DOT: f32 = 4.;
     pub const EDITOR_TAB_DOT_BOX: f32 = 8.;
+    /// VS Code's unsaved dot in place of the ×, the × showing while the
+    /// pointer is on the tab (or the switcher's row): WEEP's own, at the
+    /// owner's ask (2026-12-10), in place of Fleet's dot beside the ×. An
+    /// 8 px solid circle centred in the 16 px close box (estimate).
+    pub const DIRTY_DOT: f32 = 8.;
     /// An overflowing tab row shows a 16 px chevron box at either end (batch 3).
     pub const EDITOR_TAB_SCROLL_BOX: f32 = 16.;
     /// A dragged tab's ghost: the tab inside a 2 px ring (batch 3).
@@ -2036,6 +2041,7 @@ scaled_metrics!(
     editor_tab_close_gap = EDITOR_TAB_CLOSE_GAP,
     editor_tab_dot = EDITOR_TAB_DOT,
     editor_tab_dot_box = EDITOR_TAB_DOT_BOX,
+    dirty_dot = DIRTY_DOT,
     editor_tab_scroll_box = EDITOR_TAB_SCROLL_BOX,
     editor_tab_drag_ring = EDITOR_TAB_DRAG_RING,
     drag_threshold = DRAG_THRESHOLD,

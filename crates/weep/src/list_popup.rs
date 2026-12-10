@@ -32,6 +32,8 @@ pub struct ListRow {
     pub detail: Option<SharedString>,
     /// Right-aligned, in the secondary colour (`file:line`).
     pub right: Option<SharedString>,
+    /// The switcher's file has unsaved changes: a dot where its × is.
+    pub dirty: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -293,32 +295,67 @@ impl Render for ListPopup {
                             .text_color(theme.list_text_secondary)
                             .child(r)
                     }))
-                    // The switcher's ×: the editor tab's own close button.
+                    // The switcher's ×, VS Code's way (the owner's ask): a file
+                    // with unsaved changes has a dot in its place, selected or
+                    // not, the × showing while the pointer is on the row; a
+                    // saved file's × shows on the selected or hovered row.
                     .when(switcher, |d| {
-                        d.child(
+                        let dirty = row.dirty;
+                        d.group("switch-row").child(
                             div()
-                                .id(ElementId::NamedInteger("row-close".into(), ix as u64))
                                 .size(px(m.icon_size))
                                 .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(3. * m.zoom))
-                                .group("row-close")
-                                .hover(|s| s.bg(theme.ghost_hovered))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.emit(ListPopupEvent::Close(ix));
-                                }))
-                                .child(
-                                    icon(
-                                        "expui/general/closeSmall",
-                                        m.icon_size,
-                                        theme.tab_close_icon,
+                                .relative()
+                                .when(dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .group_hover("switch-row", |s| s.invisible())
+                                            .child(div().size(px(m.dirty_dot)).rounded_full().bg(
+                                                if is_selected {
+                                                    theme.list_text_focused
+                                                } else {
+                                                    theme.list_text
+                                                },
+                                            )),
                                     )
-                                    .group_hover("row-close", |s| {
-                                        s.text_color(theme.tab_close_icon_hovered)
-                                    }),
+                                })
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("row-close".into(), ix as u64))
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3. * m.zoom))
+                                        .when(!is_selected || dirty, |d| {
+                                            d.invisible().group_hover("switch-row", |s| s.visible())
+                                        })
+                                        .group("row-close")
+                                        .hover(|s| s.bg(theme.ghost_hovered))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(ListPopupEvent::Close(ix));
+                                        }))
+                                        .child(
+                                            icon(
+                                                "expui/general/closeSmall",
+                                                m.icon_size,
+                                                if is_selected {
+                                                    theme.list_text_focused
+                                                } else {
+                                                    theme.tab_close_icon
+                                                },
+                                            )
+                                            .group_hover("row-close", |s| {
+                                                s.text_color(theme.tab_close_icon_hovered)
+                                            }),
+                                        ),
                                 ),
                         )
                     })

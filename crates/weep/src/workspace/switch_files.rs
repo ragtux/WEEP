@@ -70,6 +70,7 @@ impl Workspace {
                 text: tabs[ix].1.title(cx).into(),
                 detail: None,
                 right: None,
+                dirty: tabs[ix].1.is_dirty(cx),
             })
             .collect();
         let targets: Vec<EntityId> = order.iter().map(|&ix| keys[ix]).collect();

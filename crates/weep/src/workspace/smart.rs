@@ -3002,6 +3002,7 @@ impl Workspace {
                         text: line.into(),
                         detail: None,
                         right: Some(format!("{rel}:{}", range.start.line + 1).into()),
+                        dirty: false,
                     },
                     (path, chars),
                 )

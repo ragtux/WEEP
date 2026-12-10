@@ -6620,9 +6620,12 @@ tab row's (1, 2, 3 with 1 shown); after 2 was shown, 2, 1, 3; after 3, 3, 2, 1.
 | rows | 26 apart; the first row's box 46.5 below the card's top; the highlight 24 tall in its 26, 5.5 in from either outer edge, `list.background.focused`-blue; icon 16 with its box 13.5 in, the text's ink 35 in, 13 px | `GOTO_ROW_PITCH` 26, `SWITCHER_LIST_TOP` 7.5, `SWITCHER_ROW_HIGHLIGHT` 24, `SWITCHER_LIST_PAD_X` 4.5 (inside the border), the popup rows' 8 and 4 |
 | bottom | 3.5 under the last row's box to the outer edge | `SWITCHER_BOTTOM_PAD` 2.5 inside the border |
 
-WEEP's own besides (the owner's ask, 2026-12-10; Fleet's rows have no ×): each row ends in the
+WEEP's own besides (the owner's ask, 2026-12-10; Fleet's rows have no ×): as VS Code's, a
+row's end holds a file with unsaved changes' solid dot (`DIRTY_DOT` 8), selected or not, the
 editor tab's × (`expui/general/closeSmall`, `tabs.closeIcon` colours, `SWITCHER_CLOSE_GAP` 16
-after the longest name), and Delete or Backspace, Ctrl held or not, closes the selected row's
+after the longest name) taking its place while the pointer is on the row; a saved file's × shows
+on the selected or the hovered row, nothing on the others; Delete or Backspace, Ctrl
+held or not, closes the selected row's
 file: every tab of it, the row going and the list staying with the focus; a file with unsaved
 changes is asked about as any closed tab is, the list making way for the question.
 
@@ -6639,3 +6642,12 @@ opening the selected one. gpui hands a modifier
 change only along the focused element's path, so the release is heard on the card itself (its
 `on_modifiers_changed`); a listener painted elsewhere (WEEP's first try) never hears it. A Ctrl
 let go before the card's first frame is looked for once, then.
+
+## Unsaved tabs, VS Code's way (WEEP's own, the owner's ask, 2026-12-10)
+
+Fleet marks a tab with unsaved changes by a 4 px dot between its title and its × (batch 3,
+`EDITOR_TAB_DOT`). WEEP puts a solid dot in the ×'s place instead, as VS Code does, and shows
+the × while the pointer is on the tab (`DIRTY_DOT` 8 in the 16 px close box, the title's
+colour; estimate). With `tabCloseButtonOnTheLeft` the tab keeps Fleet's form: the dot beside the
+title, the × in the icon's place on hover. Seen on `xprobe.py`: the dot on the unsaved tab, the ×
+on hover, a clean tab's × as before.

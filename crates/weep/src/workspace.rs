@@ -3745,7 +3745,9 @@ impl Workspace {
                             .when(preview, |d| d.italic())
                             .when(gone, |d| d.line_through()),
                     )
-                    .when(dirty, |d| {
+                    // Fleet's dot beside the title, with the × on the left
+                    // (`tabCloseButtonOnTheLeft`).
+                    .when(dirty && close_left, |d| {
                         d.child(
                             div()
                                 .w(px(m.editor_tab_dot_box))
@@ -3758,32 +3760,60 @@ impl Workspace {
                                 .child(div().size(px(m.editor_tab_dot)).rounded_full().bg(text)),
                         )
                     })
+                    // On the right, VS Code's way (the owner's ask): a tab
+                    // with unsaved changes has a solid dot in place of its
+                    // ×, the × showing while the pointer is on the tab.
                     .when(!close_left, |d| {
                         d.child(
                             div()
-                                .id("tab-close")
                                 .size(px(m.icon_size))
                                 .flex_shrink_0()
                                 .ml(px(m.editor_tab_close_gap))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(3. * m.zoom))
-                                .group("tab-close")
-                                .hover(|s| s.bg(theme.ghost_hovered))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    close.update(cx, |this, cx| {
-                                        this.close_tab_at(p, ix, window, cx)
-                                    });
+                                .relative()
+                                .when(dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .group_hover("tab", |s| s.invisible())
+                                            .child(
+                                                div().size(px(m.dirty_dot)).rounded_full().bg(text),
+                                            ),
+                                    )
                                 })
                                 .child(
-                                    icon(
-                                        "expui/general/closeSmall",
-                                        m.icon_size,
-                                        theme.tab_close_icon,
-                                    )
-                                    .group_hover("tab-close", move |s| s.text_color(close_hovered)),
+                                    div()
+                                        .id("tab-close")
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3. * m.zoom))
+                                        .when(dirty, |d| {
+                                            d.invisible().group_hover("tab", |s| s.visible())
+                                        })
+                                        .group("tab-close")
+                                        .hover(|s| s.bg(theme.ghost_hovered))
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            close.update(cx, |this, cx| {
+                                                this.close_tab_at(p, ix, window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            icon(
+                                                "expui/general/closeSmall",
+                                                m.icon_size,
+                                                theme.tab_close_icon,
+                                            )
+                                            .group_hover("tab-close", move |s| {
+                                                s.text_color(close_hovered)
+                                            }),
+                                        ),
                                 ),
                         )
                     }),
