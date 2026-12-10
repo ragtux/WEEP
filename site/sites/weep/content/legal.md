@@ -20,7 +20,7 @@ WEEP is under the **MIT license**. In plain words:
 - You must keep the copyright notice and the license text with any copy you pass on.
 - It comes with **no warranty of any kind**.
 
-> **Warning** v0.4.2, saving files in place with autosave on. Keep your work in version
+> **Warning** v0.5.0, saving files in place with autosave on. Keep your work in version
 > control.
 
 ## Trademarks

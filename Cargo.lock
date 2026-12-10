@@ -7164,7 +7164,7 @@ dependencies = [
 
 [[package]]
 name = "weep"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -7200,7 +7200,7 @@ dependencies = [
 
 [[package]]
 name = "weep-cargo"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7210,7 +7210,7 @@ dependencies = [
 
 [[package]]
 name = "weep-crates"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "semver",
  "serde",
@@ -7221,7 +7221,7 @@ dependencies = [
 
 [[package]]
 name = "weep-dap"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "libc",
@@ -7236,7 +7236,7 @@ dependencies = [
 
 [[package]]
 name = "weep-db"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "duckdb",
  "futures",
@@ -7250,7 +7250,7 @@ dependencies = [
 
 [[package]]
 name = "weep-format"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "globset",
  "libc",
@@ -7264,7 +7264,7 @@ dependencies = [
 
 [[package]]
 name = "weep-git"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "tempfile",
@@ -7273,7 +7273,7 @@ dependencies = [
 
 [[package]]
 name = "weep-history"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7288,7 +7288,7 @@ dependencies = [
 
 [[package]]
 name = "weep-keymap"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -7297,14 +7297,14 @@ dependencies = [
 
 [[package]]
 name = "weep-lang"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "weep-lsp"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "lsp-types",
  "serde",
@@ -7319,14 +7319,14 @@ dependencies = [
 
 [[package]]
 name = "weep-markdown"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "weep-npm"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -7342,7 +7342,7 @@ dependencies = [
 
 [[package]]
 name = "weep-run"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde",
@@ -7353,7 +7353,7 @@ dependencies = [
 
 [[package]]
 name = "weep-search"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "ignore",
  "regex",
@@ -7362,7 +7362,7 @@ dependencies = [
 
 [[package]]
 name = "weep-settings"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -7371,7 +7371,7 @@ dependencies = [
 
 [[package]]
 name = "weep-syntax"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "ropey",
  "tree-sitter",
@@ -7395,7 +7395,7 @@ dependencies = [
 
 [[package]]
 name = "weep-terminal"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7408,7 +7408,7 @@ dependencies = [
 
 [[package]]
 name = "weep-text"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "regex",
  "ropey",
@@ -7416,7 +7416,7 @@ dependencies = [
 
 [[package]]
 name = "weep-theme"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -7426,7 +7426,7 @@ dependencies = [
 
 [[package]]
 name = "weep-toolchain"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -7434,7 +7434,7 @@ dependencies = [
 
 [[package]]
 name = "weep-vim"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "regex",
  "weep-text",
