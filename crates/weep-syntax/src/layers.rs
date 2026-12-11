@@ -178,6 +178,8 @@ impl Language {
             "html" | "htm" | "text/html" => Language::Html,
             "markdown" | "md" => Language::Markdown,
             "rust" | "rs" => Language::Rust,
+            "c" => Language::C,
+            "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
             "sql" => Language::Sql,
             _ => return None,

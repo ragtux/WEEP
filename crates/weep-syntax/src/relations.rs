@@ -51,7 +51,9 @@ pub fn super_via(language: Language) -> Option<SuperVia> {
     match language {
         Language::Rust => Some(SuperVia::Declaration),
         Language::JavaScript | Language::TypeScript | Language::Tsx => Some(SuperVia::Supertypes),
-        Language::Json
+        Language::C
+        | Language::Cpp
+        | Language::Json
         | Language::Toml
         | Language::Markdown
         | Language::Html
@@ -94,7 +96,9 @@ impl SyntaxTree {
             Language::JavaScript | Language::TypeScript | Language::Tsx => {
                 walk_script(root, text, &mut out)
             }
-            Language::Json
+            Language::C
+            | Language::Cpp
+            | Language::Json
             | Language::Toml
             | Language::Markdown
             | Language::Html

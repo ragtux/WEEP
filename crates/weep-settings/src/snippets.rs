@@ -140,7 +140,10 @@ pub fn language_id(path: &Path) -> Option<&'static str> {
         "java" => "java",
         "kt" | "kts" => "kotlin",
         "c" | "h" => "c",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+        // Every extension the language table reads as C++ (`weep_lang`'s
+        // row; the two lists are held alike by a test in the app).
+        "cc" | "cp" | "cpp" | "cxx" | "c++" | "hh" | "hpp" | "hxx" | "h++" | "inl" | "ipp"
+        | "tcc" | "tpp" | "cppm" | "ccm" | "cxxm" | "c++m" | "ixx" => "cpp",
         "cs" => "csharp",
         "swift" => "swift",
         "php" => "php",
@@ -247,5 +250,38 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(language_id(Path::new("src/main.rs")), Some("rust"));
         assert_eq!(language_id(Path::new("README")), None);
+        // C and C++ by VS Code's ids, the rarer C++ extensions too.
+        for (file, id) in [
+            ("main.c", "c"),
+            ("api.h", "c"),
+            ("MAIN.C", "c"),
+            ("lib.cpp", "cpp"),
+            ("lib.c++", "cpp"),
+            ("vector.tcc", "cpp"),
+            ("inline.inl", "cpp"),
+            ("module.ixx", "cpp"),
+            ("module.cppm", "cpp"),
+            ("api.HPP", "cpp"),
+        ] {
+            assert_eq!(language_id(Path::new(file)), Some(id), "{file}");
+        }
+        // What this list never named stays without an id, so such a file
+        // keeps the user's `plaintext` snippets, whatever the language
+        // table has come to know since.
+        for file in [
+            "App.vue",
+            "App.svelte",
+            "index.astro",
+            "site.less",
+            "page.xhtml",
+            "schema.ddl",
+            "rows.csv",
+            "rows.tsv",
+        ] {
+            let id = language_id(Path::new(file)).unwrap_or("plaintext");
+            assert_eq!(id, "plaintext", "{file}");
+        }
+        // The files the table reads as JSON with comments are `json` here.
+        assert_eq!(language_id(Path::new("tsconfig.json")), Some("json"));
     }
 }

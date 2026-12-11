@@ -124,11 +124,14 @@ impl Run {
         let wake: Wake = Arc::new(wake);
         // M10: under the workspace's chosen toolchain (`cargo` becomes its
         // cargo, its variables set); the row's own variables win.
-        let resolved = weep_toolchain::resolve(
-            std::path::Path::new(&command.program),
-            &command.args,
-            &command.cwd,
-        );
+        // Windows resolves the executable before applying the child's working
+        // directory. Resolve explicit paths as Debug does, leaving bare names
+        // for the toolchain and PATH.
+        #[cfg(windows)]
+        let program = command.program_path(None);
+        #[cfg(not(windows))]
+        let program = std::path::PathBuf::from(&command.program);
+        let resolved = weep_toolchain::resolve(&program, &command.args, &command.cwd);
         // Windows: a bare `npm` is named as its `.cmd` file, looked for on
         // the row's own `PATH` when it sets one.
         let mut own = command.env.iter().rev();
@@ -415,6 +418,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         events
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_and_debug_resolve_the_same_executable_outside_the_editor_folder() {
+        let project = tempfile::tempdir().unwrap();
+        let build = project.path().join("build output");
+        std::fs::create_dir(&build).unwrap();
+        let exe = build.join("app.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        for program in ["$PROJECT_DIR$/build output/app.exe", "./app.exe"] {
+            let config: crate::RunConfig = serde_json::from_value(serde_json::json!({
+                "type": "command",
+                "program": program,
+                "workingDir": "build output",
+                "args": ["--list", "--exact", "process::tests::echo_then_exit_zero"]
+            }))
+            .unwrap();
+            let command = config.command(project.path(), None).unwrap();
+            assert_eq!(command.program_path(None), exe);
+            let mut run = Run::spawn(&command, || {}).unwrap();
+            assert_eq!(drain(&mut run).last(), Some(&Event::Exited(Some(0))));
+        }
     }
 
     #[test]

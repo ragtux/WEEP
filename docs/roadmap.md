@@ -1026,7 +1026,9 @@ forms on rung 5 (M11's proof, then the web pack's steps 2 to 6, 2026-12-08;
 the IDE's own tier is the frameworks, step 7, built 2026-12-09). HTML, CSS,
 SCSS, Less and JSON on rung 1 (the web pack's step 3); Vue, Svelte and Astro
 on rung 1 through their servers, with Tailwind's beside the host languages
-(step 7); TOML and Markdown on rung 0.
+(step 7); TOML and Markdown on rung 0. C and C++ on rung 1 through clangd,
+with rung 4 as far as a `command` row goes (a contribution, 2026-12-10,
+not a pack: see "The packs" below and `docs/c-cpp.md`).
 
 The servers and adapters below are from general knowledge, not from a check
 on this machine, except where the platform diff found the IDE itself running
@@ -1890,9 +1892,47 @@ Rust, databases and the web first, then C#, Python, Go and Java.
 
 **Services** (L: Docker under Fleet's `docker/*` ids, an HTTP client) goes
 beside the web pack, where it is used most. C and C++ (CLion), PHP and Ruby
-are not in the order: C and C++ would be cheap to rungs 1 and 4 (clangd, the
-adapter WEEP already runs) if wanted; PHP and Ruby wait for an install to
-probe.
+are not in the order; PHP and Ruby wait for an install to probe.
+
+**C and C++, rungs 0, 1 and 4** (a contribution, pull request 5,
+2026-12-10; `docs/c-cpp.md` is the user's page). Rows in the table and no
+app code of their own, as rule 8 wants, and no probe of CLion: nothing of
+that IDE was taken.
+
+- Rung 0: tree-sitter-c and tree-sitter-cpp (MIT) on the grammars' stock
+  highlight queries (C++'s after C's, so its patterns have the last word)
+  through the capture table every grammar uses, folds, brackets, comment
+  marks, the symbols (`weep-syntax`'s `cc`: types, functions, methods,
+  fields, enumerators, namespaces, aliases, also inside templates,
+  `extern "C"` and `#if`) and `complete-statement`. Their syntax errors
+  are not problems: the text is parsed without the preprocessor, so a
+  macro before a declaration reads as an error. `.h` is C; `.C` and `.H`
+  are C too, extensions being matched without regard to case.
+- Rung 1: one `clangd` row for both languages, on `PATH`, started once a
+  project root by its markers (`compile_commands.json`,
+  `compile_flags.txt`, `.clangd`, `CMakeLists.txt`), else at the workspace.
+  Optional, so a missing clangd is said once on a machine as information,
+  with no install line: no package manager installs it into a folder and
+  WEEP downloads none. `lsp.clangd.arguments`, Fleet's own key
+  (`tools/fleet-probe/out/settings.txt`), adds process arguments, from the user's own settings alone
+  (rule 4: a cloned repository's `.fleet/settings.json` names nothing WEEP
+  runs). Tested against clangd 21 on Linux (`live.rs`).
+- Rung 4: a `command` row is debugged by lldb-dap as before; the rows name
+  it as their adapter, so the native debugger's tools stay beside a web
+  language's when a C or C++ file is present. No run type of their own.
+- Not there: Fleet's colours where the stock queries differ from them
+  (seen 2026-12-10, `docs/fleet-probe.md`, "C and C++: the colours of a
+  file": the preprocessor's lines, declared functions and fields, macro
+  and namespace names, `true`, `goto`, `operator`, `nullptr`, labels) and
+  the two file icons; in the symbols a conversion operator, a variable
+  and a macro, and a member defined outside its class under its class;
+  rung 2 (a run type, run icons, a toolchain kind: the compiler is
+  whatever the compilation database names), rung 3 (CTest, GoogleTest),
+  rung 5 (CMake); clangd's own extensions (switch between source and
+  header, the AST, inactive regions); a `.h` of a C++ project read as
+  C++; an install of clangd. Seen on Linux alone: on macOS CI's tests ran
+  (the clangd test failed there and was mended, not run again), on
+  Windows nothing of this has compiled or run yet.
 
 ### When a phase 2 milestone ends
 

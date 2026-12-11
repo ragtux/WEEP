@@ -1,7 +1,7 @@
-//! M9's requests against the real rust-analyzer, on small fixture crates:
+//! Requests against clangd and rust-analyzer, on small fixture projects.
+//! M9's requests against rust-analyzer:
 //! what `related`, `flycheck`, `expand`, `hierarchy`, `impls` and
-//! `editing` were written from. Skipped when rust-analyzer is not
-//! installed.
+//! `editing` were written from. Each test skips a missing server.
 
 use crate::client::{no_progress, text_position, Client, Event, RequestId, ResponseError};
 use crate::position::Encoding;
@@ -188,7 +188,7 @@ impl Harness {
             .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
                 text_document: TextDocumentItem {
                     uri: uri.clone(),
-                    language_id: "rust".into(),
+                    language_id: crate::language_id(&crate::path(uri).unwrap()).into(),
                     version: 1,
                     text: text.into(),
                 },
@@ -233,6 +233,91 @@ impl Harness {
             Event::Diagnostics(p) if p.uri == *uri && good(p) => Some(p.clone()),
             _ => None,
         })
+    }
+}
+
+#[test]
+fn clangd_serves_c_and_cpp_in_one_project() {
+    use lsp_types::request::{Completion, GotoDefinition};
+    use lsp_types::{CompletionParams, GotoDefinitionParams};
+
+    let dir = tempfile::tempdir().unwrap();
+    // The folder as clangd names it: macOS's temporary folder is a link
+    // (`/var` into `/private/var`), and clangd answers with real paths.
+    // Windows keeps the folder as given, where the real path would be a
+    // verbatim one (`\\?\C:\...`); the definition below is compared by
+    // real paths on every platform.
+    let root = if cfg!(windows) {
+        dir.path().to_path_buf()
+    } else {
+        std::fs::canonicalize(dir.path()).unwrap()
+    };
+    let root = root.as_path();
+    let row = weep_lang::server("clangd").unwrap();
+    let settings = serde_json::Map::from_iter([("lsp.clangd.arguments".into(), json!(["-j=1"]))]);
+    let command = match crate::servers::find_for_user(row, root, None, &settings) {
+        Ok(command) => command,
+        Err(missing) => {
+            eprintln!("skipped: {}", missing.summary());
+            return;
+        }
+    };
+    let mut h = Harness::start_command(
+        &command,
+        root,
+        crate::servers::config(row, &settings),
+        crate::servers::sections(row, &settings),
+    );
+    let header = root.join("point.h");
+    std::fs::write(&header, "struct Point { int length; };\n").unwrap();
+    for (name, param) in [("a.c", "struct Point p"), ("b.cpp", "const Point& p")] {
+        let file = root.join(name);
+        let text = format!("#include \"point.h\"\nint size({param}) {{\n  return p.len;\n}}\n");
+        std::fs::write(&file, &text).unwrap();
+        let uri = crate::uri(&file).unwrap();
+        h.open(&uri, &text);
+        h.diagnostics(&uri, 20, |p| {
+            p.diagnostics
+                .iter()
+                .any(|d| d.range.start.line == 2 && d.message.contains("len"))
+        })
+        .expect("missing diagnostic for the unknown field");
+
+        h.ask::<Completion>(
+            10,
+            || CompletionParams {
+                text_document_position: text_position(uri.clone(), 2, 14),
+                work_done_progress_params: no_progress(),
+                partial_result_params: Default::default(),
+                context: None,
+            },
+            |v| {
+                v.get("items").unwrap_or(v).as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["filterText"] == "length"
+                            || item["label"].as_str().is_some_and(|s| s.trim() == "length")
+                    })
+                })
+            },
+        );
+        let column = text.lines().nth(1).unwrap().find("Point").unwrap() as u32;
+        h.ask::<GotoDefinition>(
+            10,
+            || GotoDefinitionParams {
+                text_document_position_params: text_position(uri.clone(), 1, column),
+                work_done_progress_params: no_progress(),
+                partial_result_params: Default::default(),
+            },
+            // The same file, however each side spells it: clangd answers
+            // with the real path, and on Windows the temporary folder may
+            // be given by a short name (`RUNNER~1`) or another drive case.
+            |v| {
+                let answered = v[0]["uri"].as_str().and_then(|uri| Url::parse(uri).ok());
+                let answered = answered.and_then(|uri| crate::path(&uri));
+                answered.and_then(|path| std::fs::canonicalize(path).ok())
+                    == std::fs::canonicalize(&header).ok()
+            },
+        );
     }
 }
 
