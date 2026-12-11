@@ -608,6 +608,9 @@ pub fn file_glyph(name: &str, theme: &Theme) -> (&'static str, Hsla) {
         Some("vue") => ("V", theme.icon_green),
         Some("svelte") => ("S", theme.icon_red),
         Some("astro") => ("A", theme.icon_yellow),
+        // C and C++: the letter, each in a colour of its own.
+        Some("c") => ("C", theme.icon_blue),
+        Some("cpp") => ("C", theme.icon_red),
         _ => match crate::assets::extension(name).as_str() {
             "json5" => ("{", theme.icon_green),
             "lock" => ("■", theme.text_tertiary),

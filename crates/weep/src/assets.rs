@@ -126,6 +126,9 @@ bundle!(
     "icons/weep/file-vue.svg",
     "icons/weep/file-svelte.svg",
     "icons/weep/file-astro.svg",
+    // C and C++: a C, and a C with two pluses, as Fleet's tiles say them.
+    "icons/weep/file-c.svg",
+    "icons/weep/file-cpp.svg",
     "icons/weep/file-text.svg",
     "icons/expui/general/menu.svg",
     "icons/expui/general/search.svg",
@@ -335,6 +338,8 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("vue") => "weep/file-vue",
         Some("svelte") => "weep/file-svelte",
         Some("astro") => "weep/file-astro",
+        Some("c") => "weep/file-c",
+        Some("cpp") => "weep/file-cpp",
         _ if extension(name) == "json5" => "weep/file-json",
         // A plain text file, the scratch files New File makes among them:
         // Fleet's text icon is the expui set's four lines, which as lines
@@ -386,6 +391,10 @@ mod tests {
             ("App.vue", "weep/file-vue"),
             ("+page.svelte", "weep/file-svelte"),
             ("index.astro", "weep/file-astro"),
+            ("list.c", "weep/file-c"),
+            ("list.h", "weep/file-c"),
+            ("shapes.cpp", "weep/file-cpp"),
+            ("shapes.hpp", "weep/file-cpp"),
             ("notes.txt", "expui/fileTypes/text"),
             ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
@@ -402,6 +411,8 @@ mod tests {
             "weep/file-vue",
             "weep/file-svelte",
             "weep/file-astro",
+            "weep/file-c",
+            "weep/file-cpp",
             TEXT_FILE_ICON,
         ] {
             let path = format!("icons/{icon}.svg");

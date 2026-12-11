@@ -1,6 +1,6 @@
 WEEP's own icon drawings (MIT, like the rest of WEEP): panel toggles, the tools
 grid, the terminal, the collaboration mark, the git branch, the
-file-type monograms (M11 added "JS", "TS" and an atom for JSX and TSX; the web pack angle brackets for HTML and a hash for the style sheets), the gutter's run triangle, the toolbar's outlined one, the zoom indicator's minus, the toolbar's main menu lines and search lens, the status badge's check, the find bar's up and down arrows and its
+file-type monograms (M11 added "JS", "TS" and an atom for JSX and TSX; the web pack angle brackets for HTML and a hash for the style sheets; C and C++ a C and a C with two pluses), the gutter's run triangle, the toolbar's outlined one, the zoom indicator's minus, the toolbar's main menu lines and search lens, the status badge's check, the find bar's up and down arrows and its
 Aa, W and .* toggles, the Debug tool's watch glasses, the floating debug panel's
 pause bars, restart and step-over arrows and its last button's box, the
 empty Debug tool's bug, the
