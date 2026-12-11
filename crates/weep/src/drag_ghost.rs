@@ -69,5 +69,6 @@ pub fn smudge(color: gpui::Hsla, sigma: f32, inset: f32) -> gpui::BoxShadow {
         offset: gpui::point(px(0.), px(0.)),
         blur_radius: px(sigma),
         spread_radius: px(-inset),
+        inset: false,
     }
 }

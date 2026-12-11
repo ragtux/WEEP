@@ -202,7 +202,7 @@ impl GalleryTool {
                     .child(
                         div()
                             .min_w_0()
-                            .flex_shrink()
+                            .flex_shrink(1.)
                             .flex()
                             .child(banner.fleet(&theme, &m)),
                     )
@@ -299,7 +299,7 @@ impl GalleryTool {
             .w(cell.cols(cols))
             .h(cell.rows(rows))
             .overflow_hidden()
-            .on_scroll_wheel(move |e, _, cx| {
+            .on_scroll(move |e, _, cx| {
                 entity.update(cx, |g, cx| {
                     if g.tui_scroll.wheel(e, cell, total, rows) {
                         cx.notify();

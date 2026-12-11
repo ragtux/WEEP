@@ -20,8 +20,8 @@ use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, App, Bounds, BoxShadow, Context, DispatchPhase,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hitbox,
-    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollHandle, ScrollWheelEvent, SharedString, StyledText, Window,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent,
+    ScrollHandle, SharedString, StyledText, Window,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1693,6 +1693,7 @@ impl SettingsView {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .on_mouse_down_out(move |event, _, cx| {
                     // A press on the control is its own click, which closes it.
@@ -2393,7 +2394,7 @@ impl SettingsView {
                     .top(cell.rows(2))
                     .w(cell.cols(tree_cols))
                     .h(cell.rows(visible))
-                    .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                         let (total, visible) = this.tui_extent[TuiBar::List as usize];
                         if this.tui_tree_scroll.wheel(ev, cell, total, visible) {
                             cx.notify();
@@ -2411,7 +2412,7 @@ impl SettingsView {
                     .top(cell.rows(2))
                     .w(cell.cols(width))
                     .h(cell.rows(visible))
-                    .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                         let (total, visible) = this.tui_extent[TuiBar::Page as usize];
                         if this.tui_scroll.wheel(ev, cell, total, visible) {
                             cx.notify();

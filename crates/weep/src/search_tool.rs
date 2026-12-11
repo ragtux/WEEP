@@ -734,6 +734,7 @@ impl SearchTool {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                     window.prevent_default()
@@ -1498,7 +1499,7 @@ impl SearchTool {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .on_scroll_wheel(cx.listener(move |this, e, _, cx| {
+                    .on_scroll(cx.listener(move |this, e, _, cx| {
                         if this.tui_scroll.wheel(e, cell, total, visible) {
                             cx.notify();
                         }

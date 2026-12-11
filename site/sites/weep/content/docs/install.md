@@ -31,7 +31,7 @@ pointing at the binary that is running.
 
 ## From source
 
-WEEP builds with stable Rust (1.85 or newer); `rust-toolchain.toml` picks it, with rustfmt
+WEEP builds with stable Rust (1.100 or newer); `rust-toolchain.toml` picks it, with rustfmt
 and clippy.
 
 ```

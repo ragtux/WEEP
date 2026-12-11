@@ -1325,6 +1325,7 @@ impl EditorView {
                 offset: point(px(0.), px(m.popup_shadow_offset_y)),
                 blur_radius: px(m.popup_shadow_blur),
                 spread_radius: px(0.),
+                inset: false,
             }])
     }
 
@@ -1524,7 +1525,7 @@ impl EditorView {
         // More items than rows: the wheel scrolls them and the popup's bar
         // shows where, both by whole rows.
         let row = m.completion_row;
-        let wheel = cx.listener(move |this, e: &gpui::ScrollWheelEvent, _, cx| {
+        let wheel = cx.listener(move |this, e: &gpui::ScrollEvent, _, cx| {
             cx.stop_propagation();
             let Some(p) = this.smart.completion.as_mut() else {
                 return;
@@ -1573,7 +1574,7 @@ impl EditorView {
             .p(px(m.completion_pad))
             .flex()
             .flex_col()
-            .on_scroll_wheel(wheel)
+            .on_scroll(wheel)
             .children(rows)
             .child(bar)
             .into_any_element()];
@@ -2060,7 +2061,7 @@ impl EditorView {
             .size_full()
             .flex()
             .flex_col()
-            .on_scroll_wheel(cx.listener(move |this, e, _, cx| {
+            .on_scroll(cx.listener(move |this, e, _, cx| {
                 cx.stop_propagation();
                 if let Some(p) = this.smart.completion.as_mut() {
                     if p.tui_scroll.wheel(e, cell, total, shown) {

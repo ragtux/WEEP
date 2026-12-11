@@ -10,9 +10,8 @@
 use crate::theme::{Metrics, Theme};
 use gpui::{
     fill, linear_color_stop, linear_gradient, point, px, App, Bounds, DispatchPhase, Element,
-    ElementId, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, Style,
-    Window,
+    ElementId, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, Style, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -199,13 +198,6 @@ impl ResizeLine {
     /// within its own ends, as its own press does.
     pub fn held(mut self, held: bool) -> Self {
         self.held = held;
-        self
-    }
-}
-
-impl IntoElement for ResizeLine {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
         self
     }
 }

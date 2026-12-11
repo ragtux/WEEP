@@ -10,7 +10,7 @@
 use super::EditorView;
 use crate::smooth_scroll::{self, Glide, REST_PX};
 use crate::wheel::WheelSettings;
-use gpui::{px, App, Pixels, Point, ScrollDelta, ScrollWheelEvent};
+use gpui::{px, App, Pixels, Point, ScrollDelta, ScrollEvent};
 use std::time::Instant;
 
 pub(super) struct WheelGlide {
@@ -26,7 +26,7 @@ impl EditorView {
     /// scrolls back) onto the view, `max` being the furthest scroll down.
     pub(super) fn wheel_scroll(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         delta: Point<Pixels>,
         max: Pixels,
         cx: &App,

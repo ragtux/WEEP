@@ -15,8 +15,8 @@
 
 use gpui::{
     px, size, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HighlightStyle,
-    InspectorElementId, IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign,
-    TextRun, TextStyle, TruncateFrom, Window,
+    InspectorElementId, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    TextStyle, TruncateFrom, Window,
 };
 use std::ops::Range;
 
@@ -143,13 +143,6 @@ fn runs(
         runs.push(style.to_run(len - at));
     }
     runs
-}
-
-impl IntoElement for Fitted {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for Fitted {

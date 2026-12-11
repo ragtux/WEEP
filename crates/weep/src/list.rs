@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn vim_keys_in_a_list() {
-        let k = |s: &str| gpui::Keystroke::parse(s).unwrap();
+        let k = |s: &str| gpui::Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap();
         let typed = |c: &str| gpui::Keystroke {
             modifiers: gpui::Modifiers {
                 shift: c.chars().all(|c| c.is_uppercase()),

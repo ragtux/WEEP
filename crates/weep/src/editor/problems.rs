@@ -255,6 +255,7 @@ fn shadow(theme: &Theme, m: &Metrics) -> Vec<BoxShadow> {
         offset: point(px(0.), px(m.popup_shadow_offset_y)),
         blur_radius: px(m.popup_shadow_blur),
         spread_radius: px(0.),
+        inset: false,
     }]
 }
 

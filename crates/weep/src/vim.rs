@@ -442,7 +442,7 @@ mod tests {
     use weep_vim::VisualKind;
 
     fn ks(text: &str) -> Keystroke {
-        Keystroke::parse(text).unwrap()
+        Keystroke::parse_with_os(text, gpui::OperatingSystem::Linux).unwrap()
     }
 
     fn typed(key: &str, ch: &str, shift: bool) -> Keystroke {

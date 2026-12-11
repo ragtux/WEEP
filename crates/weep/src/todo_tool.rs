@@ -590,7 +590,7 @@ impl TodoTool {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .on_scroll_wheel(cx.listener(move |this, e, _, cx| {
+                    .on_scroll(cx.listener(move |this, e, _, cx| {
                         if this.tui_scroll.wheel(e, cell, total, visible) {
                             cx.notify();
                         }

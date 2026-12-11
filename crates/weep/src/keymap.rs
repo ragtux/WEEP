@@ -8,7 +8,7 @@
 //! to, with the gpui action it dispatches and the chord to show beside it.
 
 use crate::actions::*;
-use gpui::{Action, App, Global, KeyBinding};
+use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate};
 use std::collections::HashMap;
 use weep_keymap::{Keymap, Platform};
 
@@ -43,6 +43,46 @@ const STOP: Option<&str> = Some(crate::focus_cycle::STOP);
 /// Fleet's confirm dialog (`dialog.rs`).
 const DIALOG: Option<&str> = Some(crate::dialog::CONTEXT);
 
+/// What a chord of the keymap is bound to: an action and the context it is
+/// heard in. The chord itself is a string read at run time, which gpui
+/// parses only with the app at hand ([`key_binding`]), so the table hands
+/// these out and [`bind`] makes the bindings.
+struct Bound {
+    action: Box<dyn Action>,
+    context: Option<&'static str>,
+}
+
+impl Bound {
+    fn new(action: impl Action, context: Option<&'static str>) -> Self {
+        Self {
+            action: Box::new(action),
+            context,
+        }
+    }
+
+    #[cfg(test)]
+    fn action(&self) -> &dyn Action {
+        &*self.action
+    }
+}
+
+/// A binding of a chord that is not a literal of the program (a keymap
+/// file's) or that names `secondary-`: gpui's `KeyBinding::new` takes only
+/// a literal and panics on `secondary-`, which it resolves by the host the
+/// app runs on. `None` for a chord gpui's parser refuses.
+pub fn key_binding(
+    keystrokes: &str,
+    action: Box<dyn Action>,
+    context: Option<&str>,
+    cx: &App,
+) -> Option<KeyBinding> {
+    let context = match context {
+        Some(context) => Some(KeyBindingContextPredicate::parse(context).ok()?.into()),
+        None => None,
+    };
+    KeyBinding::load(keystrokes, action, context, false, None, cx).ok()
+}
+
 /// The Fleet ids whose chord the focused component reads its own way (the
 /// keyboard probe: Fleet's keymap has no context conditions, so Space is
 /// `select` in a list and `toggle` on a check box, Ctrl+Enter
@@ -50,51 +90,47 @@ const DIALOG: Option<&str> = Some(crate::dialog::CONTEXT);
 /// components' contexts beside [`bindings`], so a user's keymap that moves
 /// one of these ids moves it everywhere. None of them is a command the
 /// Goto panel offers.
-fn component_bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
+fn component_bindings(action: &str) -> Vec<Bound> {
     use crate::focus_cycle as focus;
     use crate::list;
     match action {
-        "arrow-up" => vec![KeyBinding::new(keystroke, list::Up, LIST)],
-        "arrow-down" => vec![KeyBinding::new(keystroke, list::Down, LIST)],
-        "arrow-left" => vec![KeyBinding::new(keystroke, list::Left, LIST)],
-        "arrow-right" => vec![KeyBinding::new(keystroke, list::Right, LIST)],
-        "home" => vec![KeyBinding::new(keystroke, list::Home, LIST)],
-        "end" => vec![KeyBinding::new(keystroke, list::End, LIST)],
-        "page-up" => vec![KeyBinding::new(keystroke, list::PageUp, LIST)],
-        "page-down" => vec![KeyBinding::new(keystroke, list::PageDown, LIST)],
+        "arrow-up" => vec![Bound::new(list::Up, LIST)],
+        "arrow-down" => vec![Bound::new(list::Down, LIST)],
+        "arrow-left" => vec![Bound::new(list::Left, LIST)],
+        "arrow-right" => vec![Bound::new(list::Right, LIST)],
+        "home" => vec![Bound::new(list::Home, LIST)],
+        "end" => vec![Bound::new(list::End, LIST)],
+        "page-up" => vec![Bound::new(list::PageUp, LIST)],
+        "page-down" => vec![Bound::new(list::PageDown, LIST)],
         "confirm" => vec![
-            KeyBinding::new(keystroke, list::Confirm, LIST),
-            KeyBinding::new(keystroke, focus::Press, STOP),
+            Bound::new(list::Confirm, LIST),
+            Bound::new(focus::Press, STOP),
         ],
         "select" => vec![
-            KeyBinding::new(keystroke, list::Select, LIST),
-            KeyBinding::new(keystroke, focus::Press, STOP),
+            Bound::new(list::Select, LIST),
+            Bound::new(focus::Press, STOP),
         ],
         "toggle" => vec![
-            KeyBinding::new(keystroke, list::Toggle, LIST),
-            KeyBinding::new(keystroke, focus::Press, STOP),
+            Bound::new(list::Toggle, LIST),
+            Bound::new(focus::Press, STOP),
         ],
-        "alternative-confirm" => vec![KeyBinding::new(keystroke, list::AlternativeConfirm, LIST)],
-        "open-in-tab" => vec![KeyBinding::new(keystroke, list::OpenInTab, LIST)],
-        "navigate/edit" => vec![KeyBinding::new(keystroke, list::NavigateEdit, LIST)],
+        "alternative-confirm" => vec![Bound::new(list::AlternativeConfirm, LIST)],
+        "open-in-tab" => vec![Bound::new(list::OpenInTab, LIST)],
+        "navigate/edit" => vec![Bound::new(list::NavigateEdit, LIST)],
         // A list's own menu, under its row; a list without one passes it on
         // to the workspace's (`show_context_menu`).
-        "show-context-menu" => vec![KeyBinding::new(keystroke, list::ContextMenu, LIST)],
+        "show-context-menu" => vec![Bound::new(list::ContextMenu, LIST)],
         // Within the focused component only (`focus_cycle.rs`); the
         // editor's, a popup's and a field's own Tab bind deeper and go first.
         "focus-next" => vec![
-            KeyBinding::new(keystroke, focus::FocusNext, WORKSPACE),
-            KeyBinding::new(keystroke, focus::FocusNext, START_PAGE),
+            Bound::new(focus::FocusNext, WORKSPACE),
+            Bound::new(focus::FocusNext, START_PAGE),
         ],
         "focus-prev" => vec![
-            KeyBinding::new(keystroke, focus::FocusPrev, WORKSPACE),
-            KeyBinding::new(keystroke, focus::FocusPrev, START_PAGE),
+            Bound::new(focus::FocusPrev, WORKSPACE),
+            Bound::new(focus::FocusPrev, START_PAGE),
         ],
-        "confirm-dialog" => vec![KeyBinding::new(
-            keystroke,
-            crate::dialog::ConfirmDialogAction,
-            DIALOG,
-        )],
+        "confirm-dialog" => vec![Bound::new(crate::dialog::ConfirmDialogAction, DIALOG)],
         _ => Vec::new(),
     }
 }
@@ -106,13 +142,13 @@ fn component_bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
 /// bind in each; the first decides `is_editor_action`.
 macro_rules! action_table {
     ($( $first:literal $(| $alias:literal)* => $action:ident, $ctx:ident $(+ $more:ident)* ;)*) => {
-        /// The gpui bindings for a Fleet action id (one per context), empty
-        /// for one WEEP lacks.
-        fn bindings(keystroke: &str, action: &str) -> Vec<KeyBinding> {
+        /// What a Fleet action id binds (one per context), empty for one
+        /// WEEP lacks.
+        fn bindings(action: &str) -> Vec<Bound> {
             match action {
                 $( $first $(| $alias)* => vec![
-                    KeyBinding::new(keystroke, $action, $ctx)
-                    $(, KeyBinding::new(keystroke, $action, $more))*
+                    Bound::new($action, $ctx)
+                    $(, Bound::new($action, $more))*
                 ], )*
                 _ => Vec::new(),
             }
@@ -1064,15 +1100,17 @@ pub fn hint_for(cx: &App, action: &str) -> Option<String> {
 pub fn bind(keymap: &Keymap, cx: &mut App) {
     let mut bindings = Vec::new();
     for r in keymap.resolved(Platform::current()) {
-        // gpui's parser refuses a few spellings; a bad chord must not take the app down.
-        let parsed = std::panic::catch_unwind(|| {
-            let mut b = self::bindings(&r.keystroke, &r.action);
-            b.extend(component_bindings(&r.keystroke, &r.action));
-            b
-        });
-        match parsed {
-            Ok(b) => bindings.extend(b),
-            Err(_) => eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action),
+        let mut bound = self::bindings(&r.action);
+        bound.extend(component_bindings(&r.action));
+        for b in bound {
+            // gpui's parser refuses a few spellings; a bad chord must not take the app down.
+            match key_binding(&r.keystroke, b.action, b.context, cx) {
+                Some(binding) => bindings.push(binding),
+                None => {
+                    eprintln!("weep: cannot bind {:?} ({})", r.chord, r.action);
+                    break;
+                }
+            }
         }
     }
     cx.bind_keys(bindings);
@@ -1333,7 +1371,7 @@ mod tests {
         assert_eq!(chords(Platform::Linux), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Windows), vec!["ctrl-f"]);
         assert_eq!(chords(Platform::Mac), vec!["cmd-f"]);
-        assert_eq!(bindings("ctrl-f", "find").len(), 1);
+        assert_eq!(bindings("find").len(), 1);
     }
 
     /// The keyboard navigation lane's ids, with Fleet's chords per platform
@@ -1378,10 +1416,7 @@ mod tests {
         }
         // The tree's own context, which gpui tries before the workspace's
         // `back` and `forward` on the same chords.
-        assert_eq!(
-            bindings("alt-left", "files/previous-compact-folder").len(),
-            1
-        );
+        assert_eq!(bindings("files/previous-compact-folder").len(), 1);
         assert!(!is_editor_action("files/next-compact-folder"));
     }
 
@@ -1411,12 +1446,12 @@ mod tests {
         assert_eq!(chords("focus-next"), ["tab"]);
         assert_eq!(chords("focus-prev"), ["shift-tab"]);
         // A list and a focused stop both read Space and Enter.
-        assert_eq!(component_bindings("space", "select").len(), 2);
-        assert_eq!(component_bindings("space", "toggle").len(), 2);
-        assert_eq!(component_bindings("enter", "confirm").len(), 2);
-        assert_eq!(component_bindings("f4", "navigate/edit").len(), 1);
-        assert_eq!(component_bindings("ctrl-enter", "confirm-dialog").len(), 1);
-        assert!(component_bindings("ctrl-enter", "save-file").is_empty());
+        assert_eq!(component_bindings("select").len(), 2);
+        assert_eq!(component_bindings("toggle").len(), 2);
+        assert_eq!(component_bindings("confirm").len(), 2);
+        assert_eq!(component_bindings("navigate/edit").len(), 1);
+        assert_eq!(component_bindings("confirm-dialog").len(), 1);
+        assert!(component_bindings("save-file").is_empty());
         // None of them is a command the Goto panel offers.
         for id in [
             "select",
@@ -1437,9 +1472,9 @@ mod tests {
         assert!(is_editor_action("copy"));
         assert!(!is_editor_action("save-file"));
         // M8: one id in two contexts binds twice.
-        assert_eq!(bindings("f9", "debug/toggle-enabled-breakpoint").len(), 2);
+        assert_eq!(bindings("debug/toggle-enabled-breakpoint").len(), 2);
         assert!(is_editor_action("debug/toggle-breakpoint"));
-        assert!(bindings("f9", "ai/terminal-fix-command").is_empty());
+        assert!(bindings("ai/terminal-fix-command").is_empty());
     }
 
     /// 2026-12-09: the build tool's tool's ids are `weep/build/*`, Goto
@@ -1456,7 +1491,7 @@ mod tests {
             assert_eq!(aliases_of(new), [old]);
             let (a, b) = (action_for(new).unwrap(), action_for(old).unwrap());
             assert!(a.partial_eq(&*b), "{old}");
-            let bound = bindings("ctrl-alt-shift-9", old);
+            let bound = bindings(old);
             assert_eq!(bound.len(), 1);
             assert!(bound[0].action().partial_eq(&*a), "{old}");
             assert!(!is_editor_action(old));

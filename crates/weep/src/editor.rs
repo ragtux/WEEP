@@ -52,7 +52,7 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun,
     UTF16Selection, Window,
 };
 use std::ops::Range;
@@ -1966,6 +1966,7 @@ impl EditorView {
                             offset: point(px(0.), px(m.popup_shadow_offset_y)),
                             blur_radius: px(m.popup_shadow_blur),
                             spread_radius: px(0.),
+                            inset: false,
                         }])
                         .flex()
                         .flex_col()
@@ -3973,7 +3974,7 @@ impl EditorView {
             }
             Hit::Text(offset) => {
                 // Ctrl+click (Cmd on macOS) goes to the declaration (M7).
-                if event.modifiers.secondary() && clicks < 2 && self.smart.on {
+                if event.modifiers.secondary(cx) && clicks < 2 && self.smart.on {
                     self.go(cx, |c, b| c.set_cursor(b, offset));
                     self.restart_blink(cx);
                     cx.emit(EditorEvent::GoToDefinition { offset });
@@ -4212,6 +4213,7 @@ impl EditorView {
                         offset: point(px(0.), px(m.popup_shadow_offset_y)),
                         blur_radius: px(m.popup_shadow_blur),
                         spread_radius: px(0.),
+                        inset: false,
                     }])
                     .child(
                         button("status-next", "↓", ix + 1 < count).on_click(
@@ -4273,7 +4275,7 @@ impl EditorView {
         cx.notify();
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let mut delta = crate::wheel::pixels(event, self.line_height(), cx);
         if self.embed.is_some() {
             // The host scrolls a hosted view up and down.
@@ -6078,13 +6080,6 @@ impl Prepaint {
 struct LensLayout {
     display: usize,
     entries: Vec<(Pixels, ShapedLine)>,
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for EditorElement {
@@ -8092,7 +8087,7 @@ impl Element for EditorElement {
         if self.editor.read(cx).embed.is_none() {
             crate::wheel::raw(&hitbox, window, cx);
         }
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 editor.update(cx, |editor, cx| editor.scroll(event, cx));
             }

@@ -397,6 +397,7 @@ impl Render for ListPopup {
                             offset: point(px(0.), px(m.popup_shadow_offset_y)),
                             blur_radius: px(m.popup_shadow_blur),
                             spread_radius: px(0.),
+                            inset: false,
                         }])
                         .font_family(theme.ui_font.clone())
                         .text_size(px(m.ui_font_size))
@@ -488,6 +489,7 @@ impl ListPopup {
                 offset: point(px(0.), px(m.popup_shadow_offset_y)),
                 blur_radius: px(m.popup_shadow_blur),
                 spread_radius: px(0.),
+                inset: false,
             }])
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
@@ -821,7 +823,7 @@ impl ListPopup {
             .size_full()
             .flex()
             .flex_col()
-            .on_scroll_wheel(cx.listener(move |this, e, _, cx| {
+            .on_scroll(cx.listener(move |this, e, _, cx| {
                 if this.tui_scroll.wheel(e, cell, total, visible) {
                     cx.notify();
                 }

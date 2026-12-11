@@ -2801,12 +2801,15 @@ fn paint_segment(
     let len = (dx * dx + dy * dy).sqrt().max(0.001);
     let (nx, ny) = (-dy / len * t / 2., dx / len * t / 2.);
     let p = |x: f32, y: f32| gpui::point(px(x), px(y));
-    let mut path = gpui::Path::new(p(a.0 + nx, a.1 + ny));
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(p(a.0 + nx, a.1 + ny));
     path.line_to(p(b.0 + nx, b.1 + ny));
     path.line_to(p(b.0 - nx, b.1 - ny));
     path.line_to(p(a.0 - nx, a.1 - ny));
-    path.line_to(p(a.0 + nx, a.1 + ny));
-    window.paint_path(path, color);
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
 }
 
 /// The graph's cell columns for `lanes` lanes: two cells a lane.
@@ -3671,7 +3674,7 @@ pub(crate) fn tui_list<V: 'static>(
         .w(cell.cols(cols))
         .h(cell.rows(rows))
         .overflow_hidden()
-        .on_scroll_wheel(move |e, _, cx| {
+        .on_scroll(move |e, _, cx| {
             wheel.update(cx, |v, cx| {
                 if scroll_of(v).wheel(e, cell, total, rows) {
                     cx.notify();

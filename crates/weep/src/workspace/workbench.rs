@@ -606,7 +606,7 @@ impl Workspace {
             if !(chord || function) || !Self::settings(cx).show_shortcuts() {
                 return;
             }
-            let text = crate::keymap::presentable(&k.to_string());
+            let text = crate::keymap::presentable(&k.display(cx.platform_info().os).to_string());
             let _ = weak.update(cx, |this, cx| this.show_shortcut(text.into(), cx));
         })
         .detach();
@@ -1777,6 +1777,7 @@ impl Workspace {
                         offset: point(px(0.), px(m.popup_shadow_offset_y)),
                         blur_radius: px(m.popup_shadow_blur),
                         spread_radius: px(0.),
+                        inset: false,
                     }])
                     .child("File has been changed on disk")
                     .child(
@@ -3177,6 +3178,7 @@ impl Workspace {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .child(header)
                 .child(div().h(px(1.)).flex_shrink_0().bg(theme.popup_separator))

@@ -1025,19 +1025,23 @@ impl Workspace {
                     }
                 }
             };
-            crate::open_workspace_window_at(root, open, false, bounds, display, then, cx);
-            if keep {
-                return;
-            }
-            let gone: Vec<EntityId> = groups
-                .into_iter()
-                .zip(landed.borrow().iter())
-                .filter(|(_, landed)| **landed)
-                .flat_map(|(ids, _)| ids)
-                .collect();
-            if !gone.is_empty() {
-                this.update(cx, |this, cx| this.tabs_torn_off(&gone, cx));
-            }
+            // The tabs leave this window once the new one took them: gpui
+            // opens it on the executor's next turn, and `then` runs there.
+            let after = move |_, cx: &mut App| {
+                if keep {
+                    return;
+                }
+                let gone: Vec<EntityId> = groups
+                    .into_iter()
+                    .zip(landed.borrow().iter())
+                    .filter(|(_, landed)| **landed)
+                    .flat_map(|(ids, _)| ids)
+                    .collect();
+                if !gone.is_empty() {
+                    this.update(cx, |this, cx| this.tabs_torn_off(&gone, cx));
+                }
+            };
+            crate::open_workspace_window_at(root, open, false, bounds, display, then, after, cx);
         });
     }
 

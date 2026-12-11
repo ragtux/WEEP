@@ -777,6 +777,7 @@ impl Render for QuickEvaluate {
                 offset: point(px(0.), px(m.popup_shadow_offset_y)),
                 blur_radius: px(m.popup_shadow_blur),
                 spread_radius: px(0.),
+                inset: false,
             }])
             .child(
                 div()
@@ -958,7 +959,7 @@ impl QuickEvaluate {
             .size_full()
             .flex()
             .flex_col()
-            .on_scroll_wheel(cx.listener({
+            .on_scroll(cx.listener({
                 let total = lines.len();
                 move |this, e, _, cx| {
                     if this.tui_scroll.wheel(e, cell, total, visible) {

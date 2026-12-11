@@ -466,7 +466,7 @@ impl RunView {
                         }
                     }))
                     .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        if kind == Kind::Underlined || event.modifiers().secondary() {
+                        if kind == Kind::Underlined || event.modifiers().secondary(cx) {
                             cx.emit(RunViewEvent::OpenLink(target.clone()));
                         }
                     }))
@@ -1207,10 +1207,10 @@ impl Render for RunView {
             .text_size(px(font_size))
             .line_height(px(line_height))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.set_link_mods(event.modifiers.secondary(), cx)
+                this.set_link_mods(event.modifiers.secondary(cx), cx)
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.set_link_mods(event.modifiers.secondary(), cx)
+                this.set_link_mods(event.modifiers.secondary(cx), cx)
             }))
             .child(measure)
             .child(
@@ -1425,10 +1425,10 @@ impl RunView {
             .text_size(px(cell.font_size))
             .line_height(px(cell.h))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.set_link_mods(event.modifiers.secondary(), cx)
+                this.set_link_mods(event.modifiers.secondary(cx), cx)
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.set_link_mods(event.modifiers.secondary(), cx)
+                this.set_link_mods(event.modifiers.secondary(cx), cx)
             }))
             .child(skin::measure(cell, &self.tui_grid))
             .child(command)

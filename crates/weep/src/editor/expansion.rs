@@ -20,8 +20,7 @@ use crate::annotations::MacroExpansion;
 use crate::skin::{self, Cell, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
-    div, point, prelude::*, px, AnyElement, Context, ScrollWheelEvent, SharedString, StyledText,
-    Window,
+    div, point, prelude::*, px, AnyElement, Context, ScrollEvent, SharedString, StyledText, Window,
 };
 use std::ops::Range;
 use weep_syntax::{Highlighter, Language};
@@ -184,7 +183,7 @@ impl EditorView {
             .max()
             .unwrap_or(0)
             .max(Cell::text_cols(&heading));
-        let on_wheel = cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+        let on_wheel = cx.listener(|this, event: &ScrollEvent, _, cx| {
             let lh = this.line_height();
             let dy = event.delta.pixel_delta(lh).y;
             // Whole rows: a touchpad's deltas, and the parts a gliding
@@ -240,7 +239,7 @@ impl EditorView {
                     .left(x)
                     .top(y)
                     .occlude()
-                    .on_scroll_wheel(on_wheel)
+                    .on_scroll(on_wheel)
                     .child(skin::boxed(
                         cell,
                         cols,
@@ -283,7 +282,7 @@ impl EditorView {
                 .py(px(m.smart_popup_pad_y))
                 .flex()
                 .flex_col()
-                .on_scroll_wheel(on_wheel)
+                .on_scroll(on_wheel)
                 .child(
                     div()
                         .h(row_h)

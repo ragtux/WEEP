@@ -297,7 +297,8 @@ mod tests {
 
     #[test]
     fn only_bare_enter_and_space_are_gpuis_clicks() {
-        let key = |s: &str| gpui::Keystroke::parse(s).unwrap();
+        let key =
+            |s: &str| gpui::Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap();
         assert!(is_press_key(&key("enter")));
         assert!(is_press_key(&key("space")));
         assert!(!is_press_key(&key("ctrl-enter")));

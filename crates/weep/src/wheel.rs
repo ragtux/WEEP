@@ -23,7 +23,7 @@ use crate::skin::Skin;
 use crate::smooth_scroll::{self, Glide, REST_LINES};
 use gpui::{
     canvas, point, prelude::*, px, App, DispatchPhase, Global, Hitbox, IntoElement, Modifiers,
-    PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, Window, WindowId,
+    PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, Window, WindowId,
 };
 use std::collections::HashMap;
 use std::time::Instant;
@@ -101,7 +101,7 @@ pub fn listener() -> impl IntoElement {
             let state = wheel(window, cx);
             state.raw.clear();
             state.zoom.clear();
-            window.on_mouse_event(|event: &ScrollWheelEvent, phase, window, cx| {
+            window.on_mouse_event(|event: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     hear(event, window, cx);
                 }
@@ -142,7 +142,7 @@ pub fn zoom_target(hitbox: &Hitbox, target: crate::zoom::Target, window: &Window
 
 /// A zoom gesture: taken from everything under the pointer when it has a
 /// target, else left to them.
-fn hear_zoom(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) -> bool {
+fn hear_zoom(event: &ScrollEvent, window: &mut Window, cx: &mut App) -> bool {
     use crate::zoom::{self, Gesture};
     let Some(gesture) = zoom::gesture(&event.modifiers, cfg!(target_os = "macos")) else {
         return false;
@@ -173,7 +173,7 @@ fn hear_zoom(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) -> boo
     true
 }
 
-fn hear(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) {
+fn hear(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
     let settings = WheelSettings::read(cx);
     if wheel(window, cx).emitting || hear_zoom(event, window, cx) {
         return;
@@ -204,7 +204,7 @@ fn hear(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) {
         _ if s != 1. => {
             // Smooth already: only the sensitivity's multiple of it.
             cx.stop_propagation();
-            let scaled = ScrollWheelEvent {
+            let scaled = ScrollEvent {
                 delta: match event.delta {
                     ScrollDelta::Lines(l) => ScrollDelta::Lines(point(l.x * s, l.y * s)),
                     ScrollDelta::Pixels(p) => ScrollDelta::Pixels(point(p.x * s, p.y * s)),
@@ -243,11 +243,12 @@ fn tick(window: &mut Window, cx: &mut App) {
     state.running = moving;
     let modifiers = state.modifiers;
     if dx != 0. || dy != 0. {
-        let event = ScrollWheelEvent {
+        let event = ScrollEvent {
             position: window.mouse_position(),
             delta: ScrollDelta::Lines(point(dx, dy)),
             modifiers,
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         };
         emit(event, window, cx);
     }
@@ -256,16 +257,16 @@ fn tick(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn emit(event: ScrollWheelEvent, window: &mut Window, cx: &mut App) {
+fn emit(event: ScrollEvent, window: &mut Window, cx: &mut App) {
     wheel(window, cx).emitting = true;
-    window.dispatch_event(PlatformInput::ScrollWheel(event), cx);
+    window.dispatch_event(PlatformInput::Scroll(event), cx);
     wheel(window, cx).emitting = false;
 }
 
 /// A wheel event's delta in pixels for a view that reads the wheel itself,
 /// by its own line height and the sensitivity.
 pub fn pixels(
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     line_height: gpui::Pixels,
     cx: &App,
 ) -> gpui::Point<gpui::Pixels> {

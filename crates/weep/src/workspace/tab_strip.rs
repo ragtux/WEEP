@@ -36,7 +36,7 @@ impl Workspace {
         &mut self,
         side: Side,
         h: usize,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         line: f32,
         cx: &mut Context<Self>,
     ) {

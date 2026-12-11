@@ -405,12 +405,13 @@ impl Banner {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
             })
             .when_some(self.icon, |d, (path, _)| {
                 d.child(icon(path, m.icon_size, look.text))
             })
-            .child(div().min_w_0().flex_shrink().child(self.text))
+            .child(div().min_w_0().flex_shrink(1.).child(self.text))
             .when(!actions.is_empty(), |d| {
                 d.child(
                     div()

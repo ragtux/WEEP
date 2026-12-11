@@ -4507,8 +4507,8 @@ impl Workspace {
                             .pr(px(m.panel_tab_plus_gap))
                             .overflow_hidden()
                             .track_scroll(&panel.tab_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                            .on_scroll(cx.listener(
+                                move |this, event: &gpui::ScrollEvent, _, cx| {
                                     let line = crate::theme::metrics::PANEL_TAB_WHEEL_LINE;
                                     let line = line * cx.global::<Metrics>().zoom;
                                     this.tab_row_wheel(side, h, event, line, cx);
@@ -4930,7 +4930,7 @@ impl Workspace {
         }
         .min(extent);
         let mut column = div()
-            .flex_shrink()
+            .flex_shrink(1.)
             .flex_basis(px(extent))
             .relative()
             .flex()
@@ -5199,11 +5199,9 @@ impl Workspace {
                     .overflow_hidden()
                     .track_scroll(&panel.tab_scroll)
                     // A line of the wheel is a cell.
-                    .on_scroll_wheel(cx.listener(
-                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                            this.tab_row_wheel(side, h, event, cell.w, cx);
-                        },
-                    ))
+                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                        this.tab_row_wheel(side, h, event, cell.w, cx);
+                    }))
                     .children(tabs),
             )
             .when(cut_left, |d| d.child(mark("‹", true)))
@@ -5484,6 +5482,7 @@ impl Workspace {
                     offset: point(px(0.), px(m.popup_shadow_offset_y)),
                     blur_radius: px(m.popup_shadow_blur),
                     spread_radius: px(0.),
+                    inset: false,
                 }])
                 .child(
                     div()
@@ -6158,18 +6157,16 @@ impl Workspace {
                     .on_mouse_down_out(move |_, window, cx| {
                         close.update(cx, |this, cx| this.close_chooser(window, cx));
                     })
-                    .on_scroll_wheel(cx.listener(
-                        move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                            let Some(c) = &this.chooser else { return };
-                            let mut scroll = c.tui_scroll.get();
-                            let total = c.matches().len();
-                            if scroll.wheel(event, cell, total, c.tui_visible.get()) {
-                                c.tui_scroll.set(scroll);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        },
-                    ))
+                    .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
+                        let Some(c) = &this.chooser else { return };
+                        let mut scroll = c.tui_scroll.get();
+                        let total = c.matches().len();
+                        if scroll.wheel(event, cell, total, c.tui_visible.get()) {
+                            c.tui_scroll.set(scroll);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
                     .occlude()
                     .absolute()
                     .left(o.x + cell.cols(col))

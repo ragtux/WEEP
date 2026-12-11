@@ -32,7 +32,7 @@ use gpui::{
     ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures,
     FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     KeyDownEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString,
+    MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine, SharedString,
     StrikethroughStyle, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
 };
 use std::ops::Range;
@@ -409,8 +409,8 @@ impl TerminalView {
 
     /// Ctrl (Cmd on macOS) while the mouse is WEEP's: a program that asked
     /// for the mouse reads Ctrl+click itself (Fleet reported it).
-    fn link_gesture(&self, modifiers: &gpui::Modifiers) -> bool {
-        modifiers.secondary() && !self.reporting(modifiers)
+    fn link_gesture(&self, modifiers: &gpui::Modifiers, cx: &App) -> bool {
+        modifiers.secondary(cx) && !self.reporting(modifiers)
     }
 
     /// Follows the pointer (`None` off the grid) and the modifiers: the cell
@@ -431,7 +431,7 @@ impl TerminalView {
             self.on_underlined = on_underlined;
             cx.notify();
         }
-        let cell = under.filter(|_| self.link_gesture(modifiers));
+        let cell = under.filter(|_| self.link_gesture(modifiers, cx));
         if cell == self.hover_cell {
             return;
         }
@@ -610,7 +610,7 @@ impl TerminalView {
 
     /// Wheel notches to a program that asked for the mouse: one report a
     /// notch at the pointer's cell (Fleet's, M10 leftovers).
-    fn report_wheel(&mut self, event: &ScrollWheelEvent) {
+    fn report_wheel(&mut self, event: &ScrollEvent) {
         let notches = match event.delta {
             ScrollDelta::Lines(l) => l.y / gpui_wheel_lines(),
             ScrollDelta::Pixels(p) => f32::from(p.y) / f32::from(self.cell.1),
@@ -640,7 +640,7 @@ impl TerminalView {
             if let Some(link) = self.link_at(cell) {
                 // Ctrl+click opens any link; a plain click an underlined one,
                 // on its release if the press did not become a drag.
-                if self.link_gesture(&event.modifiers) {
+                if self.link_gesture(&event.modifiers, cx) {
                     cx.emit(TerminalEvent::OpenLink(link.target.clone()));
                     return;
                 }
@@ -756,7 +756,7 @@ impl TerminalView {
                 .is_some_and(|t| t.modes().alt_screen || t.mouse_mode().reports())
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.reporting(&event.modifiers) {
             self.report_wheel(event);
             return;
@@ -797,7 +797,7 @@ impl TerminalView {
     /// program that did not ask for the mouse (or with Shift held) gets
     /// nothing (Fleet sends `less` no arrows; M10 leftovers); one that asked
     /// had its reports in `scroll_wheel`.
-    fn scroll_wheel_pixels(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn scroll_wheel_pixels(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let Some(terminal) = &self.terminal else {
             return;
         };
@@ -1270,13 +1270,6 @@ pub struct Prepaint {
 /// Paints the grid: backgrounds, the selection, the text and the caret.
 struct TerminalElement {
     view: Entity<TerminalView>,
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 /// The lines gpui reports for one wheel notch: `SCROLL_LINES` (3) on
@@ -1854,7 +1847,7 @@ impl Element for TerminalElement {
             window,
             cx,
         );
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 view.update(cx, |v, cx| v.scroll_wheel(event, window, cx));
                 cx.stop_propagation();

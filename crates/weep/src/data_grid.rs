@@ -72,9 +72,9 @@ use crate::tooltip::Tooltip;
 use gpui::{
     canvas, div, point, prelude::*, px, size, App, BorderStyle, Bounds, ClipboardItem, ContentMask,
     Context, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Font, Global,
-    Hsla, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign,
-    TextRun, Window,
+    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Render, ScrollHandle, SharedString, StrikethroughStyle, Subscription, TextAlign, TextRun,
+    Window,
 };
 use std::cell::Cell as StdCell;
 use std::ops::Range;
@@ -379,27 +379,33 @@ fn bind_keys_once(cx: &mut App) {
     }
     cx.set_global(KeysBound);
     let c = Some("DataGrid");
-    cx.bind_keys([
-        KeyBinding::new("secondary-c", GridCopy, c),
-        KeyBinding::new("secondary-a", GridSelectAll, c),
-        KeyBinding::new("shift-space", GridSelectRow, c),
-        KeyBinding::new("ctrl-space", GridSelectColumn, c),
-        KeyBinding::new("alt-pagedown", GridNextPage, c),
-        KeyBinding::new("alt-pageup", GridPreviousPage, c),
-        KeyBinding::new("alt-home", GridFirstPage, c),
-        KeyBinding::new("alt-end", GridLastPage, c),
+    // `secondary-` (Ctrl, Cmd on macOS) is resolved by the host the app runs
+    // on, so these chords are parsed with the app at hand.
+    let key = |chord: &str, action: Box<dyn gpui::Action>| {
+        crate::keymap::key_binding(chord, action, c, cx)
+    };
+    let keys = [
+        key("secondary-c", Box::new(GridCopy)),
+        key("secondary-a", Box::new(GridSelectAll)),
+        key("shift-space", Box::new(GridSelectRow)),
+        key("ctrl-space", Box::new(GridSelectColumn)),
+        key("alt-pagedown", Box::new(GridNextPage)),
+        key("alt-pageup", Box::new(GridPreviousPage)),
+        key("alt-home", Box::new(GridFirstPage)),
+        key("alt-end", Box::new(GridLastPage)),
         // Step 7, the grid's editing (an open cell editor's own keys, in
         // its `Input` context, come first).
-        KeyBinding::new("enter", GridEditCell, c),
-        KeyBinding::new("f2", GridEditCell, c),
-        KeyBinding::new("secondary-alt-n", GridSetNull, c),
-        KeyBinding::new("secondary-alt-d", GridSetDefault, c),
-        KeyBinding::new("alt-insert", GridAddRow, c),
-        KeyBinding::new("secondary-delete", GridDeleteRows, c),
-        KeyBinding::new("secondary-backspace", GridDeleteRows, c),
-        KeyBinding::new("secondary-alt-z", GridRevert, c),
-        KeyBinding::new("secondary-enter", GridSubmit, c),
-    ]);
+        key("enter", Box::new(GridEditCell)),
+        key("f2", Box::new(GridEditCell)),
+        key("secondary-alt-n", Box::new(GridSetNull)),
+        key("secondary-alt-d", Box::new(GridSetDefault)),
+        key("alt-insert", Box::new(GridAddRow)),
+        key("secondary-delete", Box::new(GridDeleteRows)),
+        key("secondary-backspace", Box::new(GridDeleteRows)),
+        key("secondary-alt-z", Box::new(GridRevert)),
+        key("secondary-enter", Box::new(GridSubmit)),
+    ];
+    cx.bind_keys(keys.into_iter().flatten());
 }
 
 /// The editing of a result's grid (step 7): what can be edited, what is
@@ -666,7 +672,7 @@ impl DataGrid {
                 return;
             }
         }
-        let jump = ks.modifiers.secondary();
+        let jump = ks.modifiers.secondary(cx);
         let page = self.page_rows();
         let mv = match (ks.key.as_str(), jump) {
             ("left", false) => Move::Left,
@@ -731,7 +737,7 @@ impl DataGrid {
                 }
             }
             Hit::Header(col) => {
-                if event.modifiers.secondary() || shift {
+                if event.modifiers.secondary(cx) || shift {
                     self.selection = match (shift, self.selection.span) {
                         (true, Span::Columns) => Selection::columns(self.selection.anchor.col, col),
                         _ => Selection::columns(col, col),

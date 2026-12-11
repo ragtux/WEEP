@@ -833,7 +833,7 @@ impl RowScroll {
     /// A wheel event over the list: whole rows, true when `top` moved.
     pub fn wheel(
         &mut self,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cell: Cell,
         total: usize,
         visible: usize,

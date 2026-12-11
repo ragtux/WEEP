@@ -27,8 +27,8 @@ use std::rc::Rc;
 use gpui::{
     deferred, div, point, prelude::*, px, Action, AnyElement, App, Bounds, BoxShadow, Context,
     ElementId, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontStyle,
-    FontWeight, Hsla, Pixels, Point, ScrollHandle, ScrollWheelEvent, SharedString, Size,
-    Subscription, TextRun, WeakEntity, Window,
+    FontWeight, Hsla, Pixels, Point, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
+    TextRun, WeakEntity, Window,
 };
 
 /// What a data row runs when chosen.
@@ -616,7 +616,7 @@ impl ContextMenu {
     fn restore_focus(&self, window: &mut Window, cx: &mut App) {
         match &self.return_focus {
             Some(handle) => handle.focus(window, cx),
-            None => window.blur(),
+            None => window.blur(cx),
         }
     }
 
@@ -662,7 +662,7 @@ impl ContextMenu {
 
     /// The wheel over a scrolling menu closes its submenu, which would
     /// otherwise hang beside a row that moved.
-    fn scroll_rows(&mut self, _: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_rows(&mut self, _: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.child.is_some() {
             self.close_child(cx);
             self.focus_handle(cx).focus(window, cx);
@@ -1372,6 +1372,7 @@ impl Render for ContextMenu {
                 offset: point(px(0.), px(m.popup_shadow_offset_y)),
                 blur_radius: px(m.popup_shadow_blur),
                 spread_radius: px(0.),
+                inset: false,
             }])
             .children(field)
             .child(
@@ -1383,7 +1384,7 @@ impl Render for ContextMenu {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .on_scroll_wheel(cx.listener(Self::scroll_rows))
+                        .on_scroll(cx.listener(Self::scroll_rows))
                         .children(rows),
                     "menu-scrollbar",
                     &self.scroll,
