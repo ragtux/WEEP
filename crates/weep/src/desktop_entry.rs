@@ -290,7 +290,8 @@ mod tests {
     /// `$2` the quoted program and the path.
     #[test]
     fn the_scripts_entry_is_this_one() {
-        let script = include_str!("../../../tools/linux/install-desktop.sh");
+        // A Windows checkout may hold the script with CRLF line ends.
+        let script = include_str!("../../../tools/linux/install-desktop.sh").replace("\r\n", "\n");
         let body = script
             .split_once("cat <<ENTRY\n")
             .and_then(|(_, rest)| rest.split_once("\nENTRY\n"))
