@@ -88,6 +88,7 @@ export function List({ title, items = [] }: Props): JSX.Element {
 
 const MARKDOWN: &str = "# Title\n\nSome *text* with `code` and a [link](#x).\n\nSetext\n======\n\n## Part\n\n- [ ] task\n- [x] done\n  - nested\n\n1. one\n2. two\n\n```rust\nfn f() -> u8 {\n    1\n}\n```\n\n> quote\n> more\n\n| a | b |\n|---|---|\n| 1 | é |\n\n---\n\n<div>html</div>\n\n    indented code\n";
 
+#[cfg(feature = "sql")]
 const SQL: &str = r#"-- A schema, in the three dialects.
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
@@ -544,6 +545,7 @@ fn incremental_trees_equal_fresh_parses() {
         (Language::JavaScript, JAVASCRIPT),
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
+        #[cfg(feature = "sql")]
         (Language::Sql, SQL),
         (Language::Html, HTML),
         (Language::Astro, ASTRO),
@@ -570,7 +572,7 @@ fn incremental_trees_equal_fresh_parses() {
 fn a_rope_parses_as_its_string() {
     let rope = ropey::Rope::from_str(&MARKDOWN.repeat(200));
     let text = rope.to_string();
-    for language in Language::all() {
+    for language in Language::all().into_iter().filter(|l| l.bundled()) {
         let a = SyntaxTree::parse_source(language, &rope).unwrap();
         let b = SyntaxTree::parse(language, &text).unwrap();
         assert_eq!(dump(&a), dump(&b));
@@ -614,6 +616,7 @@ fn spans_from_the_tree_equal_tree_sitter_highlights() {
         (Language::JavaScript, JAVASCRIPT),
         (Language::TypeScript, TYPESCRIPT),
         (Language::Tsx, TSX),
+        #[cfg(feature = "sql")]
         (Language::Sql, SQL),
         (Language::Html, HTML),
         (Language::Astro, ASTRO),

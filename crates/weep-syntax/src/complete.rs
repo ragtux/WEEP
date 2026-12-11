@@ -1322,6 +1322,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_closes_strings_and_brackets_and_adds_no_terminator() {
         let sql = |text: &str| run(Language::Sql, text);

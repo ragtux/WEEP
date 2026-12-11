@@ -1511,6 +1511,7 @@ pub(crate) mod tests {
         assert_eq!(view_names(&declared(&symbols)), ["run"]);
     }
 
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_objects_with_a_tables_columns() {
         let text = "CREATE TABLE s.users (\n  id integer PRIMARY KEY,\n  name text\n);\n\
@@ -1555,6 +1556,7 @@ pub(crate) mod tests {
 
     /// The dialects' statements the grammar fails on neither hide their
     /// own name nor the objects after them.
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_objects_survive_the_grammars_errors() {
         let text = "PRAGMA foreign_keys = ON;\n\

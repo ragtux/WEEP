@@ -440,14 +440,24 @@ pub mod duck {
     use crate::connections::Driver;
     use crate::value::ResultSet;
     use serde_json::Value as Json;
+    #[cfg(feature = "duckdb")]
     use std::sync::{Mutex, PoisonError};
 
     /// One parser for the process, never closed. Not a `thread_local!`: its
     /// destructor would close the database while the thread ends, after
     /// DuckDB's own thread-local state is gone, and DuckDB crashes there.
+    #[cfg(feature = "duckdb")]
     static PARSER: Mutex<Option<duckdb::Connection>> = Mutex::new(None);
 
+    /// Without DuckDB compiled in there is no parse, and no result of its
+    /// to edit either.
+    #[cfg(not(feature = "duckdb"))]
+    pub fn parse(_sql: &str) -> Result<Json, String> {
+        Err("this build of WEEP has no DuckDB".into())
+    }
+
     /// DuckDB's parse of a statement as JSON.
+    #[cfg(feature = "duckdb")]
     pub fn parse(sql: &str) -> Result<Json, String> {
         let mut slot = PARSER.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {

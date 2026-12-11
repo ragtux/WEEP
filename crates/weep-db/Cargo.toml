@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# DuckDB compiled in. Without it a DuckDB connection is answered with an error saying so
+# (`src/duck_absent.rs`) and its results are read-only; SQLite and PostgreSQL are as ever.
+duckdb = ["dep:duckdb"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
@@ -15,7 +20,8 @@ serde_json.workspace = true
 rusqlite = { version = "0.43", features = ["bundled", "column_metadata", "column_decltype"] }
 # DuckDB, compiled in (MIT, as DuckDB is), with its JSON functions (`json_serialize_sql`, its
 # own parse of a statement) and Parquet reader. It brings Apache Arrow (Apache-2.0).
-duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"] }
+# Behind the `duckdb` feature, off by default: compiled in it is some 49 MB of the binary.
+duckdb = { version = "1.20001", features = ["bundled", "json", "parquet"], optional = true }
 # PostgreSQL's wire protocol (MIT or Apache-2.0). Its rows come as a stream, so a session stops
 # reading after a page; tokio (MIT; gpui brings it already) is run on the session's own thread.
 tokio-postgres = "0.7"

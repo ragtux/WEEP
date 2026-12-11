@@ -112,6 +112,12 @@ cargo test --workspace --exclude weep      # library tests (fast)
 # another shell may see other compiler variables and build DuckDB again; not tried):
 #   cargo test -p weep-db --no-run && nix-shell -p postgresql --run \
 #     'target/debug/deps/postgres-<hash>'
+# DuckDB and SQL's grammar are off for now, for the binary's size (some 49 MB and 13 MB of it):
+# the features `duckdb` (weep-db, weep) and `sql` (weep-syntax, weep) compile them in, and their
+# tests run only with them. Without them a DuckDB connection says this build has none
+# (`weep-db/src/duck_absent.rs`) and a `.sql` file is plain text (`Language::bundled`):
+#   cargo test -p weep-db --features duckdb && cargo test -p weep-syntax --features sql
+#   cargo build --release -p weep --features duckdb,sql
 cargo check -p weep                        # the app (pulls gpui, slow the first time)
 cargo run --release -p weep -- <path>      # open a folder or a file
 cargo run --release -p weep -- --theme dark_purple --zoom 1.5 <path>

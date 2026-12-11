@@ -27,6 +27,10 @@ pub mod catalog;
 pub mod complete;
 pub mod connections;
 pub mod csv;
+#[cfg(feature = "duckdb")]
+mod duck;
+#[cfg(not(feature = "duckdb"))]
+#[path = "duck_absent.rs"]
 mod duck;
 pub mod edit;
 pub mod grid;

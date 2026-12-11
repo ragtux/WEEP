@@ -181,7 +181,7 @@ impl Language {
             "c" => Language::C,
             "cpp" | "c++" | "cxx" => Language::Cpp,
             "toml" => Language::Toml,
-            "sql" => Language::Sql,
+            "sql" if Language::Sql.bundled() => Language::Sql,
             _ => return None,
         })
     }
@@ -251,7 +251,7 @@ fn compiled(host: Language) -> Option<&'static Embeds> {
             if source.is_empty() {
                 return None;
             }
-            let query = match Query::new(&grammar(host), source) {
+            let query = match Query::new(&grammar(host)?, source) {
                 Ok(query) => query,
                 Err(e) => {
                     eprintln!("weep-syntax: {host:?} injections failed to load: {e}");
@@ -444,7 +444,10 @@ pub(crate) fn parse<S: Source + ?Sized>(
             // again comes back as a fresh one (`tests/trees.rs`, Vue).
             Some(layer) if !layer.touched && !layer.tree.root_node().has_error() => layer.tree,
             continued => {
-                if parser.set_language(&grammar(language)).is_err()
+                let Some(grammar) = grammar(language) else {
+                    continue;
+                };
+                if parser.set_language(&grammar).is_err()
                     || parser.set_included_ranges(&ranges).is_err()
                 {
                     continue;

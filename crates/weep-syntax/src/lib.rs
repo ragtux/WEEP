@@ -78,7 +78,17 @@ impl Language {
 
     /// The grammar the language table calls `name`.
     pub fn from_grammar(name: &str) -> Option<Language> {
-        Language::all().into_iter().find(|l| l.grammar() == name)
+        Language::all()
+            .into_iter()
+            .find(|l| l.grammar() == name && l.bundled())
+    }
+
+    /// Whether this build has the grammar: all but SQL's always, SQL's with
+    /// the `sql` feature (its parse tables are some 13 MB of the binary).
+    /// One that is not bundled is given to no file and no embedded range,
+    /// parses nothing and paints nothing.
+    pub fn bundled(self) -> bool {
+        self != Language::Sql || cfg!(feature = "sql")
     }
 
     /// The table's name for this grammar, which is also the id of the
@@ -426,6 +436,9 @@ fn compile(language: Language) -> Option<Compiled> {
             injections(language),
             "",
         ),
+        #[cfg(not(feature = "sql"))]
+        Language::Sql => return None,
+        #[cfg(feature = "sql")]
         Language::Sql => HighlightConfiguration::new(
             tree_sitter_sequel::LANGUAGE.into(),
             "sql",
@@ -630,6 +643,7 @@ fn injections(language: Language) -> &'static str {
 /// (`integer`, `text`) is a type, as a table's name is; `NULL` is a
 /// constant beside `TRUE` and `FALSE`; a column is a field, an alias a
 /// variable, `$1`, `?` and `:name` parameters.
+#[cfg(feature = "sql")]
 fn sql_highlights() -> String {
     let mut query = tree_sitter_sequel::HIGHLIGHTS_QUERY.replace(" @spell", "");
     for (theirs, ours) in [
@@ -648,6 +662,7 @@ fn sql_highlights() -> String {
     query
 }
 
+#[cfg(feature = "sql")]
 const SQL_HIGHLIGHTS: &str = r#"
 (keyword_null) @constant.builtin
 (column_definition name: (identifier) @property)
@@ -844,7 +859,7 @@ mod tests {
     /// and every highlighter is handed the same compiled queries.
     #[test]
     fn a_grammars_highlighting_is_compiled_once_for_every_highlighter() {
-        for language in Language::all() {
+        for language in Language::all().into_iter().filter(|l| l.bundled()) {
             let first = compiled(language).expect("the grammar's queries compile");
             assert!(std::ptr::eq(first, compiled(language).unwrap()));
             assert!(Highlighter::new().supports(language));
@@ -934,6 +949,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_is_coloured_by_its_grammar() {
         let sql = "SELECT count(*) AS n, u.name, 'x' FROM s.users u WHERE u.id = $1 AND x IS NULL OR y > 2.5; -- end\n\
@@ -1009,7 +1025,7 @@ mod tests {
 
     #[test]
     fn every_grammar_has_its_row_and_every_rows_grammar_is_shipped() {
-        for l in Language::all() {
+        for l in Language::all().into_iter().filter(|l| l.bundled()) {
             assert_eq!(l.row().grammar, Some(l.grammar()));
             assert_eq!(
                 Language::from_path(
@@ -1022,7 +1038,11 @@ mod tests {
             assert_eq!(Language::from_grammar(l.grammar()), Some(l));
         }
         for row in weep_lang::LANGUAGES {
-            if let Some(grammar) = row.grammar {
+            // SQL's is shipped with the `sql` feature.
+            if let Some(grammar) = row
+                .grammar
+                .filter(|g| *g != "sql" || Language::Sql.bundled())
+            {
                 assert!(Language::from_grammar(grammar).is_some(), "{grammar}");
             }
         }

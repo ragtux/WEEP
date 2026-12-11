@@ -11,6 +11,15 @@ publish.workspace = true
 name = "weep"
 path = "src/main.rs"
 
+[features]
+# Both off for now, for the binary's size (some 49 MB and 13 MB of it):
+#   cargo build --release -p weep --features duckdb,sql
+# DuckDB compiled in. Without it a DuckDB connection says on connecting that this build has none.
+duckdb = ["weep-db/duckdb"]
+# SQL's grammar compiled in. Without it a `.sql` file is plain text: no colours, folds or
+# outline; the console, its run icons and completion are `weep-db`'s and work as ever.
+sql = ["weep-syntax/sql"]
+
 [dependencies]
 weep-text.workspace = true
 weep-syntax.workspace = true

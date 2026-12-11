@@ -51,8 +51,10 @@ impl std::fmt::Debug for SyntaxTree {
     }
 }
 
-pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
-    match language {
+/// The grammar itself; None for one this build does not have
+/// ([`Language::bundled`]).
+pub(crate) fn grammar(language: Language) -> Option<tree_sitter::Language> {
+    Some(match language {
         Language::Rust => tree_sitter_rust::LANGUAGE.into(),
         Language::C => tree_sitter_c::LANGUAGE.into(),
         Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
@@ -62,7 +64,10 @@ pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
         Language::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        #[cfg(feature = "sql")]
         Language::Sql => tree_sitter_sequel::LANGUAGE.into(),
+        #[cfg(not(feature = "sql"))]
+        Language::Sql => return None,
         Language::Html => tree_sitter_html::LANGUAGE.into(),
         Language::Css => tree_sitter_css::LANGUAGE.into(),
         Language::Scss => tree_sitter_scss::language(),
@@ -70,7 +75,7 @@ pub(crate) fn grammar(language: Language) -> tree_sitter::Language {
         Language::Vue => tree_sitter_vue_next::LANGUAGE.into(),
         Language::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         Language::Astro => tree_sitter_astro_next::LANGUAGE.into(),
-    }
+    })
 }
 
 const OPENERS: [&str; 3] = ["{", "[", "("];
@@ -133,7 +138,7 @@ impl SyntaxTree {
     /// parsing fails.
     pub fn parse(language: Language, text: &str) -> Option<SyntaxTree> {
         let mut parser = Parser::new();
-        parser.set_language(&grammar(language)).ok()?;
+        parser.set_language(&grammar(language)?).ok()?;
         let tree = parser.parse(text, None)?;
         let layers = layers::parse(language, &tree, text, Vec::new());
         Some(SyntaxTree {
@@ -164,7 +169,7 @@ impl SyntaxTree {
     /// [`SyntaxTree::parse`] reading `source` in pieces (the editor's rope).
     pub fn parse_source<S: Source + ?Sized>(language: Language, source: &S) -> Option<SyntaxTree> {
         let mut parser = Parser::new();
-        parser.set_language(&grammar(language)).ok()?;
+        parser.set_language(&grammar(language)?).ok()?;
         let tree = parser.parse_with_options(&mut |byte, _| source.piece_at(byte), None, None)?;
         let layers = layers::parse(language, &tree, source, Vec::new());
         Some(SyntaxTree {
@@ -180,7 +185,7 @@ impl SyntaxTree {
     /// edited on its own).
     pub fn fork(&self) -> Option<SyntaxTree> {
         let mut parser = Parser::new();
-        parser.set_language(&grammar(self.language)).ok()?;
+        parser.set_language(&grammar(self.language)?).ok()?;
         Some(SyntaxTree {
             language: self.language,
             parser,
@@ -810,7 +815,7 @@ mod tests {
 
     #[test]
     fn parses_every_language() {
-        for language in Language::all() {
+        for language in Language::all().into_iter().filter(|l| l.bundled()) {
             let tree = SyntaxTree::parse(language, "").unwrap();
             assert_eq!(tree.language(), language);
         }
@@ -818,6 +823,7 @@ mod tests {
         parse(Language::Json, JSON);
         parse(Language::Markdown, MARKDOWN);
         parse(Language::Toml, TOML);
+        #[cfg(feature = "sql")]
         parse(Language::Sql, SQL);
     }
 
@@ -945,8 +951,10 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sql")]
     const SQL: &str = "/* a\n   b */\nCREATE TABLE users (\n  id integer,\n  name text\n);\nSELECT id\n  FROM users\n  WHERE id = (1);\nCREATE FUNCTION f()\n  RETURNS int\n  AS $$\n  SELECT 1;\n$$ LANGUAGE sql;\n";
 
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_folds_comments_statements_lists_and_bodies() {
         let tree = parse(Language::Sql, SQL);
@@ -973,6 +981,7 @@ mod tests {
         assert_eq!(enclosing_heads(&folds, 12), vec![9, 11]);
     }
 
+    #[cfg(feature = "sql")]
     #[test]
     fn sql_brackets_match_and_selections_grow() {
         let tree = parse(Language::Sql, SQL);
@@ -1069,6 +1078,7 @@ mod tests {
             ["// a"]
         );
         assert_eq!(texts(Language::Toml, "a = \"# no\" # b\n"), ["# b"]);
+        #[cfg(feature = "sql")]
         assert_eq!(
             texts(Language::Sql, "select '-- no' -- a\n/* b */ from t;\n"),
             ["-- a", "/* b */"]

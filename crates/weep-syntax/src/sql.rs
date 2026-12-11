@@ -246,7 +246,10 @@ fn from_tokens(error: Node<'_>, text: &str, out: &mut Vec<Symbol>) {
 /// they are in `text`.
 fn reparse(text: &str, range: Range<usize>, out: &mut Vec<Symbol>) {
     let mut parser = Parser::new();
-    if parser.set_language(&grammar(Language::Sql)).is_err() {
+    let Some(grammar) = grammar(Language::Sql) else {
+        return;
+    };
+    if parser.set_language(&grammar).is_err() {
         return;
     }
     let included = tree_sitter::Range {
@@ -360,7 +363,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+// The grammar's own reading: only where it is compiled in.
+#[cfg(all(test, feature = "sql"))]
 mod corpus {
     use crate::{Language, SyntaxTree};
 

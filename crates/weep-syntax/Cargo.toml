@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# SQL's grammar compiled in. Without it `Language::Sql` is still a name, but no file or
+# embedded range is given it (`Language::bundled`), so a `.sql` file is plain text.
+sql = ["dep:tree-sitter-sequel"]
+
 [dependencies]
 # The language table (M11): which files a grammar parses, its name and comment marks.
 weep-lang.workspace = true
@@ -20,7 +25,8 @@ tree-sitter-toml-ng.workspace = true
 tree-sitter-md.workspace = true
 tree-sitter-javascript.workspace = true
 tree-sitter-typescript.workspace = true
-tree-sitter-sequel.workspace = true
+# Behind the `sql` feature, off by default: its parse tables are some 13 MB of the binary.
+tree-sitter-sequel = { workspace = true, optional = true }
 tree-sitter-html.workspace = true
 tree-sitter-css.workspace = true
 tree-sitter-scss.workspace = true

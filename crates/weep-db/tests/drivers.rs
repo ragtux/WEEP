@@ -1,13 +1,24 @@
-//! The sessions against the real engines: SQLite and DuckDB are compiled in,
+//! The sessions against the real engines: SQLite is compiled in, DuckDB with the `duckdb` feature,
 //! so these always run. PostgreSQL's are in `postgres.rs`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
+// `RoutineKind` is only DuckDB's tests'.
+#[cfg_attr(not(feature = "duckdb"), allow(unused_imports))]
 use weep_db::catalog::{Catalog, RoutineKind, Schema, Table, TableKind, EXPRESSION};
 use weep_db::{
     Auth, Closed, Credentials, Driver, ErrorKind, Event, Open, Options, Origin, Outcome, ResultSet,
     Session, Target, Value, Worker,
 };
+
+/// The engines compiled in: DuckDB only with its feature.
+fn drivers() -> Vec<Driver> {
+    let mut drivers = vec![Driver::Sqlite];
+    if cfg!(feature = "duckdb") {
+        drivers.push(Driver::Duckdb);
+    }
+    drivers
+}
 
 fn open(driver: Driver, target: &Target, options: &Options) -> Session {
     Session::open(&driver, target, options, &Credentials::default()).unwrap()
@@ -150,7 +161,7 @@ fn sqlite_says_which_table_each_column_is_from() {
 
 #[test]
 fn a_page_is_cut_and_says_there_is_more() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         let sql = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) \
                    select i from n";
@@ -198,7 +209,12 @@ fn a_read_only_connection_writes_nothing() {
         read_only: true,
         ..Options::default()
     };
-    for (driver, file) in [(Driver::Sqlite, "a.db"), (Driver::Duckdb, "a.duckdb")] {
+    for driver in drivers() {
+        let file = if driver == Driver::Sqlite {
+            "a.db"
+        } else {
+            "a.duckdb"
+        };
         let path = dir.path().join(file);
         let target = Target::File(path.clone());
         // No file: a read-only connection does not make one.
@@ -235,7 +251,7 @@ fn a_file_that_is_no_database_fails_at_the_connect() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, "this is not a database, only some text\n".repeat(40)).unwrap();
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let result = Session::open(
             &driver,
             &Target::File(path.clone()),
@@ -246,7 +262,7 @@ fn a_file_that_is_no_database_fails_at_the_connect() {
     }
     // And a file database is not reached as a server, nor the other way.
     let server = Target::Server(Box::default());
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         assert!(Session::open(
             &driver,
             &server,
@@ -282,7 +298,7 @@ fn the_startup_script_runs_on_the_new_session() {
         ),
         ..Options::default()
     };
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &options);
         assert_eq!(
             rows(&mut session, "select a from seeded").rows,
@@ -294,7 +310,7 @@ fn the_startup_script_runs_on_the_new_session() {
         startup_script: Some("select * from nowhere".to_string()),
         ..Options::default()
     };
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let result = Session::open(&driver, &Target::Memory, &broken, &Credentials::default());
         assert!(result.is_err(), "{driver:?}");
     }
@@ -302,7 +318,7 @@ fn the_startup_script_runs_on_the_new_session() {
 
 #[test]
 fn a_running_statement_is_cancelled_from_another_thread() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         let canceller = session.canceller();
         let started = Instant::now();
@@ -326,6 +342,7 @@ fn a_running_statement_is_cancelled_from_another_thread() {
     }
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_values_read_as_duckdb_writes_them() {
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -411,6 +428,7 @@ fn duckdb_values_read_as_duckdb_writes_them() {
     );
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_runs_statements_and_says_what_each_did() {
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -450,6 +468,7 @@ fn duckdb_runs_statements_and_says_what_each_did() {
     );
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_does_not_hold_a_whole_result_to_give_a_page() {
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -473,6 +492,7 @@ fn duckdb_does_not_hold_a_whole_result_to_give_a_page() {
     );
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_reads_a_csv_file_and_its_own_parse_of_a_statement() {
     let dir = tempfile::tempdir().unwrap();
@@ -501,6 +521,7 @@ fn duckdb_reads_a_csv_file_and_its_own_parse_of_a_statement() {
     assert!(texts(&result)[0][0].contains("\"table_name\":\"t\""));
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_fetches_no_extension_by_itself() {
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -522,6 +543,7 @@ fn duckdb_fetches_no_extension_by_itself() {
     assert_eq!(result.rows, [[Value::Bool(false)]]);
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_reads_a_relative_path_in_the_connections_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -576,6 +598,7 @@ fn duckdb_reads_a_relative_path_in_the_connections_folder() {
     assert_eq!(texts(&result), [["2"]]);
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn two_sessions_on_one_duckdb_file_share_its_database() {
     let dir = tempfile::tempdir().unwrap();
@@ -627,6 +650,7 @@ fn two_sessions_on_one_duckdb_file_share_its_database() {
     assert!(reader.run("insert into t values (4)", 500).is_err());
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_attaches_and_detaches_without_a_result() {
     let dir = tempfile::tempdir().unwrap();
@@ -649,6 +673,7 @@ fn duckdb_attaches_and_detaches_without_a_result() {
     assert!(result.rows.is_empty());
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_bits_and_quoted_index_columns_read_as_written() {
     let mut session = open(Driver::Duckdb, &Target::Memory, &Options::default());
@@ -703,7 +728,7 @@ fn memory(driver: Driver, options: Options) -> Open {
 
 #[test]
 fn a_worker_connects_runs_in_order_and_closes() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let (woken, wakes) = std::sync::mpsc::channel();
         let mut worker = Worker::spawn(memory(driver.clone(), Options::default()), move || {
             let _ = woken.send(());
@@ -782,7 +807,7 @@ fn a_worker_that_cannot_connect_says_so_and_ends() {
 
 #[test]
 fn a_worker_cancels_what_is_running_and_runs_what_is_queued() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut worker = Worker::spawn(memory(driver.clone(), Options::default()), || {});
         assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
         let endless = worker.run(
@@ -1052,6 +1077,7 @@ fn sqlite_leaves_out_only_what_it_cannot_read() {
     assert!(broken.source.is_some());
 }
 
+#[cfg(feature = "duckdb")]
 #[test]
 fn duckdb_says_what_it_holds() {
     let dir = tempfile::tempdir().unwrap();
@@ -1247,7 +1273,7 @@ fn count(session: &mut Session, sql: &str) -> String {
 #[test]
 fn manual_transactions_wait_for_a_commit() {
     use weep_db::{Ended, TransactionState as State, Transactions};
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let dir = tempfile::tempdir().unwrap();
         let mut session = open(
             driver.clone(),
@@ -1320,7 +1346,7 @@ fn manual_transactions_wait_for_a_commit() {
 #[test]
 fn a_users_own_transaction_works_in_auto_mode() {
     use weep_db::{Ended, TransactionState as State};
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         session.run("create table t (a integer)", 500).unwrap();
         assert_eq!(session.transaction(), State::Idle);
@@ -1354,7 +1380,7 @@ fn a_users_own_transaction_works_in_auto_mode() {
 #[test]
 fn a_worker_commits_rolls_back_and_says_where_the_transaction_is() {
     use weep_db::{Ended, TransactionState as State, Transactions};
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut worker = Worker::spawn(memory(driver.clone(), manual()), || {});
         assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
         let first = worker.run("create table t (a integer)", 500);
@@ -1478,7 +1504,7 @@ fn numbers(result: &ResultSet) -> Vec<i64> {
 
 #[test]
 fn a_kept_result_gives_its_later_pages_without_running_again() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         session.run("create table n (v integer)", 500).unwrap();
         session
@@ -1526,7 +1552,7 @@ fn a_kept_result_gives_its_later_pages_without_running_again() {
 
 #[test]
 fn two_kept_results_and_a_write_that_gives_rows() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         session
             .run("create table t (id integer primary key, v integer)", 500)
@@ -1561,7 +1587,7 @@ fn two_kept_results_and_a_write_that_gives_rows() {
 #[test]
 fn the_transaction_state_is_asked_of_the_database() {
     use weep_db::TransactionState as State;
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut session = open(driver.clone(), &Target::Memory, &Options::default());
         session
             .run("create table t (a integer unique)", 500)
@@ -1596,7 +1622,7 @@ fn the_transaction_state_is_asked_of_the_database() {
 
 #[test]
 fn a_worker_pages_counts_and_says_a_transaction_was_rolled_back_at_the_close() {
-    for driver in [Driver::Sqlite, Driver::Duckdb] {
+    for driver in drivers() {
         let mut worker = Worker::spawn(memory(driver.clone(), Options::default()), || {});
         assert!(matches!(wait(&mut worker), Event::Opened(Ok(_))));
         let ran = worker.run_kept(
