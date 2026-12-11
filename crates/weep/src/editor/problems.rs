@@ -266,6 +266,8 @@ fn shadow(theme: &Theme, m: &Metrics) -> Vec<BoxShadow> {
 pub enum FixSource {
     Caret,
     Problem(usize),
+    /// A typo's fixes (`editor/spell.rs`), applied by the view itself.
+    Spelling,
 }
 
 /// Where the popup opens: under a char's row at its left (the caret, a
@@ -391,6 +393,11 @@ impl EditorView {
             return;
         }
         popup.asked[item] = true;
+        if popup.source == FixSource::Spelling {
+            let lines = self.spelling_preview(item, cx);
+            self.set_quick_fix_preview(FixSource::Spelling, item, lines, cx);
+            return;
+        }
         cx.emit(EditorEvent::QuickFixPreview {
             source: popup.source,
             item,
@@ -442,6 +449,7 @@ impl EditorView {
         }
         match source {
             FixSource::Caret => cx.emit(EditorEvent::ApplyQuickFix { item }),
+            FixSource::Spelling => self.apply_spelling_fix(item, cx),
             FixSource::Problem(problem) => {
                 cx.emit(EditorEvent::ApplyProblemFix { problem, fix: item })
             }
@@ -937,7 +945,8 @@ impl EditorView {
     /// bottom; it keeps inside the editor.
     pub(super) fn render_problem_hover(
         &mut self,
-        ix: usize,
+        // None for a typo (`editor/spell.rs`): its fixes are the spelling rows.
+        ix: Option<usize>,
         p: &Problem,
         theme: &Theme,
         m: &Metrics,
@@ -950,8 +959,17 @@ impl EditorView {
             .offset_at_point(self.hover_position, cx)
             .unwrap_or(p.range.start);
         let b = self.char_bounds(offset, false, window, cx);
-        let fixes = self.fix_titles(ix).cloned().unwrap_or_default();
+        let typo_rows = match ix {
+            None => self.typo_hover_rows(cx),
+            Some(_) => Vec::new(),
+        };
+        let fixes = match ix {
+            Some(ix) => self.fix_titles(ix).cloned().unwrap_or_default(),
+            None => typo_rows.clone(),
+        };
         let primary = fixes.first().cloned();
+        // Fleet's typo card with no suggestion: the dictionary's row alone.
+        let all_fixes = ix.is_some() || typo_rows.len() > 1;
         let docs = self
             .smart
             .hover
@@ -972,10 +990,13 @@ impl EditorView {
             window,
         );
         if let Some(primary) = &primary {
-            let mut links = text_width(primary, FontWeight::NORMAL, font, theme, window)
-                + px(m.problem_hover_link_gap)
-                + text_width("All fixes...", FontWeight::NORMAL, font, theme, window);
-            for chord in [&primary_chord, &all_chord].into_iter().flatten() {
+            let mut links = text_width(primary, FontWeight::NORMAL, font, theme, window);
+            if all_fixes {
+                links += px(m.problem_hover_link_gap)
+                    + text_width("All fixes...", FontWeight::NORMAL, font, theme, window);
+            }
+            let chords = [&primary_chord, if all_fixes { &all_chord } else { &None }];
+            for chord in chords.into_iter().flatten() {
                 links += px(m.problem_hover_chord_gap)
                     + text_width(chord, FontWeight::NORMAL, font, theme, window);
             }
@@ -1017,25 +1038,41 @@ impl EditorView {
                     link("hover-fix", title, primary_chord.clone()).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.problem_tooltip_shown = false;
-                            cx.emit(EditorEvent::ApplyProblemFix {
-                                problem: ix,
-                                fix: 0,
-                            });
+                            match ix {
+                                Some(ix) => cx.emit(EditorEvent::ApplyProblemFix {
+                                    problem: ix,
+                                    fix: 0,
+                                }),
+                                None => this.apply_hovered_typo_fix(cx),
+                            }
                             cx.notify();
                         },
                     )),
                 )
-                .child(
-                    link("hover-all-fixes", "All fixes...".into(), all_chord.clone()).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.problem_tooltip_shown = false;
-                            let start = this.problems(cx).get(ix).map(|p| p.range.start);
-                            if let Some(start) = start {
-                                this.open_problem_fixes(ix, FixAnchor::Char(start), true, cx);
-                            }
-                        }),
-                    ),
-                )
+                .when(all_fixes, |d| {
+                    d.child(
+                        link("hover-all-fixes", "All fixes...".into(), all_chord.clone()).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.problem_tooltip_shown = false;
+                                match ix {
+                                    Some(ix) => {
+                                        let start =
+                                            this.problems(cx).get(ix).map(|p| p.range.start);
+                                        if let Some(start) = start {
+                                            this.open_problem_fixes(
+                                                ix,
+                                                FixAnchor::Char(start),
+                                                true,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    None => this.show_hovered_typo_fixes(cx),
+                                }
+                            }),
+                        ),
+                    )
+                })
         });
         let has_docs = docs.is_some();
         div()

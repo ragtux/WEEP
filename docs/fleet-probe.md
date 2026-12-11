@@ -6651,3 +6651,36 @@ the × while the pointer is on the tab (`DIRTY_DOT` 8 in the 16 px close box, th
 colour; estimate). With `tabCloseButtonOnTheLeft` the tab keeps Fleet's form: the dot beside the
 title, the × in the icon's place on hover. Seen on `xprobe.py`: the dot on the unsaved tab, the ×
 on hover, a clean tab's × as before.
+
+## The spellchecker (Linux, `xprobe.py` displays 91 to 94, scale 2, Fleet 1.48.261, 2026-12-10)
+
+Fleet offline, fixture `tools/fleet-probe/make-spell-fixture.py` (make-fixture.py's workspace
+with `notes.txt`, `typos.md` and `src/typos.rs` full of typos), scene
+`tools/fleet-probe/scenes/spell.json`. Runs: Preview and `--trust` without the key, both with
+`spellchecker.daemon.enable: true`, Preview with Grazie's daemon too. Smart Mode never came up
+(no `language_server/` in the user's cache); the spellchecker is a frontend plugin and did not
+need it. The shots are in the session's scratch folder, not kept.
+
+| what | Fleet | source | WEEP |
+|---|---|---|---|
+| plugin | "Spellchecker", bundled: "Provides spelling checks for all text written in the code editor." | measured | `weep-spell` (spellbook, Hunspell's rules in Rust) with SCOWL's `en_US` bundled |
+| switch | `spellchecker.daemon.enable`, off by default; no row on the Settings page ("spell", "dictionar", "typo": "No settings found") | measured; documentation.yaml | the key and its default; a "Spelling" group on the Editor page is WEEP's (the owner's ask; labels estimates) |
+| dictionaries | `spellchecker.dictionaries.hunspell`: custom Hunspell dictionaries | documentation.yaml; not exercised | each path a `.dic` with its `.aff` beside it, or a list of words (the JetBrains IDEs' custom dictionary); `~` is the home; one that does not load is said on stderr |
+| Smart Mode | not needed: Preview underlines the same | measured | the same |
+| regions | plain text whole; Markdown headings and paragraphs; code: comments, the words of strings, a camelCase identifier's misspelt part (`recieved` of `recievedCount`); not inside a syntax error | measured | plain text whole (`.txt`, `.text`, README-like names, an unsaved file), Markdown's text runs (not code, HTML, autolinks or front matter), and in code the comments and strings of the tree (and its embedded layers). Identifiers are not checked (the owner's choice). In code text a run reading as code is skipped (`foo_bar`, `a::b`, `file.rs`, backticks), a string with no space is skipped, words with a digit, of one letter or all in capitals are never checked, a camel-case word is checked by its humps (`Html` right as `HTML`) |
+| underline | `problem.info`: #A366C4, SOLID, UNDERLINE, 1.0 (all three themes); straight, 1 px; in a 22 px row top 19.5, bottom 1.5 above the row's bottom, 3.5 under the baseline; from the word's first cell to ~1 px short of its last | measured, pixels | `TYPO_UNDERLINE` 1, `TYPO_UNDERLINE_BOTTOM` 1.5 in `problem.info`'s colour, the word's full width (the 1 px short not taken); the tui skin draws it as an info problem's stroke |
+| the word being typed | — | not looked at | a typo ending at the caret is not underlined until a space or a move (estimate, Notepad's and Chromium's way) |
+| scrollbar mark | per line, #A366C4, 2 px tall, ~11.5 wide | measured | the info problem's mark per row |
+| status badge, problems widget | not counted: green check with typos present | measured | not counted, not in the Problems tool |
+| hover card | info icon; title the suggestion when exactly one, else "Incorrect spelling"; "<fix> Alt+Shift+Enter  All fixes... Alt+Enter"; with none only "Add '<word>' to the project dictionary Alt+Shift+Enter" | measured | the problem hover card's form with those words |
+| quick fixes (Alt+Enter) | the same title in the header; the suggestions in the dictionary's order, then "Add '<word>' to the project dictionary"; footer "Preview fix Ctrl+P"; a suggestion replaces that occurrence only | measured | the same; at most 5 suggestions (estimate); the dictionary row's preview is empty (Fleet showed a card titled "project-dictionary.txt .fleet") |
+| Alt+Shift+Enter | the card's first link | measured on the card | `apply-primary-quick-fix` on a typo applies its first row |
+| project dictionary | `.fleet/project-dictionary.txt`, one word a line (`wrods\n`, then `wrods\nzxqvbnw`); applies at once | measured | the same file, a word appended as Fleet's second write (no newline after the last); read again when another program changes it; a file in no workspace uses `project-dictionary.txt` in WEEP's config folder |
+| toast | "Add 'wrods' to the project dictionary" / "Applying Add 'wrods' to the project dictionary to 1 files!" | measured | not shown (left out) |
+| context menu, actions | no spelling rows; no action ids | measured | the typo's rows (suggestions, the dictionary's row, a separator) at the menu's top: WEEP's, at the owner's ask, as Windows Notepad lists them |
+| autocorrect | none | measured | WEEP's own, `weep.autocorrect.*` (`docs/weep-ids.md`) |
+
+Unexplained: in `typos.md` the clause "This paragrah has a few typoes in it," is never flagged
+by Fleet (Grazie on or off) while the same words are flagged elsewhere; WEEP flags them.
+Unseen: F2/Ctrl+E and the problems widget with Smart Mode up; a Hunspell dictionary from the
+key; apostrophes, digits and other languages; Windows and macOS.

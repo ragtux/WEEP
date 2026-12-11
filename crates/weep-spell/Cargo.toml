@@ -1,0 +1,17 @@
+[package]
+name = "weep-spell"
+description = "Fleet's spellchecker without gpui: Hunspell dictionaries, the words of prose, comments and strings that are checked, the saved words, WEEP's autocorrect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+# The bundled en_US dictionary is SCOWL's (see dictionaries/en_US/LICENSE).
+include = ["src/**", "dictionaries/**", "Cargo.toml"]
+
+[dependencies]
+spellbook.workspace = true
+pulldown-cmark.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

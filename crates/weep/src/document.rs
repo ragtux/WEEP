@@ -32,6 +32,9 @@ use weep_settings::{EditorConfig, EndOfLine, IndentStyle, Settings};
 use weep_syntax::{Fold, Highlighter, InputEdit, Language, Span, Symbol, SyntaxTree};
 use weep_text::{Buffer, ByteEdit, BytePoint, CharKind, Edit, EditText, Indent, Piece};
 
+mod spell;
+pub use spell::SpellKind;
+
 #[derive(Clone, Debug)]
 pub enum DocumentEvent {
     /// The text or the dirty state changed; tabs and the title bar re-read it.
@@ -185,6 +188,9 @@ pub struct Document {
     analysis: Option<Analysis>,
     /// A parse running off the main thread (`schedule_parse`).
     parsing: Option<Task<()>>,
+    /// Fleet's spellchecker: the misspelled words last found
+    /// (`document/spell.rs`).
+    spell: spell::SpellState,
     /// A context has started a parse in the background: what the parse
     /// finds is then shown as last found, moved through the edits since,
     /// and never waited for on the main thread.
@@ -313,6 +319,7 @@ impl Document {
             tree_generation: 0,
             analysis: None,
             parsing: None,
+            spell: spell::SpellState::default(),
             background: false,
             folds: Vec::new(),
             folds_version: None,
@@ -616,6 +623,7 @@ impl Document {
         f(&mut self.buffer);
         if self.buffer.version() != before {
             self.schedule_parse(cx);
+            self.schedule_spelling(cx);
             self.move_inlay_hints(before);
             if let Some(tracked) = breakpoints {
                 tracked.after_edit(&self.buffer, &mut self.removed_breakpoints, cx);
@@ -903,6 +911,7 @@ impl Document {
                 doc.parsing = None;
                 if let Some((tree, analysis)) = parsed {
                     if doc.land(tree, analysis) {
+                        doc.schedule_spelling(cx);
                         cx.notify();
                     }
                 }
@@ -1801,6 +1810,10 @@ struct Analysis {
     folds: Vec<Fold>,
     problems: Vec<weep_syntax::SyntaxProblem>,
     symbols: Vec<Symbol>,
+    /// The comments and string literals, byte ranges (the spellchecker's
+    /// regions in code).
+    comments: Vec<Range<usize>>,
+    strings: Vec<Range<usize>>,
 }
 
 impl Analysis {
@@ -1810,6 +1823,8 @@ impl Analysis {
             folds: tree.folds(text),
             problems: tree.problems(),
             symbols: tree.symbols(text),
+            comments: tree.comments(text),
+            strings: tree.strings(),
         }
     }
 }

@@ -14,7 +14,7 @@
       LICENSE.txt              WEEP (MIT)
       licenses/                what the binary bundles: Inter and JetBrains Mono (OFL),
                                JetBrains' expui icons and the Noto Emoji
-                               logo (Apache-2.0)
+                               logo (Apache-2.0), SCOWL's en_US dictionary
 
   The checks: a GUI-subsystem executable (no console window from Explorer), no
   VCRUNTIME/MSVCP import (the C runtime is static, see .cargo/config.toml), and the
@@ -66,6 +66,7 @@ try {
     Copy-Item "$assets/fonts/LICENSE-JetBrainsMono.txt" (Join-Path $stage "licenses/JetBrainsMono-OFL.txt")
     Copy-Item "$assets/icons/expui/LICENSE.txt" (Join-Path $stage "licenses/expui-icons-NOTICE.txt")
     Copy-Item "$assets/icons/noto/LICENSE.txt" (Join-Path $stage "licenses/noto-emoji-NOTICE.txt")
+    Copy-Item "crates/weep-spell/dictionaries/en_US/LICENSE" (Join-Path $stage "licenses/en_US-dictionary-SCOWL.txt")
     Copy-Item "$assets/icons/expui/LICENSE-Apache-2.0.txt" (Join-Path $stage "licenses/Apache-2.0.txt")
 
     $zip = Join-Path $OutDir "$name.zip"

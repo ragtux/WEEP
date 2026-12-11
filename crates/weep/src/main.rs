@@ -83,6 +83,7 @@ mod skin;
 mod smooth_scroll; // a scroll gliding to its target (`smoothScrolling`; plain)
 mod snapshots_tool; // M10: the Snapshots tool (the history lane)
 mod snippets; // M10: the snippets `insert-snippet` lists
+mod spelling; // Fleet's spellchecker (`spellchecker.*`) and WEEP's autocorrect
 mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
 mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod structure_tool; // M12: the Symbols in File tool

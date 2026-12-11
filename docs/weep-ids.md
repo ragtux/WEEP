@@ -351,3 +351,17 @@ probe.
 |---|---|---|
 | `weep.mouseWheelZoom` | setting, bool, default `true` (the owner's ask, 2026-12-10) | Ctrl with the wheel (Cmd on macOS) over a split showing an editor zooms that split's editors' text (the font and its line; the gutter's icons, the tab row and the rest keep their size), over a terminal that terminal's text: 50 % to 800 % in steps of 10 %, a notch a step, a touchpad's scroll a step every 40 px. With Alt (Option) too it is `zoomLevel`, the whole window, from 70 % to 300 % (Fleet documents 2.0 as `zoomLevel`'s top; WEEP's reaches 3.0, for the keyboard's `zoom-*` and `--zoom` too, the owner's ask, 2026-12-10) and written to the settings file as the `zoom-*` actions write it. Over anything else Ctrl with the wheel scrolls as it would without. Each change shows the indicator in the window's centre for 1.5 s, longer while the pointer is on it: what changed ("Editor", "Terminal", "Window"), its percentage between minus and plus, and "Reset all", which puts the window's zoom and every split's and terminal's in every window back to 100 % (`zoom.rs`). A new split starts at the zoom of the one it splits. None in the tui skin. On the Settings page's Application, Appearance group ("Zoom with Ctrl+mouse wheel") |
 | `editorZoom` in `layout.json` | key | The zoom of the text of the split that was active, left out at 100 %: splits are not kept, so the split a workspace opens with takes it. A terminal's zoom is not kept |
+
+### The spellchecker and autocorrect
+
+Fleet 1.48's spellchecker is its bundled Spellchecker plugin, on Fleet's own keys
+(`spellchecker.daemon.enable`, off by default; `spellchecker.dictionaries.hunspell`) and with no
+action id (Actions finds nothing for "spell", "dictionary" or "typo"; `docs/fleet-probe.md`, "The
+spellchecker"). Fleet has no autocorrect, so its two keys are WEEP's own, at the owner's ask
+(Windows Notepad's autocorrect). No language, no IDE probe.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.autocorrect.enabled` | setting, bool, default `true` | While the spellchecker is on (`spellchecker.daemon.enable`), in a plain text or Markdown file (in Markdown only in its text) with one caret, a word of the list typed and ended by a space or closing punctuation (`. , ; : ! ? ) ] } "`) is replaced by its correction, keeping its case (`teh` → `the`, `Teh` → `The`, `TEH` → `THE`; a lone `i` → `I`). The replacement is an undo step of its own after the typing's. A word in the project dictionary is never corrected, nor one in a run with a URL or code character. The list is WEEP's own, 150 common misspellings, each outside the bundled dictionary and its correction inside it (tested, `weep_spell::autocorrect::BUILTIN`). On the Settings page's Editor, Spelling group |
+| `weep.autocorrect.replacements` | setting, object, default `{}` | A person's own pairs, `{"teh": "the"}`, over WEEP's list; an empty value takes one of WEEP's pairs away. The Settings page links to it in the file |
+| `.fleet/project-dictionary.txt` outside a workspace | file | Fleet's project dictionary is the workspace's; a file in no workspace adds its words to `project-dictionary.txt` in WEEP's config folder |

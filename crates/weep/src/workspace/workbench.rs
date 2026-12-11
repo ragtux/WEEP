@@ -2137,7 +2137,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = editor.read(cx).focus_handle(cx);
-        let entries = Self::editor_menu(cx);
+        // A typo under the click (the click put the caret there): its fixes
+        // first, as Windows Notepad lists them (the owner's ask; Fleet's
+        // menu has no spelling rows), then the menu.
+        let mut entries = Vec::new();
+        if let Some((range, word, suggestions)) = editor.update(cx, |e, cx| e.typo_at_caret(cx)) {
+            for (title, action) in crate::editor::spell::rows(&word, &suggestions) {
+                let editor = editor.downgrade();
+                let (range, word) = (range.clone(), word.clone());
+                entries.push(MenuEntry::custom(title, move |_, cx| {
+                    let (range, word, action) = (range.clone(), word.clone(), action.clone());
+                    editor
+                        .update(cx, |e, cx| {
+                            e.apply_spelling_action(range, &word, action, cx)
+                        })
+                        .ok();
+                }));
+            }
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(Self::editor_menu(cx));
         self.open_menu(entries, position, Some(focus), cx);
     }
 

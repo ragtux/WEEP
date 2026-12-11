@@ -752,6 +752,11 @@ pub mod metrics {
     /// above the row's bottom; one cell wide for a zero-width problem.
     pub const PROBLEM_UNDERLINE: f32 = 2.;
     pub const PROBLEM_UNDERLINE_BOTTOM: f32 = 0.67;
+    /// The spellchecker's underline (probed 2026-12-10, `docs/fleet-probe.md`,
+    /// "The spellchecker"): `problem.info`'s 1 px, ending 1.5 above the
+    /// row's bottom (3.5 under the baseline in a 22 px row).
+    pub const TYPO_UNDERLINE: f32 = 1.;
+    pub const TYPO_UNDERLINE_BOTTOM: f32 = 1.5;
     /// The Run & Debug popup: the Goto popup's frame with a 43.33 title row
     /// ("Run & Debug" semibold, its ink centred on 85.33: 6 of bottom padding
     /// puts gpui's text line there), the field's 28 px box at 108-136 with
@@ -2167,6 +2172,8 @@ scaled_metrics!(
     smart_card_pad_bottom = SMART_CARD_PAD_BOTTOM,
     problem_underline = PROBLEM_UNDERLINE,
     problem_underline_bottom = PROBLEM_UNDERLINE_BOTTOM,
+    typo_underline = TYPO_UNDERLINE,
+    typo_underline_bottom = TYPO_UNDERLINE_BOTTOM,
     run_popup_title_height = RUN_POPUP_TITLE_HEIGHT,
     run_popup_title_lift = RUN_POPUP_TITLE_LIFT,
     run_popup_header_gap = RUN_POPUP_HEADER_GAP,
