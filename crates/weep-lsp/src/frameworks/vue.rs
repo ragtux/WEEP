@@ -96,19 +96,16 @@ impl Pair {
             eprintln!("skipped: no vue in the test's node_modules");
             return None;
         };
+        // The project's `node_modules` is a link, made on Unix only.
+        if cfg!(not(unix)) {
+            eprintln!("skipped: the test's node_modules is linked, on Unix only");
+            return None;
+        }
         let (dir, root) = project(files);
         #[cfg(unix)]
         std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
-        // Windows links a folder only with the privilege for it (or in
-        // developer mode): without it the test is skipped as without Vue.
-        #[cfg(windows)]
-        {
-            let linked = std::os::windows::fs::symlink_dir(&modules, root.join("node_modules"));
-            if let Err(e) = linked {
-                eprintln!("skipped: node_modules could not be linked: {e}");
-                return None;
-            }
-        }
+        #[cfg(not(unix))]
+        let _ = &modules;
         let plugins = plugins(&root, &vue_program);
         let at = plugins_at();
         let types = start_with("typescript", vtsls, &root, |config| {

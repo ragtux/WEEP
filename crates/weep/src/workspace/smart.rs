@@ -3002,6 +3002,7 @@ impl Workspace {
                         text: line.into(),
                         detail: None,
                         right: Some(format!("{rel}:{}", range.start.line + 1).into()),
+                        dirty: false,
                     },
                     (path, chars),
                 )
@@ -3089,6 +3090,8 @@ impl Workspace {
                     this.smart.list = None;
                     this.focus_active_editor(cx);
                 }
+                // Only the switcher form has a ×.
+                ListPopupEvent::Close(_) => {}
             }
             cx.notify();
         })
@@ -3632,6 +3635,10 @@ impl Workspace {
                 })
                 .map(|p| (p.severity, crate::editor::problems::one_line(&p.message)))
         });
+        // Fleet's spellchecker: a typo with no problem over it has its own fixes.
+        if header.is_none() && editor.update(cx, |e, cx| e.show_spelling_fixes(cx)) {
+            return;
+        }
         let target = editor.clone();
         self.request_code_actions(
             &editor,
@@ -3690,6 +3697,8 @@ impl Workspace {
             FixSource::Problem(problem) => editor
                 .update(cx, |e, cx| e.problem_fix(problem, item, cx))
                 .map(|(stamp, fix)| (Some(stamp), fix)),
+            // The view shows its own.
+            FixSource::Spelling => None,
         };
         let Some((
             stamp,
@@ -3831,6 +3840,16 @@ impl Workspace {
         };
         // M9: a Cargo.toml's fix is the crates lane's.
         if self.manifest_primary_fix(&editor, cx) {
+            return;
+        }
+        // Fleet's spellchecker: a typo with no problem over it.
+        let caret = editor.update(cx, |e, cx| e.caret(cx));
+        let on_problem = editor.update(cx, |e, cx| {
+            e.problems(cx)
+                .iter()
+                .any(|p| p.range.start <= caret && caret <= p.range.end.max(p.range.start + 1))
+        });
+        if !on_problem && editor.update(cx, |e, cx| e.apply_primary_spelling_fix(cx)) {
             return;
         }
         let range = editor.update(cx, |e, cx| e.selection_range(cx));

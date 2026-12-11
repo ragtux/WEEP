@@ -497,7 +497,14 @@ mod tests {
             let patterns: Vec<String> = patterns.iter().map(|p| p.to_string()).collect();
             member_dirs(root, &patterns)
                 .iter()
-                .map(|d| d.strip_prefix(root).unwrap().display().to_string())
+                .map(|d| {
+                    // By its parts: the folders are the platform's paths.
+                    let parts = d.strip_prefix(root).unwrap().components();
+                    parts
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
                 .collect()
         };
         assert_eq!(

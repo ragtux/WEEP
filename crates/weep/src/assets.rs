@@ -4,7 +4,7 @@
 //! Icons come from three places, all drawn on a 16-unit grid with 1 px
 //! strokes so they mix in one toolbar: JetBrains' Apache-licensed `expui`
 //! set (`assets/icons/expui`, each file with its own copyright header),
-//! WEEP's own drawings (`assets/icons/weep`) and the logo, adapted from Noto
+//! WEEP's own drawings (`assets/icons/weep`) and the logo from Noto
 //! Emoji (`assets/icons/noto`, Apache-licensed too). gpui paints an SVG as a mask in
 //! the current text colour, so every icon is monochrome; only the toolbar's
 //! logo is drawn as an image, in its own colours (`toolbar::logo`). The fonts are Inter
@@ -77,6 +77,8 @@ bundle!(
     "icons/weep/run-outline.svg",
     // M8: the Debug tool's watch rows (Fleet's `debugger-nodes/watch`).
     "icons/weep/watch.svg",
+    // The zoom indicator's minus, beside expui's `add` (`zoom.rs`).
+    "icons/weep/minus.svg",
     // M9: the Rust tools' own marks (`rust_tools.rs`).
     "icons/weep/tests.svg",
     "icons/weep/hierarchy.svg",
@@ -309,6 +311,9 @@ pub fn icon(path: &str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// A `.txt` file's icon (the scratch files' too), as Fleet's.
+pub const TEXT_FILE_ICON: &str = "expui/fileTypes/text";
+
 /// The icon a file row and a tab show for `name`. gpui paints an SVG as a
 /// single-colour mask, so only outline drawings survive: the expui
 /// file-type icons are filled shapes and would come out as blobs, hence
@@ -331,6 +336,10 @@ pub fn file_icon(name: &str) -> &'static str {
         Some("svelte") => "weep/file-svelte",
         Some("astro") => "weep/file-astro",
         _ if extension(name) == "json5" => "weep/file-json",
+        // A plain text file, the scratch files New File makes among them:
+        // Fleet's text icon is the expui set's four lines, which as lines
+        // survive the single-colour mask.
+        _ if extension(name) == "txt" => TEXT_FILE_ICON,
         _ => "weep/file-text",
     }
 }
@@ -377,7 +386,8 @@ mod tests {
             ("App.vue", "weep/file-vue"),
             ("+page.svelte", "weep/file-svelte"),
             ("index.astro", "weep/file-astro"),
-            ("notes.txt", "weep/file-text"),
+            ("notes.txt", "expui/fileTypes/text"),
+            ("scratch_1.TXT", "expui/fileTypes/text"),
             ("Makefile", "weep/file-text"),
         ] {
             assert_eq!(file_icon(name), icon, "{name}");
@@ -392,6 +402,7 @@ mod tests {
             "weep/file-vue",
             "weep/file-svelte",
             "weep/file-astro",
+            TEXT_FILE_ICON,
         ] {
             let path = format!("icons/{icon}.svg");
             assert!(FILES.iter().any(|(p, _)| *p == path), "{path}");

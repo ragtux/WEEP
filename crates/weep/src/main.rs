@@ -83,9 +83,11 @@ mod skin;
 mod smooth_scroll; // a scroll gliding to its target (`smoothScrolling`; plain)
 mod snapshots_tool; // M10: the Snapshots tool (the history lane)
 mod snippets; // M10: the snippets `insert-snippet` lists
+mod spelling; // Fleet's spellchecker (`spellchecker.*`) and WEEP's autocorrect
 mod stacks_tool; // M9: the Parallel Stacks tool (the dap lane)
 mod start_page; // M10: Fleet's startup page (the start-forms lane)
 mod structure_tool; // M12: the Symbols in File tool
+mod switcher; // Ctrl+Tab's "Switch Files": the order of use, the selection, the release (plain)
 mod terminal;
 mod test_tool; // M9: the Tests tool (the tests lane)
 mod theme;
@@ -99,6 +101,7 @@ mod usages;
 mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
 mod workspace;
+mod zoom; // Ctrl+wheel: a split's or a terminal's text, with Alt the window; the indicator
 
 use gpui::{
     point, px, size, App, AppContext as _, Bounds, KeyBinding, Menu, MenuItem, SystemMenuType,
@@ -144,7 +147,7 @@ fn parse_args() -> Args {
                 #[cfg(all(windows, not(debug_assertions)))]
                 let _console = ParentConsole::attach();
                 println!(
-                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..2.0] [--skin fleet|tui] [--size WxH] [--scratch]"
+                    "usage: weep [path ...] [--theme dark|dark_purple|light|<file.json>] [--zoom 0.7..3.0] [--skin fleet|tui] [--size WxH] [--scratch]"
                 );
                 std::process::exit(0);
             }
@@ -200,7 +203,12 @@ pub fn open_workspace_window_at(
             }),
             // KWin ties an activation token to an application through this id.
             app_id: Some("weep".into()),
-            window_min_size: Some(size(px(480.), px(320.))),
+            window_min_size: Some(size(
+                px(crate::toolbar::least_window_width(
+                    cx.global::<crate::theme::Metrics>(),
+                )),
+                px(theme::metrics::WINDOW_MIN_HEIGHT),
+            )),
             ..Default::default()
         },
         |window, cx| {
@@ -558,6 +566,12 @@ fn main() {
                 KeyBinding::new("enter", actions::PopupConfirm, Some("Popup")),
                 KeyBinding::new("escape", actions::PopupCancel, Some("Popup")),
                 KeyBinding::new("backspace", actions::PopupBackspace, Some("Popup")),
+                // Ctrl+Tab's "Switch Files": Delete or Backspace closes the
+                // selected row's file, Ctrl held or not (WEEP's own).
+                KeyBinding::new("delete", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("ctrl-delete", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("backspace", actions::PopupDelete, Some("Switcher")),
+                KeyBinding::new("ctrl-backspace", actions::PopupDelete, Some("Switcher")),
                 KeyBinding::new("up", actions::PopupUp, Some("SearchTool")),
                 KeyBinding::new("down", actions::PopupDown, Some("SearchTool")),
                 // M10: the empty pane's recent files.

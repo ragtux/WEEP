@@ -16,7 +16,8 @@
 #     icons/                weep.svg, weep-small.svg and weep.png, the script's icons
 #     LICENSE.txt           WEEP (MIT)
 #     licenses/             what the binary bundles: Inter and JetBrains Mono (OFL),
-#                           JetBrains' expui icons and the Noto Emoji logo (Apache-2.0)
+#                           JetBrains' expui icons and the Noto Emoji logo (Apache-2.0),
+#                           SCOWL's en_US dictionary
 #
 # The checks: a dynamically linked ELF executable with every library resolved, and
 # the glibc the build needs, printed so the floor is on the record. gpui links libxcb
@@ -83,6 +84,7 @@ install -m 644 "$assets/fonts/LICENSE-Inter.txt" "$stage/licenses/Inter-OFL.txt"
 install -m 644 "$assets/fonts/LICENSE-JetBrainsMono.txt" "$stage/licenses/JetBrainsMono-OFL.txt"
 install -m 644 "$assets/icons/expui/LICENSE.txt" "$stage/licenses/expui-icons-NOTICE.txt"
 install -m 644 "$assets/icons/noto/LICENSE.txt" "$stage/licenses/noto-emoji-NOTICE.txt"
+install -m 644 crates/weep-spell/dictionaries/en_US/LICENSE "$stage/licenses/en_US-dictionary-SCOWL.txt"
 install -m 644 "$assets/icons/expui/LICENSE-Apache-2.0.txt" "$stage/licenses/Apache-2.0.txt"
 
 tar="$out_dir/$name.tar.gz"

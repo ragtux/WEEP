@@ -111,7 +111,8 @@ const THEMES: &[(&str, &str)] = &[
     ("\"dark_purple\"", "Fleet Dark Purple"),
 ];
 /// Fleet's zoom steps are not documented; these are the values the probe
-/// has seen it accept (estimate).
+/// has seen it accept (estimate), and past Fleet's 2.0 WEEP's own up to its
+/// 3.0 (`weep_settings::ZOOM_MAX`).
 const ZOOMS: &[(&str, &str)] = &[
     ("0.7", "70%"),
     ("0.8", "80%"),
@@ -122,6 +123,8 @@ const ZOOMS: &[(&str, &str)] = &[
     ("1.5", "150%"),
     ("1.75", "175%"),
     ("2.0", "200%"),
+    ("2.5", "250%"),
+    ("3.0", "300%"),
 ];
 const KEYMAPS: &[(&str, &str)] = &[
     ("\"fleet\"", "Fleet"),
@@ -377,6 +380,30 @@ pub const SECTIONS: &[Section] = &[
                     ),
                 ],
             },
+            // Fleet's spellchecker has no row on Fleet's page (probed 2026-12-10:
+            // "spell" finds nothing); these are WEEP's, at the owner's ask, the
+            // switch on Fleet's own key and default, the labels estimates.
+            Group {
+                title: Some("Spelling"),
+                items: &[
+                    described(
+                        "Check spelling",
+                        "spellchecker.daemon.enable",
+                        "false",
+                        "Underline misspelled words in text files, Markdown, and the comments and strings of code",
+                    ),
+                    Item {
+                        label: "Correct common misspellings while typing",
+                        key: "weep.autocorrect.enabled",
+                        kind: Kind::Checkbox,
+                        default: "true",
+                        description: Some("In text files and Markdown, as a word is ended by a space or punctuation"),
+                        indent: true,
+                    },
+                    item("Custom dictionaries", "spellchecker.dictionaries.hunspell", Kind::Link, "[]"),
+                    item("Autocorrect replacements", "weep.autocorrect.replacements", Kind::Link, "{}"),
+                ],
+            },
             // M7: the Smart Mode rows. Fleet's page for them was not shot
             // (batch 12); the labels are estimates, the keys and defaults
             // from `documentation.yaml`.
@@ -564,6 +591,13 @@ pub const SECTIONS: &[Section] = &[
                         indent: true,
                     },
                     item("Scroll sensitivity", "scrollSensitivity", Kind::Number, "1.0"),
+                    // WEEP's own (`zoom.rs`): Fleet has no wheel zoom.
+                    described(
+                        "Zoom with Ctrl+mouse wheel",
+                        "weep.mouseWheelZoom",
+                        "true",
+                        "Cmd on macOS. The text under the pointer, a split's editors or a terminal; with Alt (Option) too, the whole window",
+                    ),
                     check("Show key combinations when using shortcuts", "showShortcuts", "false"),
                 ],
             },

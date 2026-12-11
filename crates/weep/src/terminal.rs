@@ -125,9 +125,21 @@ pub struct TerminalView {
     /// The window it was last drawn in, for the bell.
     window: Option<gpui::AnyWindowHandle>,
     last_bell: Option<Instant>,
+    /// The terminal's own zoom of its text (`zoom.rs`), 1 for none.
+    zoom: f32,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl TerminalView {
+    /// Its own zoom of the text (`zoom.rs`), drawn from the next frame.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            cx.notify();
+        }
+    }
+}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -202,6 +214,7 @@ impl TerminalView {
             pressed_link: None,
             window: None,
             last_bell: None,
+            zoom: 1.,
             terminal,
             error,
             profile,
@@ -1390,7 +1403,7 @@ impl Element for TerminalElement {
         let tui = grid.is_some();
         let (font_size, line_height) = match grid {
             Some(cell) => (cell.font_size, cell.h),
-            None => m.terminal_text(&settings),
+            None => m.terminal_text_at(&settings, self.view.read(cx).zoom),
         };
         let font_size = px(font_size);
         let line_height = px(line_height);
@@ -1827,6 +1840,20 @@ impl Element for TerminalElement {
         if self.view.read(cx).wheel_in_notches() {
             crate::wheel::raw(&hitbox, window, cx);
         }
+        // Ctrl with the wheel zooms its text (`zoom.rs`).
+        let (get, set) = (self.view.downgrade(), self.view.downgrade());
+        crate::wheel::zoom_target(
+            &hitbox,
+            crate::zoom::Target {
+                kind: crate::zoom::Kind::Terminal,
+                get: Rc::new(move |cx| get.upgrade().map_or(1., |v| v.read(cx).zoom)),
+                set: Rc::new(move |zoom, cx| {
+                    let _ = set.update(cx, |v, cx| v.set_zoom(zoom, cx));
+                }),
+            },
+            window,
+            cx,
+        );
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                 view.update(cx, |v, cx| v.scroll_wheel(event, window, cx));

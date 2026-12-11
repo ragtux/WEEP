@@ -42,6 +42,7 @@ mod snapshots; // M10: the history lane (local history, the Gallery tool)
 mod snippets;
 mod sql_complete;
 mod structure; // M12: the Symbols in File tool // the databases pack: completion in a .sql file from the catalog
+mod switch_files; // Ctrl+Tab's "Switch Files" (`switcher.rs`)
 mod tab_strip; // a panel's tab row with more tabs than fit: it scrolls under its `+`
 mod tables; // a CSV file as a table in its tab, a data grid's export // M10: `insert-snippet`
 mod terminals;
@@ -811,6 +812,8 @@ struct Pane {
     /// The island and its tab row as last laid out, for a dragged tab.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     slots: Slots,
+    /// The split's own zoom of its editors' text (`zoom.rs`), 1 for none.
+    zoom: f32,
 }
 
 impl Pane {
@@ -835,6 +838,7 @@ impl Pane {
             tile_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             bounds: Rc::new(Cell::new(Bounds::default())),
             slots: Slots::default(),
+            zoom: 1.,
         }
     }
 
@@ -1075,6 +1079,11 @@ pub struct Workspace {
     /// a moment; the counter tells a stale timer from a fresh one.
     shortcut_hint: Option<SharedString>,
     shortcut_generation: u64,
+    /// The files' documents in the order they were last shown, the latest
+    /// first (`switcher.rs`).
+    switch_used: Vec<EntityId>,
+    /// Ctrl+Tab's "Switch Files" while it shows.
+    switcher: Option<switch_files::SwitchFiles>,
     /// The git repository above the root, when git finds one (M4).
     repo: Option<weep_git::Repo>,
     /// Disk-poll ticks, for the slower git status refresh.
@@ -1398,11 +1407,16 @@ impl Workspace {
         let todo = todo::TodoState::new(root.clone(), cx); // M12
                                                            // M10: the mute is kept with the workspace's layout.
         let muted = Layout::load_notifications_muted(&root);
-        let first_pane = Pane::new(cx);
+        let mut first_pane = Pane::new(cx);
+        // The splits are not kept, so the one a workspace opens with takes
+        // the zoom of the split that was active (`zoom.rs`).
+        first_pane.zoom = layout.editor_zoom;
         let mut this = Workspace {
             branch: git_branch(&root).map(Into::into),
             repo,
             shortcut_hint: None,
+            switch_used: Vec::new(),
+            switcher: None,
             shortcut_generation: 0,
             disk_ticks: 0,
             git_refreshing: false,
@@ -1573,6 +1587,7 @@ impl Workspace {
             goto_preview_hidden: self.goto_preview_hidden,
             recent_runs: self.recent_runs.clone(),
             smart_mode: self.smart.enabled,
+            editor_zoom: self.panes.get(self.active_pane).map_or(1., |p| p.zoom),
         }
     }
 
@@ -2030,6 +2045,55 @@ impl Workspace {
         self.active_pane = active_after_removal(self.active_pane, p, self.panes.len());
     }
 
+    /// Over a split showing an editor, Ctrl with the wheel zooms the
+    /// split's text (`zoom.rs`).
+    fn zoom_canvas(&self, id: usize, cx: &Context<Self>) -> impl IntoElement {
+        let (get, set) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let target = crate::zoom::Target {
+            kind: crate::zoom::Kind::Editor,
+            get: Rc::new(move |cx| {
+                get.upgrade()
+                    .and_then(|w| {
+                        let w = w.read(cx);
+                        w.pane_index(id).map(|p| w.panes[p].zoom)
+                    })
+                    .unwrap_or(1.)
+            }),
+            set: Rc::new(move |zoom, cx| {
+                let _ = set.update(cx, |this, cx| this.set_pane_zoom(id, zoom, cx));
+            }),
+        };
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, cx| crate::wheel::zoom_target(&hitbox, target, window, cx),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn set_pane_zoom(&mut self, id: usize, zoom: f32, cx: &mut Context<Self>) {
+        if let Some(p) = self.pane_index(id) {
+            self.panes[p].zoom = zoom;
+            self.save_layout();
+            cx.notify();
+        }
+    }
+
+    /// "Reset all" of the zoom indicator, in this window: every split's and
+    /// terminal's zoom back to 100 %.
+    fn reset_text_zoom(&mut self, cx: &mut Context<Self>) {
+        for pane in &mut self.panes {
+            pane.zoom = 1.;
+        }
+        for (_, view) in &self.terminals {
+            view.update(cx, |v, cx| v.set_zoom(1., cx));
+        }
+        self.save_layout();
+        cx.notify();
+    }
+
     fn pane_index(&self, id: usize) -> Option<usize> {
         self.panes.iter().position(|pane| pane.id == id)
     }
@@ -2043,7 +2107,9 @@ impl Workspace {
         edge: crate::tiling::Edge,
         cx: &mut Context<Self>,
     ) -> usize {
-        let pane = Pane::new(cx);
+        let mut pane = Pane::new(cx);
+        // A new split reads as large as the one it came from.
+        pane.zoom = self.panes[p].zoom;
         let id = pane.id;
         let active = self.panes[self.active_pane].id;
         self.splits.split(self.panes[p].id, edge, id);
@@ -2828,12 +2894,28 @@ impl Workspace {
     /// second view on the active tab's document (same buffer, its own caret),
     /// which takes the focus.
     fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_active(crate::tiling::Edge::Right, window, cx);
+    }
+
+    /// `split-down`: the same, the new split below the active one.
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_active(crate::tiling::Edge::Bottom, window, cx);
+    }
+
+    /// A new split at `edge` of the active one, holding a second view of
+    /// its active file (`split-right`, `split-down`, Vim's `:sp` and `:vs`).
+    fn split_active(
+        &mut self,
+        edge: crate::tiling::Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let p = self.active_pane;
         let source = self.panes[p]
             .active_tab()
             .and_then(Tab::editor)
             .map(|e| e.read(cx).document.clone());
-        let new = self.insert_pane(p, crate::tiling::Edge::Right, cx);
+        let new = self.insert_pane(p, edge, cx);
         if let Some(document) = source {
             let editor = self.new_editor(document, cx);
             let pane = &mut self.panes[new];
@@ -3124,6 +3206,24 @@ impl Workspace {
                 f32::from(viewport.height) - m.status_bar_height - (f32::from(pointer.y) + half),
                 m.panel_min_height,
             ),
+        };
+        // Outward the panel stops where the editor is at its least size; a
+        // closed panel's bounds are last time's, so it opens as before.
+        let panel = self.panel(side);
+        let size = if panel.open && panel.shown >= 1. {
+            let (p, e) = (panel.bounds.get().size, self.editor_area.get().size);
+            let (laid, editor, editor_min) = match side {
+                Side::Bottom => (
+                    f32::from(p.height),
+                    f32::from(e.height),
+                    m.editor_min_height,
+                ),
+                _ => (f32::from(p.width), f32::from(e.width), m.editor_min_width),
+            };
+            let max = crate::tiling::panel_drag_max(laid, editor, editor_min, min);
+            size.min(max)
+        } else {
+            size
         };
         self.panel_dragged_to(side, size, min, m.panel_collapse_size, m.zoom);
         cx.notify();
@@ -3506,6 +3606,8 @@ impl Workspace {
                 middle.update(cx, |this, cx| this.close_tab_at(p, ix, window, cx));
             })
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                // The tab's menu, not the row's behind it.
+                cx.stop_propagation();
                 let position = event.position;
                 right.update(cx, |this, cx| {
                     this.tab_context_menu(p, ix, position, window, cx)
@@ -3661,7 +3763,9 @@ impl Workspace {
                             .when(preview, |d| d.italic())
                             .when(gone, |d| d.line_through()),
                     )
-                    .when(dirty, |d| {
+                    // Fleet's dot beside the title, with the × on the left
+                    // (`tabCloseButtonOnTheLeft`).
+                    .when(dirty && close_left, |d| {
                         d.child(
                             div()
                                 .w(px(m.editor_tab_dot_box))
@@ -3674,32 +3778,60 @@ impl Workspace {
                                 .child(div().size(px(m.editor_tab_dot)).rounded_full().bg(text)),
                         )
                     })
+                    // On the right, VS Code's way (the owner's ask): a tab
+                    // with unsaved changes has a solid dot in place of its
+                    // ×, the × showing while the pointer is on the tab.
                     .when(!close_left, |d| {
                         d.child(
                             div()
-                                .id("tab-close")
                                 .size(px(m.icon_size))
                                 .flex_shrink_0()
                                 .ml(px(m.editor_tab_close_gap))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(3. * m.zoom))
-                                .group("tab-close")
-                                .hover(|s| s.bg(theme.ghost_hovered))
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    close.update(cx, |this, cx| {
-                                        this.close_tab_at(p, ix, window, cx)
-                                    });
+                                .relative()
+                                .when(dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .group_hover("tab", |s| s.invisible())
+                                            .child(
+                                                div().size(px(m.dirty_dot)).rounded_full().bg(text),
+                                            ),
+                                    )
                                 })
                                 .child(
-                                    icon(
-                                        "expui/general/closeSmall",
-                                        m.icon_size,
-                                        theme.tab_close_icon,
-                                    )
-                                    .group_hover("tab-close", move |s| s.text_color(close_hovered)),
+                                    div()
+                                        .id("tab-close")
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3. * m.zoom))
+                                        .when(dirty, |d| {
+                                            d.invisible().group_hover("tab", |s| s.visible())
+                                        })
+                                        .group("tab-close")
+                                        .hover(|s| s.bg(theme.ghost_hovered))
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            close.update(cx, |this, cx| {
+                                                this.close_tab_at(p, ix, window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            icon(
+                                                "expui/general/closeSmall",
+                                                m.icon_size,
+                                                theme.tab_close_icon,
+                                            )
+                                            .group_hover("tab-close", move |s| {
+                                                s.text_color(close_hovered)
+                                            }),
+                                        ),
                                 ),
                         )
                     }),
@@ -3749,12 +3881,21 @@ impl Workspace {
                 })
                 .child(icon(path, m.icon_size, theme.text_tertiary))
         };
+        let row_menu = cx.entity();
         div()
+            .id(ElementId::NamedInteger("tab-row".into(), p as u64))
             .h(px(m.editor_tab_bar_height))
             .flex_shrink_0()
             .flex()
             .items_center()
             .px(px(m.panel_pad_x))
+            // Past the last tab: the row's own menu (a tab's stops here).
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let position = event.position;
+                row_menu.update(cx, |this, cx| {
+                    this.tab_row_context_menu(p, position, window, cx)
+                });
+            })
             .when(overflow, |d| {
                 d.child(arrow(
                     "tabs-left",
@@ -3872,6 +4013,16 @@ impl Workspace {
                 vec![div()
                     .id(ElementId::NamedInteger("tui-tabs".into(), p as u64))
                     .flex()
+                    // Past the last tab: the row's own menu, as Fleet's skin.
+                    .on_mouse_down(MouseButton::Right, {
+                        let row_menu = cx.entity();
+                        move |event, window, cx| {
+                            let position = event.position;
+                            row_menu.update(cx, |this, cx| {
+                                this.tab_row_context_menu(p, position, window, cx)
+                            });
+                        }
+                    })
                     .overflow_x_scroll()
                     .track_scroll(&pane.scroll)
                     // Each tab ends in its cell of line, so tabs sit one cell apart.
@@ -3947,6 +4098,10 @@ impl Workspace {
             .flex_col()
             .relative()
             .child(drag::bounds_canvas(&pane.bounds))
+            .when(
+                matches!(pane.active_tab().map(|t| &t.view), Some(TabView::Editor(_))),
+                |d| d.child(self.zoom_canvas(pane.id, cx)),
+            )
             .when(show_tabs, |d| {
                 d.child(self.render_tab_row(p, theme, m, window, cx))
             })
@@ -4621,6 +4776,7 @@ impl Workspace {
         side: Side,
         h: usize,
         share: f32,
+        full: Option<f32>,
         theme: &Theme,
         m: &Metrics,
         window: &Window,
@@ -4670,6 +4826,24 @@ impl Workspace {
                 )
                 .into_any_element();
         }
+        // A drawer on its way: the island is as big as the drawer has out,
+        // its corners round on every side, while what it holds keeps the
+        // panel's whole size against the island's inner edge (the one at
+        // the gap), the rest cut off at the island's outer edge.
+        let content: gpui::AnyElement = match full {
+            Some(size) => div()
+                .absolute()
+                .flex()
+                .flex_col()
+                .map(|d| match side {
+                    Side::Bottom => d.top_0().left_0().right_0().h(px(size)),
+                    Side::Left => d.top_0().bottom_0().right_0().w(px(size)),
+                    Side::Right => d.top_0().bottom_0().left_0().w(px(size)),
+                })
+                .child(content)
+                .into_any_element(),
+            None => content,
+        };
         let mut island = self
             .island(theme, m)
             .track_focus(&panel.focus_handle)
@@ -4694,6 +4868,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = self.panel(side);
+        let size = panel.size * m.zoom;
+        // While the drawer slides the islands are as big as it has out and
+        // their contents keep the panel's whole size (`render_half`).
+        let sliding = panel.shown < 1.;
+        let full = sliding.then_some(size);
         let shown: Vec<usize> = (0..panel.halves.len()).collect();
         let mut children: Vec<gpui::AnyElement> = Vec::new();
         for (n, h) in shown.iter().copied().enumerate() {
@@ -4728,44 +4907,35 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            children.push(self.render_half(side, h, share, theme, m, window, cx));
+            children.push(self.render_half(side, h, share, full, theme, m, window, cx));
         }
-        let size = panel.size * m.zoom;
-        if panel.shown < 1. {
-            // The drawer on its way: the panel at its whole size, as much
-            // of it showing as the drawer has out, its inner edge (the one
-            // at the gap) moving with the gap.
-            let inner = div()
-                .absolute()
-                .flex()
-                .map(|d| match side {
-                    Side::Bottom => d.top_0().left_0().right_0().h(px(size)),
-                    Side::Left => d.top_0().bottom_0().right_0().w(px(size)).flex_col(),
-                    Side::Right => d.top_0().bottom_0().left_0().w(px(size)).flex_col(),
-                })
-                .children(children);
-            let out = px((size * panel.shown).round());
-            return div()
-                .flex_shrink_0()
-                .relative()
-                .overflow_hidden()
-                .map(|d| match side {
-                    Side::Bottom => d.h(out).w_full(),
-                    _ => d.w(out).h_full(),
-                })
-                .child(drag::bounds_canvas(&panel.bounds))
-                .child(inner);
+        // The drawer on its way shows as much of the panel as it has out,
+        // its inner edge (the one at the gap) moving with the gap.
+        let extent = if sliding {
+            (size * panel.shown).round()
+        } else {
+            size
+        };
+        // The window too small for everything: the panel gives way down to
+        // its minimum once the editor is at its own (`render_fleet_area`).
+        let min = match side {
+            Side::Bottom => m.panel_min_height,
+            _ => m.panel_min_width,
         }
-        div()
-            .flex_shrink_0()
+        .min(extent);
+        let mut column = div()
+            .flex_shrink()
+            .flex_basis(px(extent))
             .relative()
             .flex()
             .map(|d| match side {
-                Side::Bottom => d.h(px(size)).w_full(),
-                _ => d.w(px(size)).h_full().flex_col(),
+                Side::Bottom => d.min_h(px(min)).w_full(),
+                _ => d.min_w(px(min)).h_full().flex_col(),
             })
             .child(drag::bounds_canvas(&panel.bounds))
-            .children(children)
+            .children(children);
+        column.style().flex_grow = Some(0.);
+        column
     }
 
     /// Each panel's drawer follows its `open` (whatever set it), once a
@@ -5440,7 +5610,7 @@ impl Workspace {
                 self.panel(side).halves[h]
                     .bounds
                     .set(hr.bounds(origin, cell));
-                let half = self.render_half(side, h, 1., theme, m, window, cx);
+                let half = self.render_half(side, h, 1., None, theme, m, window, cx);
                 children.push(island(hr, half).into_any_element());
             }
             if let [a, b] = rects[..] {
@@ -6490,15 +6660,29 @@ impl Workspace {
         let panes = self.render_split_node(&tree.root, &mut Vec::new(), &theme, &m, window, cx);
         // Fleet's columns: the left panel, then the editor splits with the bottom
         // panel under them, then the right panel (batch 2).
+        //
+        // A window too small for them all gives way in Fleet's order (measured,
+        // `metrics::EDITOR_MIN_WIDTH`): the editor first, down to its least
+        // size; then the right panel down to its minimum, then pushed out past
+        // the window's edge; only once it is gone the left panel, down to its
+        // minimum; then the editor is cut at the window's edge. Below the
+        // editor the bottom panel likewise gives way once the editor is at its
+        // least height. Flex lays it: the editor grows from nothing and holds
+        // its least size, each panel shrinks from its own size to its minimum,
+        // and the editor with the right panel is one box, holding the editor's
+        // least size and the right gap. Only the row as a whole cuts off what
+        // overflows (at the window's edge and above the status bar), so a
+        // gap's line lit by a junction runs on into the crossing gap uncut
+        // (`resize_line.rs`, `junction_ends`).
         let centre = div()
             .flex_1()
-            .min_w_0()
+            .min_w(px(m.editor_min_width))
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(px(m.editor_min_height))
                     .flex()
                     .relative()
                     .child(drag::bounds_canvas(&self.editor_area))
@@ -6508,26 +6692,41 @@ impl Workspace {
                 d.child(self.render_splitter(Side::Bottom, &theme, &m))
                     .child(self.render_panel(Side::Bottom, &theme, &m, window, cx))
             });
-        let middle = div()
+        // The right gap as `render_splitter` lays it, coming with the drawer.
+        let right_gap = if right {
+            (m.island_margin * self.panels[2].shown).round()
+        } else {
+            0.
+        };
+        // The window's right margin is the box's own padding, so what is cut
+        // off runs into it to the window's edge, as Fleet's does: no margin
+        // shows once the right panel or the editor is pushed past the edge.
+        let rest = div()
             .flex_1()
-            .min_h_0()
+            .min_w(px(m.editor_min_width + right_gap))
+            .pr(px(m.island_margin_right))
             .flex()
-            .when(left, |d| {
-                d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
-                    .child(self.render_splitter(Side::Left, &theme, &m))
-            })
             .child(centre)
             .when(right, |d| {
                 d.child(self.render_splitter(Side::Right, &theme, &m))
                     .child(self.render_panel(Side::Right, &theme, &m, window, cx))
             });
+        let middle = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .overflow_hidden()
+            .when(left, |d| {
+                d.child(self.render_panel(Side::Left, &theme, &m, window, cx))
+                    .child(self.render_splitter(Side::Left, &theme, &m))
+            })
+            .child(rest);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .pl(px(m.island_margin))
-            .pr(px(m.island_margin_right))
             .relative()
             .child(middle)
             // A closed panel is pulled open from its edge of the window.
@@ -6572,6 +6771,17 @@ impl Render for Workspace {
         {
             self.active_pane = p;
         }
+        // Each split's editors draw its zoom of the text.
+        for pane in &self.panes {
+            for tab in &pane.tabs {
+                if let Some(editor) = tab.editor() {
+                    if editor.read(cx).text_zoom() != pane.zoom {
+                        let zoom = pane.zoom;
+                        editor.update(cx, |e, cx| e.set_text_zoom(zoom, cx));
+                    }
+                }
+            }
+        }
         // Each split's find bar searches the split's active editor.
         for pane in &self.panes {
             let editor = pane.active_tab().and_then(|t| t.editor().cloned());
@@ -6579,6 +6789,8 @@ impl Render for Workspace {
         }
         // M12: the Symbols in File tool follows the active editor.
         self.follow_structure(cx);
+        // Ctrl+Tab's order of use follows it too.
+        self.follow_switch_order(cx);
         let root_name = self.file_tree.read(cx).root_name();
         let title = match self.active_editor() {
             Some(e) => format!("{} — {}", e.read(cx).title(cx), root_name),
@@ -6674,6 +6886,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::close_window))
             .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::switch_to_next_file))
+            .on_action(cx.listener(Self::switch_to_previous_file))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_left))
             .on_action(cx.listener(Self::toggle_bottom))
@@ -6683,6 +6897,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_editor))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::move_tab_into_new_window))
+            .on_action(cx.listener(Self::copy_tab_into_new_window))
             .on_action(cx.listener(Self::open_in_split))
             .on_action(cx.listener(Self::git_commit_jump_to_tool))
             .on_action(cx.listener(Self::git_file_history))
@@ -6938,6 +7155,12 @@ impl Render for Workspace {
             .children(prompt)
             .children(jump_to)
             .children(self.render_workbench_overlays(&theme, &m, cx.entity(), window, cx))
+            .children(
+                self.switcher
+                    .as_ref()
+                    .map(|s| s.popup.clone().into_any_element()),
+            )
+            .children(crate::zoom::render(window, cx))
             .children(frame_meter)
     }
 }
@@ -6967,6 +7190,16 @@ pub fn resolve_args(paths: &[PathBuf]) -> (PathBuf, Vec<PathBuf>) {
         }
     }
     (root.unwrap_or(cwd), files)
+}
+
+/// Every window's splits and terminals back to their unzoomed text
+/// (`zoom.rs`'s "Reset all").
+pub fn reset_text_zoom(cx: &mut App) {
+    for window in cx.windows() {
+        if let Some(window) = window.downcast::<Workspace>() {
+            let _ = window.update(cx, |this, _, cx| this.reset_text_zoom(cx));
+        }
+    }
 }
 
 /// A settings change could not be written: told in the active window.

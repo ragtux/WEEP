@@ -510,6 +510,7 @@ impl Workspace {
                 text: info.name.clone().into(),
                 detail: Some(info.driver.name().to_string().into()),
                 right: (current == Some(ix)).then(|| "this file's".into()),
+                dirty: false,
             })
             .collect();
         // The way to a connection where there is none to choose.
@@ -517,6 +518,7 @@ impl Workspace {
             icon: Some("expui/general/edit"),
             text: "Open Connections File".into(),
             detail: None,
+            dirty: false,
             right: None,
         });
         let ids: Vec<ConnectionId> = connections.into_iter().map(|c| c.id).collect();

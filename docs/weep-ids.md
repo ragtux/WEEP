@@ -36,6 +36,8 @@ inventory (`tools/fleet-probe/out/`) is searched first: an id Fleet has is never
 | `weep/close-tool-tab` | action | Closes the active tool tab of the panel holding the focus. Fleet's `close-tab` closes an editor tab (WEEP's closes a focused terminal's too) |
 | `weep/install-desktop-entry` | action | Linux only ("Install Desktop Entry"): writes `applications/weep.desktop` (Exec= the running binary) and the logo into hicolor (16, 22 and 24 px the small SVG, `scalable` the full one, the 256 px PNG) under `$XDG_DATA_HOME`, the files `tools/linux/install-desktop.sh` writes, then refreshes KDE's sycoca; a notification says what and where (`desktop_entry.rs`). On Wayland the window's icon comes from the entry named after the app id `weep`. Fleet has no action for it. At start, when no data folder holds `weep.desktop`, a notification offers it once on the machine (a marker in WEEP's config folder), never under `WEEP_CONFIG_DIR` (the probes) |
 | `weep/uninstall-desktop-entry` | action | Linux only ("Uninstall Desktop Entry"): removes exactly those six files, no folder, as `install-desktop.sh --uninstall` does |
+| `weep/move-tab-into-new-window` | action, no chord | "Move into New Window": every file tab of the active split opens in a window of its own on the same workspace, in their order with the active one active, each caret and unsaved text with them, and they leave this window (the split's Settings or tool tabs stay; a window whose last tab left closes), as a tab dragged out of the window does; its corner at the pointer. A row of the editor tab row's menu (a right click past the last tab, WEEP's own at the owner's ask, VS Code's rows, which act on the whole editor group). Fleet has a tab torn off by the mouse only, with no action id |
+| `weep/copy-tab-into-new-window` | action, no chord | "Copy into New Window": the same, the tabs staying here too; the new window reads the files from disk and follows this window's saves (unsaved text stays here) |
 
 ## Vim mode
 
@@ -337,3 +339,29 @@ no IDE probe.
 | Id | Kind | Does |
 |---|---|---|
 | `weep.smoothScrolling.duration` | setting, number, default `150` | The milliseconds in which a wheel notch's glide covers 99 % of its way under `smoothScrolling` (`smooth_scroll.rs`: a critically damped spring, so notches turned quickly run into one motion; kept within 20 to 1000). Read at every notch and frame, so a change in the settings file holds at once. On the Settings page's Application, Appearance group ("Smooth scrolling time, ms", under "Smooth scrolling") |
+
+### Zoom by the wheel
+
+Fleet 1.48 zooms only the whole window, by `zoomLevel` and its `zoom-in`, `zoom-out` and
+`reset-zoom` actions, with no wheel for them and no zoom of one split or terminal (nothing in
+`actions.txt` or `documentation.yaml` for either), so these are WEEP's own. No language, no IDE
+probe.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.mouseWheelZoom` | setting, bool, default `true` (the owner's ask, 2026-12-10) | Ctrl with the wheel (Cmd on macOS) over a split showing an editor zooms that split's editors' text (the font and its line; the gutter's icons, the tab row and the rest keep their size), over a terminal that terminal's text: 50 % to 800 % in steps of 10 %, a notch a step, a touchpad's scroll a step every 40 px. With Alt (Option) too it is `zoomLevel`, the whole window, from 70 % to 300 % (Fleet documents 2.0 as `zoomLevel`'s top; WEEP's reaches 3.0, for the keyboard's `zoom-*` and `--zoom` too, the owner's ask, 2026-12-10) and written to the settings file as the `zoom-*` actions write it. Over anything else Ctrl with the wheel scrolls as it would without. Each change shows the indicator in the window's centre for 1.5 s, longer while the pointer is on it: what changed ("Editor", "Terminal", "Window"), its percentage between minus and plus, and "Reset all", which puts the window's zoom and every split's and terminal's in every window back to 100 % (`zoom.rs`). A new split starts at the zoom of the one it splits. None in the tui skin. On the Settings page's Application, Appearance group ("Zoom with Ctrl+mouse wheel") |
+| `editorZoom` in `layout.json` | key | The zoom of the text of the split that was active, left out at 100 %: splits are not kept, so the split a workspace opens with takes it. A terminal's zoom is not kept |
+
+### The spellchecker and autocorrect
+
+Fleet 1.48's spellchecker is its bundled Spellchecker plugin, on Fleet's own keys
+(`spellchecker.daemon.enable`, off by default; `spellchecker.dictionaries.hunspell`) and with no
+action id (Actions finds nothing for "spell", "dictionary" or "typo"; `docs/fleet-probe.md`, "The
+spellchecker"). Fleet has no autocorrect, so its two keys are WEEP's own, at the owner's ask
+(Windows Notepad's autocorrect). No language, no IDE probe.
+
+| Id | Kind | Does |
+|---|---|---|
+| `weep.autocorrect.enabled` | setting, bool, default `true` | While the spellchecker is on (`spellchecker.daemon.enable`), in a plain text or Markdown file (in Markdown only in its text) with one caret, a word of the list typed and ended by a space or closing punctuation (`. , ; : ! ? ) ] } "`) is replaced by its correction, keeping its case (`teh` → `the`, `Teh` → `The`, `TEH` → `THE`; a lone `i` → `I`). The replacement is an undo step of its own after the typing's. A word in the project dictionary is never corrected, nor one in a run with a URL or code character. The list is WEEP's own, 150 common misspellings, each outside the bundled dictionary and its correction inside it (tested, `weep_spell::autocorrect::BUILTIN`). On the Settings page's Editor, Spelling group |
+| `weep.autocorrect.replacements` | setting, object, default `{}` | A person's own pairs, `{"teh": "the"}`, over WEEP's list; an empty value takes one of WEEP's pairs away. The Settings page links to it in the file |
+| `.fleet/project-dictionary.txt` outside a workspace | file | Fleet's project dictionary is the workspace's; a file in no workspace adds its words to `project-dictionary.txt` in WEEP's config folder |

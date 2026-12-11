@@ -2967,6 +2967,20 @@ Both skins and the light theme looked at (`w-light-*.png`, `w-sp-tui-light.png` 
 scratch); the tui startup page is a box (`docs/tui-skin.md`), the tui scope row has both scopes.
 
 
+
+**The empty pane in a narrow island** (two shots of Fleet 1.48 from the user, scale 2, dark
+theme; WEEP's `narrow` scene at windows of 1280, 800, 640, 520, 420 and 352). An island too
+narrow for the 620 keeps the column 16 from either side (an island of 200: tiles from 16 to 184,
+three of 49.3 at 10 apart; of 288: 16 to 272, three of 78.7), the tiles 76 tall still; the recent
+rows take the same width (`EMPTY_PANE_SIDE`). A tile's chord and label are each cut at the end
+with "..." ("Ctrl+...", "Go T...", "Actio...", "New ...") and go blank once not even the first
+character and the "..." fit (the 49.3 tiles show nothing: `label::Fitted::vanishing`). A recent
+row's name keeps its width while the path is cut in its middle, its start and end kept equally
+wide around a tight "..." ("~/bstore2/r...rc/client.rs", "~/b....rs", "~...n", "~/...d":
+`Fitted::middle`); WEEP's earlier cut, two halves each truncated in a box of its own, left a gap
+beside the "..." where whole characters had gone. Estimates: the name cut at its end only once the
+path is down to nothing (Fleet's names all fitted), and "No recent files" and its hint cut the
+tiles' way (not seen narrow in Fleet); the startup page's tiles share the tile's cut.
 ## M10 forms: search-forms (the Search tool, the notification cards, the confirm check box; Linux, 2026-12-02)
 
 `xprobe.py` on displays 93 and 193, scale 2, Fleet 1.48.261 in its sandbox. Built from the
@@ -3553,7 +3567,7 @@ not write the base shown in the result pane. *Settled: WEEP now does the same
 
 **Seen but not looked at further.** In a narrow pane the empty pane's "Go To... / Actions... /
 New File..." cards are centred and cut on the left as Settings was (`w16.png`); not compared with
-Fleet. The mute button's tooltip still says "Mute All Notifications" while hovered after the
+Fleet. *Settled: "The empty pane in a narrow island" below.* The mute button's tooltip still says "Mute All Notifications" while hovered after the
 click (it reads the state when the tooltip opens). Fleet's Settings wraps a label that does not
 fit ("Them / e"); WEEP clips it.
 
@@ -5980,7 +5994,7 @@ with it, and how, was not measured: the time and the curve below are estimates.
 | --- | --- | --- |
 | the time | `drawer::DURATION_MS` 180 ms for a whole slide, a slide turned round half-way taking its share of that | estimate |
 | the curve | ease-out cubic, `1 - (1 - t)^3` (`drawer::ease_out`) | estimate |
-| what moves | the panel keeps its whole size and is cut off at the window's side (left, right) or foot (bottom), its edge at the gap moving with the gap; the 8 px gap grows from 0 with it; sizes rounded to whole logical px; the editor region is laid out again in each frame | WEEP's own form, estimate |
+| what moves | the panel's islands are as big as the drawer has out, their corners round on every side, and what they hold keeps the panel's whole size, cut off at the island's outer edge (the window's side or foot), its edge at the gap moving with the gap (until 2026-12-09 the whole panel was cut by a straight clip, which squared the two corners at the window's edge for the slide); the 8 px gap grows from 0 with it; sizes rounded to whole logical px; the editor region is laid out again in each frame | WEEP's own form, estimate |
 | when not | `animationEnabled` false (read in every frame, so it takes effect at once, a slide under way ending there); the `tui` skin; a window's first frame (a restored session); while a tab or a gap is dragged and in the frame after the drag (the held layout, a panel a drag opened or closed) | |
 
 Seen under lavapipe (a frame about 50 ms, so three or four frames a slide), the 16 device px gap
@@ -6257,7 +6271,8 @@ that moves an id moves it everywhere.
 
 Not settled: some Tab stops show no ring in Fleet (one each in the Delete dialog, the empty pane
 and the Git tool, two in Settings); Ctrl+Tab's "Switch Files" stayed open after a synthetic Ctrl
-release (perhaps xdotool's timing); PageUp/PageDown on a tree taller than its view.
+release (perhaps xdotool's timing; WEEP's closes on `xprobe.py`'s `keyup ctrl`, "Ctrl+Tab's Switch
+Files" below); PageUp/PageDown on a tree taller than its view.
 
 Tab orders seen (each wraps):
 
@@ -6452,8 +6467,9 @@ Ink of the toolbar's icons, logical px (x and y ranges at 2 device px each):
 | Lightning, run, bell, settings | 12 x 15, 12 x 14, 13 x 14, 13 x 15, each centred at 18 | 13 x 16 (on: WEEP's filled one), 11.5 x 14, 13 x 15 centred at 18.5, 14 x 14 | unchanged: the bell (expui `toolwindows/notifications`) sits 0.5 low, one device px; the settings gear is a different picture from Fleet's |
 
 The logo is Noto Emoji's U+1F972 (`crates/weep/assets/icons/noto`): `logo-toolbar.svg` is
-`logo-small.svg` (the face simplified for 16-24 px, in colour) with its view framed to the
-face, so it fills the 16 px box as Fleet's logo does. gpui's `svg` paints one colour, so the
+Noto's own drawing, unmodified (the owner's choice, 2026-12-10; it was `logo-small.svg`, the
+face simplified for 16-24 px, before), with its view framed to the face, so it fills the 16 px
+box as Fleet's logo does. gpui's `svg` paints one colour, so the
 logo goes through `img` (resvg at twice the file's 16 px). The upstream file was checked
 again against googlefonts/noto-emoji v2.034 (`svg/emoji_u1f972.svg` byte for byte, its
 `svg/LICENSE` Apache-2.0). The application icons were already that colour face (rendered by
@@ -6541,3 +6557,130 @@ from the search field reached `Default profile`'s mark and Enter took `terminal.
 out of WEEP's file. Left: in a pane too narrow for the page list (`list_shown` false) the
 button sits in the column's 6 px inset and is cut off by the pane; the button's pressed colour
 is `ghostButton.off.background.pressed`, not seen in Fleet.
+
+## A window too small for its islands (Linux, a screencast of Fleet 1.48, scale 2, 2026-12-09)
+
+The owner's screencast: Fleet's window with the left, bottom and right panels open (empty), its
+bottom-right corner dragged in until the window would go no smaller; the frames read at 8 a
+second, a row and a column of each run-length coded (device px; logical = half).
+
+| | Fleet | WEEP |
+| --- | --- | --- |
+| narrowing, first | the editor region shrinks (686 → 387) while both panels keep their widths | the same (`render_fleet_area`: the editor grows from nothing and holds its least size) |
+| the editor's least width | **194** (the island held at 387 device px from then on) | `EDITOR_MIN_WIDTH` 194 (measured) |
+| then | the right panel shrinks, its text wrapping again, to about its minimum (between 168 and 245: the text stopped wrapping again there; WEEP takes `PANEL_MIN_WIDTH` 200), then is cut off at the window's edge, keeping its width, until it is gone | the same: the editor and the right panel are one box that holds the editor's least width and the right gap, and cuts off the rest |
+| then | only once the right panel is gone, the left panel shrinks, to **200** (433 → 200: `PANEL_MIN_WIDTH`, as its gap's hold) | the same |
+| then | the editor, held at its least width, is cut at the window's edge, **with no right margin**: what is cut runs to the window's edge (the owner's screenshot of Fleet at its least width); the window stopped at **352** wide | the same: the window's right margin is the editor-and-right-panel box's own padding, so what overflows runs into it; `WINDOW_MIN_WIDTH` 352 (was 480, never measured), or more when the toolbar's kept buttons and right group need it at the zoom the window opens with (`toolbar::least_window_width`; gpui sets a window's least size only at its creation, and on X11 passes it as device pixels, so at scale 2 the window manager is told half of it: seen on `xprobe.py`, gpui's, not changed); `WINDOW_MIN_HEIGHT` 320 kept |
+| lowering | the editor region shrinks (441 → 274 device px) while the bottom panel keeps its height, then the editor holds at **137** and the bottom panel gives way (shrinks, then is cut off at the status bar) | `EDITOR_MIN_HEIGHT` 137 (measured); the same order |
+| widening again | not in the screencast | each column back to its own size in the reverse order (the panels' sizes are not changed by a squeeze) |
+| a panel's gap dragged outward | not measured | stops where the editor reaches its least size and never pushes the other panel out (`tiling::panel_drag_max`; WEEP's own rule, estimate) |
+| the toolbar's title | stays centred on the window and is truncated with an ellipsis ("Fleet demoing window resizi…", "Fleet demo…", "F…"), then dropped; it never overlaps the buttons, which keep their places, the rightmost cut off at the window's edge once the window is narrower than both groups | the title gets the room symmetric about the window's centre: twice the lesser distance from the centre to the left group's end or the right group's start, less `TOOLBAR_GAP` (4) before each group and the name button's `WORKSPACE_NAME_PAD` (6) at each end (`toolbar.rs`, `title_room`); the groups' extents come from the metrics |
+| the left group | a second screencast (the toolbar alone, the window narrowed to its least): once the title is gone, the room between the last left button and Smart Mode shrinks freely to 50 icon to icon (38 box to box); below that the last button and the room shrink together, half each, the button sliding left until its icon nearly touches the one before (pressed in by 12: its 28 box down to its 16 icon), then it goes: Collaborate, then Tools, the separator going with it, then the right panel's toggle presses in (7 at the window's least width) | the same (`toolbar.rs`, `left_fit`; `TOOLBAR_GROUPS_GAP` 38, measured): the pressed button's box moves left over the gap before it; the right group never moves. Only Tools, Collaborate and the separator go: the logo, the main menu and the panel toggles always show and are never pressed in, and the right group always shows whole (the owner's ask, 2026-12-10, a deviation from Fleet, which presses the right panel's toggle in): the window's least width is what they need, `least_window_width` (324 at zoom 1 on Linux, so Fleet's 352 holds; on Windows with the caption buttons more), and should a zoom raised later need more (gpui cannot change a window's least size once it is open), whole buttons go on giving way: the panel toggles from the end, then Smart Mode, Run & Debug, Search and the bell, while the logo, the main menu and Settings stay (`squeeze`; the owner's order, 2026-12-10; seen at 300 % from 1000 wide down to 352 on `xprobe.py`) |
+| the title with a branch | Fleet's branch name truncated before the name went (`weep ⤵ …n`, `we… ⤵ …`, `⤵…`, then the icon alone) | estimate (`fit_title`): the name truncates first, down to one character and "…", then the branch label likewise, then the tag is dropped and the name takes the room again; below one character and "…" no title is drawn |
+
+WEEP seen on `xprobe.py` (display 87, scale 2) at widths 1280 to 480 and heights 800 to 320 with
+the three panels open: the order above, and every column back at its size at 1280 x 800. The
+tui skin keeps its own order (`tui_geometry`: the right panel first, then the left, the editor
+at least 12 columns).
+
+## Zoom by the wheel (WEEP's own; Linux, `xprobe.py` display 88, scale 2, 2026-12-10)
+
+Fleet 1.48 has no wheel zoom and no zoom of one split or terminal, only `zoomLevel` and its
+`zoom-*` actions (`docs/weep-ids.md`, "Zoom by the wheel"), so nothing here is measured: every
+value is an estimate. The indicator is a popup card centred in the window (`popup.background`,
+`popup.border`, the tooltip's shadow): the toolbar's 28 px ghost buttons 4 apart for minus and
+plus, 4 of padding (`ZOOM_INDICATOR_PAD`), the label ("Editor", "Terminal", "Window") and
+"Reset all" 8 in (`ZOOM_INDICATOR_LABEL_PAD`), the percentage in a box 44 wide
+(`ZOOM_INDICATOR_PERCENT_WIDTH`) so the card keeps its width, the toolbar's separator before
+"Reset all". It stays 1.5 s after the last change (the `showShortcuts` hint's time), longer while
+the pointer is on it, and the wheel over it goes on zooming what it shows. A split's or a
+terminal's zoom runs 50 % to 800 % in steps of 10 %; the window's 70 % to 300 % (Fleet documents
+2.0 as `zoomLevel`'s top; raised to 3.0 at the owner's ask, 2026-12-10). A
+notch is one step whatever lines gpui gives it (3 on Linux, one event a notch, seen in WEEP's log
+under Xvfb); a touchpad's lines short of one count by 3 a step, its pixels by 40. Seen: two notches over
+the editor with the card appearing under the pointer gave 120 %, one with Alt 110 % (`zoomLevel`
+1.1), minus and plus on the card, "Reset all" (`zoomLevel` 1.0, `editorZoom` gone from
+`layout.json`), a terminal at 130 % beside an editor at 120 %, the editor's 120 % kept across a
+restart (26 px lines), the plain wheel still scrolling.
+
+## Ctrl+Tab's "Switch Files" (the owner's screencast of Fleet 1.48, Linux, scale 2, 2026-12-10)
+
+Fleet's `switch-to-next-file` (Ctrl+Tab) and `switch-to-previous-file` (Ctrl+Shift+Tab), with
+three untitled files. Held Ctrl and Tab opens a card titled "Switch Files" listing the open
+files in the order they were last shown, the current one first and the second row selected;
+each Tab with Ctrl still held moves the selection down, and letting go of Ctrl shows the
+selected file. A file never shown since it opened keeps its tab's place: the first list was the
+tab row's (1, 2, 3 with 1 shown); after 2 was shown, 2, 1, 3; after 3, 3, 2, 1.
+
+| What | Fleet (device px / 2) | WEEP |
+|---|---|---|
+| place | its top 28 below the top of the editor's island, covering the tab row's lower part; its sides 3 inside the island's, as wide as it | **WEEP's own** (the owner's ask, 2026-12-10): centred in the window, so always in the same place, and as wide as its longest row, at least `SWITCHER_MIN_WIDTH` 280, `SWITCHER_MARGIN` 40 from the window's edges, its rows scrolling past that (estimates) |
+| frame | `popup.background` `#252629` (read 38,37,40 in the video), a 1 px `popup.border`, a shadow under it | the Goto frame's (`popup.goto.background`, the same colour), radius and shadow the popups' (estimate) |
+| title | "Switch Files", semibold, 13 px (cap 9.5–10), 16 from the card's outer edge, its middle 19.75 below the top | 15 inside the border in a 38 tall header (middle at 20): `SWITCHER_TITLE_PAD_X`, `SWITCHER_HEADER_HEIGHT` |
+| rows | 26 apart; the first row's box 46.5 below the card's top; the highlight 24 tall in its 26, 5.5 in from either outer edge, `list.background.focused`-blue; icon 16 with its box 13.5 in, the text's ink 35 in, 13 px | `GOTO_ROW_PITCH` 26, `SWITCHER_LIST_TOP` 7.5, `SWITCHER_ROW_HIGHLIGHT` 24, `SWITCHER_LIST_PAD_X` 4.5 (inside the border), the popup rows' 8 and 4 |
+| bottom | 3.5 under the last row's box to the outer edge | `SWITCHER_BOTTOM_PAD` 2.5 inside the border |
+
+WEEP's own besides (the owner's ask, 2026-12-10; Fleet's rows have no ×): as VS Code's, a
+row's end holds a file with unsaved changes' solid dot (`DIRTY_DOT` 8), selected or not, the
+editor tab's × (`expui/general/closeSmall`, `tabs.closeIcon` colours, `SWITCHER_CLOSE_GAP` 16
+after the longest name) taking its place while the pointer is on the row; a saved file's × shows
+on the selected or the hovered row, nothing on the others; Delete or Backspace, Ctrl
+held or not, closes the selected row's
+file: every tab of it, the row going and the list staying with the focus; a file with unsaved
+changes is asked about as any closed tab is, the list making way for the question.
+
+Estimates (not in the screencast): Ctrl+Shift+Tab opening on the last row; only editor tabs
+listed (not Settings, a diff or a tool), a file in two splits once, opened in the active split's
+tab when it has one; Escape, a click outside, Enter and a click on a row; the list opened from
+Goto's Actions (no key held) staying until Enter, a click or Escape; the card following a window
+resized while it shows (drawn again once the island has its new size). WEEP on `xprobe.py`: the
+card's place and rows as above, Tab moving the selection, letting go of Ctrl (`keyup ctrl`)
+opening the selected file, Enter likewise, the order following it, Escape keeping the file, the
+card centred and fitted to its names at 1280 and 820 wide while it showed, Delete (Ctrl held)
+and a click on a row's × each closing that file's tab with the list staying, then Ctrl let go
+opening the selected one. gpui hands a modifier
+change only along the focused element's path, so the release is heard on the card itself (its
+`on_modifiers_changed`); a listener painted elsewhere (WEEP's first try) never hears it. A Ctrl
+let go before the card's first frame is looked for once, then.
+
+## Unsaved tabs, VS Code's way (WEEP's own, the owner's ask, 2026-12-10)
+
+Fleet marks a tab with unsaved changes by a 4 px dot between its title and its × (batch 3,
+`EDITOR_TAB_DOT`). WEEP puts a solid dot in the ×'s place instead, as VS Code does, and shows
+the × while the pointer is on the tab (`DIRTY_DOT` 8 in the 16 px close box, the title's
+colour; estimate). With `tabCloseButtonOnTheLeft` the tab keeps Fleet's form: the dot beside the
+title, the × in the icon's place on hover. Seen on `xprobe.py`: the dot on the unsaved tab, the ×
+on hover, a clean tab's × as before.
+
+## The spellchecker (Linux, `xprobe.py` displays 91 to 94, scale 2, Fleet 1.48.261, 2026-12-10)
+
+Fleet offline, fixture `tools/fleet-probe/make-spell-fixture.py` (make-fixture.py's workspace
+with `notes.txt`, `typos.md` and `src/typos.rs` full of typos), scene
+`tools/fleet-probe/scenes/spell.json`. Runs: Preview and `--trust` without the key, both with
+`spellchecker.daemon.enable: true`, Preview with Grazie's daemon too. Smart Mode never came up
+(no `language_server/` in the user's cache); the spellchecker is a frontend plugin and did not
+need it. The shots are in the session's scratch folder, not kept.
+
+| what | Fleet | source | WEEP |
+|---|---|---|---|
+| plugin | "Spellchecker", bundled: "Provides spelling checks for all text written in the code editor." | measured | `weep-spell` (spellbook, Hunspell's rules in Rust) with SCOWL's `en_US` bundled |
+| switch | `spellchecker.daemon.enable`, off by default; no row on the Settings page ("spell", "dictionar", "typo": "No settings found") | measured; documentation.yaml | the key and its default; a "Spelling" group on the Editor page is WEEP's (the owner's ask; labels estimates) |
+| dictionaries | `spellchecker.dictionaries.hunspell`: custom Hunspell dictionaries | documentation.yaml; not exercised | each path a `.dic` with its `.aff` beside it, or a list of words (the JetBrains IDEs' custom dictionary); `~` is the home; one that does not load is said on stderr |
+| Smart Mode | not needed: Preview underlines the same | measured | the same |
+| regions | plain text whole; Markdown headings and paragraphs; code: comments, the words of strings, a camelCase identifier's misspelt part (`recieved` of `recievedCount`); not inside a syntax error | measured | plain text whole (`.txt`, `.text`, README-like names, an unsaved file), Markdown's text runs (not code, HTML, autolinks or front matter), and in code the comments and strings of the tree (and its embedded layers). Identifiers are not checked (the owner's choice). In code text a run reading as code is skipped (`foo_bar`, `a::b`, `file.rs`, backticks), a string with no space is skipped, words with a digit, of one letter or all in capitals are never checked, a camel-case word is checked by its humps (`Html` right as `HTML`) |
+| underline | `problem.info`: #A366C4, SOLID, UNDERLINE, 1.0 (all three themes); straight, 1 px; in a 22 px row top 19.5, bottom 1.5 above the row's bottom, 3.5 under the baseline; from the word's first cell to ~1 px short of its last | measured, pixels | `TYPO_UNDERLINE` 1, `TYPO_UNDERLINE_BOTTOM` 1.5 in `problem.info`'s colour, the word's full width (the 1 px short not taken); the tui skin draws it as an info problem's stroke |
+| the word being typed | — | not looked at | a typo ending at the caret is not underlined until a space or a move (estimate, Notepad's and Chromium's way) |
+| scrollbar mark | per line, #A366C4, 2 px tall, ~11.5 wide | measured | the info problem's mark per row |
+| status badge, problems widget | not counted: green check with typos present | measured | not counted, not in the Problems tool |
+| hover card | info icon; title the suggestion when exactly one, else "Incorrect spelling"; "<fix> Alt+Shift+Enter  All fixes... Alt+Enter"; with none only "Add '<word>' to the project dictionary Alt+Shift+Enter" | measured | the problem hover card's form with those words |
+| quick fixes (Alt+Enter) | the same title in the header; the suggestions in the dictionary's order, then "Add '<word>' to the project dictionary"; footer "Preview fix Ctrl+P"; a suggestion replaces that occurrence only | measured | the same; at most 5 suggestions (estimate); the dictionary row's preview is empty (Fleet showed a card titled "project-dictionary.txt .fleet") |
+| Alt+Shift+Enter | the card's first link | measured on the card | `apply-primary-quick-fix` on a typo applies its first row |
+| project dictionary | `.fleet/project-dictionary.txt`, one word a line (`wrods\n`, then `wrods\nzxqvbnw`); applies at once | measured | the same file, a word appended as Fleet's second write (no newline after the last); read again when another program changes it; a file in no workspace uses `project-dictionary.txt` in WEEP's config folder |
+| toast | "Add 'wrods' to the project dictionary" / "Applying Add 'wrods' to the project dictionary to 1 files!" | measured | not shown (left out) |
+| context menu, actions | no spelling rows; no action ids | measured | the typo's rows (suggestions, the dictionary's row, a separator) at the menu's top: WEEP's, at the owner's ask, as Windows Notepad lists them |
+| autocorrect | none | measured | WEEP's own, `weep.autocorrect.*` (`docs/weep-ids.md`) |
+
+Unexplained: in `typos.md` the clause "This paragrah has a few typoes in it," is never flagged
+by Fleet (Grazie on or off) while the same words are flagged elsewhere; WEEP flags them.
+Unseen: F2/Ctrl+E and the problems widget with Smart Mode up; a Hunspell dictionary from the
+key; apostrophes, digits and other languages; Windows and macOS.
