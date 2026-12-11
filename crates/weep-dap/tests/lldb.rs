@@ -164,13 +164,14 @@ fn build_rust_from(text: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> 
     Some((dir, source, program))
 }
 
-fn launch(program: &Path, args: &[&str]) -> Start {
+fn launch(program: &Path, args: &[&str], rust_formatters: bool) -> Start {
     Start::Launch(LaunchRequest {
         program: program.to_path_buf(),
         args: args.iter().map(|a| a.to_string()).collect(),
         cwd: program.parent().unwrap().to_path_buf(),
         env: vec![("WEEP_DAP_TEST".into(), "1".into())],
         stop_on_entry: false,
+        rust_formatters,
         run_in_terminal: false,
     })
 }
@@ -346,7 +347,7 @@ fn c_breakpoint_frames_variables_step_and_exit() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], false),
         vec![(source.clone(), vec![line(C_CALL_LINE)])],
     );
 
@@ -453,7 +454,7 @@ fn pause_a_looping_program_then_stop() {
     let Some((_dir, _source, program)) = build_c() else {
         return;
     };
-    let mut s = Session::start(&adapter, launch(&program, &["loop"]), Vec::new());
+    let mut s = Session::start(&adapter, launch(&program, &["loop"], false), Vec::new());
     // Asked before the handshake finished: queued, then answered.
     let early = s.client.threads();
     s.wait("running", |e| matches!(e, Event::Running).then_some(()));
@@ -483,7 +484,7 @@ fn stop_on_entry() {
     let Some((_dir, _source, program)) = build_c() else {
         return;
     };
-    let mut start = launch(&program, &[]);
+    let mut start = launch(&program, &[], false);
     if let Start::Launch(l) = &mut start {
         l.stop_on_entry = true;
     }
@@ -516,7 +517,14 @@ fn attach_to_a_running_process() {
             .unwrap(),
     );
     std::thread::sleep(Duration::from_millis(300));
-    let mut s = Session::start(&adapter, Start::Attach { pid: child.id() }, Vec::new());
+    let mut s = Session::start(
+        &adapter,
+        Start::Attach {
+            pid: child.id(),
+            rust_formatters: None,
+        },
+        Vec::new(),
+    );
     let outcome = s.wait("running or an error", |e| match e {
         Event::Running => Some(Ok(())),
         Event::Error(m) if !m.starts_with("lldb-dap:") => Some(Err(m.clone())),
@@ -556,7 +564,7 @@ fn rust_breakpoint_and_formatted_values() {
     let Some((_dir, source, program)) = build_rust() else {
         return;
     };
-    let mut s = Session::start(&adapter, launch(&program, &[]), Vec::new());
+    let mut s = Session::start(&adapter, launch(&program, &[], true), Vec::new());
     // Set after the start, before `initialized`: queued into the configuration.
     let id = s.client.set_breakpoints(&source, &[line(RUST_PRINT_LINE)]);
     match s.ok(id) {
@@ -638,7 +646,7 @@ fn rust_expressions_through_lldb() {
     let formatters = !weep_dap::rust_init_commands().is_empty();
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(RUST_EVAL_LINE)])],
     );
     let (reason, thread) = s.stopped();
@@ -725,7 +733,7 @@ fn console_commands_through_lldb() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(RUST_EVAL_LINE)])],
     );
     let (reason, thread) = s.stopped();
@@ -761,7 +769,7 @@ fn a_launch_that_fails_says_why_and_ends() {
     let Some(adapter) = adapter() else { return };
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("no-such-program");
-    let mut s = Session::start(&adapter, launch(&missing, &[]), Vec::new());
+    let mut s = Session::start(&adapter, launch(&missing, &[], false), Vec::new());
     let early = s.client.threads();
     let message = s.wait("an error", |e| match e {
         Event::Error(m) if m.starts_with("launch:") => Some(m.clone()),
@@ -779,7 +787,7 @@ fn kill_ends_the_session_at_once() {
     let Some((_dir, _source, program)) = build_c() else {
         return;
     };
-    let mut s = Session::start(&adapter, launch(&program, &["loop"]), Vec::new());
+    let mut s = Session::start(&adapter, launch(&program, &["loop"], false), Vec::new());
     s.wait("running", |e| matches!(e, Event::Running).then_some(()));
     let pid = s.client.adapter_pid();
     s.client.kill();
@@ -807,7 +815,7 @@ fn a_panic_stops_on_the_rust_panic_breakpoint() {
     let Some((dir, source, program)) = build_rust_from(RUST_PANIC_SOURCE) else {
         return;
     };
-    let mut s = Session::start(&adapter, launch(&program, &[]), Vec::new());
+    let mut s = Session::start(&adapter, launch(&program, &[], true), Vec::new());
     let function = s.client.set_function_breakpoints(&[FunctionBreakpoint {
         name: "rust_panic".into(),
         condition: None,
@@ -904,7 +912,7 @@ fn drop_frame_returns_to_the_caller() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(PANIC_RETURN_LINE)])],
     );
     let (reason, thread) = s.stopped();
@@ -977,7 +985,7 @@ fn run_in_terminal_is_asked_of_the_client() {
     let Some((dir, source, program)) = build_rust_from(RUST_PANIC_SOURCE) else {
         return;
     };
-    let mut start = launch(&program, &["one two"]);
+    let mut start = launch(&program, &["one two"], true);
     if let Start::Launch(l) = &mut start {
         l.run_in_terminal = true;
     }
@@ -1168,7 +1176,7 @@ fn memory_at_a_variable() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(M9_BORROW_LINE)])],
     );
     let (_, thread) = s.stopped();
@@ -1245,7 +1253,7 @@ fn disassembly_around_the_frame() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(M9_HELPER_CALL_LINE)])],
     );
     let (_, thread) = s.stopped();
@@ -1313,7 +1321,7 @@ fn a_data_breakpoint_stops_on_a_write() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(M9_LOOP_LINE)])],
     );
     let (_, thread) = s.stopped();
@@ -1384,7 +1392,7 @@ fn all_stacks_merge_into_parallel_stacks() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(M9_STOP_LINE)])],
     );
     let (_, thread) = s.stopped();
@@ -1447,7 +1455,7 @@ fn the_step_filter_keeps_steps_out_of_std() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(M9_PUSH_LINE)])],
     );
     let regex = weep_dap::step_avoid_regex(weep_dap::STD_CRATES).unwrap();
@@ -1499,7 +1507,7 @@ fn the_panic_breakpoint_switches_during_a_session() {
     };
     let mut s = Session::start(
         &adapter,
-        launch(&program, &[]),
+        launch(&program, &[], true),
         vec![(source.clone(), vec![line(PANIC_RETURN_LINE)])],
     );
     let panic = FunctionBreakpoint {
@@ -1655,6 +1663,7 @@ fn attach_to_a_gdb_remote_server() {
             program: Some(program.clone()),
             host: "127.0.0.1".into(),
             port,
+            rust_formatters: None,
         },
         vec![(source.clone(), vec![line(C_CALL_LINE)])],
     );

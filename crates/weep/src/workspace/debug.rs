@@ -194,6 +194,8 @@ impl Workspace {
                     cwd: command.cwd.clone(),
                     env: command.env.clone(),
                     stop_on_entry: false,
+                    // No language's row: the formatters of one present.
+                    rust_formatters: crate::pack::command_formatters(&self.present),
                     // Fleet's run.json has no key for it.
                     run_in_terminal: false,
                 });
@@ -266,7 +268,18 @@ impl Workspace {
         let (adapter, start) = match own {
             Some(found) => found,
             None => match crate::pack::attach_adapter() {
-                Ok(adapter) => (adapter, Start::Attach { pid }),
+                Ok(adapter) => {
+                    // Nobody knows the process's language: the formatters
+                    // of one present, as a `command` row's, by the
+                    // toolchain chosen for the workspace.
+                    let rust_formatters =
+                        crate::pack::command_formatters(&self.present).then(|| self.root.clone());
+                    let start = Start::Attach {
+                        pid,
+                        rust_formatters,
+                    };
+                    (adapter, start)
+                }
                 Err(refusal) => {
                     let (title, text) = refusal.words();
                     self.notify_error(title, text, cx);

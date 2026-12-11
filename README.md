@@ -280,6 +280,11 @@ On Windows a release build is a GUI program with its icon and version resource
 Visual C++ Redistributable; started from a terminal it still prints `--help` and its
 diagnostics there.
 
+Some Windows builds of LLDB require a specific Python DLL. If `lldb-dap.exe`
+reports a missing DLL such as `python310.dll`, extract the matching Python
+embeddable package into an `lldb-python` folder next to `weep.exe`.
+WEEP appends that folder to the `PATH` of `lldb-dap` alone, which the programs it launches inherit.
+
 `weep --theme dark|dark_purple|light` picks a bundled theme; `--theme path.json` loads any
 Fleet-format theme, including one from `~/.config/JetBrains/Fleet/themes`. Settings come
 from `~/.config/weep/settings.json` (`%APPDATA%\weep` on Windows) over Fleet's own file;

@@ -275,6 +275,26 @@ pub fn adapter(kind: &str, name: &str, present: &Present) -> Result<AdapterComma
         .ok_or_else(|| Refusal::Adapter(weep_dap::missing_adapter(adapter)))
 }
 
+/// Whether a `command` row's program is launched, or a running process
+/// attached to, with the formatters its adapter has for a language's
+/// programs ([`weep_dap::has_formatters`]): neither names a language, so a language present whose own adapter is
+/// the row's and whose toolchain has formatters for it stands in (a Rust
+/// file in the workspace: Rust's for LLDB), and a workspace without one
+/// gets none (rule 4 of admission; they can match another language's
+/// types). A language's own row needs no asking: its build is its
+/// language's.
+pub fn command_formatters(present: &Present) -> bool {
+    let Some(adapter) = adapter_name(COMMAND) else {
+        return false;
+    };
+    present.0.iter().any(|row| {
+        row.adapter == Some(adapter)
+            && row
+                .toolchain
+                .is_some_and(|toolchain| weep_dap::has_formatters(adapter, toolchain))
+    })
+}
+
 /// WEEP's own folder for debug adapters (rule 4 of admission: where an
 /// adapter installed on the user's click goes): `adapters` in WEEP's
 /// config folder.
@@ -1067,6 +1087,20 @@ mod tests {
             .hidden_actions()
             .iter()
             .any(|s| s.starts_with("weep/debug/")));
+    }
+
+    #[test]
+    fn a_command_row_gets_formatters_only_beside_their_language() {
+        // A Rust file in the workspace: a program debugged through a
+        // `command` row may be Rust's, as before the flag.
+        assert!(command_formatters(&present(&["src/main.rs"])));
+        assert!(command_formatters(&present(&["main.c", "Cargo.toml"])));
+        assert!(command_formatters(&present(&["web/app.ts", "src/lib.rs"])));
+        // None of it: a C or C++ program keeps LLDB's own summaries.
+        assert!(!command_formatters(&present(&[])));
+        assert!(!command_formatters(&present(&["main.c", "main.cpp"])));
+        // Another language's adapter has none for a native program.
+        assert!(!command_formatters(&present(&["app.ts", "package.json"])));
     }
 
     #[test]

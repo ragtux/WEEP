@@ -4737,12 +4737,18 @@ impl Workspace {
                 Some(view) => view.clone().into_any_element(),
                 None => div().size_full().into_any_element(),
             },
+            // The frame meter redraws the workspace even at a breakpoint.
+            // Reuse unchanged tools until their observers or input dirty them.
             Tool::Run => match self.run_view(tab.instance) {
-                Some(view) => view.clone().into_any_element(),
+                Some(view) => gpui::AnyView::from(view.clone())
+                    .cached(gpui::StyleRefinement::default().size_full())
+                    .into_any_element(),
                 None => div().size_full().into_any_element(),
             },
             // M8: the debugger tools.
-            Tool::Debug => self.debug_views.debug.clone().into_any_element(),
+            Tool::Debug => gpui::AnyView::from(self.debug_views.debug.clone())
+                .cached(gpui::StyleRefinement::default().size_full())
+                .into_any_element(),
             Tool::Breakpoints => self.debug_views.breakpoints.clone().into_any_element(),
             Tool::DebuggerConsole => self.debug_views.console.clone().into_any_element(),
             // An editor tab dropped on a panel: what it showed in its split.

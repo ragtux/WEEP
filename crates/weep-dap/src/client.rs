@@ -66,6 +66,18 @@ pub const COMMAND_ESCAPE: &str = "`";
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Some LLVM builds link against a specific Python DLL. Search an optional
+/// runtime beside WEEP last, without adding the workspace to the search path.
+/// The path is lldb-dap's own, which the programs it launches inherit.
+#[cfg(windows)]
+fn lldb_path(exe: &Path, path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let runtime = exe.parent()?.join("lldb-python");
+    if !runtime.is_dir() || std::env::split_paths(path).any(|dir| dir == runtime) {
+        return None;
+    }
+    std::env::join_paths(std::env::split_paths(path).chain([runtime])).ok()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     /// `initialize` sent, not answered.
@@ -182,8 +194,8 @@ impl Connection {
     ///
     /// The answers to these first `setBreakpoints` arrive as
     /// [`Response::SetBreakpoints`] with ids the owner never saw: match
-    /// them by their path. Rust's formatters
-    /// ([`crate::rust_init_commands`]) go with the `launch`/`attach`.
+    /// them by their path. Rust's formatters ([`crate::rust_init_commands_in`])
+    /// go with the launches and attaches that ask for them.
     pub fn start(
         adapter: &AdapterCommand,
         start: Start,
@@ -204,6 +216,13 @@ impl Connection {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
+            if adapter.is_lldb() {
+                if let (Ok(exe), Some(path)) = (std::env::current_exe(), std::env::var_os("PATH")) {
+                    if let Some(path) = lldb_path(&exe, &path) {
+                        cmd.env("PATH", path);
+                    }
+                }
+            }
         }
         let mut child = cmd
             .spawn()
@@ -899,26 +918,12 @@ impl Connection {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
-                    // M10: the formatters of the toolchain chosen for the
-                    // folder the debuggee starts in (an attach: WEEP's own).
-                    // LLDB's alone: another adapter runs no `rustc` for them.
-                    let mut init = match &self.start {
-                        _ if !self.is_lldb() => Vec::new(),
-                        Some(Start::Launch(launch)) => crate::rust_init_commands_in(&launch.cwd),
-                        _ => crate::rust_init_commands(),
+                    let init = match &self.start {
+                        Some(start) if self.is_lldb() => {
+                            lldb_init_commands(start, crate::rust_init_commands_in)
+                        }
+                        _ => Vec::new(),
                     };
-                    if self.is_lldb() {
-                        // lldb-dap gives a frame its file only when LLDB's
-                        // setting would not show disassembly at the frame's
-                        // pc. The default (`no-debuginfo`) looks the line up
-                        // at the return address, which after a call that
-                        // never returns (`panic!` at a function's end, on
-                        // x86-64) lies past the function's lines: the
-                        // panicking frame lost its file. `never` takes the
-                        // frame's own line entry; frames without debug info
-                        // still have no file.
-                        init.push("settings set stop-disassembly-display never".to_string());
-                    }
                     match self.start.take() {
                         Some(Start::Launch(launch)) => self.write(
                             None,
@@ -926,13 +931,13 @@ impl Connection {
                             protocol::launch_arguments(&launch, &init),
                             Pending::Launch,
                         ),
-                        Some(Start::Attach { pid }) => self.write(
+                        Some(Start::Attach { pid, .. }) => self.write(
                             None,
                             "attach",
                             protocol::attach_arguments(pid, &init),
                             Pending::Attach,
                         ),
-                        Some(Start::AttachWait { program }) => self.write(
+                        Some(Start::AttachWait { program, .. }) => self.write(
                             None,
                             "attach",
                             protocol::attach_wait_arguments(&program, &init),
@@ -942,6 +947,7 @@ impl Connection {
                             program,
                             host,
                             port,
+                            ..
                         }) => self.write(
                             None,
                             "attach",
@@ -1851,6 +1857,36 @@ impl Connection {
     }
 }
 
+/// Rust's formatters only for a start that asks for them: a launch's are
+/// those of the toolchain of the debuggee's folder, an attach's (which has
+/// no launch folder) of the folder it names. No start loads any unasked.
+fn lldb_init_commands(
+    start: &Start,
+    rust_init_in: impl FnOnce(&Path) -> Vec<String>,
+) -> Vec<String> {
+    let rust_in = match start {
+        Start::Launch(launch) => launch.rust_formatters.then_some(launch.cwd.as_path()),
+        Start::Attach {
+            rust_formatters, ..
+        }
+        | Start::AttachWait {
+            rust_formatters, ..
+        }
+        | Start::Remote {
+            rust_formatters, ..
+        } => rust_formatters.as_deref(),
+        Start::Configured(_) => None,
+    };
+    let mut init = rust_in.map(rust_init_in).unwrap_or_default();
+    // lldb-dap gives a frame its file only when LLDB's setting would not
+    // show disassembly at the frame's pc. The default (`no-debuginfo`)
+    // looks the line up at the return address, which after a call that
+    // never returns (`panic!` at a function's end, on x86-64) lies past
+    // the function's lines. `never` takes the frame's own line entry.
+    init.push("settings set stop-disassembly-display never".to_string());
+    init
+}
+
 /// Whether a `setFunctionBreakpoints`'s arguments name [`RUST_PANIC`].
 fn names_panic(arguments: &Value) -> bool {
     arguments
@@ -1901,6 +1937,100 @@ fn _assert_send() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn lldb_uses_a_private_python_fallback_only_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("weep.exe");
+        let runtime = dir.path().join("lldb-python");
+        let llvm = dir.path().join("LLVM bin");
+        let path = std::env::join_paths([&llvm]).unwrap();
+        assert!(lldb_path(&exe, &path).is_none());
+        std::fs::create_dir(&runtime).unwrap();
+        let extended = lldb_path(&exe, &path).unwrap();
+        assert_eq!(
+            std::env::split_paths(&extended).collect::<Vec<_>>(),
+            [llvm, runtime]
+        );
+        assert!(lldb_path(&exe, &extended).is_none());
+    }
+
+    #[test]
+    fn native_launch_keeps_lldb_settings_without_looking_up_rust() {
+        let start = Start::Launch(crate::LaunchRequest::default());
+        let init = lldb_init_commands(&start, |_| panic!("unexpected Rust toolchain lookup"));
+        assert_eq!(init, ["settings set stop-disassembly-display never"]);
+    }
+
+    #[test]
+    fn an_attach_loads_formatters_only_when_asked_and_for_its_folder() {
+        let common = ["settings set stop-disassembly-display never"];
+        let plain = [
+            Start::Attach {
+                pid: 7,
+                rust_formatters: None,
+            },
+            Start::AttachWait {
+                program: "/bin/prog".into(),
+                rust_formatters: None,
+            },
+            Start::Remote {
+                program: None,
+                host: "localhost".into(),
+                port: 1234,
+                rust_formatters: None,
+            },
+        ];
+        for start in &plain {
+            let init = lldb_init_commands(start, |_| panic!("unexpected Rust toolchain lookup"));
+            assert_eq!(init, common);
+        }
+        let asked = [
+            Start::Attach {
+                pid: 7,
+                rust_formatters: Some("/work".into()),
+            },
+            Start::AttachWait {
+                program: "/bin/prog".into(),
+                rust_formatters: Some("/work".into()),
+            },
+            Start::Remote {
+                program: None,
+                host: "localhost".into(),
+                port: 1234,
+                rust_formatters: Some("/work".into()),
+            },
+        ];
+        for start in &asked {
+            let init = lldb_init_commands(start, |dir| {
+                assert_eq!(dir, Path::new("/work"));
+                vec!["command script import lldb_lookup.py".into()]
+            });
+            assert_eq!(init[0], "command script import lldb_lookup.py");
+            assert_eq!(init[1..], common);
+        }
+    }
+
+    #[test]
+    fn rust_launch_loads_the_debuggees_formatters_before_the_common_settings() {
+        let start = Start::Launch(crate::LaunchRequest {
+            cwd: "/work".into(),
+            rust_formatters: true,
+            ..Default::default()
+        });
+        let init = lldb_init_commands(&start, |dir| {
+            assert_eq!(dir, Path::new("/work"));
+            vec!["command script import lldb_lookup.py".into()]
+        });
+        assert_eq!(
+            init,
+            [
+                "command script import lldb_lookup.py",
+                "settings set stop-disassembly-display never",
+            ]
+        );
+    }
 
     #[test]
     fn only_lldb_gets_the_command_escape() {
