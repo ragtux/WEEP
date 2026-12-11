@@ -225,6 +225,8 @@ pub(crate) const CAPTURES: &[(&str, &str)] = &[
     ("escape", "string.escape"),
     ("function", "identifier.function.call"),
     ("function.builtin", "identifier.function.call"),
+    // A function's name where it is declared: `CC_HIGHLIGHTS`' own capture.
+    ("function.declaration", "identifier.function.declaration"),
     ("function.macro", "identifier.function.call"),
     ("function.method", "identifier.function.call"),
     ("keyword", "keyword"),
@@ -345,7 +347,12 @@ fn compile(language: Language) -> Option<Compiled> {
         Language::C => HighlightConfiguration::new(
             tree_sitter_c::LANGUAGE.into(),
             "c",
-            tree_sitter_c::HIGHLIGHT_QUERY,
+            &format!(
+                "{}\n{}\n{}",
+                tree_sitter_c::HIGHLIGHT_QUERY,
+                CC_HIGHLIGHTS,
+                C_HIGHLIGHTS
+            ),
             "",
             "",
         ),
@@ -353,9 +360,11 @@ fn compile(language: Language) -> Option<Compiled> {
             tree_sitter_cpp::LANGUAGE.into(),
             "cpp",
             &format!(
-                "{}\n{}",
+                "{}\n{}\n{}\n{}",
                 tree_sitter_c::HIGHLIGHT_QUERY,
-                tree_sitter_cpp::HIGHLIGHT_QUERY
+                tree_sitter_cpp::HIGHLIGHT_QUERY,
+                CC_HIGHLIGHTS,
+                CPP_HIGHLIGHTS
             ),
             "",
             "",
@@ -647,6 +656,155 @@ const SQL_HIGHLIGHTS: &str = r#"
 (function_argument (identifier) @variable.parameter)
 (dollar_quote) @string
 "#;
+
+/// C's and C++'s colours as Fleet 1.48 paints them, laid after the grammars'
+/// stock queries (`docs/fleet-probe.md`, "C and C++: the colours of a
+/// file"), in patterns both grammars compile. The last pattern on a node
+/// wins, so a kind of name is first put back to what every name is and
+/// then given what its place makes it. `@plain` is a capture the table has
+/// no key for: the token keeps the text's colour, as Fleet shows it.
+///
+/// - A name is a name whatever its case: an upper-case one (a macro where
+///   it is used, the stock query's `@constant`) and `NULL` are not painted
+///   apart. An enumerator is a constant where it is declared.
+/// - The preprocessor's own words are `metadata`; a macro's name where it
+///   is defined is a plain name, a function-like one too, and a value
+///   that is one number is a number.
+/// - A field is `identifier.field` where it is read (and in a designated
+///   initialiser), a plain name where it is declared or initialised.
+/// - A call's name is a call's; a function's name where it is declared is
+///   `identifier.function.declaration`.
+/// - A label is a plain name. `true`, `false`, `nullptr` and the words the
+///   stock query leaves out are keywords (seen in Fleet: `goto`, `true`,
+///   `nullptr`; the others taken to be painted as every keyword is).
+const CC_HIGHLIGHTS: &str = r##"
+(identifier) @variable
+(null) @plain
+(null "nullptr" @keyword)
+(true) @keyword
+(false) @keyword
+(enumerator name: (identifier) @constant)
+
+[
+ "#define"
+ "#elif"
+ "#elifdef"
+ "#elifndef"
+ "#else"
+ "#endif"
+ "#if"
+ "#ifdef"
+ "#ifndef"
+ "#include"
+ (preproc_directive)
+] @attribute
+((preproc_def value: (preproc_arg) @number)
+ (#match? @number "^(0[xX][0-9a-fA-F']+|[0-9][0-9']*\\.?[0-9']*([eE][-+]?[0-9]+)?)[uUlLfF]*\\s*$"))
+
+(field_identifier) @plain
+(field_expression field: (field_identifier) @property)
+(field_designator (field_identifier) @property)
+(statement_identifier) @plain
+
+(call_expression
+  function: (identifier) @function)
+(call_expression
+  function: (field_expression
+    field: (field_identifier) @function))
+(function_declarator
+  declarator: (identifier) @function.declaration)
+(function_declarator
+  declarator: (field_identifier) @function.declaration)
+
+[
+ "_Alignas"
+ "_Alignof"
+ "_Atomic"
+ "_Generic"
+ "_Noreturn"
+ "alignas"
+ "alignof"
+ "asm"
+ "constexpr"
+ "goto"
+ "noreturn"
+ "register"
+ "restrict"
+ "thread_local"
+] @keyword
+"##;
+
+/// What only C's grammar has: `auto` as a word of its own (a node in C++'s,
+/// which its stock query paints as a type).
+const C_HIGHLIGHTS: &str = r##"
+"auto" @keyword
+"##;
+
+/// The same for what only C++'s grammar has, after `CC_HIGHLIGHTS`:
+///
+/// - C++'s calls and declared names again (a qualified name's last part,
+///   a template's name), which `CC_HIGHLIGHTS` put back to plain names.
+/// - A namespace's name is a type's, whatever its case (the stock query
+///   paints only a capitalised one); a class's name before `::` is one.
+/// - A constructor's name, a function declared with no type, and a
+///   destructor's with its `~` are the type's name.
+/// - `operator` and the four casts are keywords.
+///
+/// A template's parameter where it is used stays a type: Fleet leaves it
+/// the text's colour, and the tree alone does not tell it from a type.
+const CPP_HIGHLIGHTS: &str = r##"
+(call_expression
+  function: (qualified_identifier
+    name: (identifier) @function))
+(call_expression
+  function: (qualified_identifier
+    name: (qualified_identifier
+      name: (identifier) @function)))
+(template_function
+  name: (identifier) @function)
+(template_method
+  name: (field_identifier) @function)
+
+(function_declarator
+  declarator: (qualified_identifier
+    name: (identifier) @function.declaration))
+(function_declarator
+  declarator: (qualified_identifier
+    name: (qualified_identifier
+      name: (identifier) @function.declaration)))
+(function_declarator
+  declarator: (template_function
+    name: (identifier) @function.declaration))
+
+(namespace_identifier) @type
+
+(function_definition
+  !type
+  declarator: (function_declarator
+    declarator: [
+      (identifier) @type
+      (qualified_identifier name: (identifier) @type)
+      (qualified_identifier
+        name: (qualified_identifier name: (identifier) @type))
+    ]))
+(declaration
+  !type
+  declarator: (function_declarator
+    declarator: [
+      (identifier) @type
+      (qualified_identifier name: (identifier) @type)
+    ]))
+(destructor_name) @type
+(destructor_name (identifier) @type)
+
+[
+ "decltype"
+ "operator"
+ "static_assert"
+] @keyword
+((identifier) @keyword
+ (#match? @keyword "^(static_cast|dynamic_cast|const_cast|reinterpret_cast)$"))
+"##;
 
 /// A function's parameters, which the grammars' own highlight queries leave
 /// as plain names (JavaScript's ships them as a separate file, written for

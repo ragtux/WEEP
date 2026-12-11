@@ -41,7 +41,7 @@ fn c_and_cpp_use_their_grammars_for_highlighting_and_folds() {
             (8, 11),
             [
                 ("<stddef.h>", "string"),
-                ("coord", "identifier.function.call"),
+                ("coord", "identifier.function.declaration"),
                 ("// The caller owns the point.", "comment"),
             ],
         ),
@@ -52,7 +52,7 @@ fn c_and_cpp_use_their_grammars_for_highlighting_and_folds() {
             [
                 ("<utility>", "string"),
                 ("class", "keyword"),
-                ("width()", "identifier.function.call"),
+                ("width()", "identifier.function.declaration"),
             ],
         ),
     ] {
@@ -269,25 +269,65 @@ void dump(void);
     );
 }
 
-/// The grammars' own queries through the capture table: which Fleet key
-/// each kind of token lands on, and what the queries leave unpainted
-/// (not measured against Fleet; `docs/roadmap.md`, "C and C++").
+/// The spans of `source`, the whole text's and the tree's alike, as each
+/// one's text and key.
+fn painted(language: Language, source: &str) -> Vec<(String, &'static str)> {
+    let tree = SyntaxTree::parse(language, source).unwrap();
+    let mut highlighter = Highlighter::new();
+    let whole = highlighter.highlight(language, source.as_bytes());
+    assert_eq!(
+        whole,
+        highlighter.highlight_tree(&tree, source, 0..source.len()),
+        "{language:?}"
+    );
+    whole
+        .into_iter()
+        .map(|span| (source[span.range].to_string(), span.attribute))
+        .collect()
+}
+
+/// `source`'s spans as their bytes and keys, the tree's checked against
+/// the whole text's.
+fn placed(language: Language, source: &str) -> Vec<(usize, usize, &'static str)> {
+    let tree = SyntaxTree::parse(language, source).unwrap();
+    let mut highlighter = Highlighter::new();
+    let whole = highlighter.highlight(language, source.as_bytes());
+    assert_eq!(
+        whole,
+        highlighter.highlight_tree(&tree, source, 0..source.len()),
+        "{language:?}"
+    );
+    whole
+        .into_iter()
+        .map(|span| (span.range.start, span.range.end, span.attribute))
+        .collect()
+}
+
+/// The key painted where `needle` first stands in `source` (its first
+/// byte); None when nothing paints it.
+fn key_at(
+    spans: &[(usize, usize, &'static str)],
+    source: &str,
+    needle: &str,
+) -> Option<&'static str> {
+    let at = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("no {needle:?}"));
+    let found: Vec<&'static str> = spans
+        .iter()
+        .filter(|(start, end, _)| *start <= at && at < *end)
+        .map(|(_, _, key)| *key)
+        .collect();
+    assert!(found.len() <= 1, "{needle}: {found:?}");
+    found.first().copied()
+}
+
+/// The grammars' own queries through the capture table, with WEEP's
+/// patterns after them: which Fleet key each kind of token lands on, and
+/// what is left unpainted (`docs/fleet-probe.md`, "C and C++: the colours
+/// of a file").
 #[test]
-fn the_stock_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
-    let painted = |language, source: &str| {
-        let tree = SyntaxTree::parse(language, source).unwrap();
-        let mut highlighter = Highlighter::new();
-        let whole = highlighter.highlight(language, source.as_bytes());
-        assert_eq!(
-            whole,
-            highlighter.highlight_tree(&tree, source, 0..source.len()),
-            "{language:?}"
-        );
-        whole
-            .into_iter()
-            .map(|span| (source[span.range].to_string(), span.attribute))
-            .collect::<Vec<_>>()
-    };
+fn the_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
     let has = |spans: &[(String, &str)], text: &str, attribute: Option<&str>| {
         let found: Vec<&str> = spans
             .iter()
@@ -308,15 +348,17 @@ fn the_stock_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
              }\n";
     let spans = painted(Language::C, c);
     for (text, attribute) in [
-        ("#define", "keyword"),
+        ("#define", "metadata"),
         ("static", "keyword"),
         ("sizeof", "keyword"),
-        ("LIMIT", "identifier.constant"),
-        ("NULL", "identifier.constant"),
+        ("goto", "keyword"),
+        ("true", "keyword"),
+        ("LIMIT", "identifier.variable"),
+        ("10", "number"),
         ("unsigned long", "identifier.type"),
         ("int", "identifier.type"),
         ("Point", "identifier.type"),
-        ("total", "identifier.function.call"),
+        ("total", "identifier.function.declaration"),
         ("helper", "identifier.function.call"),
         ("x", "identifier.field"),
         ("n", "identifier.variable"),
@@ -324,13 +366,12 @@ fn the_stock_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
         ("0x10", "number"),
         ("'c'", "number"),
         ("\"s\"", "string"),
-        ("out", "identifier.constant"),
     ] {
         has(&spans, text, Some(attribute));
     }
-    // What tree-sitter-c's query does not capture, or captures under a
-    // name the table has no key for (`@delimiter`).
-    for text in ["goto", "true", ";", "(", "{", ","] {
+    // What no pattern captures, or captures under a name the table has no
+    // key for (`@delimiter`, WEEP's `@plain`).
+    for text in ["NULL", "out", ";", "(", "{", ","] {
         has(&spans, text, None);
     }
 
@@ -351,12 +392,14 @@ fn the_stock_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
         ("virtual", "keyword"),
         ("public", "keyword"),
         ("this", "identifier.this"),
-        ("nullptr", "identifier.constant"),
+        ("nullptr", "keyword"),
         ("auto", "identifier.type"),
-        ("area", "identifier.function.call"),
-        ("area_of", "identifier.function.call"),
+        ("area", "identifier.function.declaration"),
+        ("area_of", "identifier.function.declaration"),
         ("max", "identifier.function.call"),
         ("R\"(text)\"", "string"),
+        ("app", "identifier.type"),
+        ("std", "identifier.type"),
         // C's patterns, which C++'s grammar still answers.
         ("const", "keyword"),
         ("return", "keyword"),
@@ -367,7 +410,240 @@ fn the_stock_queries_land_on_fleets_keys_and_cpp_has_the_last_word() {
     ] {
         has(&spans, text, Some(attribute));
     }
-    for text in ["app", "std", "::", ";"] {
+    for text in ["::", ";"] {
         has(&spans, text, None);
+    }
+}
+
+/// Every row of the comparison with Fleet 1.48 (`docs/fleet-probe.md`,
+/// "C and C++: the colours of a file"), on a C text: what Fleet paints
+/// apart from the stock queries, and beside each what was alike and has
+/// to stay so.
+#[test]
+fn c_is_painted_as_fleet_paints_it() {
+    let c = r#"#include <stdio.h>
+#include "list.h"
+#define LIMIT 10
+#define SCALE 1.5f
+#define NAME "list"
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#pragma once
+#ifdef DEBUG
+#endif
+
+enum colour { RED, green = 2 };
+
+struct node {
+    int value;
+    struct node *next;
+    char tag[4];
+};
+
+static int count(const struct node *list);
+
+int count(const struct node *list) {
+    int n = 0;
+    struct node first = { .value = 1 };
+    while (list != NULL) {
+        if (n > LIMIT) goto done;
+        n = MAX(n, list->value) + RED;
+        list = list->next;
+    }
+done:
+    printf("%d\n", n);
+    return true ? n : 'c';
+}
+"#;
+    let spans = placed(Language::C, c);
+    let key = |needle: &str| key_at(&spans, c, needle);
+    // The preprocessor's words.
+    assert_eq!(key("#include <"), Some("metadata"));
+    assert_eq!(key("#define LIMIT"), Some("metadata"));
+    assert_eq!(key("#define MAX"), Some("metadata"));
+    assert_eq!(key("#pragma"), Some("metadata"));
+    assert_eq!(key("#ifdef"), Some("metadata"));
+    assert_eq!(key("#endif"), Some("metadata"));
+    assert_eq!(key("<stdio.h>"), Some("string"));
+    assert_eq!(key("\"list.h\""), Some("string"));
+    // A macro's name where it is defined is a name like any other, a
+    // function-like one too; a value that is one number is a number.
+    assert_eq!(key("LIMIT 10"), Some("identifier.variable"));
+    assert_eq!(key("MAX(a, b)"), Some("identifier.variable"));
+    assert_eq!(key("10\n"), Some("number"));
+    assert_eq!(key("1.5f"), Some("number"));
+    assert_eq!(key("\"list\""), None);
+    assert_eq!(key("((a)"), None);
+    // An upper-case name where it is used, and `NULL`.
+    assert_eq!(key("LIMIT) goto"), Some("identifier.variable"));
+    assert_eq!(key("RED;"), Some("identifier.variable"));
+    assert_eq!(key("NULL"), None);
+    // A macro's call is a call; an enumerator is a constant where it is
+    // declared, whatever its case.
+    assert_eq!(key("MAX(n"), Some("identifier.function.call"));
+    assert_eq!(key("printf"), Some("identifier.function.call"));
+    assert_eq!(key("RED,"), Some("identifier.constant"));
+    assert_eq!(key("green"), Some("identifier.constant"));
+    // A function's name where it is declared and where it is defined.
+    assert_eq!(
+        key("count(const struct node *list);"),
+        Some("identifier.function.declaration")
+    );
+    assert_eq!(
+        key("count(const struct node *list) {"),
+        Some("identifier.function.declaration")
+    );
+    // A field: plain where it is declared, a field where it is read.
+    assert_eq!(key("value;"), None);
+    assert_eq!(key("next;\n    char"), None);
+    assert_eq!(key("tag[4]"), None);
+    assert_eq!(key("value) + RED"), Some("identifier.field"));
+    assert_eq!(key("next;\n    }"), Some("identifier.field"));
+    assert_eq!(key("value = 1"), Some("identifier.field"));
+    // Labels, and the words the stock query leaves out.
+    assert_eq!(key("done;"), None);
+    assert_eq!(key("done:"), None);
+    assert_eq!(key("goto"), Some("keyword"));
+    assert_eq!(key("true"), Some("keyword"));
+    // Alike before, and still.
+    assert_eq!(key("enum"), Some("keyword"));
+    assert_eq!(key("static"), Some("keyword"));
+    assert_eq!(key("while"), Some("keyword"));
+    assert_eq!(key("int value"), Some("identifier.type"));
+    assert_eq!(key("node {"), Some("identifier.type"));
+    assert_eq!(key("colour"), Some("identifier.type"));
+    assert_eq!(key("\"%d\\n\""), Some("string"));
+    assert_eq!(key("0;"), Some("number"));
+    assert_eq!(key("'c'"), Some("number"));
+    assert_eq!(key("n = 0"), Some("identifier.variable"));
+
+    // C23's `nullptr`, and `auto` as C has it.
+    let c23 = "auto int *p = nullptr; register int r; bool no = false;";
+    let spans = placed(Language::C, c23);
+    for word in ["auto", "nullptr", "register", "false"] {
+        assert_eq!(key_at(&spans, c23, word), Some("keyword"), "{word}");
+    }
+}
+
+/// The same on a C++ text.
+#[test]
+fn cpp_is_painted_as_fleet_paints_it() {
+    let cpp = r#"#include <vector>
+#define LIMIT 10
+
+namespace app {
+
+template <typename T>
+class Shape : public Base<T> {
+public:
+    explicit Shape(int width) : width_(width) {}
+    Shape(int width, int height);
+    ~Shape();
+    virtual double area() const { return this->width_ * 2.0; }
+    bool operator==(const Shape &other) const;
+    static int count();
+private:
+    int width_ = 0;
+    Shape *next_;
+    std::vector<T> items_;
+};
+
+template <typename T>
+Shape<T>::~Shape() {}
+
+Circle::Circle(int r) : Shape(r) {}
+Circle::~Circle() {}
+
+double Circle::area() const {
+    auto size = static_cast<double>(LIMIT);
+    void *nothing = nullptr;
+    bool ok = true;
+    if (!ok) goto done;
+    size = std::max(size, other.area());
+done:
+    return size + helper(1) + NULL;
+}
+
+int main() { return 0; }
+
+}
+"#;
+    let spans = placed(Language::Cpp, cpp);
+    let key = |needle: &str| key_at(&spans, cpp, needle);
+    assert_eq!(key("#include"), Some("metadata"));
+    assert_eq!(key("<vector>"), Some("string"));
+    assert_eq!(key("#define"), Some("metadata"));
+    assert_eq!(key("LIMIT 10"), Some("identifier.variable"));
+    assert_eq!(key("10\n"), Some("number"));
+    assert_eq!(key("LIMIT)"), Some("identifier.variable"));
+    assert_eq!(key("NULL"), None);
+    // A namespace's name, in lower case too, and a class's before `::`.
+    assert_eq!(key("app"), Some("identifier.type"));
+    assert_eq!(key("std::vector"), Some("identifier.type"));
+    assert_eq!(key("std::max"), Some("identifier.type"));
+    assert_eq!(key("Circle::Circle"), Some("identifier.type"));
+    // Constructors and destructors, in the class and outside it.
+    assert_eq!(key("Shape(int width) :"), Some("identifier.type"));
+    assert_eq!(key("Shape(int width, int height)"), Some("identifier.type"));
+    assert_eq!(key("~Shape();"), Some("identifier.type"));
+    assert_eq!(key("Shape();"), Some("identifier.type"));
+    assert_eq!(key("~Shape() {}"), Some("identifier.type"));
+    assert_eq!(key("Circle(int r)"), Some("identifier.type"));
+    assert_eq!(key("~Circle"), Some("identifier.type"));
+    assert_eq!(key("Circle() {}"), Some("identifier.type"));
+    // Declared functions and methods.
+    assert_eq!(
+        key("area() const {"),
+        Some("identifier.function.declaration")
+    );
+    assert_eq!(key("count()"), Some("identifier.function.declaration"));
+    assert_eq!(
+        key("area() const {\n    auto"),
+        Some("identifier.function.declaration")
+    );
+    assert_eq!(key("main"), Some("identifier.function.declaration"));
+    // Calls.
+    assert_eq!(key("max("), Some("identifier.function.call"));
+    assert_eq!(key("area());"), Some("identifier.function.call"));
+    assert_eq!(key("helper"), Some("identifier.function.call"));
+    // A field: plain where declared and where initialised, a field read.
+    assert_eq!(key("width_(width)"), None);
+    assert_eq!(key("width_ = 0"), None);
+    assert_eq!(key("next_"), None);
+    assert_eq!(key("items_"), None);
+    assert_eq!(key("width_ * 2.0"), Some("identifier.field"));
+    // The words.
+    for word in [
+        "operator",
+        "static_cast",
+        "nullptr",
+        "true",
+        "goto",
+        "explicit",
+        "virtual",
+        "template",
+        "typename",
+        "class",
+        "const",
+    ] {
+        assert_eq!(key(word), Some("keyword"), "{word}");
+    }
+    assert_eq!(key("done;"), None);
+    assert_eq!(key("done:"), None);
+    // Alike before, and still.
+    assert_eq!(key("this"), Some("identifier.this"));
+    assert_eq!(key("double area"), Some("identifier.type"));
+    assert_eq!(key("auto"), Some("identifier.type"));
+    assert_eq!(key("Shape :"), Some("identifier.type"));
+    assert_eq!(key("vector<T>"), Some("identifier.type"));
+    assert_eq!(key("2.0"), Some("number"));
+    assert_eq!(key("size ="), Some("identifier.variable"));
+    // Left as it was: a template's parameter where it is used is a type
+    // to the tree (Fleet leaves it the text's colour).
+    assert_eq!(key("T> items_"), Some("identifier.type"));
+
+    for cast in ["dynamic_cast", "const_cast", "reinterpret_cast"] {
+        let text = format!("auto v = {cast}<int *>(p);");
+        let spans = placed(Language::Cpp, &text);
+        assert_eq!(key_at(&spans, &text, cast), Some("keyword"), "{cast}");
     }
 }
