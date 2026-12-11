@@ -430,7 +430,8 @@ fn c_breakpoint_frames_variables_step_and_exit() {
     assert_eq!(s.ok(id), Response::Ack);
     let out = s.wait("the program's output", |e| match e {
         Event::Output { category, text } if text.contains("result 42") => {
-            assert_eq!(text, "result 42\n");
+            // The line's end may come in an event of its own.
+            assert_eq!(text.trim_end_matches(['\r', '\n']), "result 42");
             Some(*category)
         }
         _ => None,
