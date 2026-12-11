@@ -1903,8 +1903,17 @@ that IDE was taken.
   highlight queries (C++'s after C's, so its patterns have the last word)
   through the capture table every grammar uses, folds, brackets, comment
   marks, the symbols (`weep-syntax`'s `cc`: types, functions, methods,
-  fields, enumerators, namespaces, aliases, also inside templates,
-  `extern "C"` and `#if`) and `complete-statement`. Their syntax errors
+  operators with the conversion ones, fields, enumerators, namespaces,
+  aliases, a file's or a namespace's variables and constants, macros but
+  for an include guard's name, also inside templates, `extern "C"` and
+  `#if`; a member defined outside its class is a method under its class
+  in the Symbols tool when the file declares the class, the class's own
+  declaration of it in no list so Goto lands on the definition; macros
+  shown in the tool and the kinds `Variable` and `Constant` are WEEP's
+  choices, Fleet's C tool unseen) and `complete-statement`. Fleet's
+  colours where the stock queries differ from them are patterns laid
+  after the queries (`docs/fleet-probe.md`, "C and C++: the colours of a
+  file"), and the two languages have file icons of WEEP's own. Their syntax errors
   are not problems: the text is parsed without the preprocessor, so a
   macro before a declaration reads as an error. `.h` is C; `.C` and `.H`
   are C too, extensions being matched without regard to case.
@@ -1920,12 +1929,17 @@ that IDE was taken.
 - Rung 4: a `command` row is debugged by lldb-dap as before; the rows name
   it as their adapter, so the native debugger's tools stay beside a web
   language's when a C or C++ file is present. No run type of their own.
-- Not there: Fleet's colours where the stock queries differ from them
-  (seen 2026-12-10, `docs/fleet-probe.md`, "C and C++: the colours of a
-  file": the preprocessor's lines, declared functions and fields, macro
-  and namespace names, `true`, `goto`, `operator`, `nullptr`, labels) and
-  the two file icons; in the symbols a conversion operator, a variable
-  and a macro, and a member defined outside its class under its class;
+  An attach from a workspace without a Rust file asks the attached LLDB
+  once whether the program has a Rust compile unit, and only on a yes
+  looks up a toolchain (that of WEEP's working directory, the start
+  naming no folder) and loads Rust's formatters; a Rust program stripped
+  of its debug information answers no. On Windows a launched program is
+  handed WEEP's own `PATH` when lldb-dap's was extended by `lldb-python`
+  (compiled and run nowhere but CI).
+- Not there: a template parameter's colour where it is used (Fleet
+  leaves it plain); in the symbols a qualified function whose class or
+  namespace the file does not declare is told as a method, and overloads
+  declared without parameter names pair with their definitions by count;
   rung 2 (a run type, run icons, a toolchain kind: the compiler is
   whatever the compilation database names), rung 3 (CTest, GoogleTest),
   rung 5 (CMake); clangd's own extensions (switch between source and

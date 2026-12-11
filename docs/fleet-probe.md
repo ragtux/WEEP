@@ -6717,6 +6717,19 @@ bar's "C" and "C++".
 | a template parameter where it is used (`Base<T>`, `std::vector<T>`) | the text's colour | `identifier.type` |
 | the file's icon in the tree and the tab | a `C` and a `C` with two pluses | the plain file's |
 
-Each row is a pattern to add after the stock queries (as `TYPESCRIPT_PARAMETERS` is laid over
-TypeScript's), not done here. Also seen in WEEP: with Smart Mode on and no clangd, the toast
+Since 2026-12-11 each row but two is a pattern laid after the stock queries (`CC_HIGHLIGHTS`,
+`C_HIGHLIGHTS` and `CPP_HIGHLIGHTS` in `weep-syntax`, as `TYPESCRIPT_PARAMETERS` is laid over
+TypeScript's), and WEEP paints it as the Fleet column says; the WEEP column above is what the
+stock queries alone gave. A name Fleet leaves in the text's colour is unpainted or, where it is
+an identifier (a macro's name, an upper-case name), `identifier.variable`, the text's colour in
+the bundled themes. Left: a template parameter where it is used stays `identifier.type`, the
+tree giving it the node of any type's name. The icons are WEEP's own outline drawings,
+`weep/file-c` (a C) and `weep/file-cpp` (a C with two pluses); in the tui skin `C` blue and
+`C` red. Estimates, not measured: the other preprocessor words (`#if`, `#ifdef`, `#ifndef`,
+`#else`, `#elif`, `#endif`, `#pragma`) as `metadata`; `register`, `restrict`, `constexpr`,
+`alignas`, `alignof`, `_Atomic`, `_Generic`, `_Noreturn`, `noreturn`, `thread_local`, `asm`,
+C's `auto`, `decltype` and `static_assert` as `keyword`; an upper-case enumerator where it is
+used as a plain name, like a macro; a macro's value as a number only when it is one literal;
+a designated initialiser's field and `Base<T>(w)` in an initialiser list as the stock queries
+have them. Also seen in WEEP: with Smart Mode on and no clangd, the toast
 "Smart Mode / clangd was not found: no clangd on PATH" as information, once.
