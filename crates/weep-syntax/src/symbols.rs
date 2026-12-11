@@ -275,6 +275,11 @@ fn view(symbols: &[Symbol], keep: impl Fn(&Symbol) -> bool) -> Vec<Symbol> {
 /// The rows of Fleet's Symbols tool and of its Symbols in File popup, in
 /// source order with the tool's depths. Markdown's headings are one flat
 /// list there, whatever their levels (seen).
+///
+/// One thing is out of source order: a member defined outside its class
+/// (C++'s `void Shape::draw() {}`) stands under the class the same file
+/// declares, after the class's own rows, without its qualifier; its bytes
+/// stay where it is written ([`crate::outline::Outline::at`] knows).
 pub fn outline(symbols: &[Symbol]) -> Vec<Symbol> {
     let mut out = view(symbols, |s| s.shows.tool);
     for s in &mut out {
@@ -282,7 +287,136 @@ pub fn outline(symbols: &[Symbol]) -> Vec<Symbol> {
             s.depth = 0;
         }
     }
-    out
+    let homes = homes(&out);
+    let class = |ix: usize| {
+        homes[ix].filter(|&home| matches!(out[home].kind, SymbolKind::Struct | SymbolKind::Class))
+    };
+    if (0..out.len()).all(|ix| class(ix).is_none()) {
+        return out;
+    }
+    // Each class's members from outside it, in source order.
+    let mut outside: Vec<Vec<usize>> = vec![Vec::new(); out.len()];
+    for ix in 0..out.len() {
+        if let Some(home) = class(ix) {
+            outside[home].push(ix);
+        }
+    }
+    let mut laid = Vec::with_capacity(out.len());
+    // The classes still open, with the depth their members stand at.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let close = |laid: &mut Vec<Symbol>, (home, depth): (usize, usize)| {
+        for &ix in &outside[home] {
+            laid.push(Symbol {
+                signature: unqualified(&out[ix]).to_string(),
+                depth,
+                ..out[ix].clone()
+            });
+        }
+    };
+    for (ix, s) in out.iter().enumerate() {
+        if class(ix).is_some() {
+            continue;
+        }
+        while let Some(top) = open.last().copied().filter(|(_, d)| *d > s.depth) {
+            open.pop();
+            close(&mut laid, top);
+        }
+        laid.push(s.clone());
+        if !outside[ix].is_empty() {
+            open.push((ix, s.depth + 1));
+        }
+    }
+    while let Some(top) = open.pop() {
+        close(&mut laid, top);
+    }
+    laid
+}
+
+/// For each symbol, the item it belongs to though it is written outside
+/// it: for a method whose `container` is a qualifier (`Shape`,
+/// `ns::Shape`, `Box<T>`) and which stands at a file's or a namespace's
+/// level, the class, struct or namespace of that name the list holds, as
+/// seen from where the method stands (the namespaces around it, innermost
+/// first). `None` for everything else, so for every language whose
+/// methods are written inside their class.
+pub(crate) fn homes(symbols: &[Symbol]) -> Vec<Option<usize>> {
+    let mut homes = vec![None; symbols.len()];
+    let outside = |s: &Symbol| s.kind == SymbolKind::Method && s.container.is_some();
+    if !symbols.iter().any(outside) {
+        return homes;
+    }
+    // A name's parts: `outer::inner` is two, `Box<T>` is `Box`.
+    let parts = |name: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut part = String::new();
+        let mut angle = 0usize;
+        let mut chars = name.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '<' => angle += 1,
+                '>' => angle = angle.saturating_sub(1),
+                ':' if angle == 0 && chars.peek() == Some(&':') => {
+                    chars.next();
+                    out.push(std::mem::take(&mut part));
+                }
+                c if angle == 0 && !c.is_whitespace() => part.push(c),
+                _ => {}
+            }
+        }
+        out.push(part);
+        out
+    };
+    // The symbols around each one, and each container's whole path.
+    let mut around: Vec<usize> = Vec::new();
+    let mut scopes: Vec<Vec<String>> = Vec::with_capacity(symbols.len());
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(symbols.len());
+    let mut paths: std::collections::HashMap<Vec<String>, usize> = Default::default();
+    for (ix, s) in symbols.iter().enumerate() {
+        while around.last().is_some_and(|&p| symbols[p].depth >= s.depth) {
+            around.pop();
+        }
+        let scope: Vec<String> = around
+            .iter()
+            .flat_map(|&p| parts(&symbols[p].name))
+            .collect();
+        if matches!(
+            s.kind,
+            SymbolKind::Struct | SymbolKind::Class | SymbolKind::Module
+        ) {
+            let mut path = scope.clone();
+            path.extend(parts(&s.name));
+            // A namespace opened twice: its first block.
+            paths.entry(path).or_insert(ix);
+        }
+        parents.push(around.last().copied());
+        scopes.push(scope);
+        around.push(ix);
+    }
+    for (ix, s) in symbols.iter().enumerate() {
+        let at_level = parents[ix].is_none_or(|p| symbols[p].kind == SymbolKind::Module);
+        if !outside(s) || !at_level {
+            continue;
+        }
+        let qualifier = parts(s.container.as_deref().unwrap_or_default());
+        let scope = &scopes[ix];
+        homes[ix] = (0..=scope.len()).rev().find_map(|keep| {
+            let mut path = scope[..keep].to_vec();
+            path.extend(qualifier.iter().cloned());
+            paths.get(&path).copied()
+        });
+    }
+    homes
+}
+
+/// A symbol's signature without the qualifier its `container` is
+/// (`Shape::draw()` as `draw()`).
+pub(crate) fn unqualified(symbol: &Symbol) -> &str {
+    symbol
+        .container
+        .as_deref()
+        .and_then(|q| symbol.signature.strip_prefix(q))
+        .and_then(|rest| rest.strip_prefix("::"))
+        .unwrap_or(&symbol.signature)
 }
 
 /// Where Fleet's `editor/move-caret-to-next-symbol` and

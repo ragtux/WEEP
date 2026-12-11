@@ -98,6 +98,8 @@ fn outlines_include_named_types_and_real_functions() {
             ("x".into(), SymbolKind::Field, 1),
             ("Position".into(), SymbolKind::Type, 0),
             ("coord".into(), SymbolKind::Function, 0),
+            // A pointer to a function is a variable.
+            ("callback".into(), SymbolKind::Variable, 0),
         ],
     );
     assert_eq!(
@@ -210,10 +212,17 @@ void posix_only() {}
             row("each(U f)", SymbolKind::Method, 2, Some("Stack")),
             row("pointer", SymbolKind::Type, 2, Some("Stack")),
             row("n_", SymbolKind::Field, 2, Some("Stack")),
-            // A member defined outside its class is a function of the
-            // namespace, by its own name; a variable is not listed.
-            row("~Stack()", SymbolKind::Function, 1, Some("outer::inner")),
-            row("pop()", SymbolKind::Function, 1, Some("outer::inner")),
+            // A member defined outside its class is a method by its own
+            // name where it is written, its qualifier its container (the
+            // outline lays it under the class, the test below).
+            row(
+                "Stack<T>::~Stack()",
+                SymbolKind::Method,
+                1,
+                Some("Stack<T>")
+            ),
+            row("Stack<T>::pop()", SymbolKind::Method, 1, Some("Stack<T>")),
+            row("global", SymbolKind::Variable, 1, Some("outer::inner")),
             row("c_api(void)", SymbolKind::Function, 0, None),
             row("single(void)", SymbolKind::Function, 0, None),
             // A namespace without a name adds no level.
@@ -257,6 +266,7 @@ void dump(void);
             row("Value", SymbolKind::Struct, 0, None),
             row("i", SymbolKind::Field, 1, Some("Value")),
             row("f", SymbolKind::Field, 1, Some("Value")),
+            row("counter", SymbolKind::Variable, 0, None),
             row("old_style(a, b)", SymbolKind::Function, 0, None),
             row(
                 "signal(int sig, void (*func)(int))",
@@ -267,6 +277,281 @@ void dump(void);
             row("dump(void)", SymbolKind::Function, 0, None),
         ],
     );
+}
+
+/// The variables and constants of a file and of a namespace, each
+/// declarator a row, and the macros; a function's own variables, its
+/// parameters and an include guard's name are none.
+#[test]
+fn variables_constants_and_macros_are_symbols() {
+    let items = |language, source: &str| {
+        SyntaxTree::parse(language, source)
+            .unwrap()
+            .symbols(source)
+            .into_iter()
+            .map(|s| (s.signature, s.kind, s.depth))
+            .collect::<Vec<_>>()
+    };
+    let row = |signature: &str, kind, depth| (signature.to_string(), kind, depth);
+    let c = r#"#ifndef LIST_H
+#define LIST_H
+#define LIMIT 10
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define EMPTY
+
+extern int shared;
+static const char *names[] = {"a", "b"};
+const double ratio = 1.5;
+int width = 3, *cursor, table[LIMIT];
+struct point { int x; } origin = {0};
+struct point corner;
+void (*on_exit_hook)(int code);
+
+int sum(int n) {
+    int total = 0;
+    static int calls;
+    return total + n + calls;
+}
+#endif
+"#;
+    assert_eq!(
+        items(Language::C, c),
+        [
+            row("LIMIT", SymbolKind::Macro, 0),
+            row("MAX(a, b)", SymbolKind::Macro, 0),
+            row("EMPTY", SymbolKind::Macro, 0),
+            row("shared", SymbolKind::Variable, 0),
+            row("names", SymbolKind::Constant, 0),
+            row("ratio", SymbolKind::Constant, 0),
+            row("width", SymbolKind::Variable, 0),
+            row("cursor", SymbolKind::Variable, 0),
+            row("table", SymbolKind::Variable, 0),
+            row("point", SymbolKind::Struct, 0),
+            row("x", SymbolKind::Field, 1),
+            row("origin", SymbolKind::Variable, 0),
+            row("corner", SymbolKind::Variable, 0),
+            row("on_exit_hook", SymbolKind::Variable, 0),
+            row("sum(int n)", SymbolKind::Function, 0),
+        ],
+    );
+    let cpp = r#"#pragma once
+#define APP_VERSION "1.2"
+namespace app {
+constexpr int kLimit = 8;
+inline bool verbose = false;
+extern Config *config;
+class Counter {
+    static int count;
+    int value = 0;
+};
+int Counter::count = 0;
+}
+static std::vector<int> cache;
+"#;
+    assert_eq!(
+        items(Language::Cpp, cpp),
+        [
+            row("APP_VERSION", SymbolKind::Macro, 0),
+            row("app", SymbolKind::Module, 0),
+            row("kLimit", SymbolKind::Constant, 1),
+            row("verbose", SymbolKind::Variable, 1),
+            row("config", SymbolKind::Variable, 1),
+            row("Counter", SymbolKind::Class, 1),
+            // A class's variables are its fields; a static one's
+            // definition outside the class is no second row.
+            row("count", SymbolKind::Field, 2),
+            row("value", SymbolKind::Field, 2),
+            row("cache", SymbolKind::Variable, 0),
+        ],
+    );
+    // A macro is found by the tool and by Goto and is no declaration.
+    let symbols = SyntaxTree::parse(Language::C, c).unwrap().symbols(c);
+    let limit = symbols.iter().find(|s| s.name == "LIMIT").unwrap();
+    assert!(limit.shows.tool && limit.shows.goto && !limit.shows.declared);
+    assert_eq!(&c[limit.range.clone()], "LIMIT");
+}
+
+/// Operators and conversion operators are methods named as written.
+#[test]
+fn operators_are_methods_by_their_written_names() {
+    let source = r#"struct Money {
+    operator bool() const;
+    explicit operator   double() const { return cents / 100.0; }
+    Money operator+(const Money &other) const;
+    Money &operator+=(const Money &other);
+    long operator()(int scale) const;
+    char &operator[](int at);
+    long cents;
+};
+Money::operator bool() const { return cents != 0; }
+bool operator<(const Money &a, const Money &b);
+"#;
+    let symbols = SyntaxTree::parse(Language::Cpp, source)
+        .unwrap()
+        .symbols(source);
+    let rows: Vec<_> = symbols
+        .iter()
+        .filter(|s| s.shows.goto)
+        .map(|s| (s.name.as_str(), s.signature.as_str(), s.kind, s.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Money", "Money", SymbolKind::Struct, 0),
+            // `operator bool`'s declaration gave way to its definition.
+            (
+                "operator double",
+                "operator double()",
+                SymbolKind::Method,
+                1
+            ),
+            (
+                "operator+",
+                "operator+(const Money &other)",
+                SymbolKind::Method,
+                1
+            ),
+            (
+                "operator+=",
+                "operator+=(const Money &other)",
+                SymbolKind::Method,
+                1
+            ),
+            ("operator()", "operator()(int scale)", SymbolKind::Method, 1),
+            ("operator[]", "operator[](int at)", SymbolKind::Method, 1),
+            ("cents", "cents", SymbolKind::Field, 1),
+            (
+                "operator bool",
+                "Money::operator bool()",
+                SymbolKind::Method,
+                0
+            ),
+            (
+                "operator<",
+                "operator<(const Money &a, const Money &b)",
+                SymbolKind::Function,
+                0
+            ),
+        ],
+    );
+    // Goto selects the name as written, up to the type's end.
+    let cast = symbols
+        .iter()
+        .find(|s| s.name == "operator double")
+        .unwrap();
+    assert_eq!(&source[cast.range.clone()], "operator   double");
+}
+
+/// A member defined outside its class: under the class in the outline
+/// where the file declares the class, its declaration in the class's body
+/// in no list, and found by the caret where it is written.
+#[test]
+fn members_defined_outside_their_class_stand_under_it() {
+    let source = r#"namespace geo {
+class Shape {
+public:
+    Shape();
+    ~Shape();
+    void draw() const;
+    void scale(double);
+    void scale(double x, double y);
+    int sides() const { return 0; }
+private:
+    double width_;
+};
+
+template <class T>
+class Box {
+    void put(T value);
+};
+
+int helper();
+}
+
+namespace geo {
+Shape::Shape() {}
+Shape::~Shape() {}
+void Shape::scale(double x, double y) {}
+void Shape::scale(double factor) {}
+template <class T> void Box<T>::put(T value) {}
+}
+
+void geo::Shape::draw() const {}
+int geo::helper() { return 1; }
+void Elsewhere::run() {}
+int main() { return 0; }
+"#;
+    let tree = SyntaxTree::parse(Language::Cpp, source).unwrap();
+    let symbols = tree.symbols(source);
+    let outline = weep_syntax::symbols::outline(&symbols);
+    let rows: Vec<_> = outline
+        .iter()
+        .map(|s| (s.signature.as_str(), s.kind, s.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("geo", SymbolKind::Module, 0),
+            ("Shape", SymbolKind::Class, 1),
+            // Its own rows first: what is defined in the body.
+            ("sides()", SymbolKind::Method, 2),
+            ("width_", SymbolKind::Field, 2),
+            // Then the definitions from outside, in the file's order.
+            ("Shape()", SymbolKind::Method, 2),
+            ("~Shape()", SymbolKind::Method, 2),
+            ("scale(double x, double y)", SymbolKind::Method, 2),
+            ("scale(double factor)", SymbolKind::Method, 2),
+            ("draw()", SymbolKind::Method, 2),
+            ("Box", SymbolKind::Class, 1),
+            ("put(T value)", SymbolKind::Method, 2),
+            // A declaration with no definition in the file stays.
+            ("helper()", SymbolKind::Function, 1),
+            // The namespace's second block.
+            ("geo", SymbolKind::Module, 0),
+            // A namespace's function defined by its qualified name is a
+            // function; a class the file does not declare keeps its
+            // member where it is written, qualified.
+            ("geo::helper()", SymbolKind::Function, 0),
+            ("Elsewhere::run()", SymbolKind::Method, 0),
+            ("main()", SymbolKind::Function, 0),
+        ],
+    );
+    // Goto finds each member once, at its definition.
+    let found = weep_syntax::symbols::searched(&symbols);
+    let draws: Vec<_> = found.iter().filter(|s| s.name == "draw").collect();
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].container.as_deref(), Some("geo::Shape"));
+    assert_eq!(
+        draws[0].range.start,
+        source.find("Shape::draw").unwrap() + "Shape::".len()
+    );
+    assert_eq!(found.iter().filter(|s| s.name == "scale").count(), 2);
+    assert_eq!(found.iter().filter(|s| s.name == "put").count(), 1);
+    // The whole list stays in source order, for the crumb.
+    assert!(symbols.windows(2).all(|w| w[0].start <= w[1].start));
+    let crumb = |needle: &str| {
+        weep_syntax::symbols::crumb_at(&symbols, source.find(needle).unwrap() + 1).unwrap()
+    };
+    assert_eq!(crumb("void Shape::scale(double factor)"), "scale");
+    assert_eq!(crumb("void draw() const;"), "Shape");
+    // The tool's tree nests them, and the caret in a definition selects
+    // its row; in the class's body it selects by the rows written there.
+    let tree = weep_syntax::outline::Outline::new(&outline);
+    let at = |needle: &str| {
+        let ix = tree.at(&outline, source.find(needle).unwrap() + 1).unwrap();
+        outline[ix].signature.as_str()
+    };
+    let shape = outline.iter().position(|s| s.name == "Shape").unwrap();
+    assert_eq!(tree.nodes[shape].children.len(), 7);
+    assert_eq!(at("void geo::Shape::draw"), "draw()");
+    assert_eq!(at("Shape::~Shape() {}"), "~Shape()");
+    assert_eq!(at("void Box<T>::put"), "put(T value)");
+    assert_eq!(at("int sides()"), "sides()");
+    // Before the first row written in the body: the class itself.
+    assert_eq!(at("void draw() const;"), "Shape");
+    assert_eq!(at("double width_"), "width_");
+    assert_eq!(at("int main"), "main()");
+    assert_eq!(at("int geo::helper"), "geo::helper()");
 }
 
 /// The spans of `source`, the whole text's and the tree's alike, as each

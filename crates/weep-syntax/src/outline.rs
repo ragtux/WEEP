@@ -156,15 +156,26 @@ impl Outline {
     /// file's first node and after its last, none. `symbols` are the
     /// tree's own (`crate::symbols::outline`).
     pub fn at(&self, symbols: &[Symbol], byte: usize) -> Option<usize> {
+        // A member written outside its class stands under it in the tree
+        // and elsewhere in the text: it is found by its own bytes, and
+        // the levels are read without it.
+        let apart = |ix: usize| {
+            self.nodes[ix].parent.is_some_and(|p| {
+                symbols[ix].start < symbols[p].start || symbols[ix].end > symbols[p].end
+            })
+        };
+        let holds = |ix: &usize| symbols[*ix].start <= byte && byte <= symbols[*ix].end;
+        if let Some(member) = (0..self.nodes.len()).filter(|&ix| apart(ix)).find(holds) {
+            return Some(member);
+        }
         let mut level = &self.roots;
         let mut found = None;
         loop {
             // In source order, whatever order the rows are shown in.
-            let next = level.iter().position(|&ix| symbols[ix].end >= byte);
-            let Some(at) = next else {
+            let mut here = level.iter().copied().filter(|&ix| !apart(ix)).enumerate();
+            let Some((at, ix)) = here.find(|&(_, ix)| symbols[ix].end >= byte) else {
                 return found;
             };
-            let ix = level[at];
             if symbols[ix].start > byte {
                 return if at == 0 { found } else { Some(ix) };
             }
