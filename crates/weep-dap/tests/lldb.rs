@@ -391,6 +391,43 @@ impl Session {
         }
     }
 
+    /// The stop of a process just attached to: lldb-dap stops it and may
+    /// already say so; else it is paused. lldb-dap may still hold it from
+    /// the attach when the pause arrives, take the pause as done and then
+    /// let it run (seen on CI's Mac: `threads` and `pause` answered, no
+    /// stop), so the pause is asked again until a stop is told.
+    fn paused(&mut self, thread: i64) -> (String, i64) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let stop = |e: &Event| match e {
+                Event::Stopped {
+                    reason,
+                    thread_id: Some(t),
+                    ..
+                } => Some((reason.clone(), *t)),
+                _ => None,
+            };
+            if let Some(i) = self.events.iter().position(|e| stop(e).is_some()) {
+                return stop(&self.events.remove(i)).unwrap();
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "timed out waiting for a stop after a pause; events so far: {:#?}",
+                    self.log
+                );
+            }
+            let id = self.client.pause(thread);
+            let _ = self.response(id);
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until && !self.events.iter().any(|e| stop(e).is_some()) {
+                let fresh = self.client.poll();
+                self.log.extend(fresh.iter().cloned());
+                self.events.extend(fresh);
+                let _ = self.woken.recv_timeout(Duration::from_millis(200));
+            }
+        }
+    }
+
     fn terminated(&mut self) {
         self.wait("terminated", |e| {
             matches!(e, Event::Terminated).then_some(())
@@ -602,12 +639,7 @@ fn attach_to_a_running_process() {
     }
     // lldb-dap stops the process it attached to; it may already say so.
     let thread = s.first_thread();
-    let already = s.log.iter().any(|e| matches!(e, Event::Stopped { .. }));
-    if !already {
-        let id = s.client.pause(thread);
-        let _ = s.response(id);
-    }
-    let (reason, _) = s.stopped();
+    let (reason, _) = s.paused(thread);
     assert_eq!(reason, "pause");
     s.client.stop();
     s.terminated();
@@ -651,12 +683,7 @@ fn attach_and_pause(adapter: &AdapterCommand, program: &Path) -> Option<(Session
         return None;
     }
     let thread = s.first_thread();
-    let already = s.log.iter().any(|e| matches!(e, Event::Stopped { .. }));
-    if !already {
-        let id = s.client.pause(thread);
-        let _ = s.response(id);
-    }
-    let (_, thread) = s.stopped();
+    let (_, thread) = s.paused(thread);
     Some((s, child, thread))
 }
 
