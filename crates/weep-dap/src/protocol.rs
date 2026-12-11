@@ -21,6 +21,9 @@ pub(crate) enum Pending {
     Initialize,
     Launch,
     Attach,
+    /// The client's own question to LLDB after an attach: whether the
+    /// program has a compile unit in Rust.
+    RustUnit,
     ConfigurationDone,
     Terminate,
     Disconnect,

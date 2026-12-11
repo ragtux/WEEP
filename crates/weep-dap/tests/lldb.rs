@@ -111,6 +111,51 @@ fn boom(n: i32) {
 }
 "#;
 
+/// A C program that spins until it is killed. On Linux it lets any process
+/// of the user attach to it, since Yama's `ptrace_scope` 1 (many
+/// distributions' default) lets only an ancestor, and the adapter is the
+/// test's other child.
+const C_SPIN_SOURCE: &str = r#"#include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
+int main(void) {
+#ifdef __linux__
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
+    volatile int spins = 0;
+    for (;;) {
+        spins++;
+        usleep(1000);
+    }
+}
+"#;
+
+/// The same in Rust, with a `String` and a `Vec` in `main`'s frame.
+const RUST_SPIN_SOURCE: &str = r#"#[cfg(target_os = "linux")]
+extern "C" {
+    fn prctl(option: i32, ...) -> i32;
+}
+
+fn main() {
+    // PR_SET_PTRACER, PR_SET_PTRACER_ANY.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        prctl(0x59616d61, usize::MAX, 0usize, 0usize, 0usize);
+    }
+    let greeting = String::from("hello");
+    let numbers = vec![1, 2, 3];
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::hint::black_box((&greeting, &numbers));
+    }
+}
+"#;
+
+/// LLDB's answer to whether Rust's formatter script is loaded in it.
+const LOOKUP_LOADED: &str = "script import sys; print('lldb_lookup' in sys.modules)";
+
 fn adapter() -> Option<AdapterCommand> {
     let found = AdapterCommand::find_lldb();
     if found.is_none() {
@@ -122,10 +167,14 @@ fn adapter() -> Option<AdapterCommand> {
 /// Builds `C_SOURCE` with `cc -g -O0`; the folder and the source path,
 /// both canonical (macOS's temp folder is behind a symlink).
 fn build_c() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+    build_c_from(C_SOURCE)
+}
+
+fn build_c_from(text: &str) -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let source = root.join("probe.c");
-    std::fs::write(&source, C_SOURCE).unwrap();
+    std::fs::write(&source, text).unwrap();
     let program = root.join("probe");
     let status = Command::new("cc")
         .args(["-g", "-O0", "-o"])
@@ -557,6 +606,126 @@ fn attach_to_a_running_process() {
     );
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Starts `program`, attaches to it naming no folder for Rust's formatters
+/// and pauses it: the session, the process and the stopped thread, or none
+/// when the OS refused the attach.
+fn attach_and_pause(adapter: &AdapterCommand, program: &Path) -> Option<(Session, Reaped, i64)> {
+    let child = Reaped(
+        Command::new(program)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let mut s = Session::start(
+        adapter,
+        Start::Attach {
+            pid: child.0.id(),
+            rust_formatters: None,
+        },
+        Vec::new(),
+    );
+    let outcome = s.wait("running or an error", |e| match e {
+        Event::Running => Some(Ok(())),
+        Event::Error(m) if !m.starts_with("lldb-dap:") => Some(Err(m.clone())),
+        _ => None,
+    });
+    if let Err(e) = outcome {
+        eprintln!("skipped: the OS refused the attach: {e}");
+        return None;
+    }
+    let thread = s.first_thread();
+    let already = s.log.iter().any(|e| matches!(e, Event::Stopped { .. }));
+    if !already {
+        let id = s.client.pause(thread);
+        let _ = s.response(id);
+    }
+    let (_, thread) = s.stopped();
+    Some((s, child, thread))
+}
+
+impl Session {
+    /// Whether Rust's formatter script is loaded in the session's LLDB.
+    fn lookup_loaded(&mut self) -> bool {
+        let id = self.client.command(LOOKUP_LOADED, None);
+        match self.ok(id) {
+            Response::Evaluate { result, .. } => match result.trim() {
+                "True" => true,
+                "False" => false,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// An attach that names no folder for Rust's formatters (a workspace
+/// without a Rust file) gets them when the program is Rust's: LLDB is asked
+/// for a Rust compile unit once it has attached.
+#[test]
+fn an_attach_to_a_rust_program_gets_the_formatters_unasked() {
+    let Some(adapter) = adapter() else { return };
+    if weep_dap::rust_init_commands().is_empty() {
+        eprintln!("skipped: no Rust formatters in this toolchain");
+        return;
+    }
+    let Some((_dir, source, program)) = build_rust_from(RUST_SPIN_SOURCE) else {
+        return;
+    };
+    let Some((mut s, mut child, thread)) = attach_and_pause(&adapter, &program) else {
+        return;
+    };
+    // The question's answer and the commands after it may still be on
+    // their way when the stop arrives.
+    let deadline = Instant::now() + TIMEOUT;
+    while !s.lookup_loaded() {
+        assert!(Instant::now() < deadline, "the formatters never loaded");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let frames = s.frames(thread);
+    let frame = frames
+        .iter()
+        .find(|f| f.path.as_deref() == Some(source.as_path()))
+        .unwrap_or_else(|| panic!("no frame in the probe: {frames:#?}"));
+    let locals = s.locals(frame.id);
+    eprintln!("attached rust locals: {locals:#?}");
+    let greeting = locals
+        .iter()
+        .find(|v| v.name == "greeting")
+        .expect("greeting");
+    assert!(greeting.value.contains("hello"), "{greeting:?}");
+    let numbers = locals
+        .iter()
+        .find(|v| v.name == "numbers")
+        .expect("numbers");
+    assert!(numbers.value.contains("size=3"), "{numbers:?}");
+    s.client.stop();
+    s.terminated();
+    let _ = child.0.kill();
+    let _ = child.0.wait();
+}
+
+/// The same attach to a program without a Rust unit loads nothing of Rust.
+#[test]
+fn an_attach_to_a_c_program_loads_no_rust_formatters() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, _source, program)) = build_c_from(C_SPIN_SOURCE) else {
+        return;
+    };
+    let Some((mut s, mut child, _thread)) = attach_and_pause(&adapter, &program) else {
+        return;
+    };
+    // LLDB answers in order and the question went out before the pause.
+    // The first answer here comes after the question's, so by the second
+    // whatever the client sent on reading that one has run too.
+    assert!(!s.lookup_loaded());
+    assert!(!s.lookup_loaded());
+    s.client.stop();
+    s.terminated();
+    let _ = child.0.kill();
+    let _ = child.0.wait();
 }
 
 #[test]

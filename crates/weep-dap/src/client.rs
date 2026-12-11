@@ -143,6 +143,10 @@ pub(crate) struct Connection {
     phase: Phase,
     start: Option<Start>,
     attach: bool,
+    /// An attach that names no folder for Rust's formatters: LLDB is asked
+    /// once, when it has attached, whether the program is Rust's
+    /// ([`RUST_UNIT_QUESTION`]).
+    ask_rust_unit: bool,
     /// The breakpoints to send on `initialized`, with the ids their
     /// answers will carry.
     initial_breakpoints: Vec<(RequestId, PathBuf, Vec<SourceBreakpoint>)>,
@@ -305,6 +309,7 @@ impl Connection {
             phase: Phase::Initializing,
             start: Some(start),
             attach,
+            ask_rust_unit: false,
             initial_breakpoints: Vec::new(),
             queued: Vec::new(),
             pending: HashMap::new(),
@@ -918,6 +923,10 @@ impl Connection {
                     self.capabilities = body.clone();
                     self.phase = Phase::Configuring;
                     events.push(Event::ExceptionFilters(protocol::exception_filters(body)));
+                    self.ask_rust_unit = self
+                        .start
+                        .as_ref()
+                        .is_some_and(|start| asks_for_rust_unit(start, self.is_lldb()));
                     let init = match &self.start {
                         Some(start) if self.is_lldb() => {
                             lldb_init_commands(start, crate::rust_init_commands_in)
@@ -980,6 +989,21 @@ impl Connection {
                         "attach"
                     };
                     self.give_up(format!("{what}: {e}"), events);
+                } else if std::mem::take(&mut self.ask_rust_unit) {
+                    let line = format!("{COMMAND_ESCAPE}{RUST_UNIT_QUESTION}");
+                    let args = protocol::evaluate_arguments(&line, None, EvalContext::Repl);
+                    self.write(None, "evaluate", args, Pending::RustUnit);
+                }
+            }
+            Pending::RustUnit => {
+                // No answer, an error or a no: nothing of Rust is looked up.
+                let answer = body.get("result").and_then(Value::as_str).unwrap_or("");
+                if error.is_none() && has_rust_unit(answer) {
+                    for command in crate::rust_init_commands() {
+                        let line = format!("{COMMAND_ESCAPE}{command}");
+                        let args = protocol::evaluate_arguments(&line, None, EvalContext::Repl);
+                        self.write(None, "evaluate", args, Pending::Command);
+                    }
                 }
             }
             Pending::ConfigurationDone => match error {
@@ -1887,6 +1911,50 @@ fn lldb_init_commands(
     init
 }
 
+/// What an attach without a folder for Rust's formatters asks the LLDB that
+/// has attached, as one `script` line: whether the program (the target's
+/// executable, else its first module) has a compile unit in Rust. Answered
+/// by [`RUST_UNIT_ANSWER`] and a 1 or a 0. An LLDB without Python answers
+/// with an error, and could not load the formatters either.
+const RUST_UNIT_QUESTION: &str = concat!(
+    "script t = lldb.debugger.GetSelectedTarget(); ",
+    "m = t.FindModule(t.GetExecutable()); ",
+    "m = m if m.IsValid() else t.GetModuleAtIndex(0); ",
+    "print('weep-rust-unit:' + ",
+    "str(int(any(u.GetLanguage() == lldb.eLanguageTypeRust for u in m.compile_units))))"
+);
+
+/// What [`RUST_UNIT_QUESTION`] prints before its 1 or 0.
+const RUST_UNIT_ANSWER: &str = "weep-rust-unit:";
+
+/// Whether a start has LLDB asked [`RUST_UNIT_QUESTION`]: an attach of
+/// LLDB's that names no folder for Rust's formatters. A launch says itself
+/// whether its program is Rust's, and an attach with a folder has them
+/// already.
+fn asks_for_rust_unit(start: &Start, lldb: bool) -> bool {
+    lldb && matches!(
+        start,
+        Start::Attach {
+            rust_formatters: None,
+            ..
+        } | Start::AttachWait {
+            rust_formatters: None,
+            ..
+        } | Start::Remote {
+            rust_formatters: None,
+            ..
+        }
+    )
+}
+
+/// Whether LLDB's answer to [`RUST_UNIT_QUESTION`] is a yes. Anything else
+/// (a no, an error's text, the question echoed) is a no.
+fn has_rust_unit(answer: &str) -> bool {
+    answer
+        .lines()
+        .any(|line| line.trim() == format!("{RUST_UNIT_ANSWER}1"))
+}
+
 /// Whether a `setFunctionBreakpoints`'s arguments name [`RUST_PANIC`].
 fn names_panic(arguments: &Value) -> bool {
     arguments
@@ -2010,6 +2078,52 @@ mod tests {
             assert_eq!(init[0], "command script import lldb_lookup.py");
             assert_eq!(init[1..], common);
         }
+    }
+
+    #[test]
+    fn only_an_attach_of_lldbs_without_a_folder_asks_for_a_rust_unit() {
+        let attaches = |folder: Option<PathBuf>| {
+            [
+                Start::Attach {
+                    pid: 7,
+                    rust_formatters: folder.clone(),
+                },
+                Start::AttachWait {
+                    program: "/bin/prog".into(),
+                    rust_formatters: folder.clone(),
+                },
+                Start::Remote {
+                    program: None,
+                    host: "localhost".into(),
+                    port: 1234,
+                    rust_formatters: folder,
+                },
+            ]
+        };
+        for start in &attaches(None) {
+            assert!(asks_for_rust_unit(start, true), "{start:?}");
+            assert!(!asks_for_rust_unit(start, false), "{start:?}");
+        }
+        for start in &attaches(Some("/work".into())) {
+            assert!(!asks_for_rust_unit(start, true), "{start:?}");
+        }
+        let launch = Start::Launch(crate::LaunchRequest::default());
+        assert!(!asks_for_rust_unit(&launch, true));
+    }
+
+    #[test]
+    fn only_lldbs_yes_is_a_rust_unit() {
+        assert!(has_rust_unit("weep-rust-unit:1"));
+        assert!(has_rust_unit("weep-rust-unit:1\r\n"));
+        assert!(has_rust_unit("(lldb) script ...\nweep-rust-unit:1\n"));
+        assert!(!has_rust_unit("weep-rust-unit:0\n"));
+        assert!(!has_rust_unit(""));
+        // The question echoed is no answer.
+        assert!(!has_rust_unit(RUST_UNIT_QUESTION));
+        assert!(!has_rust_unit(
+            "error: Embedded script interpreter unavailable. LLDB was built without scripting language support."
+        ));
+        assert!(!has_rust_unit("weep-rust-unit:10"));
     }
 
     #[test]

@@ -104,8 +104,10 @@ pub enum Start {
     Launch(LaunchRequest),
     /// Each attach's `rust_formatters`: the Rust toolchain's LLDB formatters
     /// are loaded, those of the toolchain chosen for this folder (the
-    /// workspace's root: an attach has no launch folder); `None` loads none,
-    /// as a launch's flag left off does.
+    /// workspace's root: an attach has no launch folder). With `None` LLDB
+    /// is asked, once it has attached, whether the program has a compile
+    /// unit in Rust, and only such a program gets them, those of the
+    /// toolchain of WEEP's own folder; nothing of Rust runs for another.
     Attach {
         pid: u32,
         rust_formatters: Option<PathBuf>,
