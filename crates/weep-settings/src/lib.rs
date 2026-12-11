@@ -439,6 +439,13 @@ impl Settings {
         }
     }
 
+    /// `weep.window.customTitleBar`: on Linux, WEEP decorates its windows
+    /// itself where the compositor lets it (the toolbar as the caption, as
+    /// Fleet draws its own); off, the system's title bar. WEEP's own key.
+    pub fn weep_custom_title_bar(&self) -> bool {
+        self.bool("weep.window.customTitleBar").unwrap_or(true)
+    }
+
     /// `weep.showFrameRate`: the frame rate counter over the window's corner
     /// (frames painted in the last second, the last frame's time and the
     /// longest of that second, a graph of the rate). On by default while
@@ -1496,6 +1503,13 @@ mod tests {
         assert_eq!(s.weep_smooth_scrolling_duration(), 20.);
         let s = Settings::parse(r#"{"scrollSensitivity": -3}"#).unwrap();
         assert_eq!(s.scroll_sensitivity(), 1.);
+    }
+
+    #[test]
+    fn the_custom_title_bar_is_on_until_turned_off() {
+        assert!(Settings::parse("{}").unwrap().weep_custom_title_bar());
+        let s = Settings::parse(r#"{"weep.window.customTitleBar": false}"#).unwrap();
+        assert!(!s.weep_custom_title_bar());
     }
 
     #[test]

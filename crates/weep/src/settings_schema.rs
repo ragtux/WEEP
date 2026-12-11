@@ -255,6 +255,13 @@ pub const SECTIONS: &[Section] = &[
                     "true",
                     "Count the frames the window paints in a second, with the last frame's time, the longest of that second and a graph of the rate, in its corner",
                 ),
+                // WEEP's own row: Linux's caption drawn by WEEP (`window_frame.rs`).
+                described(
+                    "Custom title bar",
+                    "weep.window.customTitleBar",
+                    "true",
+                    "On Linux, the toolbar is the window's title bar, with WEEP's own caption buttons, where the system allows it; off, the system's title bar",
+                ),
                 // Fleet's row as its General page shows it (the vim probe,
                 // `21-settings-vim.png`); Fleet links "limited features".
                 described(

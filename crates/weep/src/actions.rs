@@ -35,6 +35,9 @@ actions!(
         CloseSavedTabs,
         ReopenClosedTab,
         CloseWindow,
+        // Linux's caption drawn by WEEP: its close button, answered as the
+        // system's close button is.
+        CaptionClose,
         NextTab,
         PrevTab,
         SwitchToNextFile,

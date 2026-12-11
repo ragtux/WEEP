@@ -100,6 +100,7 @@ mod tooltip;
 mod usages;
 mod vim; // vim mode (`vimEmulationEnabled`): the engine's global, the keys' route, fields
 mod wheel; // the window's wheel listener: notches glide, for every view
+mod window_frame; // Linux: the border and resize bands of a window WEEP decorates itself
 mod workspace;
 mod zoom; // Ctrl+wheel: a split's or a terminal's text, with Alt the window; the indicator
 
@@ -216,9 +217,12 @@ pub fn open_workspace_window_at(
             }),
             // KWin ties an activation token to an application through this id.
             app_id: Some("weep".into()),
+            window_decorations: window_frame::request(cx),
+            window_background: window_frame::background(cx),
             window_min_size: Some(size(
                 px(crate::toolbar::least_window_width(
                     cx.global::<crate::theme::Metrics>(),
+                    cx,
                 )),
                 px(theme::metrics::WINDOW_MIN_HEIGHT),
             )),

@@ -2810,8 +2810,8 @@ Fleet in Preview: the scenes press Escape on the Trust dialog). Values are logic
 | what | Fleet (Linux) | WEEP before → now |
 |---|---|---|
 | window's right margin | 8: the editor island and the scrollbar thumb end at 1272 (thumb 1266-1272), like the left margin's 8, as on macOS | 6 (the Windows value, 1274) → 8 on every platform but Windows (`ISLAND_MARGIN_RIGHT`). Platform difference: Windows measured 6 |
-| window border | a 1 device px `#E2E2E2` line on all four edges, inside Fleet's own window (WEEP's window under the same openbox has none, so it is Fleet's drawing, not the window manager's) | none: on Linux WEEP's window is decorated by the system. Platform difference, not drawn |
-| toolbar's right end | three round caption buttons drawn by Fleet, 20 across, centres 1177, 1217 and 1257 (40 apart), filled grey with a white glyph (minimise, maximise, close); the five icons sit left of them (the lightning's ink 991.5-1004) | none: WEEP on Linux asks the system for decorations. Not built (a client-side decorated window on X11 and Wayland, with its resize edges and drag, is more than a constant): a form difference |
+| window border | a 1 device px `#E2E2E2` line on all four edges, inside Fleet's own window (WEEP's window under the same openbox has none, so it is Fleet's drawing, not the window manager's) | none while the system decorated WEEP's window → since 2026-12-11 a hairline of one device px on each free edge of a window WEEP decorates itself (`window_frame.rs`), in the theme's `border`: Fleet's `#E2E2E2` was read in one dark theme only, so its key is not known (an estimate) |
+| toolbar's right end | three round caption buttons drawn by Fleet, 20 across, centres 1177, 1217 and 1257 (40 apart), filled grey with a white glyph (minimise, maximise, close); the five icons sit left of them (the lightning's ink 991.5-1004) | none while WEEP asked the system for decorations → built 2026-12-11 ("The Linux caption" below): three round buttons 20 across, the last 13 from the window's edge (`LINUX_CAPTION_*`), but 8 between and the first 10 after Settings where Fleet has 20 and 27 (the owner's ask, 2026-12-11, a deviation). The fills and the glyph's 8 are estimates |
 | scans through text | at scale 2 the gaps between glyphs are runs of 2 logical px and more, so `tab row` (y 56) and `root row` (y 87.33) paired glyph edges | a scene defect: those scans moved above the labels (y 46 and 78), the editor column starts at 30 (under the toolbar, where Fleet's moved icons were) |
 | the selected panel tab (Files, its panel unfocused) | a 1 px `tab.border.selected` ring over `tab.background.selected` (`#37383A` round `#28292B`): 14-56 x 42-70 | the ring drawn in `island.background`, so the tab looked 1 smaller each side → `tab.border.selected` |
 | a tab's selected border | 2 device px at scale 2 (1 logical), as at 150 % (1.33) | 1.33 logical, 3 device px at scale 2 → 1 px on whole device pixels (`EDITOR_TAB_BORDER` 1 through `device_line`): 2 device px at both scales; Goto's chips likewise |
@@ -2861,7 +2861,7 @@ its sandbox). Fleet's terminal opens and runs offline with the seeded archive; i
 | `+` | the tool chooser opens above the `+` when the window has no room below: 496-660 x 160-473 for a `+` at 488-515 x 478.5-506 | it opened downwards, cut by the window → above (`Chooser::bottom`): its bottom at 475 (Fleet 473; its gap is 5.5 against `POPUP_OFFSET_Y` 2). Fleet highlights no row until an arrow key; its list has AI Assistant, Docker, Empty Diff and Preview where WEEP has the M9 tools |
 | empty editor (no file open) | three cards 200 x 76, 10 apart, at 514, 724 and 934 (the group centred on the island), y 214-290, filled `#303133` (white at about 10.6 % over the island, `LightTint_11`; no key found), radius about 4; in each the chord in secondary text (`#9C9C9D`, cap top 233, 16 in) and the label in `#E0E1E4` (261-271): Ctrl+K "Go To...", Ctrl+Shift+K "Actions...", Ctrl+N "New File..."; under them, left-aligned at 531, "No recent files" (341-353) and "Search files with 'Goto' or create a new file" (`#909191`, 363.5-374). The tree's root row is selected but unfocused (`#363739`) | a centred title and "Select a file in the Files panel, or press Ctrl+N for a new one"; the tree focused. Not rebuilt here: recorded for the lane that builds it |
 
-Open from this pass (most settled in "M10 forms: editor-probe" below): Linux's client-side caption, the find bar's scroll inset and reopening
+Open from this pass (most settled in "M10 forms: editor-probe" below; Linux's client-side caption built 2026-12-11): the find bar's scroll inset and reopening
 rule, Page Down, the plain-text and keyword occurrence boxes, the ruler's colour, the smooth
 caret's curve, the hint after typing, and the terminal rows marked open above.
 
@@ -3112,28 +3112,28 @@ later (991-998 on screen): a long jump animates; WEEP jumps.
 | caret | a bar 2 px wide (878-881 device px solid), the row's full 22, `#E0E1E4`, blinking: 3 to 4 frames on and as many off at 125 ms a frame (about 500 ms each way) with the shell idle | WEEP's bar was the same size and colour but never blinked → `CARET_BLINK_MS` blink, restarted by a key, off with `editor.caretBlinkingEnabled` false |
 | wheel, one notch | 30 px, not row-aligned | not built: pixel scrolling needs the row above the screen in `Snapshot`, the paint, the hit test and the selection all offset by the part row. Left |
 
-**The Linux caption (not built; what it would take).** At the pinned gpui (4ce1874) a
-window asks for client decorations through `WindowOptions::window_decorations` /
-`Window::request_decorations(WindowDecorations::Client)`. Wayland honours it through
-`zxdg_decoration` (the compositor may insist on server-side; GNOME gives client-side
-anyway); X11 honours it only when a compositing manager runs (`client_side_decorations_supported`;
-without one the window stays system-decorated), and `Window::window_decorations()` then reports
-`Decorations::Client { tiling }`. WEEP's Windows caption leans on `WindowControlArea`
-hit-testing (Min, Max, Close, Drag), which only the Windows backend implements: on Linux the
-three buttons need `on_click` handlers calling `window.minimize_window()`,
-`window.zoom_window()` and the window's close, the empty toolbar `window.start_window_move()`
-on a press (WEEP's toolbar already does this for macOS's title bar) and a double click
-`zoom_window()`, a right click `window.show_window_menu(position)` where
-`window_controls().window_menu` says so, and `window_controls()` decides which buttons show.
-Resizing is the app's own: a band along each edge and corner calling
-`window.start_window_resize(ResizeEdge::…)` with the resize cursors, and
-`window.set_client_inset(px)` for the band (and any shadow) outside the drawn window, skipped
-while `tiling` says an edge is tiled or the window is maximised or fullscreen. Fleet's form
-on Linux: three 20 px round buttons (centres 1177, 1217, 1257) and a 1 device px `#E2E2E2`
-border round the window. Estimate of the work: the toolbar's caption branch made
-per-platform, an edge band element in `workspace.rs`, and testing on X11 with and without a
-compositor and on Wayland (GNOME and KDE) by hand, since Xvfb has no compositor and so never
-gives client decorations.
+**The Linux caption (built 2026-12-11, at gpui 0.3.0).** A window asks for client
+decorations through `WindowOptions::window_decorations` (`window_frame::request`, Linux
+only). Wayland honours it through `zxdg_decoration` (the compositor may insist on its own
+frame; GNOME gives client-side anyway); X11 honours it only when a compositing manager runs
+(without one the window stays system-decorated, as under `xprobe.py`'s Xvfb, whose scenes
+therefore show no caption). Only when `Window::window_decorations()` says
+`Decorations::Client` does WEEP draw anything of it (`toolbar::Caption::of`,
+`window_frame::client_decorated`):
+
+| what | Fleet (Linux) | WEEP |
+|---|---|---|
+| the buttons | three round buttons 20 across, centres 1177, 1217 and 1257 of 1280, filled grey, a white glyph: minimise, maximise, close | the same size and end (`LINUX_CAPTION_BUTTON` 20, `LINUX_CAPTION_END` 13, measured), closer together and to Settings: `LINUX_CAPTION_GAP` 8 for Fleet's 20, `LINUX_CAPTION_LEAD` 10 for Fleet's 27 (the owner's ask, 2026-12-11, a deviation from Fleet). Estimates: the fill (`icon_primary` at 30 %, hovered 45 %, close hovered the Windows caption's red), the glyph's size (`LINUX_CAPTION_GLYPH` 8, the Windows caption's drawings). `WindowControlArea` is hit-tested by Windows alone, so they are clicked: `minimize_window`, `zoom_window`, and the close as the system's close button (`CaptionClose`, the unsaved question first) |
+| the bar's empty part | not probed | as on macOS (`empty_part`): a drag past 3 px moves the window (`start_window_move`), a double click maximises or restores, and a right click opens the compositor's window menu (`show_window_menu`). WEEP's own choices |
+| resizing | not probed | WEEP's own: a band `RESIZE_BAND` 5 deep along each edge inside the window, its ends within `RESIZE_CORNER` 14 of a corner resizing both ways (`window_frame::bands`, tested), with the resize cursors; none on a tiled side, none maximised or full screen. Estimates. No shadow is drawn |
+| the corners | square | WEEP's own: on Wayland round, `WINDOW_CORNER_RADIUS` 10 (an estimate), the window's background transparent behind them; square at a tiled side, maximised, full screen and on X11 (`window_frame::radii`, tested) |
+| the switch | none | `weep.window.customTitleBar` (WEEP's own, default on; Settings, General): off asks for the system's title bar, read live in open windows |
+| the border | 1 device px `#E2E2E2` on all four edges (one dark theme) | 1 device px in the theme's `border` on each free edge (an estimate: the key is unknown) |
+| the window's least width | 352 | with the caption the right group needs more: `least_window_width` counts the caption where the session is Wayland (on X11 the answer comes only with the window, and whole buttons give way as after a zoom) |
+| the tui skin | none | the Windows caption's three marks on the bar's one row, clicked |
+
+Seen on a headless weston through `WEEP_KEYS`; not yet on GNOME, on X11 under a compositing
+manager, or with a tiled window.
 
 ## M10 forms: merge-editor (2026-12-02, Linux, `xprobe.py`, displays 95 and 195)
 

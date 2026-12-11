@@ -6828,7 +6828,7 @@ impl Render for Workspace {
                 left_open: self.panels[0].open,
                 bottom_open: self.panels[1].open,
                 right_open: self.panels[2].open,
-                caption: cfg!(windows),
+                caption: toolbar::Caption::of(window),
                 traffic_lights: cfg!(target_os = "macos") && !window.is_fullscreen(),
                 maximized: window.is_maximized(),
                 toggle_hints: workbench::toggle_hints(cx),
@@ -7026,6 +7026,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowWorkspaceMenu, window, cx| {
                 this.show_workspace_menu(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &CaptionClose, _, cx| this.request_close(cx)))
             .when(cfg!(target_os = "linux"), |d| {
                 d.on_action(cx.listener(Self::install_desktop_entry))
                     .on_action(cx.listener(Self::uninstall_desktop_entry))
@@ -7113,6 +7114,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .bg(theme.background_primary)
+            .map(|d| crate::window_frame::rounded(d, window, cx))
             .font_family(theme.ui_font.clone())
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
@@ -7165,6 +7167,8 @@ impl Render for Workspace {
             )
             .children(crate::zoom::render(window, cx))
             .children(frame_meter)
+            // Linux, client-side decorations: the border and the resize bands.
+            .children(crate::window_frame::render(&theme, window, cx))
     }
 }
 

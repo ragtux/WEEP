@@ -120,6 +120,25 @@ pub mod metrics {
     /// toolbar's full height, a 10 px glyph (batch 1).
     pub const CAPTION_BUTTON_WIDTH: f32 = 46.67;
     pub const CAPTION_GLYPH: f32 = 10.;
+    /// Linux, the window decorated by WEEP: Fleet's three round caption
+    /// buttons, 20 across, the last one's centre 23 from the window's right
+    /// edge (measured, `docs/fleet-probe.md`, "The frame on Linux").
+    pub const LINUX_CAPTION_BUTTON: f32 = 20.;
+    pub const LINUX_CAPTION_END: f32 = 13.;
+    /// Between two caption buttons, and from the Settings button's box to
+    /// the first: closer than Fleet's 20 and 27 (the owner's ask,
+    /// 2026-12-11, a deviation from Fleet).
+    pub const LINUX_CAPTION_GAP: f32 = 8.;
+    pub const LINUX_CAPTION_LEAD: f32 = 10.;
+    /// The glyph in a round caption button (an estimate).
+    pub const LINUX_CAPTION_GLYPH: f32 = 8.;
+    /// The band along a client-decorated window's edges that resizes it, and
+    /// how far from a corner the band resizes both ways (WEEP's own, estimates).
+    pub const RESIZE_BAND: f32 = 5.;
+    pub const RESIZE_CORNER: f32 = 14.;
+    /// The corners of a window WEEP decorates itself on Wayland (WEEP's own,
+    /// an estimate; Fleet's window there is square).
+    pub const WINDOW_CORNER_RADIUS: f32 = 10.;
     /// macOS: the toolbar's left padding past the traffic lights, so the
     /// left panel toggle's glyph starts 85 from the window edge as Fleet's does
     /// (fourteenth pass). The system draws the lights at their own size, so

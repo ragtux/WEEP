@@ -190,9 +190,12 @@ pub fn open(bounds: Option<Bounds<Pixels>>, cx: &mut App) {
                 }),
             }),
             app_id: Some("weep".into()),
+            window_decorations: crate::window_frame::request(cx),
+            window_background: crate::window_frame::background(cx),
             window_min_size: Some(size(
                 px(crate::toolbar::least_window_width(
                     cx.global::<crate::theme::Metrics>(),
+                    cx,
                 )),
                 px(crate::theme::metrics::WINDOW_MIN_HEIGHT),
             )),
@@ -835,6 +838,7 @@ impl Render for StartPage {
             // `open` (Ctrl+O): "Open..."'s prompt.
             .on_action(cx.listener(|this, _: &OpenPath, window, cx| this.show_open(window, cx)))
             // `quit` (Ctrl+Q): the workspace windows' question, if any.
+            .on_action(|_: &crate::actions::CaptionClose, window, _| window.remove_window())
             .on_action(|_: &Quit, window, cx| {
                 crate::workspace::closing::quit(Some(window.window_handle().window_id()), cx)
             })
@@ -843,6 +847,7 @@ impl Render for StartPage {
             .flex()
             .flex_col()
             .bg(theme.background_primary)
+            .map(|d| crate::window_frame::rounded(d, window, cx))
             .font_family(if tui {
                 theme.mono_font.clone()
             } else {
@@ -851,7 +856,7 @@ impl Render for StartPage {
             .text_size(px(m.ui_font_size))
             .text_color(theme.text_primary)
             .child(crate::toolbar::render_bare(
-                cfg!(windows),
+                crate::toolbar::Caption::of(window),
                 cfg!(target_os = "macos") && !window.is_fullscreen(),
                 window.is_maximized(),
                 &theme,
@@ -864,6 +869,7 @@ impl Render for StartPage {
             })
             .children(self.prompt.clone())
             .children(self.menu.clone())
+            .children(crate::window_frame::render(&theme, window, cx))
     }
 }
 

@@ -475,7 +475,7 @@ impl Workspace {
     }
 
     /// Closes this window, asking first about its unsaved documents.
-    fn request_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn request_close(&mut self, cx: &mut Context<Self>) {
         // An open transaction is asked about first (in the place of any
         // dialog that is up, as the unsaved question takes it); a yes comes
         // back here.
