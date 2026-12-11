@@ -222,6 +222,8 @@ mod tests {
         dir
     }
 
+    // Unix alone: the entry is Linux's, and `/opt/...` is absolute only there.
+    #[cfg(unix)]
     #[test]
     fn install_writes_the_entry_and_the_icons_and_uninstall_removes_just_them() {
         let data = scratch("install");
@@ -269,6 +271,8 @@ mod tests {
         assert_eq!(exec_quote("/100%/weep"), "\"/100%%/weep\"");
     }
 
+    // Unix alone: `/x` is an absolute `XDG_DATA_HOME` only there.
+    #[cfg(unix)]
     #[test]
     fn the_data_home_is_xdg_data_home_when_absolute() {
         let home = Some(PathBuf::from("/home/u"));

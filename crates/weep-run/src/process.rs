@@ -124,8 +124,17 @@ impl Run {
         let wake: Wake = Arc::new(wake);
         // M10: under the workspace's chosen toolchain (`cargo` becomes its
         // cargo, its variables set); the row's own variables win.
-        let mut cmd = weep_toolchain::command(&command.program, &command.args, &command.cwd);
-        cmd.current_dir(&command.cwd)
+        let resolved = weep_toolchain::resolve(
+            std::path::Path::new(&command.program),
+            &command.args,
+            &command.cwd,
+        );
+        #[cfg(windows)]
+        let resolved = with_script(resolved, &command.env);
+        let mut cmd = std::process::Command::new(&resolved.program);
+        cmd.args(&command.args)
+            .envs(resolved.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&command.cwd)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -311,6 +320,50 @@ pub fn restore_sigchld() {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Windows starts a bare name only as an `.exe`, and npm, pnpm and yarn are
+/// `.cmd` files: one found on the `PATH` the process gets (the row's, else
+/// the toolchain's, else WEEP's own) is named whole. The standard library
+/// then quotes the arguments for `cmd`, and refuses those it cannot.
+#[cfg(windows)]
+fn with_script(
+    mut resolved: weep_toolchain::Resolved,
+    env: &[(String, String)],
+) -> weep_toolchain::Resolved {
+    use std::ffi::OsString;
+    let path = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| OsString::from(v))
+        .or_else(|| {
+            let mut set = resolved.env.iter().rev();
+            set.find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v.clone())
+        })
+        .or_else(|| std::env::var_os("PATH"));
+    if let Some(script) = script_on_path(&resolved.program, path.as_deref()) {
+        resolved.program = script;
+    }
+    resolved
+}
+
+/// The `.cmd` file a bare `program` without a suffix means on `path`, when
+/// no `.exe` of that name comes before it.
+#[cfg(windows)]
+fn script_on_path(
+    program: &std::path::Path,
+    path: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    if program.components().count() != 1 || program.extension().is_some() {
+        return None;
+    }
+    let found = weep_toolchain::find_on(program.to_str()?, path)?;
+    found
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        .then_some(found)
+}
+
 /// Reads a pipe to its end in chunks of a fixed size, a line at a time into
 /// the sink for as long as there is one.
 fn reader(
@@ -422,6 +475,40 @@ mod tests {
             ]
         );
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// Windows: a bare name that is a `.cmd` file on the row's `PATH`
+    /// starts, with its arguments; an `.exe` before it, a path and a name
+    /// with a suffix are left to the system.
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_starts_its_cmd_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, other) = (dir.path().join("bin"), dir.path().join("other"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(bin.join("weep-says.cmd"), "@echo said %~1\r\n").unwrap();
+        std::fs::write(other.join("weep-says.exe"), "").unwrap();
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        let found = |name: &str, dirs: &[&Path]| script_on_path(Path::new(name), Some(&path(dirs)));
+        assert_eq!(
+            found("weep-says", &[&bin, &other]),
+            Some(bin.join("weep-says.cmd"))
+        );
+        assert_eq!(found("weep-says", &[&other, &bin]), None);
+        assert_eq!(found("weep-says.cmd", &[&bin]), None);
+        assert_eq!(found("./weep-says", &[&bin]), None);
+        assert_eq!(found("weep-none", &[&bin]), None);
+
+        let mut command = Command::shell("", dir.path());
+        command.program = "weep-says".into();
+        command.args = vec!["a b".into()];
+        command.env = vec![("Path".into(), path(&[&bin]).into_string().unwrap())];
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        assert_eq!(
+            drain(&mut run),
+            vec![Event::Line("said a b".into()), Event::Exited(Some(0))]
+        );
     }
 
     /// M10: a run under a root with a chosen toolchain starts that

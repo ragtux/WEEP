@@ -283,8 +283,10 @@ mod tests {
         assert!(!attach);
         assert_eq!(a["type"], json!("pwa-node"));
         assert_eq!(a["name"], json!("server"));
-        assert_eq!(a["program"], json!("/w/app/src/server.js"));
-        assert_eq!(a["cwd"], json!("/w/app"));
+        // Joined as the row's folder is: the platform's separator between.
+        let app = Path::new("/w").join("app");
+        assert_eq!(a["program"], json!(app.join("src/server.js")));
+        assert_eq!(a["cwd"], json!(app));
         assert_eq!(a["runtimeExecutable"], json!("/opt/node/bin/node"));
         assert_eq!(a["runtimeArgs"], json!(["--enable-source-maps"]));
         assert_eq!(a["args"], json!(["--port", "8080"]));
@@ -295,7 +297,7 @@ mod tests {
             row(r#"{"type": "node", "name": "x", "file": "a.js", "appOptions": "-a  -b"}"#);
         let (_, a) = arguments(start(&config, &cx(Path::new("/w"))).unwrap());
         assert_eq!(a["args"], json!(["-a", "-b"]));
-        assert_eq!(a["program"], json!("/w/a.js"));
+        assert_eq!(a["program"], json!(Path::new("/w").join("a.js")));
         let config = row(r#"{"type": "node", "name": "x"}"#);
         assert_eq!(
             start(&config, &cx(Path::new("/w"))).unwrap_err(),
@@ -347,8 +349,11 @@ mod tests {
         assert_eq!(a["url"], json!("http://localhost:5173/"));
         assert_eq!(a["runtimeExecutable"], json!("/usr/bin/chromium"));
         assert_eq!(a["runtimeArgs"], json!(["--headless=new"]));
-        assert_eq!(a["webRoot"], json!("/w/public"));
-        assert_eq!(a["userDataDir"], json!("/c/weep/browser-profiles/chrome"));
+        assert_eq!(a["webRoot"], json!(root.join("public")));
+        assert_eq!(
+            a["userDataDir"],
+            json!(Path::new("/c/weep").join("browser-profiles").join("chrome"))
+        );
         // Attached to by its debugging port, no browser is looked for.
         let config =
             row(r#"{"type": "browser", "name": "page", "browserKind": "edge", "weep.port": 9222}"#);
@@ -431,9 +436,10 @@ mod tests {
         );
         assert_eq!(program, json!("node"));
         let args: Vec<String> = serde_json::from_value(args).unwrap();
+        // As paths: the runner's entry is joined part by part.
         assert_eq!(
-            args[..2],
-            [entry.display().to_string(), "--run".to_string()]
+            (Path::new(&args[0]), args[1].as_str()),
+            (entry.as_path(), "--run")
         );
         assert!(args[2].starts_with("--testNamePattern=^ ?adds"), "{args:?}");
         assert_eq!(args[3], file.display().to_string());
