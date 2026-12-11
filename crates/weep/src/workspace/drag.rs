@@ -905,34 +905,138 @@ impl Workspace {
             if !tiling::released_outside(size, f32::from(at.x), f32::from(at.y)) {
                 return None;
             }
-            self.torn_tab(id, cx)?;
+            self.torn_tab(id, &[id], cx)?;
             Some((id, Self::torn_bounds(at, window, cx)))
         });
         self.drag_cancel(false, cx);
         let Some((id, (bounds, display))) = torn else {
             return;
         };
+        self.tabs_to_window(vec![id], Some(id), bounds, display, false, cx);
+    }
+
+    /// `weep/move-tab-into-new-window`: every file tab of the active split
+    /// in a window of its own, in their order, the active one active
+    /// there, as tabs torn off and let go at the pointer. They leave this
+    /// window; the split's other tabs (Settings, a tool) stay.
+    pub(super) fn move_tab_into_new_window(
+        &mut self,
+        _: &MoveTabIntoNewWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_to_window(false, window, cx);
+    }
+
+    /// `weep/copy-tab-into-new-window`: the same, the tabs staying here
+    /// too. The new window reads the files and follows this one's saves,
+    /// as a torn tab whose file another tab still shows here does.
+    pub(super) fn copy_tab_into_new_window(
+        &mut self,
+        _: &CopyTabIntoNewWindow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_to_window(true, window, cx);
+    }
+
+    /// The active split's tabs that show a file a new window can open, in
+    /// their order (the tab row's menu greys the two rows when none does).
+    pub(super) fn pane_movable_tabs(&self, cx: &mut Context<Self>) -> Vec<EntityId> {
+        let Some(pane) = self.panes.get(self.active_pane) else {
+            return Vec::new();
+        };
+        let ids: Vec<EntityId> = pane.tabs.iter().map(Tab::id).collect();
+        ids.iter()
+            .copied()
+            .filter(|id| self.torn_tab(*id, &ids, cx).is_some())
+            .collect()
+    }
+
+    fn pane_to_window(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.pane_movable_tabs(cx);
+        if ids.is_empty() {
+            return;
+        }
+        let pane = &self.panes[self.active_pane];
+        let active = pane.active_tab().map(Tab::id).filter(|id| ids.contains(id));
+        let (bounds, display) = Self::torn_bounds(window.mouse_position(), window, cx);
+        self.tabs_to_window(ids, active, bounds, display, keep, cx);
+    }
+
+    /// Opens the files of tabs `ids` in a new window on this workspace at
+    /// `bounds`, in that order, `active`'s file the active tab there, each
+    /// caret (and, when they move, the unsaved text) with them. Unless
+    /// `keep`, each tab leaves this window once its file shows there.
+    fn tabs_to_window(
+        &mut self,
+        ids: Vec<EntityId>,
+        active: Option<EntityId>,
+        bounds: Bounds<Pixels>,
+        display: Option<gpui::DisplayId>,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
         // After this frame: the new window's workspace is made outside
-        // this one's update. The tab leaves only once it shows there.
+        // this one's update. A tab leaves only once it shows there.
         let (this, root) = (cx.weak_entity(), self.root.clone());
         cx.defer(move |cx| {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            let Some(torn) = this.update(cx, |this, cx| this.torn_tab(id, cx)) else {
+            // One tab a file there: a file two of these tabs show goes once,
+            // and both leave with it.
+            let mut torn: Vec<(Vec<EntityId>, TornTab)> = Vec::new();
+            let mut active_path = None;
+            this.update(cx, |this, cx| {
+                for &id in &ids {
+                    let Some(mut tab) = this.torn_tab(id, &ids, cx) else {
+                        continue;
+                    };
+                    if Some(id) == active {
+                        active_path = Some(tab.path.clone());
+                    }
+                    if let Some((same, _)) = torn.iter_mut().find(|(_, t)| t.path == tab.path) {
+                        same.push(id);
+                        continue;
+                    }
+                    if keep {
+                        // The text stays with the tab here.
+                        tab.text = None;
+                    }
+                    torn.push((vec![id], tab));
+                }
+            });
+            if torn.is_empty() {
                 return;
-            };
-            let landed = Rc::new(Cell::new(false));
-            let open = vec![torn.path.clone()];
+            }
+            let open = torn.iter().map(|(_, t)| t.path.clone()).collect();
+            let (groups, tabs): (Vec<_>, Vec<_>) = torn.into_iter().unzip();
+            let landed = Rc::new(std::cell::RefCell::new(Vec::new()));
             let then = {
                 let landed = landed.clone();
-                move |new: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
-                    landed.set(new.land_torn(torn, cx));
+                move |new: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    for tab in tabs {
+                        landed.borrow_mut().push(new.land_torn(tab, cx));
+                    }
+                    let place = active_path.and_then(|path| new.find_tab(&path, cx));
+                    if let Some((p, ix)) = place {
+                        new.activate_tab(p, ix, window, cx);
+                    }
                 }
             };
             crate::open_workspace_window_at(root, open, false, bounds, display, then, cx);
-            if landed.get() {
-                this.update(cx, |this, cx| this.tab_torn_off(id, cx));
+            if keep {
+                return;
+            }
+            let gone: Vec<EntityId> = groups
+                .into_iter()
+                .zip(landed.borrow().iter())
+                .filter(|(_, landed)| **landed)
+                .flat_map(|(ids, _)| ids)
+                .collect();
+            if !gone.is_empty() {
+                this.update(cx, |this, cx| this.tabs_torn_off(&gone, cx));
             }
         });
     }
@@ -941,7 +1045,13 @@ impl Workspace {
     /// that is unsaved, its caret. `None` for a tab that stays: one that
     /// shows no file, or a file the new window could not read again (gone
     /// from the disk, too big), whose unsaved text would be lost.
-    fn torn_tab(&self, id: EntityId, cx: &mut Context<Self>) -> Option<TornTab> {
+    /// `going`: the tabs leaving together with it.
+    fn torn_tab(
+        &self,
+        id: EntityId,
+        going: &[EntityId],
+        cx: &mut Context<Self>,
+    ) -> Option<TornTab> {
         let (p, ix) = self.tab_place(id)?;
         let editor = self.panes[p].tabs[ix].editor()?.clone();
         let path = editor.read(cx).path(cx)?;
@@ -950,10 +1060,11 @@ impl Workspace {
         if document.is_gone() || document.too_big().is_some() || !path.is_file() {
             return None;
         }
-        // Unsaved text goes with the document's last tab here; while
+        // Unsaved text goes with the document's last tabs here; while
         // another tab shows it, it stays here with that one (the new
         // window reads the file, and follows this window's save).
-        let alone = self.tabs_showing(&editor.read(cx).document, cx) == 1;
+        let staying = self.tabs_showing_except(&editor.read(cx).document, going, cx);
+        let alone = staying == 0;
         let text = (alone && document.is_dirty()).then(|| document.buffer.text());
         let caret = editor.update(cx, |editor, cx| editor.caret(cx));
         Some(TornTab { path, text, caret })
@@ -961,7 +1072,18 @@ impl Workspace {
 
     /// The tabs of this window that show `document`.
     fn tabs_showing(&self, document: &Entity<Document>, cx: &App) -> usize {
+        self.tabs_showing_except(document, &[], cx)
+    }
+
+    /// The tabs of this window but `except` that show `document`.
+    fn tabs_showing_except(
+        &self,
+        document: &Entity<Document>,
+        except: &[EntityId],
+        cx: &App,
+    ) -> usize {
         self.every_tab()
+            .filter(|tab| !except.contains(&tab.id()))
             .filter_map(|tab| tab.editor())
             .filter(|editor| editor.read(cx).document == *document)
             .count()
@@ -1010,24 +1132,26 @@ impl Workspace {
         true
     }
 
-    /// The torn tab shows in its own window: it leaves this one, asking
-    /// nothing (its unsaved text went with it). A window whose last tab
-    /// left closes, as Fleet's does.
-    fn tab_torn_off(&mut self, id: EntityId, cx: &mut Context<Self>) {
-        let Some((p, ix)) = self.tab_place(id) else {
-            return;
-        };
-        let document = self.panes[p].tabs[ix]
-            .editor()
-            .map(|editor| editor.read(cx).document.clone());
-        self.remove_tab(p, ix, cx);
-        // Its unsaved text went with it: the document is not kept for it
-        // here, where auto save would write it under the new window's.
-        if let Some(document) = document.filter(|d| self.tabs_showing(d, cx) == 0) {
-            if self.documents.contains(&document) {
-                self.documents.retain(|d| *d != document);
-                if let Some(path) = document.read(cx).path.clone() {
-                    self.smart_document_closed(&path);
+    /// The torn tabs show in their own window: they leave this one, asking
+    /// nothing (their unsaved text went with them). A window whose last
+    /// tab left closes, as Fleet's does.
+    fn tabs_torn_off(&mut self, ids: &[EntityId], cx: &mut Context<Self>) {
+        for &id in ids {
+            let Some((p, ix)) = self.tab_place(id) else {
+                continue;
+            };
+            let document = self.panes[p].tabs[ix]
+                .editor()
+                .map(|editor| editor.read(cx).document.clone());
+            self.remove_tab(p, ix, cx);
+            // Its unsaved text went with it: the document is not kept for it
+            // here, where auto save would write it under the new window's.
+            if let Some(document) = document.filter(|d| self.tabs_showing(d, cx) == 0) {
+                if self.documents.contains(&document) {
+                    self.documents.retain(|d| *d != document);
+                    if let Some(path) = document.read(cx).path.clone() {
+                        self.smart_document_closed(&path);
+                    }
                 }
             }
         }

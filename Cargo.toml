@@ -23,6 +23,7 @@ members = [
     "crates/weep-format",
     "crates/weep-npm",
     "crates/weep-vim",
+    "crates/weep-spell",
     "crates/ztracing",
 ]
 exclude = ["crates/tree-sitter-scss"]
@@ -56,6 +57,7 @@ weep-db = { path = "crates/weep-db" }
 weep-format = { path = "crates/weep-format" }
 weep-npm = { path = "crates/weep-npm" }
 weep-vim = { path = "crates/weep-vim" }
+weep-spell = { path = "crates/weep-spell" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -120,6 +122,11 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 # gpui): an entry's file is named by a SHA-256, its content by a base64 hash.
 sha2 = "0.10"
 base64 = "0.22"
+# Fleet's spellchecker (weep-spell). spellbook (MPL-2.0, used unmodified; the Helix editor's
+# checker) reads Hunspell .aff/.dic files in pure Rust and checks and suggests the way Hunspell
+# does, so Fleet's `spellchecker.dictionaries.hunspell` files load and no native library or
+# system checker is needed on any of the three systems.
+spellbook = "0.4"
 # A debug adapter's release archive, checked and unpacked on the user's click (weep-dap's
 # `install`, with sha2 above; all three MIT/Apache-2.0, and in the tree already through gpui).
 flate2 = "1"

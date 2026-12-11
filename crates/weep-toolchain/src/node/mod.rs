@@ -919,9 +919,18 @@ mod tests {
         // An alias through nvm's own files.
         let alias = m.home().join(".nvm/alias/lts");
         fs::create_dir_all(&alias).unwrap();
-        fs::write(alias.join("*"), "lts/iron\n").unwrap();
         fs::write(alias.join("iron"), "v20.11.0\n").unwrap();
-        assert_eq!(detected(".nvmrc", "lts/*\n"), is("nvm:20.11.0", ".nvmrc"));
+        assert_eq!(
+            detected(".nvmrc", "lts/iron\n"),
+            is("nvm:20.11.0", ".nvmrc")
+        );
+        // An alias that names another. nvm's `lts/*` is a file named `*`,
+        // which Windows cannot hold (nvm itself runs on Unix alone).
+        #[cfg(unix)]
+        {
+            fs::write(alias.join("*"), "lts/iron\n").unwrap();
+            assert_eq!(detected(".nvmrc", "lts/*\n"), is("nvm:20.11.0", ".nvmrc"));
+        }
         // An alias nothing explains is no pin WEEP can read.
         assert_eq!(detected(".nvmrc", "lts/jod\n"), is("PATH", "PATH"));
         // Nothing installed matches, and PATH's version is not known yet:

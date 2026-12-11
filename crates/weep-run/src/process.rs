@@ -130,9 +130,18 @@ impl Run {
         #[cfg(windows)]
         let program = command.program_path(None);
         #[cfg(not(windows))]
-        let program = &command.program;
-        let mut cmd = weep_toolchain::command(program, &command.args, &command.cwd);
-        cmd.current_dir(&command.cwd)
+        let program = std::path::PathBuf::from(&command.program);
+        let resolved = weep_toolchain::resolve(&program, &command.args, &command.cwd);
+        // Windows: a bare `npm` is named as its `.cmd` file, looked for on
+        // the row's own `PATH` when it sets one.
+        let mut own = command.env.iter().rev();
+        let own_path = own
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| std::ffi::OsStr::new(v));
+        let mut cmd = std::process::Command::new(resolved.spawned(own_path));
+        cmd.args(&command.args)
+            .envs(resolved.env.iter().map(|(k, v)| (k, v)))
+            .current_dir(&command.cwd)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -452,6 +461,26 @@ mod tests {
             ]
         );
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// Windows: a bare name that is a `.cmd` file on the row's `PATH`
+    /// starts, with its arguments (`weep_toolchain`'s `spawned`).
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_starts_its_cmd_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("weep-says.cmd"), "@echo said %~1\r\n").unwrap();
+        let mut command = Command::shell("", dir.path());
+        command.program = "weep-says".into();
+        command.args = vec!["a b".into()];
+        command.env = vec![("Path".into(), bin.to_str().unwrap().into())];
+        let mut run = Run::spawn(&command, || {}).unwrap();
+        assert_eq!(
+            drain(&mut run),
+            vec![Event::Line("said a b".into()), Event::Exited(Some(0))]
+        );
     }
 
     /// M10: a run under a root with a chosen toolchain starts that

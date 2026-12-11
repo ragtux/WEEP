@@ -665,7 +665,7 @@ def xkey(chord):
 
 
 INPUT_STEPS = ("key", "keyheld", "type", "move", "click", "drag", "hover", "mousedown", "mouseup",
-               "wheel")
+               "wheel", "keydown", "keyup")
 
 
 def do(run, step, out_dir=".", prefix="shot"):
@@ -686,6 +686,11 @@ def do(run, step, out_dir=".", prefix="shot"):
             for stroke in chord.split():
                 x("xdotool", "key", xkey(stroke))
                 time.sleep(0.05)
+    elif op in ("keydown", "keyup"):
+        # ["keydown", "ctrl"]: a key held across later steps (Ctrl through Ctrl+Tab's
+        # Tabs), let go by ["keyup", "ctrl"].
+        for name in a:
+            x("xdotool", op, XKEYS.get(name, name))
     elif op == "type":
         x("xdotool", "type", "--delay", "25", a[0])
     elif op in ("move", "hover"):
@@ -722,9 +727,15 @@ def do(run, step, out_dir=".", prefix="shot"):
     elif op == "mouseup":
         x("xdotool", "mouseup", "1")
     elif op == "wheel":
-        # As winprobe: one notch per unit, positive scrolls up (X button 4, down is 5).
+        # As winprobe: one notch per unit, positive scrolls up (X button 4, down is 5);
+        # ["wheel", n, mods] holds mods such as "ctrl" or "ctrl+alt" meanwhile, as `click`.
         n = int(a[0])
+        mods = [XKEYS[m] for m in a[1].split("+")] if len(a) > 1 else []
+        for m in mods:
+            x("xdotool", "keydown", m)
         x("xdotool", "click", "--repeat", abs(n), "--delay", "50", "4" if n > 0 else "5")
+        for m in reversed(mods):
+            x("xdotool", "keyup", m)
     elif op == "weep-settings":
         config = run.state.get("weep_config")
         if not config:

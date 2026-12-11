@@ -435,6 +435,27 @@ impl SyntaxTree {
         out
     }
 
+    /// The string literals of the tree, as byte ranges in document order
+    /// (Fleet's spellchecker checks their words): the outermost node whose
+    /// kind names a string (`string_literal`, `raw_string_literal`, a
+    /// template string), never one inside a comment, and no character
+    /// literal.
+    fn strings_in(tree: &Tree) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        walk(tree.root_node(), |node| {
+            let kind = node.kind();
+            if kind.contains("comment") || kind == "marginalia" {
+                return false;
+            }
+            if kind.contains("string") && node.is_named() && !kind.contains("char") {
+                out.push(byte_range(node));
+                return false;
+            }
+            true
+        });
+        out
+    }
+
     /// The syntax errors with a message each (M6): an `ERROR` node is a
     /// "Syntax error", a zero-width `MISSING` token names what the parser
     /// inserted. Byte ranges, in document order. None for a grammar whose
@@ -535,6 +556,27 @@ impl SyntaxTree {
                 out.extend(Self::comments_in(layer.language, &layer.tree, text));
             }
             out.sort_by_key(|r| (r.start, r.end));
+        }
+        out
+    }
+
+    /// See `strings_in`; the embedded layers' strings included.
+    pub fn strings(&self) -> Vec<Range<usize>> {
+        let mut out = Self::strings_in(&self.tree);
+        if !self.layers.is_empty() {
+            for layer in &self.layers {
+                out.extend(Self::strings_in(&layer.tree));
+            }
+            out.sort_by_key(|r| (r.start, r.end));
+            // A layer inside a host's string (a template's) keeps the host's.
+            let mut kept: Vec<Range<usize>> = Vec::with_capacity(out.len());
+            for r in out {
+                match kept.last() {
+                    Some(last) if r.start < last.end => {}
+                    _ => kept.push(r),
+                }
+            }
+            out = kept;
         }
         out
     }
@@ -1036,6 +1078,36 @@ mod tests {
             ["<!-- TODO -->"]
         );
         assert!(texts(Language::Json, "{\"a\": \"// no\"}").is_empty());
+    }
+
+    #[test]
+    fn strings_of_each_grammar() {
+        let texts = |language, text: &str| -> Vec<String> {
+            let tree = SyntaxTree::parse(language, text).unwrap();
+            tree.strings()
+                .into_iter()
+                .map(|r| text[r].to_string())
+                .collect()
+        };
+        assert_eq!(
+            texts(
+                Language::Rust,
+                "// \"no\"\nfn f() { let s = \"a b\"; let c = 'x'; let r = r#\"raw\"#; }\n"
+            ),
+            ["\"a b\"", "r#\"raw\"#"]
+        );
+        assert_eq!(
+            texts(
+                Language::JavaScript,
+                "const s = 'one' + `two ${x}`; // \"no\"\n"
+            ),
+            ["'one'", "`two ${x}`"]
+        );
+        assert_eq!(
+            texts(Language::Json, "{\"a\": \"b c\"}"),
+            ["\"a\"", "\"b c\""]
+        );
+        assert_eq!(texts(Language::Toml, "a = \"b\" # \"no\"\n"), ["\"b\""]);
     }
 
     #[test]

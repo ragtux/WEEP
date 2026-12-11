@@ -826,8 +826,14 @@ mod tests {
         );
         let (lines, code) = run_row(&member.to_string(), &root, scratch.path());
         assert_eq!(code, Some(0), "{lines:?}");
-        let app = root.join("packages/app").display().to_string();
-        assert!(lines.contains(&app), "{lines:?}");
+        // As real paths: Windows' has a prefix node does not print.
+        let app = std::fs::canonicalize(root.join("packages/app")).unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| std::fs::canonicalize(l).is_ok_and(|p| p == app)),
+            "{lines:?}"
+        );
 
         let (lines, code) = run_row(
             r#"{"type": "npm", "name": "chain", "scripts": "hello fail after"}"#,

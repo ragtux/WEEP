@@ -12,6 +12,11 @@
 //! editor, which glides its own scroll position to an exact, clamped target
 //! (`editor/wheel.rs`), and a terminal whose program takes the wheel as
 //! notches. In the `tui` skin nothing glides: its views move by whole cells.
+//!
+//! Ctrl with the wheel (Cmd on macOS) is a zoom, not a scroll, heard before
+//! anything else (`zoom.rs`): it goes to the zoom target under the pointer
+//! that a view named while it painted (`zoom_target`), with Alt too to the
+//! window's zoom.
 
 use crate::settings::AppSettings;
 use crate::skin::Skin;
@@ -58,6 +63,10 @@ struct Wheel {
     emitting: bool,
     /// This frame's hitboxes of views that read the wheel themselves.
     raw: Vec<Hitbox>,
+    /// This frame's zoom targets, in paint order (the last on top).
+    zoom: Vec<(Hitbox, crate::zoom::Target)>,
+    /// A zoom's lines short of a whole step (`zoom::steps`).
+    zoom_kept: f32,
 }
 
 #[derive(Default)]
@@ -78,6 +87,8 @@ fn wheel<'a>(window: &Window, cx: &'a mut App) -> &'a mut Wheel {
             running: false,
             emitting: false,
             raw: Vec::new(),
+            zoom: Vec::new(),
+            zoom_kept: 0.,
         })
 }
 
@@ -87,7 +98,9 @@ pub fn listener() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, _, window, cx| {
-            wheel(window, cx).raw.clear();
+            let state = wheel(window, cx);
+            state.raw.clear();
+            state.zoom.clear();
             window.on_mouse_event(|event: &ScrollWheelEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     hear(event, window, cx);
@@ -121,10 +134,52 @@ pub fn raw(hitbox: &Hitbox, window: &Window, cx: &mut App) {
     wheel(window, cx).raw.push(hitbox.clone());
 }
 
+/// Called while painting by a view whose text zooms (`zoom.rs`): Ctrl with
+/// the wheel over `hitbox` changes `target`.
+pub fn zoom_target(hitbox: &Hitbox, target: crate::zoom::Target, window: &Window, cx: &mut App) {
+    wheel(window, cx).zoom.push((hitbox.clone(), target));
+}
+
+/// A zoom gesture: taken from everything under the pointer when it has a
+/// target, else left to them.
+fn hear_zoom(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) -> bool {
+    use crate::zoom::{self, Gesture};
+    let Some(gesture) = zoom::gesture(&event.modifiers, cfg!(target_os = "macos")) else {
+        return false;
+    };
+    if !zoom::enabled(cx) {
+        return false;
+    }
+    let state = wheel(window, cx);
+    let target = match gesture {
+        Gesture::Window => Some(zoom::Target::window()),
+        Gesture::Here => state
+            .zoom
+            .iter()
+            .rev()
+            .find(|(h, _)| h.should_handle_scroll(window))
+            .map(|(_, t)| t.clone()),
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    cx.stop_propagation();
+    let state = wheel(window, cx);
+    let (steps, kept) = zoom::steps(state.zoom_kept, zoom::notches(&event.delta));
+    state.zoom_kept = kept;
+    if steps != 0 {
+        zoom::apply(&target, steps, window, cx);
+    }
+    true
+}
+
 fn hear(event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) {
     let settings = WheelSettings::read(cx);
+    if wheel(window, cx).emitting || hear_zoom(event, window, cx) {
+        return;
+    }
     let state = wheel(window, cx);
-    if state.emitting || state.raw.iter().any(|h| h.should_handle_scroll(window)) {
+    if state.raw.iter().any(|h| h.should_handle_scroll(window)) {
         return;
     }
     let s = settings.sensitivity;

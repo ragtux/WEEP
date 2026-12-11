@@ -185,6 +185,16 @@ pub fn for_path<'a>(cx: &'a App, path: &Path) -> &'a Settings {
         .unwrap_or(&app.settings)
 }
 
+/// The root of the workspace that holds `path` (the deepest), if any.
+pub fn root_of(cx: &App, path: &Path) -> Option<PathBuf> {
+    cx.global::<AppSettings>()
+        .workspaces
+        .keys()
+        .filter(|root| path.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .cloned()
+}
+
 /// The workspace file's own value of `key`, if it sets one.
 pub fn workspace_value<'a>(cx: &'a App, root: &Path, key: &str) -> Option<&'a serde_json::Value> {
     cx.global::<AppSettings>()

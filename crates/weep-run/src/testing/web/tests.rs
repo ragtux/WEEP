@@ -745,8 +745,10 @@ fn a_rows_fields_are_fleets_and_a_missing_runner_is_an_error() {
     assert_eq!(command.program, "node");
     // The project's folder: the nearest `package.json` above the file.
     assert_eq!(command.cwd, app);
-    let entry = app.join("node_modules/jest/bin/jest.js");
-    let file = app.join("src/a.test.js");
+    // Joined as the row's command joins them: Windows keeps each part's
+    // own separators.
+    let entry = app.join("node_modules").join("jest").join("bin/jest.js");
+    let file = root.join("app/src/a.test.js");
     assert_eq!(
         command.args,
         [
@@ -771,10 +773,9 @@ fn a_rows_fields_are_fleets_and_a_missing_runner_is_an_error() {
             "nodeOptions":["--test"],"appOptions":"one 'two words'","workingDir":"app/src"}"#,
     );
     let command = node.command(root, None).unwrap();
-    assert_eq!(
-        command.args,
-        ["--test", file.to_str().unwrap(), "one", "two words"]
-    );
+    // The variable is put into the text as it stands.
+    let file = format!("{}/app/src/a.test.js", root.display());
+    assert_eq!(command.args, ["--test", &file, "one", "two words"]);
     assert_eq!(command.cwd, app.join("src"));
     assert!((NODE_TEST.is_test)(&command));
     let plain =

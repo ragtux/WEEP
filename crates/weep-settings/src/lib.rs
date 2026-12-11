@@ -386,6 +386,12 @@ impl Settings {
         self.bool("weep.editor.showInlineProblems").unwrap_or(true)
     }
 
+    /// `weep.mouseWheelZoom`: Ctrl with the wheel (Cmd on macOS) zooms the
+    /// text under the pointer, with Alt too the window. On by default.
+    pub fn weep_mouse_wheel_zoom(&self) -> bool {
+        self.bool("weep.mouseWheelZoom").unwrap_or(true)
+    }
+
     /// `weep.editor.showGutterMarks`: the gutter's marks on implemented,
     /// implementing and recursive items. On by default.
     pub fn weep_editor_show_gutter_marks(&self) -> bool {
@@ -576,7 +582,8 @@ impl Settings {
     }
 
     /// `zoomLevel`: "Apply zoom to all Fleet panels. The value is a number
-    /// between 0.7 and 2.0." Default 1.0; out-of-range values are clamped.
+    /// between 0.7 and 2.0." Default 1.0; out-of-range values are clamped,
+    /// to WEEP's wider range (`ZOOM_MAX`).
     pub fn zoom_level(&self) -> f32 {
         self.f64("zoomLevel")
             .map(|z| z as f32)
@@ -1134,6 +1141,57 @@ impl Settings {
         self.bool("editor.markupWithoutSmartMode").unwrap_or(true)
     }
 
+    /// `spellchecker.daemon.enable`: "Enables spellchecking daemon". Off,
+    /// as a fresh Fleet 1.48 has it (probed 2026-12-10).
+    pub fn spellchecker_daemon_enable(&self) -> bool {
+        self.bool("spellchecker.daemon.enable").unwrap_or(false)
+    }
+
+    /// `spellchecker.dictionaries.hunspell`: "List of custom dictionaries
+    /// that will be used for the spellchecking in the Hunspell format", as
+    /// paths (a leading `~` is the home folder). Empty by default; items
+    /// that are not strings are left out.
+    pub fn spellchecker_dictionaries_hunspell(&self) -> Vec<PathBuf> {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        match self.get("spellchecker.dictionaries.hunspell") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(
+                    |s| match (s.strip_prefix("~/").or(s.strip_prefix("~\\")), &home) {
+                        (Some(rest), Some(h)) => h.join(rest),
+                        _ => PathBuf::from(s),
+                    },
+                )
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `weep.autocorrect.enabled` (WEEP's own; Fleet has no autocorrect):
+    /// a common misspelling is corrected as the space or punctuation after
+    /// it is typed in a plain text or Markdown file, as Windows Notepad
+    /// does. On by default, as Notepad's is.
+    pub fn weep_autocorrect_enabled(&self) -> bool {
+        self.bool("weep.autocorrect.enabled").unwrap_or(true)
+    }
+
+    /// `weep.autocorrect.replacements` (WEEP's own): a person's own pairs,
+    /// `{"teh": "the"}`, over WEEP's list; an empty value takes one of
+    /// WEEP's pairs away. Values that are not strings are left out.
+    pub fn weep_autocorrect_replacements(&self) -> Vec<(String, String)> {
+        match self.get("weep.autocorrect.replacements") {
+            Some(Value::Object(map)) => map
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// `editor.showTooltipOnHover`: "Show a tooltip with error description
     /// when hovering over an error in the source code". True.
     pub fn editor_show_tooltip_on_hover(&self) -> bool {
@@ -1163,9 +1221,11 @@ impl Settings {
     }
 }
 
-/// Fleet's documented range for `zoomLevel`.
+/// The range of `zoomLevel`: Fleet's documented 0.7 at the bottom, and 3.0
+/// at the top where Fleet documents 2.0 (the owner's ask, 2026-12-10; a
+/// Fleet reading the same file clamps what is past its 2.0).
 pub const ZOOM_MIN: f32 = 0.7;
-pub const ZOOM_MAX: f32 = 2.0;
+pub const ZOOM_MAX: f32 = 3.0;
 /// One `zoom-in` or `zoom-out` step. Estimate: Fleet's step is not documented
 /// and the probe has not measured it yet (`docs/fleet-probe.md`).
 pub const ZOOM_STEP: f32 = 0.1;
@@ -1507,6 +1567,32 @@ mod tests {
         assert!(!s.editor_honor_camel_humps());
         assert!(s.editor_use_selection_for_search());
         assert!(s.editor_show_file_details());
+    }
+
+    #[test]
+    fn spellchecker_and_autocorrect_keys() {
+        let d = Settings::parse("{}").unwrap();
+        assert!(!d.spellchecker_daemon_enable() && d.weep_autocorrect_enabled());
+        assert!(d.spellchecker_dictionaries_hunspell().is_empty());
+        assert!(d.weep_autocorrect_replacements().is_empty());
+        let s = Settings::parse(
+            r#"{
+              "spellchecker.daemon.enable": true,
+              "spellchecker.dictionaries.hunspell": ["/d/x.dic", 3, "", "rel.dic"],
+              "weep.autocorrect.enabled": false,
+              "weep.autocorrect.replacements": {"teh": "the", "n": 1},
+            }"#,
+        )
+        .unwrap();
+        assert!(s.spellchecker_daemon_enable() && !s.weep_autocorrect_enabled());
+        assert_eq!(
+            s.spellchecker_dictionaries_hunspell(),
+            [PathBuf::from("/d/x.dic"), PathBuf::from("rel.dic")]
+        );
+        assert_eq!(
+            s.weep_autocorrect_replacements(),
+            [("teh".to_string(), "the".to_string())]
+        );
     }
 
     #[test]

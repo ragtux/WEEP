@@ -279,7 +279,17 @@ impl Element for ResizeLine {
             (state.clone(), state)
         });
 
-        let hovered = hitbox.is_hovered(window) || self.lit.is_some() || self.held;
+        // gpui keeps the pointer's last place in the window when it leaves,
+        // so a gap at the window's edge (a closed panel's strip) would stay
+        // hovered after the pointer left through it. Where gpui tracks the
+        // pointer over the window (and refreshes when it leaves), that ends
+        // the hover; elsewhere it stands for the window being active.
+        let in_window = !cfg!(any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "freebsd"
+        )) || window.is_window_hovered();
+        let hovered = (in_window && hitbox.is_hovered(window)) || self.lit.is_some() || self.held;
         let pressed = state.pressed.get() || self.lit == Some(true) || self.held;
         let goal = target(hovered, pressed, cx.has_active_drag());
         let elapsed = now.duration_since(state.since.get()).as_secs_f32() * 1000.;

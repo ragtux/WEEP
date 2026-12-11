@@ -27,6 +27,9 @@ const SLACK: f32 = 1.;
 pub struct Fitted {
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    ellipsis: &'static str,
+    vanishing: bool,
+    middle: bool,
 }
 
 /// `text` on one line in the text style it is laid out in.
@@ -40,6 +43,9 @@ pub fn fitted(text: impl Into<SharedString>) -> Fitted {
     Fitted {
         text,
         highlights: Vec::new(),
+        ellipsis: "…",
+        vanishing: false,
+        middle: false,
     }
 }
 
@@ -53,6 +59,58 @@ impl Fitted {
         self.highlights = highlights.into_iter().collect();
         self
     }
+
+    /// What a cut text ends in, "…" unless set (Fleet's empty pane cuts
+    /// with "...").
+    pub fn ellipsis(mut self, ellipsis: &'static str) -> Self {
+        self.ellipsis = ellipsis;
+        self
+    }
+
+    /// Nothing painted when not even the first character and the ellipsis
+    /// fit, as Fleet's empty pane tiles go blank in a narrow island.
+    pub fn vanishing(mut self) -> Self {
+        self.vanishing = true;
+        self
+    }
+}
+
+impl Fitted {
+    /// Cut in the middle instead of at the end, as Fleet shortens a path
+    /// ("~/bstore2/r...rc/client.rs"): the start and the end kept equally
+    /// wide, the ellipsis between them. The highlights go with a cut.
+    pub fn middle(mut self) -> Self {
+        self.middle = true;
+        self
+    }
+}
+
+/// Where a text cut in its middle keeps its start (`..head`) and its end
+/// (`tail..`), each at most `half` wide: `x` is the shaped line's x at a
+/// byte index, `total` its width.
+fn middle_cut(text: &str, x: impl Fn(usize) -> f32, total: f32, half: f32) -> (usize, usize) {
+    let mut head = 0;
+    for (ix, c) in text.char_indices() {
+        let end = ix + c.len_utf8();
+        if x(end) > half {
+            break;
+        }
+        head = end;
+    }
+    let mut tail = text.len();
+    for (ix, _) in text.char_indices().rev() {
+        if ix < head || total - x(ix) > half {
+            break;
+        }
+        tail = ix;
+    }
+    (head, tail)
+}
+
+/// Whether a cut text shows at all: a vanishing one needs room for its
+/// first character and the ellipsis (`least`), with the label's slack.
+fn shows(vanishing: bool, room: f32, least: f32) -> bool {
+    !vanishing || room + SLACK >= least
 }
 
 pub struct FittedLayout {
@@ -173,13 +231,64 @@ impl Element for Fitted {
             );
             return;
         }
+        if self.vanishing {
+            let first = self.text.chars().next().map_or(0, char::len_utf8);
+            let least: SharedString = format!("{}{}", &self.text[..first], self.ellipsis).into();
+            let runs = runs(least.len(), &layout.style, &[]);
+            let least = window
+                .text_system()
+                .shape_line(least, layout.font_size, &runs, None)
+                .width;
+            if !shows(true, f32::from(room), f32::from(least)) {
+                return;
+            }
+        }
+        if self.middle {
+            let ellipsis = window
+                .text_system()
+                .shape_line(
+                    self.ellipsis.into(),
+                    layout.font_size,
+                    &runs(self.ellipsis.len(), &layout.style, &[]),
+                    None,
+                )
+                .width;
+            let half = (f32::from(room) - f32::from(ellipsis)) / 2.;
+            let line = &layout.line;
+            let (head, tail) = middle_cut(
+                &self.text,
+                |ix| f32::from(line.x_for_index(ix)),
+                f32::from(line.width),
+                half,
+            );
+            let text: SharedString = format!(
+                "{}{}{}",
+                &self.text[..head],
+                self.ellipsis,
+                &self.text[tail..]
+            )
+            .into();
+            let runs = runs(text.len(), &layout.style, &[]);
+            let line = window
+                .text_system()
+                .shape_line(text, layout.font_size, &runs, None);
+            let _ = line.paint(
+                bounds.origin,
+                layout.line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
         let mut wrapper = cx
             .text_system()
             .line_wrapper(layout.style.font(), layout.font_size);
         let (text, runs) = wrapper.truncate_line(
             self.text.clone(),
             room,
-            "…",
+            self.ellipsis,
             &layout.runs,
             TruncateFrom::End,
         );
@@ -220,5 +329,32 @@ mod tests {
         // Past the end, empty or overlapping ranges leave no gap and no excess.
         assert_eq!(lens(&[(8..14, bold)]), [8, 2]);
         assert_eq!(lens(&[(3..3, bold), (2..6, bold), (4..7, bold)]), [2, 4, 4]);
+    }
+
+    #[test]
+    fn a_middle_cut_keeps_both_ends_equally_wide() {
+        // Ten wide a byte, as a monospace line.
+        fn cut(text: &str, half: f32) -> (&str, &str) {
+            let (head, tail) =
+                middle_cut(text, |ix| ix as f32 * 10., text.len() as f32 * 10., half);
+            (&text[..head], &text[tail..])
+        }
+        assert_eq!(cut("~/bstore2/README.md", 30.), ("~/b", ".md"));
+        assert_eq!(cut("~/bstore2/README.md", 35.), ("~/b", ".md"));
+        assert_eq!(cut("~/bstore2/README.md", 5.), ("", ""));
+        assert_eq!(cut("abcdef", 30.), ("abc", "def"));
+        // Never the same character twice.
+        assert_eq!(cut("abcde", 30.), ("abc", "de"));
+        // Two-byte characters cut at their boundaries.
+        let (head, tail) = middle_cut("ñaña", |ix| ix as f32 * 10., 60., 25.);
+        assert_eq!((head, tail), (2, 5));
+    }
+
+    #[test]
+    fn a_vanishing_label_needs_its_first_char_and_the_ellipsis() {
+        assert!(shows(false, 0., 20.));
+        assert!(shows(true, 19., 20.));
+        assert!(!shows(true, 18.9, 20.));
+        assert!(shows(true, 30., 20.));
     }
 }

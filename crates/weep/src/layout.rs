@@ -35,6 +35,10 @@ pub struct Layout {
     /// Smart Mode (M7): on unless the lightning button turned it off for
     /// this workspace (Fleet keeps the choice per workspace too).
     pub smart_mode: bool,
+    /// The zoom of the text of the split that was active (`zoom.rs`), 1 for
+    /// none: the splits are not kept, so the one a workspace opens with
+    /// takes it. `editorZoom`, WEEP's own key.
+    pub editor_zoom: f32,
 }
 
 /// A breakpoint as `layout.json` keeps it (M8): the file relative to the
@@ -248,6 +252,7 @@ impl Layout {
             goto_preview_hidden: false,
             recent_runs: Vec::new(),
             smart_mode: true,
+            editor_zoom: 1.,
         }
     }
 
@@ -321,6 +326,14 @@ impl Layout {
                 .get("smartMode")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            editor_zoom: entry
+                .get("editorZoom")
+                .and_then(Value::as_f64)
+                .map(|z| {
+                    use crate::zoom::{LOCAL_MAX, LOCAL_MIN};
+                    (z as f32).clamp(LOCAL_MIN as f32 / 100., LOCAL_MAX as f32 / 100.)
+                })
+                .unwrap_or(1.),
         }
     }
 
@@ -352,6 +365,10 @@ impl Layout {
             "smartMode": self.smart_mode,
             "opened": now_secs(),
         });
+        if self.editor_zoom != 1. {
+            // On whole percents (an f32's 1.2 is 1.2000000476837158).
+            entry["editorZoom"] = json!((self.editor_zoom * 100.).round() as f64 / 100.);
+        }
         for key in [
             "breakpoints",
             "exceptionBreakpoints",
@@ -747,6 +764,18 @@ mod tests {
             .entry_json(None)
             .get("breakpoints")
             .is_none());
+    }
+
+    /// A split's zoom (`zoom.rs`) is kept only away from 100 %.
+    #[test]
+    fn the_editor_zoom_is_written_only_when_zoomed() {
+        let entry = Layout::fresh().entry_json(None);
+        assert!(entry.get("editorZoom").is_none());
+        let zoomed = Layout {
+            editor_zoom: 1.2,
+            ..Layout::fresh()
+        };
+        assert_eq!(zoomed.entry_json(None)["editorZoom"], json!(1.2));
     }
 
     /// 2026-12-09: `cargoFeatures` became `buildChoices`; an entry an older

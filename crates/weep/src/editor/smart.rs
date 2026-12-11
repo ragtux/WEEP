@@ -102,6 +102,10 @@ pub struct SmartState {
     fixes: ProblemFixes,
     /// M10: the quick fixes popup (`editor/problems.rs`).
     pub(super) quick_fixes: Option<super::problems::QuickFixPopup>,
+    /// The typo the quick fixes popup is about, when it lists spelling fixes.
+    pub(super) spell_fix: Option<super::spell::SpellFix>,
+    /// The hovered typo's range, word and suggestions, for its card.
+    pub(super) typo_hover: Option<(std::ops::Range<usize>, String, Vec<String>)>,
     /// M10: where the expanded card's chevron was last laid out (window
     /// coordinates), for the popup it opens.
     pub(super) chevron: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,

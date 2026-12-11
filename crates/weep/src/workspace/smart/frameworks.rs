@@ -1084,13 +1084,20 @@ mod tests {
         assert!(changes.take(&p("/w/package.json"), CHANGED));
         assert!(!changes.take(&p("/w/package.json"), CREATED));
         assert!(!changes.take(&p("/w/package.json"), DELETED));
-        // A relative pattern: under its base alone.
+        // A relative pattern: under its base alone. On Windows a `file:`
+        // URI is a path only with a drive, so the base and the files have one.
+        let (base, drive) = if cfg!(windows) {
+            ("file:///C:/w/app", "C:")
+        } else {
+            ("file:///w/app", "")
+        };
         let relative = watchers(serde_json::json!([{
-            "globPattern": {"baseUri": "file:///w/app", "pattern": "src/**/*.html"}
+            "globPattern": {"baseUri": base, "pattern": "src/**/*.html"}
         }]));
-        assert!(relative.take(&p("/w/app/src/a/index.html"), CHANGED));
-        assert!(!relative.take(&p("/w/other/src/index.html"), CHANGED));
-        assert!(!relative.take(&p("/w/app/index.html"), CHANGED));
+        let d = |s: &str| PathBuf::from(format!("{drive}{s}"));
+        assert!(relative.take(&d("/w/app/src/a/index.html"), CHANGED));
+        assert!(!relative.take(&d("/w/other/src/index.html"), CHANGED));
+        assert!(!relative.take(&d("/w/app/index.html"), CHANGED));
         // A project's own, as Tailwind 0.16 registers them: its style sheet
         // and folders by their whole path, each that path alone (as VS Code
         // reads a pattern without a wildcard).

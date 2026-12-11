@@ -1951,7 +1951,8 @@ that IDE was taken.
 
 Vim mode (`vim.*`, 21 keys, a plugin in Fleet too), ~~Markdown preview and the
 `markdown/*` actions~~ (ported after M10, `docs/fleet-probe.md`, "Ported
-leftovers: markdown-port"), spellchecker, SSH and WSL
+leftovers: markdown-port"), ~~spellchecker~~ (ported with WEEP's own autocorrect at the owner's
+ask, `docs/fleet-probe.md`, "The spellchecker"), SSH and WSL
 workspaces, a profiler's flame graph, Jupyter notebooks, TextMate grammars
 as a fallback for languages without a tree-sitter one; never: collaboration,
 AI, Toolbox, a plugin marketplace, surveys, Android, MPS, game engines.

@@ -297,6 +297,7 @@ from `~/.config/weep/keymaps/`. `weep --help` prints every flag.
 | `weep-lang` | The language table: a row per language and per language server, which the other crates look up by name |
 | `weep-syntax` | tree-sitter highlighting onto Fleet's `textAttributes` keys, folds, brackets, symbols (no gpui) |
 | `weep-markdown` | Markdown as blocks for the preview, and Fleet's `markdown/*` edits |
+| `weep-spell` | Fleet's spellchecker: Hunspell dictionaries (SCOWL's `en_US` bundled), what of a file is checked, the project dictionary, WEEP's autocorrect (no gpui) |
 | `weep-theme` | Fleet theme JSON: palette resolution and cascading attribute lookup |
 | `weep-keymap` | Fleet keymap JSON: per-platform chords and their gpui spelling |
 | `weep-settings` | Fleet `settings.json` layered over Fleet's own, `.editorconfig`, a change watcher |
@@ -353,6 +354,8 @@ icons are MIT. The logo is the 🥲 from Google's
 [Noto Emoji](https://github.com/googlefonts/noto-emoji) (copyright 2013 Google, Inc.,
 Apache 2.0), with simplified versions for small sizes and the toolbar; see
 [its notice](crates/weep/assets/icons/noto/LICENSE.txt). WEEP is not affiliated with
-Google. The bundled themes are value tables in Fleet's file format carrying the colors
+Google. The spellchecker's `en_US` dictionary is SCOWL's (Kevin Atkinson's permission notice
+with Ispell's BSD licence and WordNet's, [its notice](crates/weep-spell/dictionaries/en_US/LICENSE)),
+read with [spellbook](https://github.com/helix-editor/spellbook) (MPL-2.0, used unmodified). The bundled themes are value tables in Fleet's file format carrying the colors
 Fleet 1.48 renders with; see `docs/fleet-probe.md`. JetBrains and Fleet are trademarks of
 JetBrains s.r.o.

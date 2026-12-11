@@ -642,7 +642,11 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             d
         };
-        let out = std::process::Command::new(program)
+        // By its whole path: Windows starts a bare name only as an `.exe`,
+        // and the managers are `.cmd` files there.
+        let found = weep_toolchain::find_on(program, std::env::var_os("PATH").as_deref())
+            .unwrap_or_else(|| program.into());
+        let out = std::process::Command::new(found)
             .args(args)
             .current_dir(dir)
             .env("HOME", sub("home"))

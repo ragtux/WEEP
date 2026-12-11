@@ -268,6 +268,43 @@ pub struct Resolved {
     pub applied: Vec<String>,
 }
 
+impl Resolved {
+    /// The program a spawn names. Windows starts a bare name only as an
+    /// `.exe`, and npm, pnpm and yarn are `.cmd` files: one found on the
+    /// `PATH` the process gets (`own_path` when the caller sets one, else
+    /// the one set here, else WEEP's own) is named whole. The standard
+    /// library then quotes the arguments for `cmd`, and refuses those it
+    /// cannot. Elsewhere the program as it is.
+    pub fn spawned(&self, own_path: Option<&OsStr>) -> PathBuf {
+        if !cfg!(windows) {
+            return self.program.clone();
+        }
+        let path = own_path
+            .map(OsString::from)
+            .or_else(|| {
+                let mut set = self.env.iter().rev();
+                set.find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                    .map(|(_, v)| v.clone())
+            })
+            .or_else(|| std::env::var_os("PATH"));
+        script_on(&self.program, path.as_deref()).unwrap_or_else(|| self.program.clone())
+    }
+}
+
+/// The `.cmd` file a bare `program` without a suffix means on `path`, when
+/// no `.exe` of that name comes before it (Windows; nowhere else is one
+/// found).
+pub fn script_on(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    if program.components().count() != 1 || program.extension().is_some() {
+        return None;
+    }
+    let found = find_on(program.to_str()?, path)?;
+    found
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        .then_some(found)
+}
+
 /// `program` with `args`, started in `dir`, under the choice for `dir`.
 pub fn resolve<S: AsRef<OsStr>>(program: &Path, args: &[S], dir: &Path) -> Resolved {
     resolve_with(program, args, &active(dir), std::env::var_os("PATH"))
@@ -339,7 +376,7 @@ pub fn command<S: AsRef<OsStr>>(
     dir: &Path,
 ) -> std::process::Command {
     let resolved = resolve(program.as_ref(), args, dir);
-    let mut cmd = std::process::Command::new(&resolved.program);
+    let mut cmd = std::process::Command::new(resolved.spawned(None));
     cmd.args(args);
     for (k, v) in &resolved.env {
         cmd.env(k, v);
@@ -456,6 +493,39 @@ mod tests {
         // A path is left as it is.
         let abs = resolve_with::<&str>(Path::new("/x/cargo"), &[], &[t], None);
         assert_eq!(abs.program, PathBuf::from("/x/cargo"));
+    }
+
+    /// Windows: a bare name that is a `.cmd` file on the `PATH` is named
+    /// whole; an `.exe` before it, a path and a name with a suffix are left
+    /// to the system. The caller's own `PATH` comes before the one set.
+    #[cfg(windows)]
+    #[test]
+    fn a_bare_name_is_its_cmd_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, other) = (dir.path().join("bin"), dir.path().join("other"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(bin.join("weep-says.cmd"), "").unwrap();
+        std::fs::write(other.join("weep-says.exe"), "").unwrap();
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        let found = |name: &str, dirs: &[&Path]| script_on(Path::new(name), Some(&path(dirs)));
+        let script = bin.join("weep-says.cmd");
+        assert_eq!(found("weep-says", &[&bin, &other]), Some(script.clone()));
+        assert_eq!(found("weep-says", &[&other, &bin]), None);
+        assert_eq!(found("weep-says.cmd", &[&bin]), None);
+        assert_eq!(found("./weep-says", &[&bin]), None);
+        assert_eq!(found("weep-none", &[&bin]), None);
+
+        let resolved = Resolved {
+            program: "weep-says".into(),
+            env: vec![("Path".into(), path(&[&bin]))],
+            ..Resolved::default()
+        };
+        assert_eq!(resolved.spawned(None), script);
+        assert_eq!(
+            resolved.spawned(Some(&path(&[&other]))),
+            PathBuf::from("weep-says")
+        );
     }
 
     #[test]

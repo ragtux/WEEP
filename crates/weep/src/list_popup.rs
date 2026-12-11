@@ -4,16 +4,23 @@
 //! move, Enter opens, Escape closes, a click opens. The frame and the rows
 //! are the Goto panel's measurements (batch 6); that Fleet lists usages in
 //! this frame is an estimate (batch 12 has not run).
+//!
+//! Its switcher form is Ctrl+Tab's "Switch Files" (`switcher.rs`):
+//! centred in the window and as wide as its longest name, no count, each
+//! row with a × that closes its file (Delete the selected one's), and,
+//! opened with Ctrl held, letting go of Ctrl opens the selected row.
 
-use crate::actions::{PopupCancel, PopupConfirm, PopupDown, PopupPageDown, PopupPageUp, PopupUp};
+use crate::actions::{
+    PopupCancel, PopupConfirm, PopupDelete, PopupDown, PopupPageDown, PopupPageUp, PopupUp,
+};
 use crate::assets::icon;
 use crate::scrollbar::{popup_list, popup_max_height};
 use crate::skin::{self, Cell, RowScroll, Skin};
 use crate::theme::{Metrics, Theme};
 use gpui::{
     deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Div, ElementId,
-    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, Render, ScrollHandle,
-    SharedString, Stateful, StyledText, Window,
+    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ModifiersChangedEvent,
+    Pixels, Render, ScrollHandle, SharedString, Stateful, StyledText, Window,
 };
 use std::ops::Range;
 
@@ -25,12 +32,17 @@ pub struct ListRow {
     pub detail: Option<SharedString>,
     /// Right-aligned, in the secondary colour (`file:line`).
     pub right: Option<SharedString>,
+    /// The switcher's file has unsaved changes: a dot where its × is.
+    pub dirty: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum ListPopupEvent {
     Open(usize),
     Cancel,
+    /// The switcher form's × or Delete: close this row's file, the list
+    /// staying.
+    Close(usize),
 }
 
 pub struct ListPopup {
@@ -40,6 +52,19 @@ pub struct ListPopup {
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     tui_scroll: RowScroll,
+    /// The switcher form (Ctrl+Tab's "Switch Files").
+    switcher: Option<Switcher>,
+}
+
+/// The switcher form: whether letting go of Ctrl opens.
+#[derive(Clone, Copy)]
+struct Switcher {
+    /// Opened with Ctrl (Alt, Cmd) held: its release opens the selection.
+    hold: bool,
+    /// A row was opened or the list cancelled: nothing more is emitted.
+    done: bool,
+    /// The first frame has looked for a release that came before it.
+    looked: bool,
 }
 
 impl EventEmitter<ListPopupEvent> for ListPopup {}
@@ -59,6 +84,102 @@ impl ListPopup {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             tui_scroll: RowScroll::default(),
+            switcher: None,
+        }
+    }
+
+    /// The switcher form; `hold`: letting go of the held keys opens the
+    /// selected row (`switcher::released`).
+    pub fn switcher(mut self, hold: bool, selected: usize) -> Self {
+        self.switcher = Some(Switcher {
+            hold,
+            done: false,
+            looked: false,
+        });
+        self.selected = selected.min(self.rows.len().saturating_sub(1));
+        self
+    }
+
+    /// Row `ix` gone (its file closed), the selection staying on the row
+    /// it was on, or the one that took its place.
+    pub fn remove_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.rows.len() {
+            return;
+        }
+        self.rows.remove(ix);
+        if self.selected > ix || self.selected >= self.rows.len() {
+            self.selected = self.selected.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Delete in the switcher: the selected row's file closes.
+    fn delete(&mut self, _: &PopupDelete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selected < self.rows.len() {
+            cx.emit(ListPopupEvent::Close(self.selected));
+        }
+    }
+
+    /// One row on or back, wrapping: Ctrl+Tab again while it shows.
+    pub fn step_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.step(if forward { 1 } else { -1 }, true, cx);
+    }
+
+    /// Emits `event` once in the switcher form (a release after Enter
+    /// would open a second time).
+    fn emit_once(&mut self, event: ListPopupEvent, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.switcher {
+            if s.done {
+                return;
+            }
+            s.done = true;
+        }
+        cx.emit(event);
+    }
+
+    /// Whether the switcher waits for the held keys' release.
+    fn holds(&self) -> bool {
+        self.switcher.as_ref().is_some_and(|s| s.hold && !s.done)
+    }
+
+    /// The held keys let go: the selected row opens. On the focused card,
+    /// as gpui hands a modifier change only along the focus's path.
+    fn modifiers_changed(
+        &mut self,
+        e: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.holds() && crate::switcher::released(&e.modifiers) {
+            self.open_selected(cx);
+        }
+    }
+
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let ix = self.selected;
+        if ix < self.rows.len() {
+            self.emit_once(ListPopupEvent::Open(ix), cx);
+        }
+    }
+
+    /// A Ctrl let go before the card was drawn (a quick Ctrl+Tab) went
+    /// along the editor's path, not the card's: looked for once, at its
+    /// first frame. Later the card hears every change itself, and the
+    /// window's modifiers are not read again (a resize on X11 can leave
+    /// them stale).
+    fn released_before(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(s) = &mut self.switcher else {
+            return;
+        };
+        if std::mem::replace(&mut s.looked, true) {
+            return;
+        }
+        if self.holds() && crate::switcher::released(&window.modifiers()) {
+            cx.defer_in(window, |this, _, cx| this.open_selected(cx));
         }
     }
 
@@ -95,12 +216,12 @@ impl ListPopup {
 
     fn confirm(&mut self, _: &PopupConfirm, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected < self.rows.len() {
-            cx.emit(ListPopupEvent::Open(self.selected));
+            self.emit_once(ListPopupEvent::Open(self.selected), cx);
         }
     }
 
     fn cancel(&mut self, _: &PopupCancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(ListPopupEvent::Cancel);
+        self.emit_once(ListPopupEvent::Cancel, cx);
     }
 }
 
@@ -112,15 +233,22 @@ impl Render for ListPopup {
         let theme = cx.global::<Theme>().clone();
         let m = *cx.global::<Metrics>();
         let selected = self.selected;
+        self.released_before(window, cx);
+        let switcher = self.switcher.is_some();
         let rows: Vec<_> = self
             .rows
             .iter()
             .enumerate()
             .map(|(ix, row)| {
                 let is_selected = ix == selected;
+                let row_h = if switcher {
+                    m.switcher_row_highlight
+                } else {
+                    m.goto_row_pitch
+                };
                 div()
                     .id(ElementId::NamedInteger("list-row".into(), ix as u64))
-                    .h(px(m.goto_row_pitch))
+                    .h(px(row_h))
                     .flex()
                     .items_center()
                     .px(px(m.popup_row_pad_x))
@@ -130,7 +258,7 @@ impl Render for ListPopup {
                     .when(!is_selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = ix;
-                        cx.emit(ListPopupEvent::Open(ix));
+                        this.emit_once(ListPopupEvent::Open(ix), cx);
                     }))
                     .children(row.icon.map(|path| {
                         div()
@@ -156,15 +284,86 @@ impl Render for ListPopup {
                             .text_color(theme.list_text_secondary)
                             .child(crate::label::fitted(d))
                     }))
-                    .child(div().flex_1().min_w(px(m.popup_row_icon_gap)))
+                    .child(div().flex_1().min_w(px(if switcher {
+                        m.switcher_close_gap
+                    } else {
+                        m.popup_row_icon_gap
+                    })))
                     .children(row.right.clone().map(|r| {
                         div()
                             .flex_shrink_0()
                             .text_color(theme.list_text_secondary)
                             .child(r)
                     }))
+                    // The switcher's ×, VS Code's way (the owner's ask): a file
+                    // with unsaved changes has a dot in its place, selected or
+                    // not, the × showing while the pointer is on the row; a
+                    // saved file's × shows on the selected or hovered row.
+                    .when(switcher, |d| {
+                        let dirty = row.dirty;
+                        d.group("switch-row").child(
+                            div()
+                                .size(px(m.icon_size))
+                                .flex_shrink_0()
+                                .relative()
+                                .when(dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .group_hover("switch-row", |s| s.invisible())
+                                            .child(div().size(px(m.dirty_dot)).rounded_full().bg(
+                                                if is_selected {
+                                                    theme.list_text_focused
+                                                } else {
+                                                    theme.list_text
+                                                },
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("row-close".into(), ix as u64))
+                                        .absolute()
+                                        .inset_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3. * m.zoom))
+                                        .when(!is_selected || dirty, |d| {
+                                            d.invisible().group_hover("switch-row", |s| s.visible())
+                                        })
+                                        .group("row-close")
+                                        .hover(|s| s.bg(theme.ghost_hovered))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(ListPopupEvent::Close(ix));
+                                        }))
+                                        .child(
+                                            icon(
+                                                "expui/general/closeSmall",
+                                                m.icon_size,
+                                                if is_selected {
+                                                    theme.list_text_focused
+                                                } else {
+                                                    theme.tab_close_icon
+                                                },
+                                            )
+                                            .group_hover("row-close", |s| {
+                                                s.text_color(theme.tab_close_icon_hovered)
+                                            }),
+                                        ),
+                                ),
+                        )
+                    })
             })
             .collect();
+        if switcher {
+            return self.render_switcher(rows, &theme, &m, window, cx);
+        }
         let count: SharedString = format!("{}", self.rows.len()).into();
         deferred(
             div()
@@ -233,6 +432,110 @@ impl Render for ListPopup {
                         )),
                 ),
         )
+        .into_any_element()
+    }
+}
+
+impl ListPopup {
+    /// The switcher form (Fleet's "Switch Files", `SWITCHER_*`), centred
+    /// in the window and as wide as its longest row (the owner's ask; Fleet
+    /// hangs it from the editor's island, as wide as that): a semibold title
+    /// alone, the rows' highlight 24 tall in their 26, each with its ×.
+    fn render_switcher<R: IntoElement>(
+        &self,
+        rows: Vec<R>,
+        theme: &Theme,
+        m: &Metrics,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows: Vec<AnyElement> = rows
+            .into_iter()
+            .map(|row| {
+                div()
+                    .h(px(m.goto_row_pitch))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .child(row)
+                    .into_any_element()
+            })
+            .collect();
+        let viewport = window.viewport_size();
+        let room = |side: Pixels| (side - px(2. * m.switcher_margin)).max(px(0.));
+        let card = div()
+            .key_context("Popup Switcher")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::delete))
+            .min_w(px(m.switcher_min_width).min(room(viewport.width)))
+            .max_w(room(viewport.width))
+            .max_h(room(viewport.height))
+            .flex()
+            .flex_col()
+            .occlude()
+            .rounded(px(m.popup_radius))
+            .border_1()
+            .border_color(theme.popup_border)
+            .bg(theme.popup_goto_bg)
+            .shadow(vec![BoxShadow {
+                color: theme.shadow_medium,
+                offset: point(px(0.), px(m.popup_shadow_offset_y)),
+                blur_radius: px(m.popup_shadow_blur),
+                spread_radius: px(0.),
+            }])
+            .font_family(theme.ui_font.clone())
+            .text_size(px(m.ui_font_size))
+            .text_color(theme.popup_text)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.emit_once(ListPopupEvent::Cancel, cx);
+            }))
+            .when(self.holds(), |d| {
+                d.on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            })
+            .child(
+                div()
+                    .h(px(m.switcher_header_height))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px(px(m.switcher_title_pad_x))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .child(self.title.clone()),
+            )
+            .child(popup_list(
+                div()
+                    .id("list-rows")
+                    .pt(px(m.switcher_list_top))
+                    .px(px(m.switcher_list_pad_x))
+                    .pb(px(m.switcher_bottom_pad))
+                    .whitespace_nowrap()
+                    .children(rows),
+                "list-scrollbar",
+                &self.scroll,
+                theme,
+                m,
+            ));
+        // Centred in the window, whatever its size; the card alone takes
+        // the pointer.
+        deferred(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card),
+        )
+        .with_priority(1)
         .into_any_element()
     }
 }
@@ -504,7 +807,7 @@ impl ListPopup {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = ix;
-                    cx.emit(ListPopupEvent::Open(ix));
+                    this.emit_once(ListPopupEvent::Open(ix), cx);
                 }))
                 .into_any_element()
             })
@@ -523,10 +826,21 @@ impl ListPopup {
             }))
             .children(rows)
             .into_any_element();
-        let count = SharedString::from(format!(" {total} "));
+        // The switcher names no count (Fleet's "Switch Files" has none).
+        let count = SharedString::from(if self.switcher.is_some() {
+            String::new()
+        } else {
+            format!(" {total} ")
+        });
+        self.released_before(window, cx);
+        let holds = self.holds();
         deferred(
             div()
-                .key_context("Popup")
+                .key_context(if self.switcher.is_some() {
+                    "Popup Switcher"
+                } else {
+                    "Popup"
+                })
                 .track_focus(&self.focus_handle)
                 .on_action(cx.listener(Self::up))
                 .on_action(cx.listener(Self::down))
@@ -534,6 +848,10 @@ impl ListPopup {
                 .on_action(cx.listener(Self::page_down))
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
+                .on_action(cx.listener(Self::delete))
+                .when(holds, |d| {
+                    d.on_modifiers_changed(cx.listener(Self::modifiers_changed))
+                })
                 .absolute()
                 .top(cell.rows(tui_top(cell, &m)))
                 .left(skin::centred_x(window.viewport_size().width, cols, cell))

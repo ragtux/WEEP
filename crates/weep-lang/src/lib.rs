@@ -1709,7 +1709,10 @@ mod frameworks {
             let Ok(inside) = folder.join(name).strip_prefix("/w").map(Path::to_path_buf) else {
                 return false;
             };
-            self.files.contains_key(inside.to_str().unwrap())
+            // The files' names have `/` between parts; a joined path has
+            // Windows' own separator there.
+            let parts: Vec<&str> = inside.iter().map(|p| p.to_str().unwrap()).collect();
+            self.files.contains_key(&parts.join("/"))
         }
         fn dependencies(&self, manifest: &Path) -> Option<Vec<String>> {
             self.deps.get(manifest).cloned()

@@ -37,6 +37,8 @@ actions!(
         CloseWindow,
         NextTab,
         PrevTab,
+        SwitchToNextFile,
+        SwitchToPreviousFile,
         ToggleLeftPanel,
         ToggleBottomPanel,
         ToggleRightPanel,
@@ -45,6 +47,11 @@ actions!(
         FocusEditor,
         NewFile,
         SplitRight,
+        SplitDown,
+        // WEEP's own (`docs/weep-ids.md`): the active file's tab in a new
+        // window, as a torn tab, leaving this one or kept here too.
+        MoveTabIntoNewWindow,
+        CopyTabIntoNewWindow,
         Unsplit,
         FocusNextSplit,
         FocusPreviousSplit,
@@ -288,6 +295,8 @@ actions!(
         PopupConfirm,
         PopupCancel,
         PopupBackspace,
+        /// Ctrl+Tab's "Switch Files": close the selected row's file.
+        PopupDelete,
         PopupLeft,
         PopupRight,
         PopupTab,

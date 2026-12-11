@@ -8,6 +8,7 @@
 
 use super::closing::Asking;
 use super::*;
+use crate::actions::{CopyTabIntoNewWindow, MoveTabIntoNewWindow};
 use crate::actions::{
     DiffTwoFiles, DiffWithClipboard, GitBranches, GitCommitJumpToTool, GitFileHistory,
     GitHistoryJumpToTool, GitNewBranch, GitPull, GitPush, GitRevert, GitShowDiff, GitToggleBlame,
@@ -1936,6 +1937,7 @@ impl Workspace {
                         "hide-all-panels",
                         "-",
                         "split-right",
+                        "split-down",
                         "unsplit",
                         "-",
                         "zoom-in",
@@ -2071,6 +2073,62 @@ impl Workspace {
         self.open_menu(entries, position, focus, cx);
     }
 
+    /// A right click on a split's tab row past its last tab (WEEP's own, at
+    /// the owner's ask: VS Code's menu there; Fleet's row has none). The
+    /// split becomes the active one, so that its rows act on it.
+    pub(super) fn tab_row_context_menu(
+        &mut self,
+        p: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.panes.get(p).and_then(|pane| pane.active) {
+            Some(ix) => self.activate_tab(p, ix, window, cx),
+            None if p < self.panes.len() => {
+                self.active_pane = p;
+                let handle = self.panes[p].focus_handle.clone();
+                handle.focus(window, cx);
+            }
+            None => return,
+        }
+        let movable = !self.pane_movable_tabs(cx).is_empty();
+        let focus = self.active_editor().map(|e| e.read(cx).focus_handle(cx));
+        let entries = Self::tab_row_menu(movable, cx);
+        self.open_menu(entries, position, focus, cx);
+    }
+
+    /// The tab row's menu: a new file, Goto's file list, a terminal, the
+    /// two splits, the split's file tabs in a new window (greyed when none
+    /// of its tabs shows a file a window can open).
+    fn tab_row_menu(movable: bool, cx: &App) -> Vec<MenuEntry> {
+        let mut entries = Self::entries(
+            &[
+                "New Text File=new-file",
+                "Open File...=goto/file",
+                "-",
+                "terminal/new-tool",
+                "-",
+                "split-right",
+                "split-down",
+                "-",
+                "weep/move-tab-into-new-window",
+                "weep/copy-tab-into-new-window",
+            ],
+            cx,
+        );
+        for entry in &mut entries {
+            if let MenuEntry::Item(item) = entry {
+                if item.action.partial_eq(&MoveTabIntoNewWindow)
+                    || item.action.partial_eq(&CopyTabIntoNewWindow)
+                {
+                    item.enabled = movable;
+                }
+            }
+        }
+        entries
+    }
+
     /// A right click in an editor.
     pub(super) fn editor_context_menu(
         &mut self,
@@ -2079,7 +2137,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = editor.read(cx).focus_handle(cx);
-        let entries = Self::editor_menu(cx);
+        // A typo under the click (the click put the caret there): its fixes
+        // first, as Windows Notepad lists them (the owner's ask; Fleet's
+        // menu has no spelling rows), then the menu.
+        let mut entries = Vec::new();
+        if let Some((range, word, suggestions)) = editor.update(cx, |e, cx| e.typo_at_caret(cx)) {
+            for (title, action) in crate::editor::spell::rows(&word, &suggestions) {
+                let editor = editor.downgrade();
+                let (range, word) = (range.clone(), word.clone());
+                entries.push(MenuEntry::custom(title, move |_, cx| {
+                    let (range, word, action) = (range.clone(), word.clone(), action.clone());
+                    editor
+                        .update(cx, |e, cx| {
+                            e.apply_spelling_action(range, &word, action, cx)
+                        })
+                        .ok();
+                }));
+            }
+            entries.push(MenuEntry::Separator);
+        }
+        entries.extend(Self::editor_menu(cx));
         self.open_menu(entries, position, Some(focus), cx);
     }
 

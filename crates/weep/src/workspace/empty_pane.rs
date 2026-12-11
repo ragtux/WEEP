@@ -12,9 +12,7 @@ use crate::actions::{PopupConfirm, PopupDown, PopupUp};
 use crate::assets::{file_icon, icon};
 use crate::focus_cycle::{FocusNext, FocusPrev};
 use crate::theme::{metrics::RECENT_MAX_ROWS, Metrics, Theme};
-use gpui::{
-    div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, TextOverflow, Window,
-};
+use gpui::{div, prelude::*, px, Context, Div, ElementId, FontWeight, SharedString, Window};
 use std::path::{Path, PathBuf};
 
 /// Fleet's three tiles: the action's id (its chord from the keymap) and the
@@ -52,14 +50,6 @@ pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
     crate::list::step(Some(selected), len, mv, 1).unwrap_or(0)
 }
 
-/// `text` cut in two at its middle char: Fleet shortens a path in the
-/// middle ("/tmp/claude-1000/-home-…rately-long-workspace-name/.gitignore").
-pub fn split_middle(text: &str) -> (&str, &str) {
-    let half = text.chars().count() / 2;
-    let at = text.char_indices().nth(half).map_or(text.len(), |(i, _)| i);
-    text.split_at(at)
-}
-
 /// `text` cut to `cols` cells in the middle, a `…` where it was cut: the
 /// tui skin's form of Fleet's middle-shortened path (one char a cell).
 pub fn fit_middle(text: &str, cols: usize) -> String {
@@ -80,26 +70,28 @@ pub fn fit_middle(text: &str, cols: usize) -> String {
 }
 
 /// `text` on one line, shortened in the middle with "..." when it does not
-/// fit: its halves shrink alike, the first losing its end, the second its
-/// start.
+/// fit, its start and end kept equally wide ("~/bstore2/r...rc/client.rs").
 pub fn middle_truncated(text: &str, color: gpui::Hsla) -> Div {
-    let (head, tail) = split_middle(text);
-    let half = |t: &str, overflow: TextOverflow| {
-        div()
-            .min_w_0()
-            .flex_shrink()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_overflow(overflow)
-            .child(t.to_string())
-    };
-    div()
-        .min_w_0()
-        .flex()
-        .text_color(color)
-        .child(half(head, TextOverflow::Truncate("...".into())))
-        .child(half(tail, TextOverflow::TruncateStart("".into())))
+    div().min_w_0().overflow_hidden().text_color(color).child(
+        crate::label::fitted(text.to_string())
+            .ellipsis(TILE_ELLIPSIS)
+            .middle(),
+    )
 }
+
+/// A tile's line of text in a narrow tile: cut at its end with "...", and
+/// gone once not even its first character and the "..." fit, as Fleet's
+/// tiles in a narrow island ("Go T...", "Ctrl+...", then blank).
+pub fn tile_text(text: impl Into<SharedString>) -> Div {
+    div().min_w_0().overflow_hidden().child(
+        crate::label::fitted(text.into())
+            .ellipsis(TILE_ELLIPSIS)
+            .vanishing(),
+    )
+}
+
+/// What Fleet's empty pane cuts a tile's line and a recent path with.
+const TILE_ELLIPSIS: &str = "...";
 
 /// A tile: a hint line (the chord, or an icon on the startup page) over the
 /// label, Fleet's `tileButton.off.*` colours.
@@ -138,14 +130,22 @@ pub fn tile(
         .cursor_pointer()
         .whitespace_nowrap()
         .overflow_hidden()
-        .child(div().h(px(m.tile_line)).flex().items_center().child(hint))
         .child(
             div()
                 .h(px(m.tile_line))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(hint),
+        )
+        .child(
+            div()
+                .h(px(m.tile_line))
+                .min_w_0()
                 .flex()
                 .items_center()
                 .text_color(theme.tile_text)
-                .child(SharedString::from(label.to_string())),
+                .child(tile_text(label.to_string())),
         )
 }
 
@@ -168,11 +168,10 @@ impl Workspace {
             .recent_selected
             .min(rows.len().saturating_sub(1));
         let entity = cx.entity();
-        let tiles = div()
-            .w(px(m.tiles_width))
-            .flex()
-            .gap(px(m.tile_gap))
-            .children(EDITOR_TILES.iter().enumerate().map(|(k, (action, label))| {
+        // The row is 620 wide while the island leaves it room, and shares
+        // what there is among the three tiles alike below that.
+        let tiles = div().w_full().flex().gap(px(m.tile_gap)).children(
+            EDITOR_TILES.iter().enumerate().map(|(k, (action, label))| {
                 let chord = crate::keymap::hint_for(cx, action).unwrap_or_default();
                 let action = *action;
                 let handle = &self.panes[p].tile_focus[k];
@@ -182,16 +181,15 @@ impl Workspace {
                 let pane_focus = self.panes[p].focus_handle.clone();
                 let tile = tile(
                     ElementId::Name(format!("empty-tile-{action}").into()),
-                    div()
+                    tile_text(chord)
                         .text_color(theme.tile_text_hint)
-                        .child(chord)
                         .into_any_element(),
                     label,
                     theme,
                     m,
                 )
-                .w(px(m.tile_width))
-                .flex_shrink_0()
+                .flex_1()
+                .min_w_0()
                 .on_click(move |_, window, cx| {
                     if let Some(action) = crate::keymap::action_for(action) {
                         window.dispatch_action(action, cx);
@@ -209,9 +207,11 @@ impl Workspace {
                     theme,
                     m,
                 )
-            }));
+            }),
+        );
         let below = if rows.is_empty() {
             div()
+                .w_full()
                 .pt(px(m.empty_pane_title_gap))
                 .pl(px(m.tile_pad))
                 .flex()
@@ -225,7 +225,7 @@ impl Workspace {
                         .text_size(px(m.empty_pane_title_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
-                        .child("No recent files"),
+                        .child(tile_text("No recent files")),
                 )
                 .child(
                     div()
@@ -233,11 +233,11 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .text_color(theme.text_secondary)
-                        .child("Search files with 'Goto' or create a new file"),
+                        .child(tile_text("Search files with 'Goto' or create a new file")),
                 )
         } else {
             div()
-                .w(px(m.tiles_width))
+                .w_full()
                 .pt(px(m.recent_header_gap))
                 .flex()
                 .flex_col()
@@ -272,17 +272,23 @@ impl Workspace {
                             .overflow_hidden()
                             .when(ix == selected, |d| d.bg(theme.list_bg_focused))
                             .when(ix != selected, |d| d.hover(|s| s.bg(theme.list_bg_hovered)))
-                            .child(icon(file_icon(&name), m.icon_size, theme.icon_secondary))
+                            .child(
+                                icon(file_icon(&name), m.icon_size, theme.icon_secondary)
+                                    .flex_shrink_0(),
+                            )
+                            // The path gives way first, cut in its middle
+                            // down to "...", then the name at its end.
                             .child(
                                 div()
-                                    .flex_shrink_0()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .text_color(theme.text_primary)
-                                    .child(name),
+                                    .child(crate::label::fitted(name).ellipsis(TILE_ELLIPSIS)),
                             )
-                            .child(middle_truncated(
+                            .child(div().flex_1().min_w_0().child(middle_truncated(
                                 &display_path(&path),
                                 theme.list_text_secondary,
-                            ))
+                            )))
                             .on_click(move |_, _, cx| {
                                 let open = open.clone();
                                 entity.update(cx, |this, cx| {
@@ -311,6 +317,7 @@ impl Workspace {
             .left_0()
             .size_full()
             .pt(px(m.empty_pane_top))
+            .px(px(m.empty_pane_side))
             .flex()
             .flex_col()
             .items_center()
@@ -319,6 +326,8 @@ impl Workspace {
             .child(
                 div()
                     .flex_shrink_0()
+                    .w_full()
+                    .max_w(px(m.tiles_width))
                     .flex()
                     .flex_col()
                     .child(tiles)
@@ -499,13 +508,6 @@ mod tests {
         );
         assert_eq!(recent_rows(&recent, exists, 2).len(), 2);
         assert!(recent_rows(&[], exists, 10).is_empty());
-    }
-
-    #[test]
-    fn a_path_splits_at_its_middle_char() {
-        assert_eq!(split_middle("/ab/cd"), ("/ab", "/cd"));
-        assert_eq!(split_middle("añb"), ("a", "ñb"));
-        assert_eq!(split_middle(""), ("", ""));
     }
 
     #[test]

@@ -30,6 +30,19 @@ pub mod metrics {
     pub const TOOLBAR_GAP: f32 = 4.;
     /// Window edge to the logo's button-sized box (Windows probe: logo centred at 16.7).
     pub const TOOLBAR_PAD_X: f32 = 4.;
+    /// The least room between the toolbar's left and right groups (box to
+    /// box) before the left group gives way: below it the last left button
+    /// and the room shrink together, the button down to its icon (a press
+    /// of `TOOLBAR_BUTTON - ICON_SIZE`), then it goes (Collaborate, then
+    /// Tools with the separator, then the panel toggles). Measured on Linux
+    /// at scale 2, 2026-12-09: Fleet's icons 50 apart when the squeeze
+    /// began, so 38 between the boxes (`docs/fleet-probe.md`, "A window
+    /// too small for its islands").
+    pub const TOOLBAR_GROUPS_GAP: f32 = 38.;
+    /// The window's least size: Fleet's window stopped at 352 wide (Linux,
+    /// scale 2, 2026-12-09, both screencasts); the height is WEEP's own.
+    pub const WINDOW_MIN_WIDTH: f32 = 352.;
+    pub const WINDOW_MIN_HEIGHT: f32 = 320.;
     /// Either side of the 1 px separator (Windows probe: button centre to line 22.7 = 14 + 4 + 4.7).
     pub const TOOLBAR_SEPARATOR_MARGIN: f32 = 4.;
     /// The separator's height: 20, 8 to 28 in the 36 px bar (Linux probe, 2026-12-09).
@@ -165,6 +178,15 @@ pub mod metrics {
     /// The bottom panel's least height, held as the side panels' width is
     /// (measured on Linux, 2026-12-09: the island stopped at 572-772).
     pub const PANEL_MIN_HEIGHT: f32 = 200.;
+    /// The editor region's least size while the window narrows or lowers:
+    /// it gives way first, down to this, then the right panel (to its
+    /// minimum, then pushed out past the window's edge), then the left
+    /// panel; the bottom panel likewise gives way below it. Measured on
+    /// Linux at scale 2, 2026-12-09 (a screencast of Fleet's window
+    /// dragged in from its corner: the editor island held at 387 x 274
+    /// device px while the panels went on).
+    pub const EDITOR_MIN_WIDTH: f32 = 194.;
+    pub const EDITOR_MIN_HEIGHT: f32 = 137.;
     /// A panel held at its minimum collapses once the pointer asks for less
     /// than this, and a collapsed one dragged back out opens at its minimum
     /// once the pointer asks for this much: the left, right and bottom panels
@@ -272,6 +294,13 @@ pub mod metrics {
     /// within 1 px (`f-bottom-*.png`, `f-recent*.png`).
     pub const EMPTY_PANE_TOP: f32 = 10.;
     pub const EMPTY_PANE_TOP_SHARE: f32 = 0.3;
+    /// An island too narrow for the 620 keeps the column 16 from either
+    /// side, the three tiles sharing the rest alike (10 apart): 168 of an
+    /// island of 200 and 256 of 288, tiles 49.3 and 78.7 wide (the user's
+    /// shots of Fleet, scale 2). Each tile's lines are cut with "...", and
+    /// a line where not even its first character and the "..." fit goes
+    /// blank; a recent row's path is cut in its middle down to "...".
+    pub const EMPTY_PANE_SIDE: f32 = 16.;
     /// "No recent files" (semibold on a 20 line) 47 under the tiles, 3.5
     /// over the 13 px hint on a 16 line (ink 341-353 and 363.5-374), both
     /// at the tiles' text inset. 15 px, not the empty panel's 16: its "N"
@@ -405,6 +434,11 @@ pub mod metrics {
     /// A modified tab: a 4 px dot in an 8 px box between the title and the close box (batch 3).
     pub const EDITOR_TAB_DOT: f32 = 4.;
     pub const EDITOR_TAB_DOT_BOX: f32 = 8.;
+    /// VS Code's unsaved dot in place of the ×, the × showing while the
+    /// pointer is on the tab (or the switcher's row): WEEP's own, at the
+    /// owner's ask (2026-12-10), in place of Fleet's dot beside the ×. An
+    /// 8 px solid circle centred in the 16 px close box (estimate).
+    pub const DIRTY_DOT: f32 = 8.;
     /// An overflowing tab row shows a 16 px chevron box at either end (batch 3).
     pub const EDITOR_TAB_SCROLL_BOX: f32 = 16.;
     /// A dragged tab's ghost: the tab inside a 2 px ring (batch 3).
@@ -718,6 +752,11 @@ pub mod metrics {
     /// above the row's bottom; one cell wide for a zero-width problem.
     pub const PROBLEM_UNDERLINE: f32 = 2.;
     pub const PROBLEM_UNDERLINE_BOTTOM: f32 = 0.67;
+    /// The spellchecker's underline (probed 2026-12-10, `docs/fleet-probe.md`,
+    /// "The spellchecker"): `problem.info`'s 1 px, ending 1.5 above the
+    /// row's bottom (3.5 under the baseline in a 22 px row).
+    pub const TYPO_UNDERLINE: f32 = 1.;
+    pub const TYPO_UNDERLINE_BOTTOM: f32 = 1.5;
     /// The Run & Debug popup: the Goto popup's frame with a 43.33 title row
     /// ("Run & Debug" semibold, its ink centred on 85.33: 6 of bottom padding
     /// puts gpui's text line there), the field's 28 px box at 108-136 with
@@ -1342,6 +1381,25 @@ pub mod metrics {
     pub const GOTO_CODE_ROW_PITCH: f32 = 20.;
     pub const GOTO_PREVIEW_BOTTOM_PAD: f32 = 6.67;
     pub const GOTO_BOTTOM_PAD: f32 = 2.;
+    /// Ctrl+Tab's "Switch Files" (the owner's screencast of Fleet 1.48 at
+    /// scale 2, 2026-12-10): the Goto frame's colours and rows (26 apart,
+    /// 8 to the icon, 4 to the text); inside its 1 px border the semibold
+    /// title 15 in with its middle 20 below the top (a 38 tall header),
+    /// the first row's box 46.5 below the top, the rows 4.5 in with a 24
+    /// tall highlight in their 26, 2.5 under the last. Its radius and
+    /// shadow are the popups'. Fleet hangs it 28 below the editor's island,
+    /// as wide as that; WEEP centres it in the window, as wide as its
+    /// longest name (the owner's ask): at least 280 wide, 40 from the
+    /// window's edges, 16 between a name and its row's × (estimates).
+    pub const SWITCHER_MIN_WIDTH: f32 = 280.;
+    pub const SWITCHER_MARGIN: f32 = 40.;
+    pub const SWITCHER_CLOSE_GAP: f32 = 16.;
+    pub const SWITCHER_TITLE_PAD_X: f32 = 15.;
+    pub const SWITCHER_HEADER_HEIGHT: f32 = 38.;
+    pub const SWITCHER_LIST_TOP: f32 = 7.5;
+    pub const SWITCHER_LIST_PAD_X: f32 = 4.5;
+    pub const SWITCHER_ROW_HIGHLIGHT: f32 = 24.;
+    pub const SWITCHER_BOTTOM_PAD: f32 = 2.5;
     pub const GOTO_ICON_BUTTON: f32 = 24.;
     /// The Tools list: 8 above its separator, 4 below it (batch 6).
     pub const GOTO_SEPARATOR_ABOVE: f32 = 8.;
@@ -1674,6 +1732,13 @@ pub mod metrics {
     pub const SHORTCUT_OVERLAY_PAD_X: f32 = 23.;
     pub const SHORTCUT_OVERLAY_FONT: f32 = 18.;
     pub const SHORTCUT_OVERLAY_RADIUS: f32 = 8.;
+    /// The zoom indicator (`zoom.rs`, WEEP's own: Fleet has no wheel zoom),
+    /// every size an estimate: a popup card of the toolbar's 28 px ghost
+    /// buttons 4 apart, 4 of padding, the label and "Reset all" 8 in, the
+    /// percentage in a 44 wide box so the card keeps its width.
+    pub const ZOOM_INDICATOR_PAD: f32 = 4.;
+    pub const ZOOM_INDICATOR_LABEL_PAD: f32 = 8.;
+    pub const ZOOM_INDICATOR_PERCENT_WIDTH: f32 = 44.;
     /// The Notifications popup (batch 7): under the bell at the toolbar's
     /// right end, 318.67 wide with its right edge 6.67 from the window's, a
     /// 32 px header (the title 10.67 in, three 24 px icon buttons at the right)
@@ -1858,6 +1923,7 @@ scaled_metrics!(
     toolbar_height = TOOLBAR_HEIGHT,
     toolbar_button = TOOLBAR_BUTTON,
     toolbar_gap = TOOLBAR_GAP,
+    toolbar_groups_gap = TOOLBAR_GROUPS_GAP,
     toolbar_pad_x = TOOLBAR_PAD_X,
     toolbar_separator_margin = TOOLBAR_SEPARATOR_MARGIN,
     toolbar_separator_height = TOOLBAR_SEPARATOR_HEIGHT,
@@ -1911,6 +1977,8 @@ scaled_metrics!(
     bottom_panel_height = BOTTOM_PANEL_HEIGHT,
     panel_min_width = PANEL_MIN_WIDTH,
     panel_min_height = PANEL_MIN_HEIGHT,
+    editor_min_width = EDITOR_MIN_WIDTH,
+    editor_min_height = EDITOR_MIN_HEIGHT,
     panel_collapse_size = PANEL_COLLAPSE_SIZE,
     panel_tab_height = PANEL_TAB_HEIGHT,
     panel_tab_radius = PANEL_TAB_RADIUS,
@@ -1978,6 +2046,7 @@ scaled_metrics!(
     editor_tab_close_gap = EDITOR_TAB_CLOSE_GAP,
     editor_tab_dot = EDITOR_TAB_DOT,
     editor_tab_dot_box = EDITOR_TAB_DOT_BOX,
+    dirty_dot = DIRTY_DOT,
     editor_tab_scroll_box = EDITOR_TAB_SCROLL_BOX,
     editor_tab_drag_ring = EDITOR_TAB_DRAG_RING,
     drag_threshold = DRAG_THRESHOLD,
@@ -2103,6 +2172,8 @@ scaled_metrics!(
     smart_card_pad_bottom = SMART_CARD_PAD_BOTTOM,
     problem_underline = PROBLEM_UNDERLINE,
     problem_underline_bottom = PROBLEM_UNDERLINE_BOTTOM,
+    typo_underline = TYPO_UNDERLINE,
+    typo_underline_bottom = TYPO_UNDERLINE_BOTTOM,
     run_popup_title_height = RUN_POPUP_TITLE_HEIGHT,
     run_popup_title_lift = RUN_POPUP_TITLE_LIFT,
     run_popup_header_gap = RUN_POPUP_HEADER_GAP,
@@ -2354,6 +2425,7 @@ scaled_metrics!(
     tile_line_gap = TILE_LINE_GAP,
     tiles_width = TILES_WIDTH,
     empty_pane_top = EMPTY_PANE_TOP,
+    empty_pane_side = EMPTY_PANE_SIDE,
     empty_pane_title_size = EMPTY_PANE_TITLE_SIZE,
     empty_pane_title_gap = EMPTY_PANE_TITLE_GAP,
     empty_pane_hint_gap = EMPTY_PANE_HINT_GAP,
@@ -2434,6 +2506,15 @@ scaled_metrics!(
     goto_list_field_gap = GOTO_LIST_FIELD_GAP,
     goto_header_height = GOTO_HEADER_HEIGHT,
     goto_row_pitch = GOTO_ROW_PITCH,
+    switcher_min_width = SWITCHER_MIN_WIDTH,
+    switcher_margin = SWITCHER_MARGIN,
+    switcher_close_gap = SWITCHER_CLOSE_GAP,
+    switcher_title_pad_x = SWITCHER_TITLE_PAD_X,
+    switcher_header_height = SWITCHER_HEADER_HEIGHT,
+    switcher_list_top = SWITCHER_LIST_TOP,
+    switcher_list_pad_x = SWITCHER_LIST_PAD_X,
+    switcher_row_highlight = SWITCHER_ROW_HIGHLIGHT,
+    switcher_bottom_pad = SWITCHER_BOTTOM_PAD,
     goto_code_row_pitch = GOTO_CODE_ROW_PITCH,
     goto_preview_bottom_pad = GOTO_PREVIEW_BOTTOM_PAD,
     goto_bottom_pad = GOTO_BOTTOM_PAD,
@@ -2607,6 +2688,9 @@ scaled_metrics!(
     shortcut_overlay_pad_x = SHORTCUT_OVERLAY_PAD_X,
     shortcut_overlay_font = SHORTCUT_OVERLAY_FONT,
     shortcut_overlay_radius = SHORTCUT_OVERLAY_RADIUS,
+    zoom_indicator_pad = ZOOM_INDICATOR_PAD,
+    zoom_indicator_label_pad = ZOOM_INDICATOR_LABEL_PAD,
+    zoom_indicator_percent_width = ZOOM_INDICATOR_PERCENT_WIDTH,
     notifications_width = NOTIFICATIONS_WIDTH,
     notifications_top_gap = NOTIFICATIONS_TOP_GAP,
     notifications_right = NOTIFICATIONS_RIGHT,
@@ -2671,7 +2755,13 @@ impl Metrics {
     /// The editor's text metrics for the settings: `editor.fontSize` times the
     /// zoom, and `editor.lineSpacing` times that, else Fleet's measured 22 at 13.
     pub fn editor_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
-        let font_size = settings.editor_font_size() * self.zoom;
+        self.editor_text_at(settings, 1.)
+    }
+
+    /// `editor_text` with a split's own zoom on top (`zoom.rs`): the font
+    /// and the line it sets, never the rest of the editor's sizes.
+    pub fn editor_text_at(&self, settings: &weep_settings::Settings, zoom: f32) -> (f32, f32) {
+        let font_size = settings.editor_font_size() * self.zoom * zoom;
         let line_height = match settings.editor_line_spacing() {
             Some(spacing) => (font_size * spacing).round(),
             None => (font_size * metrics::EDITOR_LINE_HEIGHT / metrics::EDITOR_FONT_SIZE).round(),
@@ -2682,7 +2772,12 @@ impl Metrics {
     /// The terminal's text metrics: `terminal.fontSize` times the zoom, and
     /// `terminal.lineSpacing` times that (13 and 1.7 by default: 22 px lines).
     pub fn terminal_text(&self, settings: &weep_settings::Settings) -> (f32, f32) {
-        let font_size = settings.terminal_font_size() * self.zoom;
+        self.terminal_text_at(settings, 1.)
+    }
+
+    /// `terminal_text` with a terminal's own zoom on top (`zoom.rs`).
+    pub fn terminal_text_at(&self, settings: &weep_settings::Settings, zoom: f32) -> (f32, f32) {
+        let font_size = settings.terminal_font_size() * self.zoom * zoom;
         let line_height = (font_size * settings.terminal_line_spacing()).round();
         (font_size, line_height)
     }

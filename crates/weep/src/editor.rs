@@ -28,6 +28,7 @@ mod selection_shape; // a selection's outline over its rows, as Fleet's
 pub mod smart;
 pub use embed::{follow_in, Embed};
 mod snippet;
+pub mod spell; // the spellchecker's autocorrect, rows and fixes
 mod vim; // vim mode in the view (`vimEmulationEnabled`; `crate::vim` holds the rest)
 mod wheel; // the wheel's glide (`smoothScrolling`) // M10: snippet sessions (`insert-snippet`, completion snippets)
 
@@ -202,6 +203,9 @@ pub struct TextMetrics {
     pub coverage_width: f32,
     pub problem_underline: f32,
     pub problem_underline_bottom: f32,
+    /// Fleet's spellchecker: a typo's line and how far above the row's bottom it ends.
+    pub typo_underline: f32,
+    pub typo_underline_bottom: f32,
     pub line_status_x: f32,
     pub line_status_width: f32,
     pub line_status_hover_width: f32,
@@ -459,8 +463,14 @@ impl ViewOptions {
 
 impl TextMetrics {
     pub fn current(cx: &App) -> TextMetrics {
+        TextMetrics::zoomed(cx, 1.)
+    }
+
+    /// `current` with a split's own zoom of the text (`zoom.rs`); the tui
+    /// skin's text is the grid's cell, whatever the zoom.
+    pub fn zoomed(cx: &App, zoom: f32) -> TextMetrics {
         let m = cx.global::<Metrics>();
-        let (font_size, line_height) = m.editor_text(&cx.global::<AppSettings>().settings);
+        let (font_size, line_height) = m.editor_text_at(&cx.global::<AppSettings>().settings, zoom);
         let tm = TextMetrics::fleet(m, font_size, line_height);
         if Skin::current(cx) == Skin::Tui {
             tm.on_grid(Cell::current(cx), 3)
@@ -496,6 +506,8 @@ impl TextMetrics {
             coverage_width: m.coverage_stripe_width,
             problem_underline: m.problem_underline,
             problem_underline_bottom: m.problem_underline_bottom,
+            typo_underline: m.typo_underline,
+            typo_underline_bottom: m.typo_underline_bottom,
             line_status_x: m.line_status_x,
             line_status_width: m.line_status_width,
             line_status_hover_width: m.line_status_hover_width,
@@ -1080,6 +1092,9 @@ pub struct EditorView {
     last_bounds: Bounds<Pixels>,
     /// The sizes the last frame painted with (zoom and settings).
     tm: TextMetrics,
+    /// The split's own zoom of the text (`zoom.rs`), 1 for none: the font
+    /// and its line, on top of the window's zoom.
+    text_zoom: f32,
     options: ViewOptions,
     focus_handle: FocusHandle,
     dragging: bool,
@@ -1162,6 +1177,9 @@ pub struct EditorView {
     /// The problem under the pointer, where the pointer is, and whether the
     /// hover delay has passed (`editor.showTooltipOnHover`).
     problem_hovered: Option<usize>,
+    /// Fleet's spellchecker: the typo under the pointer (where no problem
+    /// is), its card shown by the same delay.
+    typo_hovered: Option<Range<usize>>,
     hover_position: Point<Pixels>,
     problem_tooltip_shown: bool,
     hover_epoch: u64,
@@ -1306,6 +1324,7 @@ impl EditorView {
             scroll_x: px(0.),
             last_bounds: Bounds::default(),
             tm: TextMetrics::current(cx),
+            text_zoom: 1.,
             options,
             focus_handle: cx.focus_handle(),
             dragging: false,
@@ -1344,6 +1363,7 @@ impl EditorView {
             problems_open: false,
             problem_expanded: None,
             problem_hovered: None,
+            typo_hovered: None,
             hover_position: Point::default(),
             problem_tooltip_shown: false,
             hover_epoch: 0,
@@ -1528,6 +1548,16 @@ impl EditorView {
     /// The problem under the pointer, from the row and a monospace column
     /// (an estimate on a wrapped row).
     fn problem_at(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        let offset = self.char_under_pointer(position, cx)?;
+        self.document
+            .read(cx)
+            .cached_problems()
+            .iter()
+            .position(|p| p.range.start <= offset && offset < p.range.end.max(p.range.start + 1))
+    }
+
+    /// The char under the pointer, as `problem_at` finds it.
+    fn char_under_pointer(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
         let bounds = self.last_bounds;
         if !bounds.contains(&position) {
             return None;
@@ -1553,10 +1583,7 @@ impl EditorView {
         }
         let line_start = doc.buffer.line_to_char(row);
         let line_len = doc.buffer.line(row).chars().count();
-        let offset = line_start + col.min(line_len);
-        doc.cached_problems()
-            .iter()
-            .position(|p| p.range.start <= offset && offset < p.range.end.max(p.range.start + 1))
+        Some(line_start + col.min(line_len))
     }
 
     /// Tracks the problem under the pointer; its tooltip shows after
@@ -1567,15 +1594,25 @@ impl EditorView {
         } else {
             None
         };
-        if hovered == self.problem_hovered {
+        let typo = match (hovered, self.options.problem_tooltip) {
+            (None, true) => self.char_under_pointer(position, cx).and_then(|offset| {
+                self.document
+                    .update(cx, |d, cx| d.misspelling_at(offset, cx))
+                    .map(|(r, _)| r)
+                    .filter(|r| offset < r.end)
+            }),
+            _ => None,
+        };
+        if hovered == self.problem_hovered && typo == self.typo_hovered {
             return;
         }
         self.problem_hovered = hovered;
+        self.typo_hovered = typo.clone();
         self.hover_position = position;
         self.problem_tooltip_shown = false;
         self.hover_epoch += 1;
         self.hover_task = None;
-        if hovered.is_none() {
+        if hovered.is_none() && typo.is_none() {
             cx.notify();
             return;
         }
@@ -1589,7 +1626,9 @@ impl EditorView {
                 .timer(Duration::from_millis(delay))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.hover_epoch == epoch && this.problem_hovered.is_some() {
+                if this.hover_epoch == epoch
+                    && (this.problem_hovered.is_some() || this.typo_hovered.is_some())
+                {
                     this.problem_tooltip_shown = true;
                     cx.notify();
                 }
@@ -1972,7 +2011,9 @@ impl EditorView {
             if let Some(ix) = self.problem_hovered.filter(|ix| *ix < problems.len()) {
                 // M10: Fleet's card, not a tooltip.
                 let p = problems[ix].clone();
-                out.push(self.render_problem_hover(ix, &p, &theme, &m, window, cx));
+                out.push(self.render_problem_hover(Some(ix), &p, &theme, &m, window, cx));
+            } else if let Some(p) = self.typo_problem(cx) {
+                out.push(self.render_problem_hover(None, &p, &theme, &m, window, cx));
             }
         }
         out
@@ -2016,6 +2057,18 @@ impl EditorView {
 
     pub fn title(&self, cx: &App) -> String {
         self.document.read(cx).title()
+    }
+
+    pub fn text_zoom(&self) -> f32 {
+        self.text_zoom
+    }
+
+    /// The split's zoom of the text (`zoom.rs`), drawn from the next frame.
+    pub fn set_text_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.text_zoom != zoom {
+            self.text_zoom = zoom;
+            cx.notify();
+        }
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {
@@ -4666,7 +4719,12 @@ impl EditorView {
             );
         }
         if self.problem_tooltip_shown {
-            if let Some(p) = self.problem_hovered.and_then(|ix| problems.get(ix)) {
+            let typo = self.typo_problem(cx);
+            if let Some(p) = self
+                .problem_hovered
+                .and_then(|ix| problems.get(ix))
+                .or(typo.as_ref())
+            {
                 let at = self.hover_position - self.last_bounds.origin;
                 let col = (at.x / w).floor().max(0.) as usize;
                 let row = (at.y / px(cell.h)).floor().max(0.) as usize + 1;
@@ -4979,7 +5037,11 @@ impl EntityInputHandler for EditorView {
         let indenter = self.options.indenter;
         let mut chars = text.chars();
         match (chars.next(), chars.next()) {
-            (Some(c), None) => self.edit(cx, |cur, b| cur.type_char(b, c, pairs, indenter)),
+            (Some(c), None) => {
+                self.edit(cx, |cur, b| cur.type_char(b, c, pairs, indenter));
+                // WEEP's autocorrect (`editor/spell.rs`).
+                self.autocorrect_typed(c, cx);
+            }
             _ => self.edit(cx, |c, b| c.insert(b, text)),
         }
         self.after_edit(cx);
@@ -5886,6 +5948,9 @@ enum BoxKind {
     /// (`annotations::ColourSwatch`), underlined in itself: red, green,
     /// blue and alpha.
     Colour([u8; 4]),
+    /// A misspelled word (Fleet's spellchecker): `problem.info`'s 1 px
+    /// line, lower than a problem's.
+    Typo,
 }
 
 /// A swatch's bytes as the colour it is painted in.
@@ -6080,7 +6145,7 @@ impl Element for EditorElement {
         if embed.is_some() {
             embed::embed_options(&mut options);
         }
-        let mut tm = TextMetrics::current(cx);
+        let mut tm = TextMetrics::zoomed(cx, self.editor.read(cx).text_zoom);
         let lines = self.editor.read(cx).document.read(cx).buffer.line_count();
         if tm.cell.is_some() {
             // The tui gutter is sized by the line count's digits.
@@ -6533,6 +6598,20 @@ impl Element for EditorElement {
                 boxes.push((range, BoxKind::Problem(p.severity)));
                 let pt = doc.buffer.offset_to_point(p.range.start);
                 problem_mark_rows.push((map.display_row(pt.row, pt.column), p.severity));
+            }
+            // Fleet's spellchecker: each typo's underline and its row's mark in
+            // `problem.info`. A word that ends at the caret is being typed:
+            // it waits for a space or a move.
+            let typing = Some(caret);
+            for typo in doc.misspellings(cx).to_vec() {
+                if typing == Some(typo.end) {
+                    continue;
+                }
+                let pt = doc.buffer.offset_to_point(typo.start);
+                problem_mark_rows.push((map.display_row(pt.row, pt.column), Severity::Info));
+                if typo.start <= shown_chars.end && shown_chars.start <= typo.end {
+                    boxes.push((typo, BoxKind::Typo));
+                }
             }
             // The worst severity of a row marks it.
             problem_mark_rows.sort_unstable();
@@ -7283,6 +7362,15 @@ impl Element for EditorElement {
                         let x1 = laid.shaped.x_for_index(range.end);
                         // The web pack: a colour's underline, a problem's
                         // thickness and place.
+                        if *kind == BoxKind::Typo {
+                            let thickness = px(tm.typo_underline);
+                            let top = y + lh - thickness - px(tm.typo_underline_bottom);
+                            window.paint_quad(fill(
+                                Bounds::new(point(row_text_x + x0, top), size(x1 - x0, thickness)),
+                                theme.problem_info_underline,
+                            ));
+                            continue;
+                        }
                         if let BoxKind::Colour(rgba) = kind {
                             let thickness = px(tm.problem_underline);
                             let top = y + lh - thickness - px(tm.problem_underline_bottom);
@@ -7391,7 +7479,8 @@ impl Element for EditorElement {
                             | BoxKind::Related(_)
                             | BoxKind::Snippet(_)
                             | BoxKind::Rename
-                            | BoxKind::Colour(_) => unreachable!(),
+                            | BoxKind::Colour(_)
+                            | BoxKind::Typo => unreachable!(),
                         };
                         window.paint_quad(
                             fill(
@@ -8220,7 +8309,8 @@ fn paint_tui(
                     | BoxKind::Related(_)
                     | BoxKind::Snippet(_)
                     | BoxKind::Rename
-                    | BoxKind::Colour(_) => continue,
+                    | BoxKind::Colour(_)
+                    | BoxKind::Typo => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
                 let x1 = laid.shaped.x_for_index(range.end);
@@ -8521,6 +8611,8 @@ fn paint_tui(
                 let (severity, related) = match kind {
                     BoxKind::Problem(severity) => (severity, false),
                     BoxKind::Related(severity) => (severity, true),
+                    // Fleet's spellchecker: `problem.info`'s line.
+                    BoxKind::Typo => (&Severity::Info, false),
                     _ => continue,
                 };
                 let x0 = laid.shaped.x_for_index(range.start);
