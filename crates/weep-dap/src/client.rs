@@ -68,7 +68,8 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Some LLVM builds link against a specific Python DLL. Search an optional
 /// runtime beside WEEP last, without adding the workspace to the search path.
-/// The path is lldb-dap's own, which the programs it launches inherit.
+/// The path is lldb-dap's own: a program it launches gets WEEP's back
+/// ([`debuggee_env`]).
 #[cfg(windows)]
 fn lldb_path(exe: &Path, path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     let runtime = exe.parent()?.join("lldb-python");
@@ -76,6 +77,40 @@ fn lldb_path(exe: &Path, path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
         return None;
     }
     std::env::join_paths(std::env::split_paths(path).chain([runtime])).ok()
+}
+
+/// The `PATH` among an environment's `variables`, under the name it has
+/// there: Windows spells it `Path` and compares names without regard to
+/// case, lldb-dap's table of them does not. None when either is not
+/// Unicode: a launch's `env` could not carry it. Asked of WEEP's own
+/// environment when [`lldb_path`] extended lldb-dap's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_entry(
+    mut variables: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Option<(String, String)> {
+    variables
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .and_then(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+}
+
+/// The environment a launch hands lldb-dap, which lays it variable by
+/// variable over its own for the program it starts: with `original`, the
+/// `PATH` WEEP itself has, when lldb-dap's was extended, so the program
+/// does not get the extension. A row's own `PATH`, under any spelling,
+/// stays the program's.
+fn debuggee_env(
+    mut env: Vec<(String, String)>,
+    original: Option<(String, String)>,
+) -> Vec<(String, String)> {
+    if let Some(original) = original {
+        if !env
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        {
+            env.push(original);
+        }
+    }
+    env
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +182,9 @@ pub(crate) struct Connection {
     /// once, when it has attached, whether the program is Rust's
     /// ([`RUST_UNIT_QUESTION`]).
     ask_rust_unit: bool,
+    /// WEEP's own `PATH` when the adapter's was extended, for the launch
+    /// ([`debuggee_env`]).
+    debuggee_path: Option<(String, String)>,
     /// The breakpoints to send on `initialized`, with the ids their
     /// answers will carry.
     initial_breakpoints: Vec<(RequestId, PathBuf, Vec<SourceBreakpoint>)>,
@@ -216,6 +254,8 @@ impl Connection {
                 cmd.current_dir(cwd);
             }
         }
+        #[allow(unused_mut)]
+        let mut debuggee_path = None;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -224,6 +264,7 @@ impl Connection {
                 if let (Ok(exe), Some(path)) = (std::env::current_exe(), std::env::var_os("PATH")) {
                     if let Some(path) = lldb_path(&exe, &path) {
                         cmd.env("PATH", path);
+                        debuggee_path = path_entry(std::env::vars_os());
                     }
                 }
             }
@@ -237,7 +278,7 @@ impl Connection {
         let (err_tx, err_rx) = channel::<String>();
         transport::spawn_stderr(Box::new(stderr), err_tx, wake.clone());
         let pid = child.id();
-        Ok(Connection::open(
+        let mut connection = Connection::open(
             adapter,
             Link::Process(child),
             pid,
@@ -247,7 +288,9 @@ impl Connection {
             start,
             breakpoints,
             wake,
-        ))
+        );
+        connection.debuggee_path = debuggee_path;
+        Ok(connection)
     }
 
     /// A session on one connection to a server adapter (`server.rs`):
@@ -310,6 +353,7 @@ impl Connection {
             start: Some(start),
             attach,
             ask_rust_unit: false,
+            debuggee_path: None,
             initial_breakpoints: Vec::new(),
             queued: Vec::new(),
             pending: HashMap::new(),
@@ -934,12 +978,16 @@ impl Connection {
                         _ => Vec::new(),
                     };
                     match self.start.take() {
-                        Some(Start::Launch(launch)) => self.write(
-                            None,
-                            "launch",
-                            protocol::launch_arguments(&launch, &init),
-                            Pending::Launch,
-                        ),
+                        Some(Start::Launch(mut launch)) => {
+                            let env = std::mem::take(&mut launch.env);
+                            launch.env = debuggee_env(env, self.debuggee_path.take());
+                            self.write(
+                                None,
+                                "launch",
+                                protocol::launch_arguments(&launch, &init),
+                                Pending::Launch,
+                            )
+                        }
                         Some(Start::Attach { pid, .. }) => self.write(
                             None,
                             "attach",
@@ -2022,6 +2070,35 @@ mod tests {
             [llvm, runtime]
         );
         assert!(lldb_path(&exe, &extended).is_none());
+    }
+
+    #[test]
+    fn the_path_is_found_under_the_name_the_environment_spells() {
+        let variables = |name: &str| {
+            [("TEMP", "t"), (name, "a;b"), ("OS", "o")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into_iter()
+        };
+        for name in ["Path", "PATH"] {
+            let found = path_entry(variables(name));
+            assert_eq!(found, Some((name.to_string(), "a;b".to_string())));
+        }
+        assert_eq!(path_entry(variables("PATHEXT")), None);
+    }
+
+    #[test]
+    fn a_launch_gets_weeps_path_back_unless_its_row_names_one() {
+        let row = vec![("WEEP_DAP_TEST".to_string(), "1".to_string())];
+        // lldb-dap's `PATH` as WEEP's own: nothing to hand back.
+        assert_eq!(debuggee_env(row.clone(), None), row);
+        let original = ("Path".to_string(), r"C:\LLVM\bin".to_string());
+        let got = debuggee_env(row.clone(), Some(original.clone()));
+        assert_eq!(got, [row[0].clone(), original.clone()]);
+        // The row's own, however it spells the name, stays.
+        for name in ["PATH", "Path", "path"] {
+            let own = vec![(name.to_string(), r"C:\tools".to_string())];
+            assert_eq!(debuggee_env(own.clone(), Some(original.clone())), own);
+        }
     }
 
     #[test]

@@ -153,6 +153,20 @@ fn main() {
 }
 "#;
 
+/// A C program that prints its `PATH` and whether it has the variable its
+/// argument names.
+const C_ENV_SOURCE: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    const char *path = getenv("PATH");
+    int kept = argc > 1 && getenv(argv[1]) != NULL;
+    printf("path=[%s] kept=%d\n", path ? path : "", kept);
+    fflush(stdout);
+    return 0;
+}
+"#;
+
 /// LLDB's answer to whether Rust's formatter script is loaded in it.
 const LOOKUP_LOADED: &str = "script import sys; print('lldb_lookup' in sys.modules)";
 
@@ -726,6 +740,38 @@ fn an_attach_to_a_c_program_loads_no_rust_formatters() {
     s.terminated();
     let _ = child.0.kill();
     let _ = child.0.wait();
+}
+
+/// lldb-dap lays a launch's `env` over its own variable by variable: a
+/// `PATH` named there is the program's whole `PATH`, the other variables
+/// stay. On Windows the client counts on it to hand the program WEEP's own
+/// `PATH` when lldb-dap's was extended.
+#[test]
+fn a_launchs_path_replaces_the_adapters_for_the_program() {
+    let Some(adapter) = adapter() else { return };
+    let Some((_dir, _source, program)) = build_c_from(C_ENV_SOURCE) else {
+        return;
+    };
+    // A variable the adapter inherits from this process and no launch names.
+    let Some(inherited) = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .find(|name| name != "PATH" && name.chars().all(|c| c.is_ascii_alphanumeric()))
+    else {
+        eprintln!("skipped: no variable to inherit");
+        return;
+    };
+    let mut start = launch(&program, &[&inherited], false);
+    if let Start::Launch(l) = &mut start {
+        l.env = vec![("PATH".into(), "/weep/own/path".into())];
+    }
+    let mut s = Session::start(&adapter, start, Vec::new());
+    let text = s.wait("the program's output", |e| match e {
+        Event::Output { text, .. } if text.contains("path=[") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(text.contains("path=[/weep/own/path] kept=1"), "{text:?}");
+    s.wait("exited", |e| matches!(e, Event::Exited(_)).then_some(()));
+    s.terminated();
 }
 
 #[test]
